@@ -719,6 +719,12 @@ class PlayerActivity : ComponentActivity() {
         while (true) {
             delay(1_000)
             val p = player ?: continue
+            // Nur gezählt, solange wirklich etwas läuft oder lädt: Angehaltene Filme (auch „Fernseher aus“) zählten bisher
+            // mit – Kurzbericht 28.11.: 45-Minuten-Folgen standen mit 160 min im Protokoll, „35,9 h geschaut“ in 48 h.
+            if (watchStartedAt != 0L && !stoppedForTvOff && p.playWhenReady &&
+                p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+                (p.playbackState == Player.STATE_READY || p.playbackState == Player.STATE_BUFFERING)
+            ) watchActiveMs += 1_000
             refreshEngineStats()
             if (isLive) {
                 updateTimeshiftState(p)
@@ -1134,6 +1140,12 @@ class PlayerActivity : ComponentActivity() {
     private var watchWorstRssi = 0
     private var watchTicks = 0
     private var watchLastError = ""
+    /** Wirklich geschaut (Bild läuft oder lädt), ohne Pausen und Zeit im Hintergrund. */
+    private var watchActiveMs = 0L
+
+    /** Geschaute Zeit seit [watchStartedAt]: höchstens die verstrichene Zeit, Pausen nicht mitgezählt. */
+    private fun watchedSinceStart(): Long =
+        (SystemClock.elapsedRealtime() - watchStartedAt).coerceAtMost(watchActiveMs + 1_000).coerceAtLeast(0L)
 
     private fun resetWatchStats() {
         watchStalls = 0
@@ -1144,6 +1156,7 @@ class PlayerActivity : ComponentActivity() {
         watchRateLow = 0L
         watchTicks = 0
         watchLastError = ""
+        watchActiveMs = 0L
         val net = de.ayutv.data.net.NetInfo.sample(this)
         watchNet = net.label
         watchWorstRssi = net.rssi
@@ -1178,14 +1191,14 @@ class PlayerActivity : ComponentActivity() {
         // einer 4K-Serie, im Bericht stand davon nichts (nur Sender wurden gezählt).
         if (!isLive) {
             if (watchStartedAt == 0L) return
-            val watched = SystemClock.elapsedRealtime() - watchStartedAt
+            val watched = watchedSinceStart()
             watchStartedAt = 0L
             if (watched >= 10_000 && vodTitle.isNotBlank()) logWatch(de.ayutv.data.parse.WatchLog.VOD_PREFIX + vodTitle, watched)
             return
         }
         val channel = playing ?: return
         if (watchStartedAt == 0L) return
-        val watched = SystemClock.elapsedRealtime() - watchStartedAt
+        val watched = watchedSinceStart()
         watchStartedAt = 0L
         // Datenrate des Senders merken (ab 20 s Schauen ist die Schätzung eingeschwungen): Bei doppelten Sendern gewinnt
         // bei gleicher Auflösung die Fassung, die der Anbieter mit mehr Daten (schärfer) schickt.
