@@ -776,6 +776,13 @@ private fun rememberLivePreview(channel: ChannelEntity?): LivePreview {
             return@LaunchedEffect
         }
         if (preview.key == channel.key) return@LaunchedEffect
+        // Weitergeblättert: die alte Vorschau sofort anhalten statt bis zum nächsten Sender weiterlaufen zu lassen. Sie
+        // zeichnete beim Blättern jedes Videobild ins Menü (TextureView, 50 Bilder/s) und hielt die Verbindung beim
+        // Anbieter belegt (Kurzbericht 28.11.: Live TV 36 % der Bilder über 25 ms, Anbieter mit nur 1 Verbindung).
+        if (preview.key != null) {
+            preview.player?.stop()
+            preview.key = null
+        }
         delay(1_500)
         // Inzwischen ein Sender gestartet (Player vorn)? Bei angehaltener Oberfläche wird dieser Block nicht neu
         // gestartet, er lief einfach weiter: Die Vorschau startete hinter dem Player und nahm Anbietern mit nur einer

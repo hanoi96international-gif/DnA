@@ -1179,6 +1179,14 @@ class PlayerActivity : ComponentActivity() {
                 if (watchRateLow == 0L || rate < watchRateLow) watchRateLow = rate
             }
         }
+        // Bildrate nachprüfen (nach 30 s, dann alle 5 min): Nach Neuverbindungen lief 4K mit 50 fps eine Stunde lang auf
+        // 59,94 Hz (Kurzbericht 28.11., 15:40), weil nur beim ersten Messen umgeschaltet wurde. Selten genug, dass ein
+        // Fernseher, der den Modus nicht annimmt, nicht ständig schwarz wird (der Matcher sperrt ihn dann ohnehin 10 min).
+        if (afrActive && (watchTicks == 30 || watchTicks % 300 == 0) && p.isPlaying && !displaySwitching()) {
+            val fps = stats.frameRate
+            val pal = fps in 24.5f..25.5f || fps in 49.5f..50.5f
+            if (pal && frameRateMatcher.currentRefreshRate() in 59f..61f) frameRateMatcher.match(fps)
+        }
         if (watchTicks % 60 == 0) {
             val net = de.ayutv.data.net.NetInfo.sample(this)
             if (net.rssi < 0 && (watchWorstRssi == 0 || net.rssi < watchWorstRssi)) watchWorstRssi = net.rssi
@@ -2164,7 +2172,7 @@ class PlayerActivity : ComponentActivity() {
                     delay(250)
                     continue
                 }
-                store.upcoming(format, earliest, 20) { wanted(it) && it.startMs < next.startMs && lateFor(it) }.forEach { skipped += it.startMs }
+                store.upcoming(format, earliest, 20, untilMs = next.startMs) { wanted(it) && lateFor(it) }.forEach { skipped += it.startMs }
                 // Übersetzer im Internet (DeepL): alle schon gelesenen Zeilen auf einmal schicken statt jede einzeln,
                 // so ist die nächste Minute mit einer Anfrage (unter einer Sekunde) übersetzt.
                 if (translator is de.ayutv.data.translate.DeepLTranslator && de.ayutv.data.translate.DeepLTranslator.problem == null &&
@@ -2358,7 +2366,7 @@ class PlayerActivity : ComponentActivity() {
                 // Puffer voll (lädt nicht mehr) oder Fenster geladen: mehr Zeilen kommen vorerst nicht dazu.
                 val loaded = loadedUntil >= until || !player.isLoading && player.bufferedPosition > from
                 // Ab der aktuellen Stelle: Schon vorbeigezogene Zeilen (übersprungen) halten nichts mehr auf.
-                val lines = store?.upcoming(format, maxOf(from, player.currentPosition), 400) { it.startMs < loadedUntil }.orEmpty()
+                val lines = store?.upcoming(format, maxOf(from, player.currentPosition), 400, untilMs = loadedUntil) { true }.orEmpty()
                 val done = lines.count { it.startMs in aheadTranslations }
                 val elapsed = SystemClock.elapsedRealtime() - started
                 if (thorough) {
@@ -5900,7 +5908,7 @@ class PlayerActivity : ComponentActivity() {
                 ) {
                     // Zurück an eine schon übersetzte Stelle: kein Halt nötig.
                     val at = newPosition.positionMs
-                    val known = embedded?.upcoming(format, at, 50) { it.startMs < at + ONLINE_LEAD_MS }.orEmpty()
+                    val known = embedded?.upcoming(format, at, 50, untilMs = at + ONLINE_LEAD_MS) { true }.orEmpty()
                     if (known.isEmpty() || known.any { it.startMs !in aheadTranslations }) startPreroll(format, thorough = true)
                 }
             }

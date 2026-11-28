@@ -113,14 +113,41 @@ object UiPerformance {
      */
     private val longTasks = java.util.concurrent.ConcurrentHashMap<String, LongArray>()
     @Volatile private var mainWatched = false
-    private var taskStartNs = 0L
+    @Volatile private var taskStartNs = 0L
     private var taskName: String? = null
+    /** Stelle im eigenen Code, an der die laufende lange Aufgabe gerade steckte (vom Prüf-Thread gelesen). */
+    @Volatile private var taskSample: String? = null
+    @Volatile private var sampledTaskNs = 0L
+
+    /**
+     * Coroutinen heißen für Android alle gleich („HandlerContext$$ExternalSyntheticLambda1“, Kurzbericht 28.11.: 46× Ø 125 ms
+     * im Player, ohne Hinweis worauf). Läuft eine Aufgabe länger als [SAMPLE_AFTER_MS], liest ein kleiner Prüf-Thread einmal
+     * den Stapel des Hauptthreads und merkt sich die oberste Stelle in DnA-TV – die steht dann im Kurzbericht.
+     */
+    private fun startSampler() {
+        val main = android.os.Looper.getMainLooper().thread
+        Thread({
+            while (true) {
+                try { Thread.sleep(SAMPLE_EVERY_MS) } catch (_: InterruptedException) { return@Thread }
+                val started = taskStartNs
+                if (started == 0L || started == sampledTaskNs || (System.nanoTime() - started) / 1_000_000 < SAMPLE_AFTER_MS) continue
+                sampledTaskNs = started
+                val frame = runCatching { main.stackTrace }.getOrNull()?.firstOrNull {
+                    it.className.startsWith("de.ayutv") && !it.className.startsWith("de.ayutv.ui.UiPerformance")
+                }
+                // Gehört die Probe noch zu derselben Aufgabe?
+                if (taskStartNs == started) taskSample = frame?.let { "${it.className.substringAfterLast('.').substringBefore('$')}.${it.methodName}" }
+            }
+        }, "main-sampler").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }.start()
+    }
 
     private fun watchMainThread() {
         if (mainWatched) return
         mainWatched = true
+        startSampler()
         android.os.Looper.getMainLooper().setMessageLogging { line ->
             if (line.startsWith(">>>>> Dispatching")) {
+                taskSample = null
                 taskStartNs = System.nanoTime()
                 taskName = line
             } else if (line.startsWith("<<<<< Finished") && taskStartNs != 0L) {
@@ -132,8 +159,8 @@ object UiPerformance {
                     val name = taskName.orEmpty().substringAfter("Handler (").let { h ->
                         val handler = h.substringBefore(')').substringAfterLast('.')
                         val callback = h.substringAfter("} ", "").substringBefore('@').substringBefore(':').substringAfterLast('.')
-                        "$handler/$callback"
-                    }.take(80).let { "${if (inPlayer) "Player" else section.ifEmpty { "Menü" }}: $it" }
+                        "$handler/$callback" + (taskSample?.let { " @ $it" } ?: "")
+                    }.take(120).let { "${if (inPlayer) "Player" else section.ifEmpty { "Menü" }}: $it" }
                     val entry = longTasks.getOrPut(name) { LongArray(2) }
                     synchronized(entry) { entry[0]++; entry[1] += ms }
                     if (longTasks.size > 60) longTasks.keys.firstOrNull()?.let { longTasks.remove(it) }
@@ -204,5 +231,7 @@ object UiPerformance {
 
     private const val SLOW_MS = 25L
     private const val LONG_TASK_MS = 30L
+    private const val SAMPLE_AFTER_MS = 60L
+    private const val SAMPLE_EVERY_MS = 20L
     private const val VERY_SLOW_MS = 50L
 }

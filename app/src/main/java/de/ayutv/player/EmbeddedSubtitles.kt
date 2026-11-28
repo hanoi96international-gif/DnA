@@ -112,10 +112,16 @@ class EmbeddedSubtitles(
     }
 
     /** Einblendungen ab [fromMs] in zeitlicher Reihenfolge, die [wanted] erfüllen. */
-    fun upcoming(format: Format, fromMs: Long, limit: Int, wanted: (Entry) -> Boolean): List<Entry> {
+    /**
+     * Einblendungen ab [fromMs] (vor [untilMs]), die [wanted] erfüllen. Mit [untilMs] endet die Suche dort, statt bei
+     * jedem Aufruf alle restlichen Zeilen des Films unter der Sperre zu prüfen (lief alle 250 ms im Hauptthread).
+     */
+    fun upcoming(format: Format, fromMs: Long, limit: Int, untilMs: Long = Long.MAX_VALUE, wanted: (Entry) -> Boolean): List<Entry> {
         val track = find(format) ?: return emptyList()
+        if (untilMs <= fromMs) return emptyList()
         synchronized(track) {
-            return track.entries.tailMap(fromMs, true).values.asSequence().filter(wanted).take(limit).toList()
+            val range = if (untilMs == Long.MAX_VALUE) track.entries.tailMap(fromMs, true) else track.entries.subMap(fromMs, true, untilMs, false)
+            return range.values.asSequence().filter(wanted).take(limit).toList()
         }
     }
 
