@@ -40,15 +40,29 @@ import java.util.concurrent.TimeUnit
  * damit sichtbar ist, wie viele Dateien OpenSubtitles je Suche lieferte, welche gewählt wurde und woran es scheiterte.
  */
 object SubtitleJournal {
-    private val lines = ArrayDeque<String>()
+    private class Line(val seq: Long, val text: String)
+    private val lines = ArrayDeque<Line>()
+    /** Je übersetzte Zeile ein Eintrag: eigene, kleine Ablage. Kurzbericht 28.11.: 30 von 30 Zeilen waren Übersetzungen,
+     *  Suche, Download und Ausrichtung standen gar nicht mehr drin. */
+    private val routine = ArrayDeque<Line>()
+    private var seq = 0L
     private val format = java.text.SimpleDateFormat("HH:mm:ss", Locale.GERMANY)
 
-    @Synchronized fun add(text: String) {
-        lines.addLast(format.format(java.util.Date()) + " " + text)
-        while (lines.size > 60) lines.removeFirst()
+    @Synchronized fun add(text: String, isRoutine: Boolean = false) {
+        val target = if (isRoutine) routine else lines
+        target.addLast(Line(seq++, format.format(java.util.Date()) + " " + text))
+        while (target.size > (if (isRoutine) ROUTINE_MAX else MAX)) target.removeFirst()
     }
 
-    @Synchronized fun lines(): List<String> = lines.toList()
+    /** Alles in zeitlicher Reihenfolge. */
+    @Synchronized fun lines(): List<String> = (lines + routine).sortedBy { it.seq }.map { it.text }
+
+    /** Für den Kurzbericht: die letzten [important] wichtigen Einträge und die letzten [routineLines] Übersetzungen. */
+    @Synchronized fun excerpt(important: Int, routineLines: Int): List<String> =
+        (lines.toList().takeLast(important) + routine.toList().takeLast(routineLines)).sortedBy { it.seq }.map { it.text }
+
+    private const val MAX = 60
+    private const val ROUTINE_MAX = 20
 }
 
 /**
