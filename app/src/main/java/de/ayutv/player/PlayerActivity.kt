@@ -507,12 +507,13 @@ class PlayerActivity : ComponentActivity() {
         } else if (settings.bufferProfile == BufferProfile.STABLE) {
             (baseMax * 5 / 4).coerceAtMost(192L * 1024 * 1024)
         } else baseMax
-        // Der Heap allein sagt nicht, wie viel das Gerät hat: Der Fire TV mit 1,7 GB bekam bei STABLE 240 MB Vorrat (plus
-        // 48 MB Vorausladen) – das System beendete die App wegen Speichermangel (Kurzbericht 29.11., 540 MB belegt, 450 MB
-        // frei). Höchstens ein Zwölftel des Arbeitsspeichers; 20 s Live-4K brauchen um 40 MB, ein Film ist darüber noch
-        // für gut eine Minute im Voraus geladen.
+        // Obergrenze nach dem Arbeitsspeicher des Geräts (der Heap allein sagt nicht, wie viel es hat): höchstens ein Achtel,
+        // auf dem Fire TV mit 1,7 GB also ~208 MB. Wichtig für Filme: Die Ausrichtung am Ton wertet den vorausgeladenen Ton
+        // aus und braucht dafür ~90 s Vorrat – bei 4K (20–25 Mbit/s) um 250 MB. Live-Sender nutzen davon nur 20 s.
+        // (0.61.40 hatte ein Zwölftel wegen „vom System beendet: zu wenig Speicher“ am 29.11. – das geschah aber bei Live-TV,
+        // wo der Vorrat nur ~20 MB groß ist; die Ursache zeigt erst die neue Speicherzeile im Kurzbericht.)
         val totalRam = runCatching { android.app.ActivityManager.MemoryInfo().also(activityManager::getMemoryInfo).totalMem }.getOrDefault(0L)
-        val maxBytes = if (totalRam > 0) wanted.coerceAtMost((totalRam / 12).coerceAtLeast(64L * 1024 * 1024)) else wanted
+        val maxBytes = if (totalRam > 0) wanted.coerceAtMost((totalRam / 8).coerceAtLeast(64L * 1024 * 1024)) else wanted
         lastBufferBudgetMb = (maxBytes / (1024 * 1024)).toInt()
         de.ayutv.player.dna.engine.DnaEngineCore.appContext = applicationContext
         val config = de.ayutv.player.dna.engine.DnaEngineCore.Config(
@@ -1928,6 +1929,28 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
+    private var deadlineJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * Ziel: spätestens [SUBTITLE_DEADLINE_MS] nach der Suche zeitgenaue Untertitel. Ist es dann nicht so, einmal ins
+     * Protokoll, woran es hängt – damit der Kurzbericht zeigt, welcher Schritt fehlt (Ton zum Ausrichten, eingebettete
+     * Einblendungen, Vorrat), statt nur, dass es dauerte.
+     */
+    private fun watchSubtitleDeadline(language: String) {
+        deadlineJob?.cancel()
+        val started = subtitleSearchStartedAt.takeIf { it > 0 } ?: SystemClock.elapsedRealtime()
+        deadlineJob = lifecycleScope.launch {
+            delay((started + SUBTITLE_DEADLINE_MS - SystemClock.elapsedRealtime()).coerceAtLeast(0))
+            if (externalLanguage != language || externalExact || subtitleAutoSynced) return@launch
+            val p = player
+            val ahead = p?.let { (it.bufferedPosition - it.currentPosition) / 1000 } ?: -1
+            subLog("Nach ${SUBTITLE_DEADLINE_MS / 1000} s noch nicht ausgerichtet: ${speechSeconds()} s Ton ausgewertet " +
+                "(nötig ab ${SpeechSync.MIN_SECONDS}, meist ~90), ${embedded?.referenceStarts()?.size ?: 0} eingebettete Einblendungen, " +
+                "$ahead s vorausgeladen, Ton ${if (dna?.audioPassthrough == true) "durchgereicht" else "im Gerät"}, " +
+                "Vorrat höchstens $lastBufferBudgetMb MB")
+        }
+    }
+
     /** Warum keine Datei von OpenSubtitles kam – ohne eigenen API-Schlüssel auf diesem Gerät wird gar nicht gesucht. */
     private fun noFileReason(): String = when {
         settings.openSubtitlesApiKey.isBlank() ->
@@ -1942,6 +1965,9 @@ class PlayerActivity : ComponentActivity() {
         loadedLanguages = subtitleFiles.keys.toList()
         if (!showLoaded(language)) return
         externalExact = result.source == SubtitleRepository.Source.HASH
+        val sinceSearch = if (subtitleSearchStartedAt > 0) SystemClock.elapsedRealtime() - subtitleSearchStartedAt else -1L
+        if (externalExact) subLog("Zeitgenau per Datei-Hash nach ${sinceSearch / 1000} s ab Suche")
+        watchSubtitleDeadline(language)
         subtitleStatus = when (result.source) {
             SubtitleRepository.Source.HASH -> "Untertitel geladen, passend zur Datei"
             SubtitleRepository.Source.TITLE -> "Untertitel geladen (nach Titel gefunden). Daneben? ☰ → Untertitel-Zeit einstellen"
@@ -6559,6 +6585,8 @@ class PlayerActivity : ComponentActivity() {
         private const val DECIDE_REFERENCES = 20
         /** Ohne jedes Urteil erst nach so vielen eingebetteten Einblendungen aufgeben (siehe decideSource). */
         private const val NO_VERDICT_REFERENCES = 30
+        /** Spätestens so lange nach der Suche sollen geladene Untertitel zeitgenau stehen (sonst Grund ins Protokoll). */
+        private const val SUBTITLE_DEADLINE_MS = 20_000L
         /** Darunter ist die Datei schon bei den ersten Einblendungen klar daneben. */
         private const val EARLY_MISS_PERCENT = 40
         /** Zeilen-Abgleich: ab so viel Prozent übernehmen, darunter vergleichen. */

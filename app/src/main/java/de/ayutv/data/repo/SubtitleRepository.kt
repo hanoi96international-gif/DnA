@@ -119,9 +119,17 @@ class SubtitleRepository(
         val quick = http.newBuilder().callTimeout(HASH_TIMEOUT_MS, TimeUnit.MILLISECONDS).build()
         val started = System.currentTimeMillis()
         hashCache[videoUrl] = runCatching { movieHash(quick, videoUrl, userAgent) }
-            .onFailure { Log.i(TAG, "Kein Datei-Hash möglich: ${it.message}") }
+            .onFailure {
+                Log.i(TAG, "Kein Datei-Hash möglich: ${it.message}")
+                // Ins Untertitel-Protokoll: Ohne Hash gibt es keine zeitgenau passende Datei, dann muss am Ton
+                // ausgerichtet werden (bis eine Minute und mehr). Im Kurzbericht stand bisher nicht, ob er klappte.
+                SubtitleJournal.add("Datei-Hash nicht möglich nach ${System.currentTimeMillis() - started} ms: ${it.message ?: it.javaClass.simpleName}")
+            }
             .getOrNull()
-            .also { if (it != null) Log.i(TAG, "Datei-Hash in ${System.currentTimeMillis() - started} ms") } ?: ""
+            .also { if (it != null) {
+                Log.i(TAG, "Datei-Hash in ${System.currentTimeMillis() - started} ms")
+                SubtitleJournal.add("Datei-Hash in ${System.currentTimeMillis() - started} ms")
+            } } ?: ""
     }
 
     fun cached(key: String, language: String): File? =
@@ -635,13 +643,14 @@ class SubtitleRepository(
 
     /** Größe per Range-Anfrage ermitteln, dann Anfang und Ende laden. Ohne Range-Support kein Hash. */
     private fun movieHash(client: OkHttpClient, url: String, userAgent: String): String? {
-        val (size, head) = range(client, url, userAgent, 0L, MovieHash.CHUNK - 1L) ?: return null
-        if (size < MovieHash.CHUNK * 2) return null
-        val (_, tail) = range(client, url, userAgent, size - MovieHash.CHUNK, size - 1) ?: return null
+        val (size, head) = range(client, url, userAgent, 0L, MovieHash.CHUNK - 1L)
+        if (size < MovieHash.CHUNK * 2) throw IOException("Datei zu klein ($size Bytes)")
+        val (_, tail) = range(client, url, userAgent, size - MovieHash.CHUNK, size - 1)
         return MovieHash.compute(size, head, tail)
     }
 
-    private fun range(client: OkHttpClient, url: String, userAgent: String, from: Long, to: Long): Pair<Long, ByteArray>? {
+    /** Teil der Datei laden; wirft mit verständlichem Grund (für das Untertitel-Protokoll), wenn es nicht geht. */
+    private fun range(client: OkHttpClient, url: String, userAgent: String, from: Long, to: Long): Pair<Long, ByteArray> {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", userAgent)
@@ -649,13 +658,14 @@ class SubtitleRepository(
             .build()
         client.newCall(request).execute().use { response ->
             // Ignoriert der Server Range (200), würde der ganze Film geladen werden, also abbrechen.
-            if (response.code != 206) return null
-            val total = response.header("Content-Range")?.substringAfter('/')?.trim()?.toLongOrNull() ?: return null
+            if (response.code != 206) throw IOException("Anbieter liefert keine Teilstücke (HTTP ${response.code} statt 206)")
+            val total = response.header("Content-Range")?.substringAfter('/')?.trim()?.toLongOrNull()
+                ?: throw IOException("Anbieter nennt die Dateigröße nicht (Content-Range fehlt)")
             // Nur genau den angefragten Bereich lesen: Ein Server, der trotzdem den ganzen Film schickt,
             // darf den Speicher nicht füllen.
             val length = to - from + 1
             val bytes = response.body.source().use { source ->
-                if (!source.request(length)) return null
+                if (!source.request(length)) throw IOException("Teilstück unvollständig")
                 source.readByteArray(length)
             }
             return total to bytes
