@@ -499,13 +499,21 @@ class PlayerActivity : ComponentActivity() {
         }
         // Speicher: Sticks mit wenig Arbeitsspeicher bekommen einen kleineren Vorrat (4K braucht viele MB je Sekunde).
         // Auf Geräten mit mehr Luft und bei STABLE darf der Puffer etwas größer werden.
-        val memoryClass = (getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager).largeMemoryClass
+        val activityManager = getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
+        val memoryClass = activityManager.largeMemoryClass
         val baseMax = (memoryClass.toLong() * 1024 * 1024 / 3).coerceIn(32L * 1024 * 1024, 160L * 1024 * 1024)
-        val maxBytes = if (settings.bufferProfile == BufferProfile.STABLE && memoryClass >= 256) {
+        val wanted = if (settings.bufferProfile == BufferProfile.STABLE && memoryClass >= 256) {
             (baseMax * 3 / 2).coerceAtMost(256L * 1024 * 1024)
         } else if (settings.bufferProfile == BufferProfile.STABLE) {
             (baseMax * 5 / 4).coerceAtMost(192L * 1024 * 1024)
         } else baseMax
+        // Der Heap allein sagt nicht, wie viel das Gerät hat: Der Fire TV mit 1,7 GB bekam bei STABLE 240 MB Vorrat (plus
+        // 48 MB Vorausladen) – das System beendete die App wegen Speichermangel (Kurzbericht 29.11., 540 MB belegt, 450 MB
+        // frei). Höchstens ein Zwölftel des Arbeitsspeichers; 20 s Live-4K brauchen um 40 MB, ein Film ist darüber noch
+        // für gut eine Minute im Voraus geladen.
+        val totalRam = runCatching { android.app.ActivityManager.MemoryInfo().also(activityManager::getMemoryInfo).totalMem }.getOrDefault(0L)
+        val maxBytes = if (totalRam > 0) wanted.coerceAtMost((totalRam / 12).coerceAtLeast(64L * 1024 * 1024)) else wanted
+        lastBufferBudgetMb = (maxBytes / (1024 * 1024)).toInt()
         de.ayutv.player.dna.engine.DnaEngineCore.appContext = applicationContext
         val config = de.ayutv.player.dna.engine.DnaEngineCore.Config(
             liveBufferUs = liveBufferUs,
@@ -725,6 +733,7 @@ class PlayerActivity : ComponentActivity() {
                 p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
                 (p.playbackState == Player.STATE_READY || p.playbackState == Player.STATE_BUFFERING)
             ) watchActiveMs += 1_000
+            sampleNetRate()
             refreshEngineStats()
             if (isLive) {
                 updateTimeshiftState(p)
@@ -875,6 +884,9 @@ class PlayerActivity : ComponentActivity() {
             p?.playWhenReady = false
         } else {
             displaySwitchGraceUntil = SystemClock.elapsedRealtime() + DISPLAY_SWITCH_GRACE_MS
+            // Bildwiederholrate nach dem Wechsel neu lesen: Sie wurde nur beim Messen der Bildrate gesetzt – vor dem
+            // Umschalten. Im Wiedergabe-Protokoll stand dann „50 fps auf 59,9 Hz“, obwohl der Fernseher längst 50 Hz hatte.
+            frameRateMatcher.currentRefreshRate().takeIf { it > 0f }?.let { stats = stats.copy(displayHz = it) }
             if (p != null && (resumeAfterSwitch || isLive && !timeshifted) && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                 if (p.playbackState == Player.STATE_IDLE) p.prepare()
                 p.playWhenReady = true
@@ -1200,25 +1212,32 @@ class PlayerActivity : ComponentActivity() {
         if (!isLive) {
             if (watchStartedAt == 0L) return
             val watched = watchedSinceStart()
+            val sinceStart = SystemClock.elapsedRealtime() - watchStartedAt
             watchStartedAt = 0L
-            if (watched >= 10_000 && vodTitle.isNotBlank()) logWatch(de.ayutv.data.parse.WatchLog.VOD_PREFIX + vodTitle, watched)
+            if (watched >= 10_000 && vodTitle.isNotBlank()) logWatch(de.ayutv.data.parse.WatchLog.VOD_PREFIX + vodTitle, watched, sinceStart)
             return
         }
         val channel = playing ?: return
         if (watchStartedAt == 0L) return
         val watched = watchedSinceStart()
+        val sinceStart = SystemClock.elapsedRealtime() - watchStartedAt
         watchStartedAt = 0L
         // Datenrate des Senders merken (ab 20 s Schauen ist die Schätzung eingeschwungen): Bei doppelten Sendern gewinnt
         // bei gleicher Auflösung die Fassung, die der Anbieter mit mehr Daten (schärfer) schickt.
         if (watched >= 20_000 && stats.bandwidth > 0) de.ayutv.data.parse.ChannelQuality.recordBitrate(channel.key, (stats.bandwidth / 1000).toInt())
-        if (watched >= 30_000) logWatch(channel.name, watched)
+        if (watched >= 30_000) logWatch(channel.name, watched, sinceStart)
         if (watched < 60_000) return
         de.ayutv.data.parse.ChannelQuality.recordWatch(channel.key, watched, liveDrops.count + (playerErrors - watchErrorsAtStart))
     }
 
     /** Eine Zeile ins Wiedergabe-Protokoll des Kurzberichts (klein, nur auf dem Gerät, höchstens 60 Einträge / 48 h). */
-    private fun logWatch(name: String, watchedMs: Long) {
-        val drops = liveDrops.recent(watchedMs).groupingBy { de.ayutv.data.parse.WatchLog.kindOf(it.reason) }.eachCount()
+    private fun logWatch(name: String, watchedMs: Long, sinceStartMs: Long = watchedMs) {
+        // Trennungen über die ganze Zeit seit dem Start zählen, auch in Pausen (Zeitversatz): Der Mitschnitt läuft weiter.
+        val recentDrops = liveDrops.recent(sinceStartMs)
+        val drops = recentDrops.groupingBy { de.ayutv.data.parse.WatchLog.kindOf(it.reason) }.eachCount()
+        // Häufigster Grund unter „andere“: Im Kurzbericht stand nur die Anzahl (28.11.: „andere 11“), nicht, was es war.
+        val otherReason = recentDrops.map { it.reason }.filter { de.ayutv.data.parse.WatchLog.kindOf(it) == de.ayutv.data.parse.WatchLog.KIND_OTHER }
+            .groupingBy { it }.eachCount().maxByOrNull { it.value }?.let { (reason, count) -> "$reason ($count×)" }.orEmpty()
         val entry = de.ayutv.data.parse.WatchLog.Entry(
             at = System.currentTimeMillis(), channel = name, watchedS = (watchedMs / 1000).toInt(),
             height = stats.height, fps = stats.frameRate, displayHz = stats.displayHz.takeIf { it > 0f } ?: frameRateMatcher.currentRefreshRate(),
@@ -1234,6 +1253,7 @@ class PlayerActivity : ComponentActivity() {
                 if (stats.audioDecoder.isBlank() || stats.audioDecoder.startsWith("Durchreichen")) "durchgereicht" else "im Gerät",
             ).joinToString(" "),
             lastError = watchLastError,
+            otherDrop = otherReason,
         )
         val file = java.io.File(filesDir, de.ayutv.data.Diagnostics.WATCH_FILE)
         container.scope.launch(Dispatchers.IO) {
@@ -6077,6 +6097,28 @@ class PlayerActivity : ComponentActivity() {
     }
 
     /** Decoder-Namen und verworfene Bilder der DNA Engine in die Anzeige (Stream-Info, Fehlerbericht). */
+    private var netRateBytes = -1L
+    private var netRateAt = 0L
+    private var netRateBps = 0L
+
+    /**
+     * Ankommende Datenrate (bit/s, über ~4 s geglättet) aus [de.ayutv.player.dna.engine.NetRate]. Mit der DNA Engine wurde
+     * sie vorher nie gesetzt: „Datenrate“ fehlte im Kurzbericht, und bei doppelten Sendern zählte die Datenrate nie.
+     */
+    private fun sampleNetRate() {
+        val total = de.ayutv.player.dna.engine.NetRate.total()
+        val now = SystemClock.elapsedRealtime()
+        val lastBytes = netRateBytes
+        val lastAt = netRateAt
+        netRateBytes = total
+        netRateAt = now
+        if (lastBytes < 0 || now <= lastAt) return
+        val bps = (total - lastBytes) * 8_000 / (now - lastAt)
+        netRateBps = if (netRateBps == 0L) bps else (netRateBps * 3 + bps) / 4
+        // Nur bei merklicher Änderung neu setzen: stats ist Zustand der Oberfläche.
+        if (abs(netRateBps - stats.bandwidth) > stats.bandwidth / 20) stats = stats.copy(bandwidth = netRateBps)
+    }
+
     private fun refreshEngineStats() {
         dna?.let { d ->
             val decoder = d.videoDecoderName.orEmpty()
@@ -6475,6 +6517,8 @@ class PlayerActivity : ComponentActivity() {
         /** Angenommene Dauer einer Einblendung ohne bekanntes Ende (Live-Übersetzung, Zeilen überspringen). */
         private const val ASSUMED_LINE_MS = 3_000L
         /** Vorlauf der Übersetzung: so viel Film wird vorab übersetzt, höchstens so lange angehalten. */
+        /** Größe des Player-Vorrats beim letzten Start (MB), für den Kurzbericht. */
+        @Volatile @JvmStatic var lastBufferBudgetMb = 0
         private const val PREROLL_WINDOW_MS = 60_000L
         private const val PREROLL_MAX_MS = 40_000L
         /** So oft wird ein hängender Übersetzer neu gestartet, bevor die Spur im Original bleibt. */

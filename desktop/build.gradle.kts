@@ -97,6 +97,7 @@ sourceSets {
             "de/ayutv/player/dna/engine/DnaLog.kt",
             "de/ayutv/player/dna/engine/DnaReader.kt",
             "de/ayutv/player/dna/engine/NetworkPrefetch.kt",
+            "de/ayutv/player/dna/engine/NetRate.kt",
             "de/ayutv/player/dna/engine/DnaProbe.kt",
             "de/ayutv/player/dna/engine/DvbDecoder.kt",
             "de/ayutv/player/dna/engine/PgsImages.kt",

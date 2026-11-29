@@ -75,6 +75,13 @@ object Diagnostics {
             context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(memory)
             val disk = StatFs(context.filesDir.path)
             out.append("Arbeitsspeicher ${memory.totalMem / MB} MB, frei ${memory.availMem / MB} MB" + (if (memory.lowMemory) " (knapp)" else "") + '\n')
+            // Belege für Speicher-Abstürze („vom System beendet: zu wenig Speicher“): was die App selbst belegt, wie viel
+            // Heap sie haben darf und wie groß der Player-Vorrat zuletzt sein durfte (vorher nur geschätzt).
+            val am = context.getSystemService(ActivityManager::class.java)
+            val pssMb = runCatching { am?.getProcessMemoryInfo(intArrayOf(android.os.Process.myPid()))?.firstOrNull()?.totalPss?.div(1024) }.getOrNull()
+            out.append("App belegt ${pssMb?.let { "$it MB" } ?: "?"}, Heap höchstens ${Runtime.getRuntime().maxMemory() / MB} MB " +
+                "(memoryClass ${am?.memoryClass}, large ${am?.largeMemoryClass})" +
+                (de.ayutv.player.PlayerActivity.lastBufferBudgetMb.takeIf { it > 0 }?.let { ", Player-Vorrat zuletzt höchstens $it MB" } ?: "") + '\n')
             out.append("Speicher frei ${disk.availableBytes / MB} MB\n")
         }
         out.append("Zeitzone ${java.util.TimeZone.getDefault().id}\n")

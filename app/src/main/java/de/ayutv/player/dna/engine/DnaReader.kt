@@ -265,7 +265,8 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                         throw IOException("HTTP $code")
                     }
                     // Eigener Netz-Thread liest die Verbindung ständig leer (4K: kein Stau beim Anbieter, keine Trennung).
-                    val input = NetworkPrefetch(response.body.byteStream(), config.prefetchBytes)
+                    val input = NetworkPrefetch(response.body.byteStream(), config.prefetchBytes,
+                        countRate = NetRate.isNetwork(response.request.url.host))
                     attempt = 0
                     while (sink.alive(gen)) {
                         sink.awaitRoom(gen, if (live) config.liveBufferUs else config.vodBufferUs)
