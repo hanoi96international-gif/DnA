@@ -36,10 +36,12 @@ internal object NativeAudio {
 
     class Decoder internal constructor(private var handle: Long) {
         /** PCM 16 Bit verschachtelt, null = (noch) nichts. */
-        fun decode(data: ByteArray): ByteArray? = if (handle == 0L) null else nativeDecode(handle, data, data.size)
-        val sampleRate: Int get() = if (handle == 0L) 0 else nativeRate(handle)
-        val channels: Int get() = if (handle == 0L) 0 else nativeChannels(handle)
-        fun release() {
+        // Synchronisiert: Freigeben auf einem Thread, während ein anderer noch dekodiert, gab den Speicher frei, den
+        // FFmpeg gerade benutzte (Absturz statt Fehler). So wartet release, und danach liefert decode nur noch null.
+        @Synchronized fun decode(data: ByteArray): ByteArray? = if (handle == 0L) null else nativeDecode(handle, data, data.size)
+        val sampleRate: Int @Synchronized get() = if (handle == 0L) 0 else nativeRate(handle)
+        val channels: Int @Synchronized get() = if (handle == 0L) 0 else nativeChannels(handle)
+        @Synchronized fun release() {
             if (handle != 0L) nativeClose(handle)
             handle = 0
         }

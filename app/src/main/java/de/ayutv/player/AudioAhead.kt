@@ -32,9 +32,16 @@ class AudioAhead(val levels: SpeechActivity) {
     private val queue = LinkedBlockingQueue<Sample>(QUEUE)
     @Volatile private var trackId: String? = null
     @Volatile private var generation = 0
-    private var thread: Thread? = null
+    @Volatile private var thread: Thread? = null
+    /**
+     * Decoder-Zustand nur unter dieser Sperre: Nach [release] (Player neu aufgebaut) startet das nächste [offer] einen neuen
+     * Thread, während der alte noch ein Sample dekodiert und danach im finally schließt. Beide griffen auf denselben
+     * eigenen Decoder zu – doppelt freigegeben, Absturz der App (CI-Rundgang 28.11.: SIGABRT „Scudo ERROR: invalid chunk
+     * state when deallocating“ in DnA-AudioAhead).
+     */
+    private val decodeLock = Any()
 
-    // Nur auf dem eigenen Thread benutzt.
+    // Nur unter [decodeLock] benutzt.
     private var codec: MediaCodec? = null
     /** Eigener Decoder der DNA Engine, wenn das Gerät für das Format keinen hat (DTS, TrueHD, oft auch Dolby). */
     private var native: de.ayutv.player.dna.engine.NativeAudio.Decoder? = null
@@ -84,33 +91,39 @@ class AudioAhead(val levels: SpeechActivity) {
     @Synchronized
     private fun ensureThread() {
         if (thread?.isAlive == true) return
-        thread = Thread({ loop() }, "DnA-AudioAhead").apply {
+        // Erst merken, dann starten: Der Thread prüft gleich zu Beginn, ob er der aktuelle ist.
+        val created = Thread({ loop() }, "DnA-AudioAhead").apply {
             isDaemon = true
             priority = Thread.MIN_PRIORITY
-            start()
         }
+        thread = created
+        created.start()
     }
 
     private fun loop() {
         try {
             while (!Thread.currentThread().isInterrupted) {
                 val sample = queue.poll(30, TimeUnit.SECONDS) ?: break
-                if (seenGeneration != generation) {
-                    seenGeneration = generation
-                    closeCodec()
-                    unsupported = null
-                }
-                runCatching { decode(sample) }.onFailure {
-                    Log.w(TAG, "Ton nicht auswertbar: ${it.message}")
-                    val hadNative = native != null
-                    closeCodec()
-                    // Decoder des Geräts versagt: einmal der eigene; versagt auch der, bleibt es ohne Auswertung.
-                    if (hadNative || runCatching { openNative(sample.format) }.getOrNull() == null) unsupported = sample.format.sampleMimeType
+                // Inzwischen ersetzt (release, neuer Thread): nichts mehr anfassen.
+                if (thread !== Thread.currentThread()) break
+                synchronized(decodeLock) {
+                    if (seenGeneration != generation) {
+                        seenGeneration = generation
+                        closeCodec()
+                        unsupported = null
+                    }
+                    runCatching { decode(sample) }.onFailure {
+                        Log.w(TAG, "Ton nicht auswertbar: ${it.message}")
+                        val hadNative = native != null
+                        closeCodec()
+                        // Decoder des Geräts versagt: einmal der eigene; versagt auch der, bleibt es ohne Auswertung.
+                        if (hadNative || runCatching { openNative(sample.format) }.getOrNull() == null) unsupported = sample.format.sampleMimeType
+                    }
                 }
             }
         } catch (_: InterruptedException) {
         } finally {
-            closeCodec()
+            synchronized(decodeLock) { closeCodec() }
         }
     }
 
