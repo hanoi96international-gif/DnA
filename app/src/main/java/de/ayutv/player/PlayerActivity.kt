@@ -755,12 +755,16 @@ class PlayerActivity : ComponentActivity() {
             }
             val active = p.playWhenReady && p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
             val waiting = active && p.playbackState == Player.STATE_BUFFERING
-            if (isLive && everReady && waiting && !liveWaiting) {
-                liveStalls.addLast(SystemClock.elapsedRealtime())
+            if (everReady && waiting && !liveWaiting) {
                 watchStalls++
-                stepDownIfTooSlow()
+                if (isLive) {
+                    liveStalls.addLast(SystemClock.elapsedRealtime())
+                    stepDownIfTooSlow()
+                }
             }
-            if (isLive && everReady) sampleWatch(p, waiting)
+            // Auch bei Filmen: Kurzbericht 29.11. 21:47 – 4K-Film puffert ständig, im Protokoll standen weder Ruckler
+            // noch Puffer noch Datenrate (nur bei Sendern gezählt).
+            if (everReady) sampleWatch(p, waiting)
             liveWaiting = waiting
             val frozen = active && p.playbackState == Player.STATE_READY && p.currentPosition == lastPosition
             lastPosition = p.currentPosition
@@ -1175,7 +1179,7 @@ class PlayerActivity : ComponentActivity() {
         watchWorstRssi = net.rssi
     }
 
-    /** Jede Sekunde beim Live-Sender: Hänger-Dauer, Puffer, Datenrate; Netz jede Minute. */
+    /** Jede Sekunde (Sender, Film, Serie): Hänger-Dauer, Puffer, Datenrate; Netz jede Minute. */
     private fun sampleWatch(p: Player, waiting: Boolean) {
         if (watchStartedAt == 0L) return
         watchTicks++

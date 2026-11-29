@@ -81,6 +81,8 @@ class HttpByteSource(
     /** Der Server kann keine Range-Anfragen (dann nur vorwärts lesen). */
     var rangeSupported = true
         private set
+    /** Bytes kommen aus dem Netz (nicht vom Gerät selbst): für die Datenrate im Kurzbericht ([NetRate]). */
+    private val countRate = NetRate.isNetwork(runCatching { java.net.URI(url).host }.getOrNull())
 
     private fun open(at: Long) {
         closeInput()
@@ -140,11 +142,16 @@ class HttpByteSource(
                 }
                 position += n
                 inputAt = position
+                if (countRate) NetRate.add(n)
+                if (failures > 0) DnaLog.i(TAG, "Film: Verbindung wieder da nach $failures Versuch(en)")
                 return n
             } catch (e: IOException) {
                 if (closed) throw e
                 closeInput()
                 if (Thread.currentThread().isInterrupted || ++failures > retries) throw e
+                // Bisher still: Im Kurzbericht 29.11. 21:47 lief der 4K-Vorrat leer, ohne dass zu sehen war, ob und
+                // warum der Anbieter die Verbindung trennte oder ablehnte (HTTP 509/403 bei Konten mit einer Verbindung).
+                DnaLog.w(TAG, "Film: Verbindung bei ${position / (1024 * 1024)} MB unterbrochen (${e.message}) – Versuch $failures/$retries")
                 // Anbieter mit nur einer Verbindung geben die alte oft erst nach Sekunden frei (sonst HTTP 509/403):
                 // geduldig weiter versuchen statt den Film abzubrechen (dann setzte die App neu an).
                 Thread.sleep(minOf(400L * failures, 3_000L))
@@ -184,6 +191,7 @@ class HttpByteSource(
     }
 
     companion object {
+        private const val TAG = "DnaHttp"
         /** Bis so weit nach vorn wird überlesen statt neu angefragt. */
         private const val SKIP_FORWARD = 512L * 1024
     }
