@@ -18,6 +18,33 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Ändert ein PR die App, muss die Versionsnummer steigen: Sonst erscheint der neue Stand unter der alten Nummer und
+  # die App auf dem Fire TV bietet kein Update an (0.61.39 kam so zweimal heraus, Kurzbericht 29.11.).
+  version:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Versionsnummer muss steigen
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet "$BASE" HEAD -- app/src/main; then
+            echo "Keine Änderung an der App – keine neue Versionsnummer nötig."
+            exit 0
+          fi
+          code() { sed -n 's/.*versionCode = \([0-9]*\).*/\1/p'; }
+          old=$(git show "$BASE:app/build.gradle.kts" | code)
+          new=$(code < app/build.gradle.kts)
+          echo "versionCode Basis $old, PR $new"
+          if [ -z "$old" ] || [ -z "$new" ]; then echo "::error::versionCode nicht gefunden"; exit 1; fi
+          if [ "$new" -le "$old" ]; then
+            echo "::error::App geändert, aber versionCode nicht erhöht ($old → $new). Bitte versionCode und versionName in app/build.gradle.kts erhöhen."
+            exit 1
+          fi
+
   # FFmpeg-Tondecoder (DTS, TrueHD, AC-3/E-AC-3 …) für Media3 bauen. Dauert beim ersten Mal einige
   # Minuten, danach kommt das Ergebnis aus dem Cache (Schlüssel: Bauskript + Media3-Version).
   ffmpeg:
@@ -240,6 +267,16 @@ jobs:
       - name: Versionsnummer lesen
         id: version
         run: echo "name=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)" >> "$GITHUB_OUTPUT"
+
+      - name: Gibt es die Version schon?
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ steps.version.outputs.name }}
+        run: |
+          # Gleiche Nummer wie ein früherer Stand: Die Dateien werden überschrieben, Geräte sehen aber kein Update.
+          if gh release view "v$NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::warning::Release v$NAME gibt es schon – Geräte mit v$NAME bekommen diesen Stand nicht als Update. versionCode erhöhen."
+          fi
 
       - name: Release veröffentlichen
         uses: softprops/action-gh-release@v2
