@@ -230,6 +230,10 @@ interface ProgrammeDao {
     )
     suspend fun inRange(epgIds: List<String>, from: Long, to: Long): List<ProgrammeEntity>
 
+    /** EPG-Kennungen mit Programm ab jetzt (für die Wahl der Fassung doppelter Sender: TV-Guide nicht verlieren). */
+    @Query("SELECT DISTINCT channelEpgId FROM programmes WHERE stop > :now")
+    suspend fun epgIdsFrom(now: Long): List<String>
+
     /** Alles, was gerade läuft: eine Abfrage statt vieler IN-Listen bei großen Senderlisten. */
     @Query("SELECT * FROM programmes WHERE stop > :now AND start <= :now AND playlistId IN (SELECT id FROM playlists WHERE enabled = 1)")
     suspend fun airingAt(now: Long): List<ProgrammeEntity>
