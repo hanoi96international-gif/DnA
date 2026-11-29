@@ -121,7 +121,7 @@ object UiPerformance {
 
     /**
      * Coroutinen heißen für Android alle gleich („HandlerContext$$ExternalSyntheticLambda1“, Kurzbericht 28.11.: 46× Ø 125 ms
-     * im Player, ohne Hinweis worauf). Läuft eine Aufgabe länger als [SAMPLE_AFTER_MS], liest ein kleiner Prüf-Thread einmal
+     * im Player, ohne Hinweis worauf). Läuft eine Aufgabe länger als [SAMPLE_AFTER_MS] (35 ms; CI 29.11.: Coroutinen im Player lagen mit Ø 44 ms unter der früheren Grenze von 60 ms und blieben unbenannt), liest ein kleiner Prüf-Thread einmal
      * den Stapel des Hauptthreads und merkt sich die oberste Stelle in DnA-TV – die steht dann im Kurzbericht.
      */
     private fun startSampler() {
@@ -231,7 +231,7 @@ object UiPerformance {
 
     private const val SLOW_MS = 25L
     private const val LONG_TASK_MS = 30L
-    private const val SAMPLE_AFTER_MS = 60L
+    private const val SAMPLE_AFTER_MS = 35L
     private const val SAMPLE_EVERY_MS = 20L
     private const val VERY_SLOW_MS = 50L
 }
