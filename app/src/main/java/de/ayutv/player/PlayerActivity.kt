@@ -2767,10 +2767,10 @@ class PlayerActivity : ComponentActivity() {
         // Noch kein Urteil (zu wenige Einblendungen für einen sicheren Abgleich): weiter sammeln. Früher galt das als
         // „passt 0 %“ – schon nach 12 Einblendungen wurde jede Datei verworfen (der Zeilen-Abgleich braucht dann alle
         // 12 sicher zugeordnet) und auf die Übersetzung gewechselt. Erst nach doppelt so vielen ohne Urteil aufgeben.
-        // Ohne Urteil bis [NO_VERDICT_REFERENCES] (vorher doppelt so viele wie [DECIDE_REFERENCES], also 40): Im Gerätetest
-        // dauerte der Wechsel von einer falschen Datei so 98–119 s. Eine passende Datei hat mit 30 Einblendungen fast immer
-        // schon ein Urteil (SubtitleSyncTest.fittingFileHasVerdictWithinThirtyReferences, auch mit PAL und ±1 min Versatz).
-        if (!verdict && references.size < NO_VERDICT_REFERENCES) return false
+        // Ohne Urteil erst nach doppelt so vielen wie [DECIDE_REFERENCES] (40) aufgeben. 0.61.41 versuchte 30: Der dazu
+        // geschriebene SubtitleSyncTest zeigte, dass passende Dateien mit 30 Einblendungen nicht zuverlässig ein Urteil
+        // haben – sie wären fälschlich verworfen worden. Deshalb bleibt es bei 40.
+        if (!verdict && references.size < DECIDE_REFERENCES * 2) return false
         val clearMiss = percent < EARLY_MISS_PERCENT
         if (!clearMiss && references.size < DECIDE_REFERENCES) return false
         if (percent >= FIT_PERCENT) {
@@ -6593,8 +6593,6 @@ class PlayerActivity : ComponentActivity() {
         private const val BACKGROUND_STEP = 5
         /** So viele Einblendungen, bevor endgültig entschieden wird (meist die ersten 20–30 s Dialog, vorausgelesen). */
         private const val DECIDE_REFERENCES = 20
-        /** Ohne jedes Urteil erst nach so vielen eingebetteten Einblendungen aufgeben (siehe decideSource). */
-        private const val NO_VERDICT_REFERENCES = 30
         /** Spätestens so lange nach der Suche sollen geladene Untertitel zeitgenau stehen (sonst Grund ins Protokoll). */
         private const val SUBTITLE_DEADLINE_MS = 20_000L
         /** Ausrichtung am Ton: unter so viel Übereinstimmung (%) gilt ein weit verschobener Treffer als fraglich. */

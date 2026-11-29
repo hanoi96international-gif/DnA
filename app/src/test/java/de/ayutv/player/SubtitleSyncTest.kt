@@ -87,37 +87,8 @@ class SubtitleSyncTest {
         assertTrue(SubtitleSync.coverage(first, wrong, SubtitleTiming()) < 40)
     }
 
-    /**
-     * Grundlage dafür, dass der Player ohne Urteil nach [NO_VERDICT_REFERENCES] eingebetteten Einblendungen aufgibt (vorher
-     * 40, im Gerätetest 98–119 s bis zum Wechsel): Eine passende Datei hat dann fast immer schon ein Urteil – auch mit
-     * anderer Zeilenaufteilung (30 % fehlen, 20 % zusätzlich), beliebigem Versatz bis ±1 min und PAL-Beschleunigung.
-     */
-    @Test
-    fun fittingFileHasVerdictWithinThirtyReferences() {
-        var verdicts = 0
-        val runs = 200
-        repeat(runs) { run ->
-            val r = Random(1_000 + run)
-            var t = r.nextLong(0, 1_800_000)
-            val film = List(400) { t += r.nextLong(1_500, 7_000); t }
-            val ratio = if (run % 2 == 0) 1.0 else 25.0 / 23.976
-            val offset = r.nextLong(-60_000, 60_000)
-            val file = film.map { ((it - offset) / ratio).toLong() }
-            val matched = film.filter { r.nextDouble() > 0.3 }.map { it + r.nextLong(-150, 150) }
-            val extra = List(matched.size / 5) { r.nextLong(film.first(), film.last()) }
-            val references = (matched + extra).sorted().take(NO_VERDICT_REFERENCES)
-            if (SubtitleSync.estimate(references, file) != null) verdicts++
-        }
-        assertTrue("nur $verdicts von $runs passenden Dateien mit Urteil", verdicts >= runs * 98 / 100)
-    }
-
     private fun requireFit(fit: SubtitleSync.Fit?): SubtitleSync.Fit {
         assertNotNull("kein eindeutiges Ergebnis", fit)
         return fit!!
-    }
-
-    private companion object {
-        /** Wie PlayerActivity.NO_VERDICT_REFERENCES. */
-        const val NO_VERDICT_REFERENCES = 30
     }
 }

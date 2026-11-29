@@ -772,8 +772,8 @@ class DeviceTourTest {
                 open(movie.key + "#quelle-falsch") { scenario ->
                     val started = System.currentTimeMillis()
                     scenario.onActivity { it.loadSubtitles("de") }
-                    // Die App urteilt erst mit genug eingebetteten Einblendungen (ohne sicheres Urteil 30, bis 0.61.40 40) –
-                    // im langsamen Emulator dauerte das bis 0.61.40 98–119 s.
+                    // Seit 0.61.3 urteilt die App erst mit genug eingebetteten Einblendungen (ohne sicheres Urteil doppelt
+                    // so viele) – im langsamen Emulator dauert das länger als 90 s.
                     val switched = waitFor(180_000) {
                         scenario.read { it.liveTranslateTarget == "de" && it.externalLanguage == null && it.translatedCue?.startsWith("TR:") == true }
                     }
