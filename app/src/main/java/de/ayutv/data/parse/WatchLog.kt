@@ -42,6 +42,8 @@ object WatchLog {
         val lastError: String = "",
         /** Häufigster Grund der Neuverbindungen unter „andere“, z. B. „Verbindung unterbrochen: HTTP 509 (4×)“. */
         val otherDrop: String = "",
+        /** Passt die Bildrate nicht zum Fernseher: warum (aus der Anpassung), z. B. „Modus gesperrt …“. */
+        val afr: String = "",
     ) {
         val dropCount: Int get() = drops.values.sum()
     }
@@ -66,7 +68,7 @@ object WatchLog {
     fun encode(e: Entry): String = listOf(
         "1", e.at, clean(e.channel), e.watchedS, e.height, e.fps, e.displayHz, clean(e.codec), e.avgKbps, e.lowKbps,
         e.minBufferS, e.stalls, e.stallS, e.drops.entries.joinToString(";") { "${clean(it.key).replace(";", ",").replace("=", "-")}=${it.value}" },
-        e.droppedFrames, e.startMs, e.errors, clean(e.route), clean(e.net), e.worstRssi, clean(e.audio), clean(e.lastError).take(160), clean(e.otherDrop).take(120),
+        e.droppedFrames, e.startMs, e.errors, clean(e.route), clean(e.net), e.worstRssi, clean(e.audio), clean(e.lastError).take(160), clean(e.otherDrop).take(120), clean(e.afr).take(120),
     ).joinToString("\t")
 
     fun decode(line: String): Entry? = runCatching {
@@ -81,6 +83,7 @@ object WatchLog {
             audio = f.getOrNull(20).orEmpty(),
             lastError = f.getOrNull(21).orEmpty(),
             otherDrop = f.getOrNull(22).orEmpty(),
+            afr = f.getOrNull(23).orEmpty(),
         )
     }.getOrNull()
 
@@ -182,6 +185,7 @@ object WatchLog {
         append("${time(e.at)} ${e.channel} · ${e.watchedS / 60} min")
         if (e.height > 0) append(" · ${e.height}p" + (if (e.fps > 0f) fmt(e.fps).removeSuffix(",0") else "") + " ${e.codec}".trimEnd())
         if (e.displayHz > 0f) append(" auf ${fmt(e.displayHz).removeSuffix(",0")} Hz")
+        if (e.afr.isNotBlank() && cadenceMismatch(e)) append(" (Anpassung: ${e.afr})")
         if (e.avgKbps > 0) append(" · ${mbit(e.avgKbps)}" + (if (e.lowKbps > 0) " (Tief ${mbit(e.lowKbps)})" else ""))
         if (e.stalls > 0) append(" · Ruckler ${e.stalls} (${e.stallS} s)")
         if (e.dropCount > 0) append(" · neu verbunden ${e.dropCount} (" + e.drops.entries.joinToString { "${it.key} ${it.value}" } + ")" +

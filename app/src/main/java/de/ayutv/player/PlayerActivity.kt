@@ -1255,6 +1255,13 @@ class PlayerActivity : ComponentActivity() {
             ).joinToString(" "),
             lastError = watchLastError,
             otherDrop = otherReason,
+            afr = run {
+                // Bildrate passt nicht zum Fernseher: Grund mitschreiben (Kurzbericht 29.11.: 29 min DAZN auf 59,9 Hz, ohne Grund).
+                val hz = stats.displayHz.takeIf { it > 0f } ?: frameRateMatcher.currentRefreshRate()
+                val fps = stats.frameRate
+                val pal = fps in 24.5f..25.5f || fps in 49.5f..50.5f
+                if (!pal || hz !in 59f..61f) "" else if (!afrActive) "in den Einstellungen aus" else frameRateMatcher.lastEvent.ifEmpty { "nicht versucht" }
+            },
         )
         val file = java.io.File(filesDir, de.ayutv.data.Diagnostics.WATCH_FILE)
         container.scope.launch(Dispatchers.IO) {

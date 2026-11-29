@@ -19,6 +19,9 @@ import kotlin.math.abs
  */
 class FrameRateMatcher(private val activity: Activity) {
     private var requestedModeId = 0
+    /** Letztes Ereignis der Anpassung (für den Kurzbericht, wenn die Bildrate nicht zum Fernseher passt). */
+    @Volatile var lastEvent: String = ""
+        private set
     private var listener: DisplayManager.DisplayListener? = null
     private var timeout: Runnable? = null
     private val handler = Handler(Looper.getMainLooper())
@@ -58,7 +61,10 @@ class FrameRateMatcher(private val activity: Activity) {
         val modes = display.supportedModes.map { DisplayModeInfo(it.modeId, it.physicalWidth, it.physicalHeight, it.refreshRate) }
         val current = display.mode
         val best = pickMode(modes, DisplayModeInfo(current.modeId, current.physicalWidth, current.physicalHeight, current.refreshRate), frameRate)
-            ?: return false
+            ?: run {
+                lastEvent = "kein passender Modus für $frameRate fps (Fernseher bietet ${modes.map { "%.2f".format(java.util.Locale.GERMANY, it.refreshRate) }.distinct().joinToString("/")} Hz)"
+                return false
+            }
         // Für die Menüs merken (nur 50/60 Hz, bei 24 Hz liefe die Oberfläche ruckelig).
         modes.firstOrNull { it.id == best }?.takeIf { it.refreshRate >= 47f }?.let { keptModeId = best }
         // Läuft der Fernseher schon im passenden Modus (aus den Menüs übernommen): ihn für dieses Fenster festhalten.
@@ -73,7 +79,18 @@ class FrameRateMatcher(private val activity: Activity) {
             requestedModeId = best
             return false
         }
-        if (best == requestedModeId || best == ignoredModeId) return false
+        if (best == ignoredModeId) {
+            lastEvent = "Modus gesperrt (zweimal nicht ausgeführt), nächster Versuch nach 10 min"
+            return false
+        }
+        // Schon angefordert, der Fernseher läuft aber nicht (mehr) darin: neu anfordern. Vorher blieb requestedModeId nach
+        // einem Wechsel gesetzt; schaltete das Gerät danach selbst zurück (HDMI neu verhandelt, System), verlangte die App den
+        // Modus nie wieder – Kurzbericht 29.11.: DAZN 1080p50 29 min auf 59,9 Hz, 4K 50 fps 71 min auf 59,9 Hz. Die
+        // Prüfung „zweimal nicht ausgeführt → 10 min Ruhe“ bremst weiter, falls der Fernseher ihn ablehnt.
+        if (best == requestedModeId) {
+            de.ayutv.player.dna.engine.DnaLog.w(TAG, "Anzeige: läuft wieder mit ${"%.2f".format(java.util.Locale.GERMANY, current.refreshRate)} Hz – fordere den Modus für $frameRate fps erneut an")
+            lastEvent = "zurückgefallen auf ${"%.2f".format(java.util.Locale.GERMANY, current.refreshRate)} Hz, neu angefordert"
+        }
         // Fürs Protokoll (Kurzbericht): Jeder Moduswechsel lässt HDMI neu verhandeln. Hängt danach der Fernseher (Bild nur
         // Striche, Kurzbericht 21.11.), lässt sich so ablesen, ob und wann die App kurz vorher umgeschaltet hat.
         modes.firstOrNull { it.id == best }?.let { to ->
@@ -163,6 +180,7 @@ class FrameRateMatcher(private val activity: Activity) {
                 if (id != displayId || activity.windowManager.defaultDisplay.mode.modeId != modeId) return
                 misses = 0
                 de.ayutv.player.dna.engine.DnaLog.i(TAG, "Anzeige: Wechsel ausgeführt")
+                lastEvent = "Wechsel ausgeführt"
                 // Modus steht, der Fernseher braucht aber noch einen Moment für das neue HDMI-Signal.
                 timeout?.let { handler.removeCallbacks(it) }
                 handler.postDelayed({ finishSwitch() }, Timing.SETTLE_MS)
@@ -175,6 +193,7 @@ class FrameRateMatcher(private val activity: Activity) {
             if (activity.windowManager.defaultDisplay.mode.modeId != modeId) {
                 misses++
                 de.ayutv.player.dna.engine.DnaLog.w(TAG, "Anzeige: Wechsel nach ${Timing.MAX_SWITCH_MS / 1000} s nicht ausgeführt ($misses. Mal)")
+                lastEvent = "Fernseher hat den Wechsel nicht ausgeführt ($misses. Mal)" + if (misses >= 2) ", 10 min gesperrt" else ""
                 // Erst beim zweiten Mal in Folge als „schaltet nicht um“ werten (Hinweis, kurze Sperre dieses Modus).
                 if (misses >= 2) {
                     ignoredModeId = modeId
