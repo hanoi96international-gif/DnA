@@ -513,6 +513,7 @@ class PlayerActivity : ComponentActivity() {
         // für gut eine Minute im Voraus geladen.
         val totalRam = runCatching { android.app.ActivityManager.MemoryInfo().also(activityManager::getMemoryInfo).totalMem }.getOrDefault(0L)
         val maxBytes = if (totalRam > 0) wanted.coerceAtMost((totalRam / 12).coerceAtLeast(64L * 1024 * 1024)) else wanted
+        lastBufferBudgetMb = (maxBytes / (1024 * 1024)).toInt()
         de.ayutv.player.dna.engine.DnaEngineCore.appContext = applicationContext
         val config = de.ayutv.player.dna.engine.DnaEngineCore.Config(
             liveBufferUs = liveBufferUs,
@@ -732,6 +733,7 @@ class PlayerActivity : ComponentActivity() {
                 p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
                 (p.playbackState == Player.STATE_READY || p.playbackState == Player.STATE_BUFFERING)
             ) watchActiveMs += 1_000
+            sampleNetRate()
             refreshEngineStats()
             if (isLive) {
                 updateTimeshiftState(p)
@@ -6084,6 +6086,28 @@ class PlayerActivity : ComponentActivity() {
     }
 
     /** Decoder-Namen und verworfene Bilder der DNA Engine in die Anzeige (Stream-Info, Fehlerbericht). */
+    private var netRateBytes = -1L
+    private var netRateAt = 0L
+    private var netRateBps = 0L
+
+    /**
+     * Ankommende Datenrate (bit/s, über ~4 s geglättet) aus [de.ayutv.player.dna.engine.NetRate]. Mit der DNA Engine wurde
+     * sie vorher nie gesetzt: „Datenrate“ fehlte im Kurzbericht, und bei doppelten Sendern zählte die Datenrate nie.
+     */
+    private fun sampleNetRate() {
+        val total = de.ayutv.player.dna.engine.NetRate.total()
+        val now = SystemClock.elapsedRealtime()
+        val lastBytes = netRateBytes
+        val lastAt = netRateAt
+        netRateBytes = total
+        netRateAt = now
+        if (lastBytes < 0 || now <= lastAt) return
+        val bps = (total - lastBytes) * 8_000 / (now - lastAt)
+        netRateBps = if (netRateBps == 0L) bps else (netRateBps * 3 + bps) / 4
+        // Nur bei merklicher Änderung neu setzen: stats ist Zustand der Oberfläche.
+        if (abs(netRateBps - stats.bandwidth) > stats.bandwidth / 20) stats = stats.copy(bandwidth = netRateBps)
+    }
+
     private fun refreshEngineStats() {
         dna?.let { d ->
             val decoder = d.videoDecoderName.orEmpty()
@@ -6482,6 +6506,8 @@ class PlayerActivity : ComponentActivity() {
         /** Angenommene Dauer einer Einblendung ohne bekanntes Ende (Live-Übersetzung, Zeilen überspringen). */
         private const val ASSUMED_LINE_MS = 3_000L
         /** Vorlauf der Übersetzung: so viel Film wird vorab übersetzt, höchstens so lange angehalten. */
+        /** Größe des Player-Vorrats beim letzten Start (MB), für den Kurzbericht. */
+        @Volatile @JvmStatic var lastBufferBudgetMb = 0
         private const val PREROLL_WINDOW_MS = 60_000L
         private const val PREROLL_MAX_MS = 40_000L
         /** So oft wird ein hängender Übersetzer neu gestartet, bevor die Spur im Original bleibt. */

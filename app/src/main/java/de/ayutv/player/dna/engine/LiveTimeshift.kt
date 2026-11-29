@@ -125,6 +125,7 @@ class LiveTimeshift(
                             droppedAt = 0L
                         }
                         write(buffer, n)
+                        NetRate.add(n)
                         connectionBytes += n
                         lastDataAt = SystemClock.elapsedRealtime()
                         failures = 0

@@ -18,6 +18,8 @@ class NetworkPrefetch(
     private val source: InputStream,
     capacity: Int,
     name: String = "dna-net-prefetch",
+    /** Bytes für [NetRate] zählen (nur bei einer Verbindung ins Netz, nicht beim Lesen vom Gerät selbst). */
+    private val countRate: Boolean = false,
 ) : InputStream() {
     private val ring = ByteArray(capacity.coerceAtLeast(64 * 1024))
     private val lock = Object()
@@ -41,6 +43,7 @@ class NetworkPrefetch(
             while (!closed) {
                 val n = source.read(chunk)
                 if (n < 0) break
+                if (countRate) NetRate.add(n)
                 var done = 0
                 while (done < n && !closed) {
                     synchronized(lock) {
