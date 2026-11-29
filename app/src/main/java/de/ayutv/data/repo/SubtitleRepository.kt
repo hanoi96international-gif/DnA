@@ -245,6 +245,8 @@ class SubtitleRepository(
             }
             // Serienfolge („Serie – S1 E2“): genau diese Folge suchen, nicht irgendeine der Serie.
             val episodeOf = OpenSubtitlesParsing.episodeOf(title)
+            // Folge, deren Name nicht als „Serie – S1 E2“ erkannt wurde: dann gibt es nur die freie Titelsuche.
+            if (episodeOf == null && ":e:" in key) searchLog("Folge nicht erkannt (Staffel/Folge fehlt im Namen „$title“) – nur Titelsuche")
             if (candidates.isEmpty() && episodeOf != null) {
                 val (series, season, number) = episodeOf
                 fun fits(c: SubtitleCandidate) = c.fileId !in bad && (c.season == null || c.season == season) && (c.episode == null || c.episode == number)
@@ -260,7 +262,7 @@ class SubtitleRepository(
                     // Nur Folgen genau dieser Serie (OpenSubtitles nennt die TMDB-Kennung der Serie zu jeder Datei).
                     }).filter { fits(it) && (it.parentTmdbId == null || it.parentTmdbId.toString() == tmdb) }
                     candidates = OpenSubtitlesParsing.byQuality(found)
-                    Log.i(TAG, "Folgensuche TMDB $tmdb S${season}E$number: ${found.size} Treffer, gewählt: ${candidates.firstOrNull()?.release}")
+                    searchLog("Folgensuche TMDB $tmdb S${season}E$number: ${found.size} Treffer, gewählt: ${candidates.firstOrNull()?.release}")
                 }
                 // 2. Nach Namen: Originaltitel (falls der Anbieter ihn kennt), der Name selbst, ohne „Sendername“ und Artikel.
                 //    Erst im Serienverzeichnis von OpenSubtitles (kennt deutsche Zweitnamen wie „Die Gummibärenbande“),
@@ -277,7 +279,7 @@ class SubtitleRepository(
                             if (language != null) put("languages", language)
                         }).filter { fits(it) && (it.parentFeatureId == null || it.parentFeatureId == show.id) }
                         candidates = OpenSubtitlesParsing.byQuality(found)
-                        Log.i(TAG, "Folgensuche „$query“ → Serie „${show.title}“ (${show.id}) S${season}E$number: ${found.size} Treffer")
+                        searchLog("Folgensuche „$query“ → Serie „${show.title}“ (${show.id}) S${season}E$number: ${found.size} Treffer")
                         if (candidates.isNotEmpty()) break
                     }
                     val found = search(apiKey, buildMap {
@@ -289,7 +291,7 @@ class SubtitleRepository(
                         // Freie Namenssuche: nur Folgen einer Serie, die wirklich so heißt (nicht irgendeine mit „Pause“).
                     }).filter { fits(it) && OpenSubtitlesParsing.belongsToSeries(it, listOf(query)) && it.parentTitle != null }
                     candidates = OpenSubtitlesParsing.bestFeature(found, null, wantMovie = false)
-                    Log.i(TAG, "Folgensuche „$query“ S${season}E$number: ${found.size} Treffer, gewählt: ${candidates.firstOrNull()?.release}")
+                    searchLog("Folgensuche „$query“ S${season}E$number: ${found.size} Treffer, gewählt: ${candidates.firstOrNull()?.release}")
                 }
             }
             if (candidates.isEmpty()) {
@@ -305,10 +307,19 @@ class SubtitleRepository(
                 }).filter { it.fileId !in bad }
                 // Nur Dateien des einen passenden Films, nicht die beliebtesten aller ähnlich heißenden.
                 candidates = OpenSubtitlesParsing.bestFeature(found, year, wantMovie = !episode, title = cleanTitle)
-                Log.i(TAG, "Titelsuche „$cleanTitle“ ($year): ${found.size} Treffer, gewählt: ${candidates.firstOrNull()?.release}")
+                searchLog("Titelsuche „$cleanTitle“ ($year): ${found.size} Treffer, gewählt: ${candidates.firstOrNull()?.release}")
             }
         }
         return Candidates(source, candidates)
+    }
+
+    /**
+     * Suchschritt auch ins Untertitel-Protokoll des Kurzberichts: Bei „Hinter Gittern“ meldete die App nur „keine
+     * Untertitel“; welche Suche lief und wie viele Treffer sie hatte, stand nur im Logcat.
+     */
+    private fun searchLog(text: String) {
+        Log.i(TAG, text)
+        SubtitleJournal.add(text)
     }
 
     /** Aus den Treffern die beste passende Datei laden (höchstens drei Downloads). */
