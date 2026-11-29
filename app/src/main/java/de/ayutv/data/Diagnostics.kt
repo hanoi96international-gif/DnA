@@ -194,11 +194,11 @@ object Diagnostics {
         // Kurzbericht: nur das Untertitel-Protokoll (Suche, Download, Ausrichtung mit Uhrzeit) – daran sieht man, wo es
         // bei einem Film lange dauert.
         if (short) runCatching {
-            val journal = de.ayutv.data.repo.SubtitleJournal.lines()
+            val journal = de.ayutv.data.repo.SubtitleJournal.excerpt(important = 30, routineLines = 6)
             if (journal.isNotEmpty()) {
                 section("Untertitel")
                 container.subtitles.lastProblem?.let { out.append("Letztes Problem: $it\n") }
-                journal.takeLast(30).forEach { out.append("  ").append(it).append('\n') }
+                journal.forEach { out.append("  ").append(it).append('\n') }
             }
         }
         if (!short) section("Untertitel")

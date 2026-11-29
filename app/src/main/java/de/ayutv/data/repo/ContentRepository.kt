@@ -385,7 +385,9 @@ class ContentRepository(
             .take(limit)
     }
 
-    suspend fun search(query: String): SearchResults = coroutineScope {
+    // Auf Dispatchers.Default: Die Suche wird aus der Oberfläche gestartet; Zusammenführen und Zuordnen von bis zu
+    // Tausenden Sendungen lief bisher auf dem Hauptthread (Kurzbericht 28.11.: Suche 62 % der Bilder über 25 ms).
+    suspend fun search(query: String): SearchResults = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { coroutineScope {
         val q = query.trim()
         if (q.length < 2) return@coroutineScope SearchResults()
         val now = System.currentTimeMillis()
@@ -407,7 +409,7 @@ class ContentRepository(
             movies = movies.await(),
             series = series.await(),
         )
-    }
+    } }
 
     /**
      * Empfehlungen ohne Cloud: Gruppen, die der Nutzer am häufigsten schaut, liefern weitere

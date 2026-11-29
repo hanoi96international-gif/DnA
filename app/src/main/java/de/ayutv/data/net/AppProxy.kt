@@ -109,7 +109,16 @@ object AppProxy {
             // „Proxy nicht erreichbar (Socket closed)“, und der eigentliche Grund ging unter.
             val text = ioe?.message.orEmpty()
             if (text.contains("closed", ignoreCase = true) || text.contains("canceled", ignoreCase = true) || ioe is java.io.InterruptedIOException && text.isEmpty()) return
-            if (config?.active == true) fail("Proxy nicht erreichbar (${ioe?.message ?: "keine Antwort"})")
+            if (config?.active != true) return
+            // SOCKS-Antwort 2: Der Proxy ist erreichbar, lässt aber dieses Ziel nicht zu (Regel beim Proxy-Anbieter).
+            // Kurzbericht 28.11. hieß das „Proxy nicht erreichbar (SOCKS: Connection not allowed by ruleset)“ – ohne
+            // Ziel war nicht zu sehen, welcher Server (Anbieter, TV-Guide, Bilder, Updates) gesperrt ist.
+            val target = uri?.host?.lowercase()
+            if (text.contains("not allowed by ruleset", ignoreCase = true)) {
+                fail("Proxy sperrt das Ziel ${target ?: "?"} (Regel des Proxys)")
+            } else {
+                fail("Proxy nicht erreichbar (${ioe?.message ?: "keine Antwort"})" + (target?.let { " · Ziel $it" } ?: ""))
+            }
         }
     }
 

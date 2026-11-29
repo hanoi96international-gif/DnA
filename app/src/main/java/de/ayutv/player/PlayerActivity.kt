@@ -719,6 +719,12 @@ class PlayerActivity : ComponentActivity() {
         while (true) {
             delay(1_000)
             val p = player ?: continue
+            // Nur gezählt, solange wirklich etwas läuft oder lädt: Angehaltene Filme (auch „Fernseher aus“) zählten bisher
+            // mit – Kurzbericht 28.11.: 45-Minuten-Folgen standen mit 160 min im Protokoll, „35,9 h geschaut“ in 48 h.
+            if (watchStartedAt != 0L && !stoppedForTvOff && p.playWhenReady &&
+                p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+                (p.playbackState == Player.STATE_READY || p.playbackState == Player.STATE_BUFFERING)
+            ) watchActiveMs += 1_000
             refreshEngineStats()
             if (isLive) {
                 updateTimeshiftState(p)
@@ -1134,6 +1140,12 @@ class PlayerActivity : ComponentActivity() {
     private var watchWorstRssi = 0
     private var watchTicks = 0
     private var watchLastError = ""
+    /** Wirklich geschaut (Bild läuft oder lädt), ohne Pausen und Zeit im Hintergrund. */
+    private var watchActiveMs = 0L
+
+    /** Geschaute Zeit seit [watchStartedAt]: höchstens die verstrichene Zeit, Pausen nicht mitgezählt. */
+    private fun watchedSinceStart(): Long =
+        (SystemClock.elapsedRealtime() - watchStartedAt).coerceAtMost(watchActiveMs + 1_000).coerceAtLeast(0L)
 
     private fun resetWatchStats() {
         watchStalls = 0
@@ -1144,6 +1156,7 @@ class PlayerActivity : ComponentActivity() {
         watchRateLow = 0L
         watchTicks = 0
         watchLastError = ""
+        watchActiveMs = 0L
         val net = de.ayutv.data.net.NetInfo.sample(this)
         watchNet = net.label
         watchWorstRssi = net.rssi
@@ -1166,6 +1179,14 @@ class PlayerActivity : ComponentActivity() {
                 if (watchRateLow == 0L || rate < watchRateLow) watchRateLow = rate
             }
         }
+        // Bildrate nachprüfen (nach 30 s, dann alle 5 min): Nach Neuverbindungen lief 4K mit 50 fps eine Stunde lang auf
+        // 59,94 Hz (Kurzbericht 28.11., 15:40), weil nur beim ersten Messen umgeschaltet wurde. Selten genug, dass ein
+        // Fernseher, der den Modus nicht annimmt, nicht ständig schwarz wird (der Matcher sperrt ihn dann ohnehin 10 min).
+        if (afrActive && (watchTicks == 30 || watchTicks % 300 == 0) && p.isPlaying && !displaySwitching()) {
+            val fps = stats.frameRate
+            val pal = fps in 24.5f..25.5f || fps in 49.5f..50.5f
+            if (pal && frameRateMatcher.currentRefreshRate() in 59f..61f) frameRateMatcher.match(fps)
+        }
         if (watchTicks % 60 == 0) {
             val net = de.ayutv.data.net.NetInfo.sample(this)
             if (net.rssi < 0 && (watchWorstRssi == 0 || net.rssi < watchWorstRssi)) watchWorstRssi = net.rssi
@@ -1178,14 +1199,14 @@ class PlayerActivity : ComponentActivity() {
         // einer 4K-Serie, im Bericht stand davon nichts (nur Sender wurden gezählt).
         if (!isLive) {
             if (watchStartedAt == 0L) return
-            val watched = SystemClock.elapsedRealtime() - watchStartedAt
+            val watched = watchedSinceStart()
             watchStartedAt = 0L
             if (watched >= 10_000 && vodTitle.isNotBlank()) logWatch(de.ayutv.data.parse.WatchLog.VOD_PREFIX + vodTitle, watched)
             return
         }
         val channel = playing ?: return
         if (watchStartedAt == 0L) return
-        val watched = SystemClock.elapsedRealtime() - watchStartedAt
+        val watched = watchedSinceStart()
         watchStartedAt = 0L
         // Datenrate des Senders merken (ab 20 s Schauen ist die Schätzung eingeschwungen): Bei doppelten Sendern gewinnt
         // bei gleicher Auflösung die Fassung, die der Anbieter mit mehr Daten (schärfer) schickt.
@@ -2151,7 +2172,7 @@ class PlayerActivity : ComponentActivity() {
                     delay(250)
                     continue
                 }
-                store.upcoming(format, earliest, 20) { wanted(it) && it.startMs < next.startMs && lateFor(it) }.forEach { skipped += it.startMs }
+                store.upcoming(format, earliest, 20, untilMs = next.startMs) { wanted(it) && lateFor(it) }.forEach { skipped += it.startMs }
                 // Übersetzer im Internet (DeepL): alle schon gelesenen Zeilen auf einmal schicken statt jede einzeln,
                 // so ist die nächste Minute mit einer Anfrage (unter einer Sekunde) übersetzt.
                 if (translator is de.ayutv.data.translate.DeepLTranslator && de.ayutv.data.translate.DeepLTranslator.problem == null &&
@@ -2214,7 +2235,7 @@ class PlayerActivity : ComponentActivity() {
                             saveAheadTranslations()
                         }
                     }
-                    subLog("Vorlauf ${(next.startMs - position) / 1000} s, $took ms: $text → ${aheadTranslations[next.startMs]}")
+                    subLog("Vorlauf ${(next.startMs - position) / 1000} s, $took ms: $text → ${aheadTranslations[next.startMs]}", routine = true)
                     if (text.isNotBlank() && done++ > 0) lineMs = if (lineMs == 0L) took else (lineMs * 3 + took) / 4
                     if (!slowWarned && done >= 8 && skipped.size >= done) {
                         slowWarned = true
@@ -2293,7 +2314,7 @@ class PlayerActivity : ComponentActivity() {
                 aheadDone[cues[index].startMs] = part
             }
         }
-        subLog("Block: ${batch.size} Zeilen in einem Aufruf übersetzt")
+        subLog("Block: ${batch.size} Zeilen in einem Aufruf übersetzt", routine = true)
         return Triple(texts.last(), result.lastOrNull().orEmpty(), cues.last().endMs)
     }
 
@@ -2345,7 +2366,7 @@ class PlayerActivity : ComponentActivity() {
                 // Puffer voll (lädt nicht mehr) oder Fenster geladen: mehr Zeilen kommen vorerst nicht dazu.
                 val loaded = loadedUntil >= until || !player.isLoading && player.bufferedPosition > from
                 // Ab der aktuellen Stelle: Schon vorbeigezogene Zeilen (übersprungen) halten nichts mehr auf.
-                val lines = store?.upcoming(format, maxOf(from, player.currentPosition), 400) { it.startMs < loadedUntil }.orEmpty()
+                val lines = store?.upcoming(format, maxOf(from, player.currentPosition), 400, untilMs = loadedUntil) { true }.orEmpty()
                 val done = lines.count { it.startMs in aheadTranslations }
                 val elapsed = SystemClock.elapsedRealtime() - started
                 if (thorough) {
@@ -2375,7 +2396,7 @@ class PlayerActivity : ComponentActivity() {
                 }
                 val coverage = ((loadedUntil - from).toFloat() / PREROLL_WINDOW_MS).coerceIn(0f, 1f)
                 val share = if (lines.isEmpty()) 0f else done.toFloat() / lines.size
-                val byTime = elapsed.toFloat() / (if (thorough) ONLINE_PAUSE_MIN_MS else PREROLL_MAX_MS)
+                val byTime = elapsed.toFloat() / (if (thorough) ONLINE_PAUSE_MAX_MS else PREROLL_MAX_MS)
                 prerollProgress = maxOf(byTime, coverage * 0.3f + share * coverage * 0.7f).coerceIn(0.02f, 0.99f)
                 delay(250)
             }
@@ -3158,6 +3179,14 @@ class PlayerActivity : ComponentActivity() {
                     } else {
                         "${window / 60} min Ton geprüft, noch kein eindeutiger Takt – prüft weiter"
                     }
+                    // Für den Kurzbericht: warum es (noch) nicht passt – sonst stand dort nur, dass nichts passiert.
+                    if (!subtitleAutoSynced && playedMs - lastNoFitLogMs >= NO_FIT_LOG_MS) {
+                        lastNoFitLogMs = playedMs
+                        val e = withContext(Dispatchers.Default) { SpeechSync.evaluate(signal, cues) }
+                        subLog("Am Ton noch kein Takt: $window s Ton, ${cues.size} Zeilen, " + (e?.let {
+                            "beste Lage ${formatShift(it.timing.offsetMs)} Güte ${"%.1f".format(it.z)} (nötig 6,0), zweitbeste ${"%.1f".format(it.runnerUpZ)}"
+                        } ?: "zu wenig Ton oder Zeilen") + ", Datei per Hash: $externalExact")
+                    }
                 }
                 // 1,5 Minuten Gespräch und kein Takt: weitere Treffer der Suche laden und vergleichen; ist noch keine klar
                 // vorn, mit mehr Ton nach 3 und 5 Minuten noch einmal (ohne neue Downloads).
@@ -3224,6 +3253,8 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private var speechStateLogged = false
+    /** Gespielte Zeit beim letzten Eintrag „noch kein Takt“ (höchstens einmal je [NO_FIT_LOG_MS]). */
+    private var lastNoFitLogMs = -NO_FIT_LOG_MS
 
     private var replacedSubtitles = 0
     /** Gespielte Zeit (ms, Ausrichtung am Ton) beim letzten Vergleich weiterer Dateien. */
@@ -3379,9 +3410,9 @@ class PlayerActivity : ComponentActivity() {
 
     /** Fehler von OpenSubtitles verständlich machen, vor allem das Tageslimit. */
     /** Untertitel-Ereignis ins Protokoll und in den Fehlerbericht. */
-    private fun subLog(message: String) {
+    private fun subLog(message: String, routine: Boolean = false) {
         Log.i(SUBTITLE_TAG, message)
-        de.ayutv.data.repo.SubtitleJournal.add(message)
+        de.ayutv.data.repo.SubtitleJournal.add(message, routine)
     }
 
     private fun describeOnlineProblem(error: Throwable): String {
@@ -5877,7 +5908,7 @@ class PlayerActivity : ComponentActivity() {
                 ) {
                     // Zurück an eine schon übersetzte Stelle: kein Halt nötig.
                     val at = newPosition.positionMs
-                    val known = embedded?.upcoming(format, at, 50) { it.startMs < at + ONLINE_LEAD_MS }.orEmpty()
+                    val known = embedded?.upcoming(format, at, 50, untilMs = at + ONLINE_LEAD_MS) { true }.orEmpty()
                     if (known.isEmpty() || known.any { it.startMs !in aheadTranslations }) startPreroll(format, thorough = true)
                 }
             }
@@ -6453,10 +6484,13 @@ class PlayerActivity : ComponentActivity() {
         /** Nur in den ersten Sekunden entscheidet sich, ob angehalten wird. */
         private const val PREROLL_DECIDE_MS = 3_000L
         /** DeepL: Vorlauf beim Start und nach dem Spulen, mindestens und höchstens. */
-        private const val ONLINE_PAUSE_MIN_MS = 8_000L
-        private const val ONLINE_PAUSE_MAX_MS = 10_000L
+        // Früher 8–10 s: DeepL übersetzt eine Zeile in 0,15–0,4 s und 40 Zeilen in einer Anfrage in unter 1 s
+        // (Kurzbericht 28.11.: Vorlauf 79 s, Übersetzung im Mittel 53 ms nach der Einblendung). Der Halt wartet jetzt nur,
+        // bis die nächsten 20 s geladen und übersetzt sind.
+        private const val ONLINE_PAUSE_MIN_MS = 1_500L
+        private const val ONLINE_PAUSE_MAX_MS = 8_000L
         /** DeepL: So viel Film muss nach dem Vorlauf geladen und übersetzt sein. */
-        private const val ONLINE_LEAD_MS = 30_000L
+        private const val ONLINE_LEAD_MS = 20_000L
         /** Schon übersetzt gilt eine Stelle mit so vielen Zeilen in den nächsten zwei Minuten. */
         private const val PREPARED_WINDOW_MS = 120_000L
         private const val PREPARED_MIN_LINES = 10
@@ -6498,6 +6532,7 @@ class PlayerActivity : ComponentActivity() {
         private const val COMPARE_REFERENCES = 20
         private const val AV_SYNC_AUTO_KEY = "av_sync_auto_0_61_38"
         private const val SPEECH_CHECK_MS = 20_000L
+        private const val NO_FIT_LOG_MS = 60_000L
         private const val SPEECH_FIRST_CHECK_MS = 2_000L
         /** So weit lädt der Player voraus, solange geladene Untertitel am Ton ausgerichtet werden (µs). */
         private const val SUBTITLE_READ_AHEAD_US = 150_000_000L
