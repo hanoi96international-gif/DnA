@@ -238,4 +238,25 @@ class OpenSubtitlesParsingTest {
         ]}"""
         assertEquals(listOf(2L, 1L, 3L), OpenSubtitlesParsing.searchResults(body).map { it.fileId })
     }
+
+    /** Kurzbericht 29.11.: Für „Harry Potter 20th Anniversary: Return to Hogwarts“ kamen Untertitel anderer Filme. */
+    @Test
+    fun titleSearchRejectsOtherFilms() {
+        fun c(id: Long, feature: String, title: String, year: Int = 2022) =
+            SubtitleCandidate(fileId = id, language = "id", release = title, hashMatch = false, downloads = 100, hearingImpaired = false,
+                featureId = feature.hashCode().toLong(), year = year, featureType = "Movie", rank = id.toInt(), featureTitle = title)
+        val wanted = "Harry Potter 20th Anniversary: Return to Hogwarts"
+        val obiWan = c(1, "obi", "Obi-Wan Kenobi: A Jedi's Return")
+        val badSeed = c(2, "seed", "The Bad Seed Returns")
+        val right = c(3, "hp", "Harry Potter 20th Anniversary: Return to Hogwarts")
+        org.junit.Assert.assertFalse(OpenSubtitlesParsing.titleMatches(obiWan, wanted))
+        org.junit.Assert.assertFalse(OpenSubtitlesParsing.titleMatches(badSeed, wanted))
+        org.junit.Assert.assertTrue(OpenSubtitlesParsing.titleMatches(right, wanted))
+        // Kürzerer Titel in der Antwort (ohne Zusatz) passt weiter, ebenso ein Treffer ohne Titelangabe.
+        org.junit.Assert.assertTrue(OpenSubtitlesParsing.titleMatches(c(4, "hp2", "Return to Hogwarts"), wanted))
+        org.junit.Assert.assertTrue(OpenSubtitlesParsing.titleMatches(right.copy(featureTitle = null), wanted))
+        // Nur andere Filme im Ergebnis: keine Datei statt einer falschen.
+        assertEquals(emptyList<SubtitleCandidate>(), OpenSubtitlesParsing.bestFeature(listOf(obiWan, badSeed), 2022, title = wanted))
+        assertEquals(listOf(3L), OpenSubtitlesParsing.bestFeature(listOf(obiWan, right, badSeed), 2022, title = wanted).map { it.fileId })
+    }
 }

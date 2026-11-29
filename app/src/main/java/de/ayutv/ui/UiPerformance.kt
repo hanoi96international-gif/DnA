@@ -117,26 +117,36 @@ object UiPerformance {
     private var taskName: String? = null
     /** Stelle im eigenen Code, an der die laufende lange Aufgabe gerade steckte (vom Prüf-Thread gelesen). */
     @Volatile private var taskSample: String? = null
-    @Volatile private var sampledTaskNs = 0L
 
     /**
      * Coroutinen heißen für Android alle gleich („HandlerContext$$ExternalSyntheticLambda1“, Kurzbericht 28.11.: 46× Ø 125 ms
-     * im Player, ohne Hinweis worauf). Läuft eine Aufgabe länger als [SAMPLE_AFTER_MS] (35 ms; CI 29.11.: Coroutinen im Player lagen mit Ø 44 ms unter der früheren Grenze von 60 ms und blieben unbenannt), liest ein kleiner Prüf-Thread einmal
-     * den Stapel des Hauptthreads und merkt sich die oberste Stelle in DnA-TV – die steht dann im Kurzbericht.
+     * im Player, ohne Hinweis worauf). Läuft eine Aufgabe länger als [SAMPLE_AFTER_MS] (35 ms; CI 29.11.: Coroutinen im Player lagen mit Ø 44 ms unter der früheren Grenze von 60 ms und blieben unbenannt), liest ein kleiner Prüf-Thread
+     * laufend den Stapel des Hauptthreads und merkt sich die häufigste Stelle in DnA-TV (samt Systemaufruf) für den Kurzbericht.
      */
     private fun startSampler() {
         val main = android.os.Looper.getMainLooper().thread
         Thread({
+            // Je lange Aufgabe alle [SAMPLE_EVERY_MS] eine Probe; gemeldet wird die häufigste Stelle. Vorher nur eine Probe
+            // nach 35 ms – bei 613 ms in onStop (Kurzbericht 29.11.) zeigte sie nur, wo es anfing, nicht, wo die Zeit blieb.
+            var current = 0L
+            val counts = HashMap<String, Int>()
             while (true) {
                 try { Thread.sleep(SAMPLE_EVERY_MS) } catch (_: InterruptedException) { return@Thread }
                 val started = taskStartNs
-                if (started == 0L || started == sampledTaskNs || (System.nanoTime() - started) / 1_000_000 < SAMPLE_AFTER_MS) continue
-                sampledTaskNs = started
-                val frame = runCatching { main.stackTrace }.getOrNull()?.firstOrNull {
-                    it.className.startsWith("de.ayutv") && !it.className.startsWith("de.ayutv.ui.UiPerformance")
+                if (started == 0L || (System.nanoTime() - started) / 1_000_000 < SAMPLE_AFTER_MS) continue
+                if (started != current) {
+                    current = started
+                    counts.clear()
                 }
+                val stack = runCatching { main.stackTrace }.getOrNull() ?: continue
+                val own = stack.firstOrNull { it.className.startsWith("de.ayutv") && !it.className.startsWith("de.ayutv.ui.UiPerformance") }
+                // Wo der Hauptthread wirklich steckt (oft im System: Keystore, MediaCodec, Datei), dazu die eigene Stelle.
+                val top = stack.firstOrNull()?.takeIf { it !== own && !it.className.startsWith("de.ayutv") }
+                fun short(e: StackTraceElement) = "${e.className.substringAfterLast('.').substringBefore('$')}.${e.methodName}"
+                val label = (own?.let(::short) ?: "?") + (top?.let { " in ${short(it)}" } ?: "")
+                counts[label] = (counts[label] ?: 0) + 1
                 // Gehört die Probe noch zu derselben Aufgabe?
-                if (taskStartNs == started) taskSample = frame?.let { "${it.className.substringAfterLast('.').substringBefore('$')}.${it.methodName}" }
+                if (taskStartNs == started) taskSample = counts.maxByOrNull { it.value }?.key
             }
         }, "main-sampler").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }.start()
     }
