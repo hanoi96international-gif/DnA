@@ -1212,25 +1212,32 @@ class PlayerActivity : ComponentActivity() {
         if (!isLive) {
             if (watchStartedAt == 0L) return
             val watched = watchedSinceStart()
+            val sinceStart = SystemClock.elapsedRealtime() - watchStartedAt
             watchStartedAt = 0L
-            if (watched >= 10_000 && vodTitle.isNotBlank()) logWatch(de.ayutv.data.parse.WatchLog.VOD_PREFIX + vodTitle, watched)
+            if (watched >= 10_000 && vodTitle.isNotBlank()) logWatch(de.ayutv.data.parse.WatchLog.VOD_PREFIX + vodTitle, watched, sinceStart)
             return
         }
         val channel = playing ?: return
         if (watchStartedAt == 0L) return
         val watched = watchedSinceStart()
+        val sinceStart = SystemClock.elapsedRealtime() - watchStartedAt
         watchStartedAt = 0L
         // Datenrate des Senders merken (ab 20 s Schauen ist die Schätzung eingeschwungen): Bei doppelten Sendern gewinnt
         // bei gleicher Auflösung die Fassung, die der Anbieter mit mehr Daten (schärfer) schickt.
         if (watched >= 20_000 && stats.bandwidth > 0) de.ayutv.data.parse.ChannelQuality.recordBitrate(channel.key, (stats.bandwidth / 1000).toInt())
-        if (watched >= 30_000) logWatch(channel.name, watched)
+        if (watched >= 30_000) logWatch(channel.name, watched, sinceStart)
         if (watched < 60_000) return
         de.ayutv.data.parse.ChannelQuality.recordWatch(channel.key, watched, liveDrops.count + (playerErrors - watchErrorsAtStart))
     }
 
     /** Eine Zeile ins Wiedergabe-Protokoll des Kurzberichts (klein, nur auf dem Gerät, höchstens 60 Einträge / 48 h). */
-    private fun logWatch(name: String, watchedMs: Long) {
-        val drops = liveDrops.recent(watchedMs).groupingBy { de.ayutv.data.parse.WatchLog.kindOf(it.reason) }.eachCount()
+    private fun logWatch(name: String, watchedMs: Long, sinceStartMs: Long = watchedMs) {
+        // Trennungen über die ganze Zeit seit dem Start zählen, auch in Pausen (Zeitversatz): Der Mitschnitt läuft weiter.
+        val recentDrops = liveDrops.recent(sinceStartMs)
+        val drops = recentDrops.groupingBy { de.ayutv.data.parse.WatchLog.kindOf(it.reason) }.eachCount()
+        // Häufigster Grund unter „andere“: Im Kurzbericht stand nur die Anzahl (28.11.: „andere 11“), nicht, was es war.
+        val otherReason = recentDrops.map { it.reason }.filter { de.ayutv.data.parse.WatchLog.kindOf(it) == de.ayutv.data.parse.WatchLog.KIND_OTHER }
+            .groupingBy { it }.eachCount().maxByOrNull { it.value }?.let { (reason, count) -> "$reason ($count×)" }.orEmpty()
         val entry = de.ayutv.data.parse.WatchLog.Entry(
             at = System.currentTimeMillis(), channel = name, watchedS = (watchedMs / 1000).toInt(),
             height = stats.height, fps = stats.frameRate, displayHz = stats.displayHz.takeIf { it > 0f } ?: frameRateMatcher.currentRefreshRate(),
@@ -1246,6 +1253,7 @@ class PlayerActivity : ComponentActivity() {
                 if (stats.audioDecoder.isBlank() || stats.audioDecoder.startsWith("Durchreichen")) "durchgereicht" else "im Gerät",
             ).joinToString(" "),
             lastError = watchLastError,
+            otherDrop = otherReason,
         )
         val file = java.io.File(filesDir, de.ayutv.data.Diagnostics.WATCH_FILE)
         container.scope.launch(Dispatchers.IO) {

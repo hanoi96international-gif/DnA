@@ -56,10 +56,16 @@ class WatchLogTest {
         assertTrue(drops, drops.contains(Hid.s("EgszWjskcT+tbGQsKEEwM2V6qWxkOi5DbnZDNa0pLQNhajEk1P63KSALKkIwP3IotylzX3gddH4mepBsKgokX30=")))
         assertTrue(drops, drops.contains(Hid.s("ACt7DQc9bnqQeSscNQ1l")))
         // Ältere Einträge ohne Ton-Feld lassen sich weiter lesen
-        val old = WatchLog.encode(entry(1L)).split('\t').dropLast(2).joinToString("\t")
+        val old = WatchLog.encode(entry(1L)).split('\t').dropLast(3).joinToString("\t")
         assertEquals("", WatchLog.decode(old)!!.audio)
         val failed = entry(now - 500).copy(errors = 4, lastError = Hid.s("DSEeeBoFRx+AQAInBGludk0tqnonBiRDJyZyM6BhIRxhTzE9eDeufWQFJEQ6Mzceon0hAA=="))
         assertEquals(failed, WatchLog.decode(WatchLog.encode(failed)))
+        // Häufigster „andere“-Grund bleibt erhalten und steht in der Zeile; ältere Zeilen ohne das Feld bleiben lesbar.
+        val other = entry(now - 400, drops = mapOf(WatchLog.KIND_OTHER to 4)).copy(otherDrop = "Verbindung unterbrochen: HTTP 509 (4×)")
+        assertEquals(other, WatchLog.decode(WatchLog.encode(other)))
+        assertTrue(WatchLog.line(other), WatchLog.line(other).contains("andere vor allem: Verbindung unterbrochen: HTTP 509 (4×)"))
+        val withoutOther = WatchLog.encode(other).split('\t').dropLast(1).joinToString("\t")
+        assertEquals("", WatchLog.decode(withoutOther)!!.otherDrop)
         assertTrue(WatchLog.line(failed).contains(Hid.s("AgspQTEkN27jIT4bLUggLGN6ikYbOw9+BBNUE4VAASp7DQ4hfimgYSEAMl0xP3QypntkDCRGOzt6LuNiIQcvSHQSdi6mZ20=")))
         assertEquals(Hid.s("CgEiRXQ4fjmrfTdOJkgnNX87tn1kRiZILpWzMq99ZBkoXzB2djjjOnROMg0+MzcJpmcgCzMEelw="), WatchLog.summary(emptyList(), now))
     }
