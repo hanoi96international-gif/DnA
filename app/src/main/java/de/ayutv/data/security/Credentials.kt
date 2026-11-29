@@ -21,8 +21,13 @@ object Credentials {
     private const val ALIAS = "dna_tv_credentials"
     private const val IV_BYTES = 12
 
-    @Volatile private var cachedCipherText: String? = null
-    @Volatile private var cachedPlain: String? = null
+    /**
+     * Schon entschlüsselte Werte (Geheimtext → Klartext). Vorher nur ein einziger Eintrag: Mehrere gespeicherte Geheimnisse
+     * (Proxy, OpenSubtitles, DeepL …) verdrängten sich bei jedem Lesen der Einstellungen gegenseitig, und jedes Mal ging
+     * es über den Keystore – im Kurzbericht 29.11. hielt das Live TV 370 ms im Hauptthread fest (@ Credentials.key).
+     */
+    private val revealed = java.util.concurrent.ConcurrentHashMap<String, String>()
+    @Volatile private var cachedKey: SecretKey? = null
 
     fun isProtected(stored: String?): Boolean = stored?.startsWith(PREFIX) == true
 
@@ -44,15 +49,15 @@ object Credentials {
     /** Klartext eines gespeicherten Werts; null, wenn er sich nicht mehr entschlüsseln lässt. */
     fun reveal(stored: String?): String? {
         if (stored.isNullOrEmpty() || !isProtected(stored)) return stored
-        if (stored == cachedCipherText) return cachedPlain
+        revealed[stored]?.let { return it }
         return runCatching {
             val data = Base64.decode(stored.removePrefix(PREFIX), Base64.NO_WRAP)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, data, 0, IV_BYTES))
             String(cipher.doFinal(data, IV_BYTES, data.size - IV_BYTES), Charsets.UTF_8)
         }.onSuccess {
-            cachedPlain = it
-            cachedCipherText = stored
+            if (revealed.size > 64) revealed.clear()
+            revealed[stored] = it
         }.getOrElse {
             Log.w(TAG, "Entschlüsseln nicht möglich", it)
             null
@@ -61,8 +66,9 @@ object Credentials {
 
     @Synchronized
     private fun key(): SecretKey {
+        cachedKey?.let { return it }
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        (store.getKey(ALIAS, null) as? SecretKey)?.let { cachedKey = it; return it }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         generator.init(
             KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -71,6 +77,6 @@ object Credentials {
                 .setKeySize(256)
                 .build()
         )
-        return generator.generateKey()
+        return generator.generateKey().also { cachedKey = it }
     }
 }

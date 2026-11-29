@@ -102,7 +102,59 @@ class ContentRepository(
     /** Jeder Sender einmal, in seiner besten Fassung (SD/HD/4K/RAW/Backup zusammengefasst). */
     suspend fun mergeVariants(channels: List<ChannelEntity>): List<ChannelEntity> = withContext(Dispatchers.Default) {
         // Erst die Mindestqualität (und ausgefallene, falls gewünscht), dann je Sender die beste Fassung.
-        ChannelVariants.merge(channels.filter { ChannelQuality.passes(it.key, it.name) }, { it.name }, { it.playlistId }, { ChannelQuality.score(it.key, it.name) })
+        val passing = channels.filter { ChannelQuality.passes(it.key, it.name) }
+        val merged = ChannelVariants.merge(passing, { it.name }, { it.playlistId }, { ChannelQuality.score(it.key, it.name) })
+        withGuideOfVariant(merged, passing)
+    }
+
+    @Volatile private var guideIds: Set<String> = emptySet()
+    @Volatile private var guideIdsAt = 0L
+
+    /** EPG-Kennungen, zu denen es ab jetzt Programm gibt (höchstens alle 5 Minuten neu gelesen). */
+    private suspend fun guideIds(): Set<String> {
+        val now = System.currentTimeMillis()
+        if (now - guideIdsAt > 5 * 60_000L || guideIds.isEmpty()) {
+            guideIds = runCatching { db.programmes().epgIdsFrom(now).toHashSet() }.getOrDefault(guideIds)
+            guideIdsAt = now
+        }
+        return guideIds
+    }
+
+    /**
+     * EPG-Kennung für [channel]: die eigene, wenn es dazu Programm gibt, sonst die einer anderen Fassung desselben Senders
+     * (Player, Detailspalte: Sie lesen den Sender direkt aus der Datenbank, ohne [mergeVariants]).
+     */
+    suspend fun guideEpgId(channel: ChannelEntity): String? = withContext(Dispatchers.Default) {
+        val own = channel.epgId?.takeIf(String::isNotEmpty)
+        val ids = guideIds()
+        if (own != null && (ids.isEmpty() || own in ids)) return@withContext own
+        val variant = ChannelVariants.key(channel.name) ?: return@withContext own
+        db.channels().visibleInPlaylist(channel.playlistId)
+            .firstOrNull { it.key != channel.key && !it.epgId.isNullOrBlank() && it.epgId in ids && ChannelVariants.key(it.name) == variant }
+            ?.epgId ?: own
+    }
+
+    /**
+     * Die gewählte Fassung hat kein Programm, eine andere Fassung desselben Senders schon: deren TV-Guide übernehmen.
+     * Seit 0.61.40 zählt bei gleicher Auflösung die gemessene Datenrate; danach gewann bei DAZN eine Fassung ohne
+     * Programmzuordnung, und der TV-Guide war weg (Rückmeldung 29.11.). Bild und Ton kommen weiter von der besten Fassung.
+     */
+    private suspend fun withGuideOfVariant(merged: List<ChannelEntity>, all: List<ChannelEntity>): List<ChannelEntity> {
+        val ids = guideIds()
+        if (ids.isEmpty()) return merged
+        fun hasGuide(c: ChannelEntity) = !c.epgId.isNullOrBlank() && c.epgId in ids
+        if (merged.all { hasGuide(it) || ChannelVariants.key(it.name) == null }) return merged
+        val guideByVariant = HashMap<Pair<Long, String>, String>()
+        for (c in all) {
+            if (!hasGuide(c)) continue
+            val variant = ChannelVariants.key(c.name) ?: continue
+            guideByVariant.putIfAbsent(c.playlistId to variant, c.epgId!!)
+        }
+        return merged.map { c ->
+            if (hasGuide(c)) return@map c
+            val variant = ChannelVariants.key(c.name) ?: return@map c
+            guideByVariant[c.playlistId to variant]?.let { c.copy(epgId = it) } ?: c
+        }
     }
 
     /**
@@ -376,7 +428,7 @@ class ContentRepository(
         Catchup.url(db.playlists().byId(channel.playlistId), channel, programme.start, programme.stop)
 
     suspend fun upcoming(channel: ChannelEntity, limit: Int = 8): List<ProgrammeEntity> {
-        val id = channel.epgId?.takeIf(String::isNotEmpty) ?: return emptyList()
+        val id = guideEpgId(channel) ?: return emptyList()
         // Nutzen mehrere Playlists dieselben EPG-IDs, käme jede Sendung mehrfach: die eigene Playlist
         // bevorzugen und doppelte Startzeiten entfernen.
         return db.programmes().upcoming(id, System.currentTimeMillis(), limit * 3)

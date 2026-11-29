@@ -244,6 +244,9 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
         })
         val buffer = ByteArray(64 * 1024)
         var first = true
+        // Anbieter beendet kurz nach dem Verbinden: Wartezeit wächst (sonst Neuverbinden im Sekundentakt, siehe LiveTimeshift).
+        var quickCloses = 0
+        var connectedAt = 0L
         live = true
         sink.onPrepared(-1, false, true)
         while (sink.alive(gen)) {
@@ -268,6 +271,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                     val input = NetworkPrefetch(response.body.byteStream(), config.prefetchBytes,
                         countRate = NetRate.isNetwork(response.request.url.host))
                     attempt = 0
+                    connectedAt = (System.nanoTime() / 1_000_000)
                     while (sink.alive(gen)) {
                         sink.awaitRoom(gen, if (live) config.liveBufferUs else config.vodBufferUs)
                         val n = input.read(buffer)
@@ -278,6 +282,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 }
                 demuxer.flush()
                 if (!sink.alive(gen)) return
+                quickCloses = if ((System.nanoTime() / 1_000_000) - connectedAt < 10_000) quickCloses + 1 else 0
                 sink.onInfo("Anbieter hat die Verbindung beendet – verbinde neu …")
             } catch (e: InterruptedException) {
                 return
@@ -295,7 +300,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
             // sonst lückenlos neue Zeitbasis ab dem nächsten Schlüsselbild. Der Bild-Decoder bleibt in beiden Fällen.
             demuxer.reset()
             seam.reconnected()
-            runCatching { Thread.sleep(minOf(500L * attempt, 3_000L)) }
+            runCatching { Thread.sleep(maxOf(minOf(500L * attempt, 3_000L), minOf(300L * quickCloses, 2_000L))) }
         }
     }
 

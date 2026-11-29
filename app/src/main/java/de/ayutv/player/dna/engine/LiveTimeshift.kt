@@ -116,6 +116,10 @@ class LiveTimeshift(
                         if (n < 0) {
                             if (!closed) runCatching { onDrop?.invoke("Anbieter hat die Verbindung beendet") }
                             if (droppedAt == 0L) droppedAt = SystemClock.elapsedRealtime()
+                            // Kurz nach dem Verbinden wieder beendet: zählt als Fehlversuch, damit die Wartezeit wächst. Vorher
+                            // ging es sofort wieder los – Kurzbericht 29.11.: 9× „Anbieter hat die Verbindung beendet“ in zwei
+                            // Minuten, teils im Sekundentakt (Anbieter mit nur einer Verbindung).
+                            if (SystemClock.elapsedRealtime() - connectedAt < STABLE_CONNECTION_MS) failures++
                             break
                         }
                         if (n == 0) continue
@@ -128,7 +132,9 @@ class LiveTimeshift(
                         NetRate.add(n)
                         connectionBytes += n
                         lastDataAt = SystemClock.elapsedRealtime()
-                        failures = 0
+                        // Erst eine Weile stabile Verbindung setzt die Fehlversuche zurück (sonst begann die Wartezeit nach jedem
+                        // ersten Datenstück wieder bei 0).
+                        if (failures > 0 && SystemClock.elapsedRealtime() - connectedAt > STABLE_CONNECTION_MS) failures = 0
                     }
                 }
             } catch (e: Exception) {
@@ -235,6 +241,8 @@ class LiveTimeshift(
         private const val TAG = "AyuDnaTs"
         /** So lange ohne Daten gilt die Verbindung zum Anbieter als hängend (Live). */
         private const val SILENT_SECONDS = 6L
+        /** So lange muss eine Verbindung Daten liefern, bis sie als stabil gilt (Fehlversuche zurück auf 0). */
+        private const val STABLE_CONNECTION_MS = 10_000L
         private const val TS_PACKET = 188L
         /** Abstand zum Schreibkopf, damit die Engine nicht im gerade überschriebenen Bereich liest. */
         private const val KEEP_FREE = 8L * 1024 * 1024

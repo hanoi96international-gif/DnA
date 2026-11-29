@@ -75,6 +75,8 @@ data class SubtitleCandidate(
     /** Bewertung (0–10) und Zahl der Stimmen. */
     val rating: Double = 0.0,
     val votes: Int = 0,
+    /** Titel des Films/der Folge laut OpenSubtitles (zum Prüfen, ob der Treffer überhaupt dieser Film ist). */
+    val featureTitle: String? = null,
 )
 
 object OpenSubtitlesParsing {
@@ -118,6 +120,7 @@ object OpenSubtitlesParsing {
                 trusted = attributes.primitive("from_trusted")?.booleanOrNull == true,
                 rating = attributes.primitive("ratings")?.contentOrNull?.toDoubleOrNull() ?: 0.0,
                 votes = attributes.primitive("votes")?.contentOrNull?.toIntOrNull() ?: 0,
+                featureTitle = (feature?.primitive("title")?.contentOrNull ?: feature?.primitive("movie_name")?.contentOrNull)?.takeIf { it.isNotBlank() },
             )
         }.filterNot { it.foreignPartsOnly && !it.hearingImpaired }.sortedWith(QUALITY)
     }
@@ -127,13 +130,17 @@ object OpenSubtitlesParsing {
      * Film wählen (Reihenfolge von OpenSubtitles = Relevanz; Jahr muss passen, Filme vor Serienfolgen),
      * dann nur dessen Dateien zurückgeben, nach Qualität sortiert. Passt kein Film zum Jahr: nichts.
      */
-    fun bestFeature(candidates: List<SubtitleCandidate>, year: Int?, wantMovie: Boolean = true): List<SubtitleCandidate> {
+    fun bestFeature(candidates: List<SubtitleCandidate>, year: Int?, wantMovie: Boolean = true, title: String? = null): List<SubtitleCandidate> {
         if (candidates.isEmpty()) return emptyList()
         fun key(c: SubtitleCandidate): Any = c.featureId ?: c.tmdbId ?: "?${c.rank}"
         val features = candidates.groupBy(::key)
         val suitable = features.values.filter { files ->
             val first = files.minBy { it.rank }
-            year == null || first.year == null || kotlin.math.abs(first.year - year) <= 1
+            (year == null || first.year == null || kotlin.math.abs(first.year - year) <= 1) &&
+                // Der Film muss auch so heißen: Für „Harry Potter 20th Anniversary: Return to Hogwarts“ (2022) wählte die
+                // Titelsuche sonst „Obi-Wan Kenobi: A Jedi's Return“ (2022) – gleiches Jahr, ein gemeinsames Wort
+                // (Kurzbericht 29.11.). Ohne Titel in der Antwort zählt nur das Jahr wie bisher.
+                (title == null || titleMatches(first, title))
         }
         val chosen = suitable.minWithOrNull(
             compareBy<List<SubtitleCandidate>> { files -> if (wantMovie && files.first().featureType.equals("Episode", true)) 1 else 0 }
@@ -281,6 +288,28 @@ object OpenSubtitlesParsing {
     }
 
     /** Gehört die Folge [c] sicher zur Serie [names] (wenn OpenSubtitles die Serie nennt)? Ohne Angabe: ja. */
+    /**
+     * Gehört der Treffer dem Titel nach zu [title]? Mindestens die Hälfte der kennzeichnenden Wörter muss in die eine
+     * oder andere Richtung übereinstimmen (Zusätze wie „20th Anniversary“ oder Untertitel des Films stören so nicht).
+     * Ohne Titel in der Antwort von OpenSubtitles: true (nicht prüfbar).
+     */
+    fun titleMatches(c: SubtitleCandidate, title: String): Boolean {
+        val feature = c.featureTitle ?: return true
+        val wanted = titleWords(cleanTitle(title).first)
+        val found = titleWords(cleanTitle(feature).first)
+        if (wanted.isEmpty() || found.isEmpty()) return true
+        val common = wanted.count { it in found }
+        return common * 2 >= wanted.size || common * 2 >= found.size && common >= 1 && found.size >= 2
+    }
+
+    private val TITLE_STOPWORDS = setOf(
+        "the", "a", "an", "of", "to", "and", "in", "on", "der", "die", "das", "und", "ein", "eine", "le", "la", "les", "de", "el", "il",
+    )
+
+    private fun titleWords(text: String): Set<String> =
+        java.text.Normalizer.normalize(text.lowercase(), java.text.Normalizer.Form.NFKD).replace(Regex("""\p{M}+"""), "")
+            .replace("ß", "ss").split(Regex("""[^a-z0-9]+""")).filter { it.length >= 2 && it !in TITLE_STOPWORDS }.toSet()
+
     fun belongsToSeries(c: SubtitleCandidate, names: Collection<String>): Boolean {
         val parent = c.parentTitle ?: return true
         val key = nameKey(parent)

@@ -1556,6 +1556,16 @@ class DeviceTourTest {
                 // schwankt je nach Last zwischen gut einem Drittel und voller Echtzeit), und nie unter 8 Bilder/s fallen.
                 // Ein Engine-Fehler wie das frühere Springen zum Schlüsselbild (14 von 316 gezeigt) fällt so weiter auf.
                 val expected = (250 * minOf(speed, 100) / 100 * 6 / 10).coerceAtLeast(40)
+                if (rendered < expected) {
+                    // Belege für die Ursache (Gründe fürs Verwerfen, Halt, Sprung zum Schlüsselbild, Uhr): Die Engine-Meldungen
+                    // stehen sonst nicht im Logcat der CI – „84 gezeigt, 166 verworfen bei 100 % Decoder“ war nicht zu erklären.
+                    var state = ""
+                    androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                        state = runCatching { (dna()?.player as? de.ayutv.player.dna.engine.DnaEnginePlayer)?.engineState() }.getOrNull().orEmpty()
+                    }
+                    log("dna_engine state: $state")
+                    de.ayutv.player.dna.engine.DnaEngineCore.journal().takeLast(40).forEach { log("dna_engine journal: $it") }
+                }
                 assertTrue("DNA Engine zeigt zu wenige Bilder ($rendered in 5 s, $dropped verworfen, Decoder $speed % Echtzeit, erwartet ≥ $expected)", rendered >= expected)
             } finally {
                 runCatching { scenario.close() }
