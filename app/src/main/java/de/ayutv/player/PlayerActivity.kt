@@ -499,13 +499,20 @@ class PlayerActivity : ComponentActivity() {
         }
         // Speicher: Sticks mit wenig Arbeitsspeicher bekommen einen kleineren Vorrat (4K braucht viele MB je Sekunde).
         // Auf Geräten mit mehr Luft und bei STABLE darf der Puffer etwas größer werden.
-        val memoryClass = (getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager).largeMemoryClass
+        val activityManager = getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
+        val memoryClass = activityManager.largeMemoryClass
         val baseMax = (memoryClass.toLong() * 1024 * 1024 / 3).coerceIn(32L * 1024 * 1024, 160L * 1024 * 1024)
-        val maxBytes = if (settings.bufferProfile == BufferProfile.STABLE && memoryClass >= 256) {
+        val wanted = if (settings.bufferProfile == BufferProfile.STABLE && memoryClass >= 256) {
             (baseMax * 3 / 2).coerceAtMost(256L * 1024 * 1024)
         } else if (settings.bufferProfile == BufferProfile.STABLE) {
             (baseMax * 5 / 4).coerceAtMost(192L * 1024 * 1024)
         } else baseMax
+        // Der Heap allein sagt nicht, wie viel das Gerät hat: Der Fire TV mit 1,7 GB bekam bei STABLE 240 MB Vorrat (plus
+        // 48 MB Vorausladen) – das System beendete die App wegen Speichermangel (Kurzbericht 29.11., 540 MB belegt, 450 MB
+        // frei). Höchstens ein Zwölftel des Arbeitsspeichers; 20 s Live-4K brauchen um 40 MB, ein Film ist darüber noch
+        // für gut eine Minute im Voraus geladen.
+        val totalRam = runCatching { android.app.ActivityManager.MemoryInfo().also(activityManager::getMemoryInfo).totalMem }.getOrDefault(0L)
+        val maxBytes = if (totalRam > 0) wanted.coerceAtMost((totalRam / 12).coerceAtLeast(64L * 1024 * 1024)) else wanted
         de.ayutv.player.dna.engine.DnaEngineCore.appContext = applicationContext
         val config = de.ayutv.player.dna.engine.DnaEngineCore.Config(
             liveBufferUs = liveBufferUs,
