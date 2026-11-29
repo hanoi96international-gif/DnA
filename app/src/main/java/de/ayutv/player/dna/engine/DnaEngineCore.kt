@@ -187,8 +187,12 @@ class DnaEngineCore(
             // Steht die Uhr (angehalten, puffert), gilt der letzte Wert unverändert weiter: Gerade beim Puffern fragte der
             // Player-Takt sonst alle 100 ms die Tonausgabe ab und wartete dabei auf Bild- und Ton-Thread (Kurzbericht
             // 15.11.: Hauptthread 16× im Mittel 82 ms durch den Player-Takt belegt).
+            // Auch ein älterer Wert (bis 2 s) wird weitergerechnet statt die Tonausgabe abzufragen: Waren Bild- und Ton-Thread
+            // kurz beschäftigt (über 250 ms ohne neuen Wert), fiel der Takt auf den Systemaufruf samt Sperre zurück – im
+            // CI-Rundgang 29.11. belegte der Player-Takt den Hauptthread 64× mit Ø 41 ms. Nur ohne jeden Wert wird gefragt.
             android.os.Looper.myLooper() == android.os.Looper.getMainLooper() ->
-                (clock.recentUs(stopped = paused || buffering || catchUpHold) ?: clock.nowUs()).coerceAtLeast(0)
+                (clock.recentUs(maxAgeMs = MAIN_CLOCK_MAX_AGE_MS, stopped = paused || buffering || catchUpHold)
+                    ?: clock.lastKnownUs() ?: clock.nowUs()).coerceAtLeast(0)
             else -> clock.nowUs().coerceAtLeast(0)
         }
 
@@ -2914,6 +2918,9 @@ class DnaEngineCore(
         @Volatile private var lastSpeed = 1f
 
         /** Aus dem letzten Wert weitergerechnet; null, wenn er älter als [maxAgeMs] ist. */
+        /** Letzter berechneter Wert ohne Weiterrechnen (null = noch keiner). */
+        fun lastKnownUs(): Long? = lastUs.takeIf { it != Long.MIN_VALUE }
+
         fun recentUs(maxAgeMs: Long = 250, stopped: Boolean = false): Long? {
             val us = lastUs
             if (us == Long.MIN_VALUE) return null
@@ -2978,6 +2985,9 @@ class DnaEngineCore(
     }
 
     companion object {
+        /** Hauptthread: so alt darf der zuletzt berechnete Uhrwert sein, um ohne Abfrage der Tonausgabe weiterzurechnen. */
+        private const val MAIN_CLOCK_MAX_AGE_MS = 2_000L
+
         /** Gesammelte Dekodierung für winzige Ton-Pakete (siehe gatherSmall). */
         private const val GATHER_US = 20_000L
         private const val GATHER_BYTES = 64 * 1024
