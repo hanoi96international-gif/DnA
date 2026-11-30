@@ -938,6 +938,8 @@ class DeviceTourTest {
                 assertTrue("Gespeicherte Untertitel nicht geladen", shown)
                 val rejected = waitFor(420_000) { scenario.read { a -> a.statusHistory.any { "anderen Film" in it } } }
                 log("wrong_subtitles: rejected=$rejected synced=${scenario.read { it.subtitleAutoSynced }} statuses=${scenario.read { it.statusHistory.toList() }.takeLast(3)}")
+                // CI 29.11. (0.61.42): rejected=false, statuses=[] – woran es hing, stand nirgends (nur Warnungen im Logcat).
+                if (!rejected) de.ayutv.data.repo.SubtitleJournal.excerpt(40, 10).forEach { log("wrong_subtitles journal: $it") }
                 assertTrue("Falsche Untertitel nicht erkannt", rejected)
                 // Nur die falsche Datei darf nicht ausgerichtet worden sein. Was danach an ihre Stelle tritt (etwa eine
                 // übersetzte Vorlage mit anderem Vorspann), wird zu Recht ausgerichtet – das ist kein Fehler.
