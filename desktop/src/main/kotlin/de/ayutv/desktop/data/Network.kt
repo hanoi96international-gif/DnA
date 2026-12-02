@@ -2,6 +2,7 @@ package de.ayutv.desktop.data
 
 import de.ayutv.data.net.AppProxy
 import de.ayutv.data.net.ProxyConfig
+import de.ayutv.data.net.ProxyHop
 import de.ayutv.data.net.ProxyMode
 import de.ayutv.data.net.ProxyType
 import okhttp3.OkHttpClient
@@ -9,7 +10,8 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Netz für die ganze App: ein gemeinsamer OkHttp-Client mit dem Proxy der Fire-TV-App ([AppProxy]: alle Verbindungen
- * oder nur die ausgewählter Playlists, HTTP oder SOCKS5, Heimnetz nie über den Proxy). Die DNA Engine nimmt
+ * oder nur die ausgewählter Playlists, HTTP oder SOCKS5, auf Wunsch als Kette über zwei Proxys, Heimnetz nie über den
+ * Proxy). Die DNA Engine nimmt
  * denselben Client, Streams laufen also denselben Weg.
  */
 object Network {
@@ -58,4 +60,12 @@ fun ProxySettings.config() = ProxyConfig(
     user = user,
     password = password,
     playlists = playlists,
+    route = runCatching { de.ayutv.data.net.ProxyRoute.valueOf(route) }.getOrDefault(de.ayutv.data.net.ProxyRoute.FIRST),
+    second = ProxyHop(
+        type = runCatching { ProxyType.valueOf(type2) }.getOrDefault(ProxyType.HTTP),
+        host = host2.trim(),
+        port = port2,
+        user = user2.trim(),
+        password = password2,
+    ),
 )

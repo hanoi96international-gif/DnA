@@ -893,41 +893,89 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                     item(key = "group-proxy") {
                         SettingRow(
                             if (openGroup == "proxy") "Proxy  ▾" else "Proxy  ›",
-                            settings.proxyMode.label,
-                            "Eigene IP nur für DnA-TV, z. B. aus einem anderen Land: Art, Adresse, Anmeldung und ob Videos darüber laufen.",
+                            settings.proxyChoiceLabel,
+                            "Eigene IP nur für DnA-TV, z. B. aus einem anderen Land: aus, nur Proxy 1, nur Proxy 2 oder beide hintereinander " +
+                                "(doppelter Schutz) – mit Art, Adresse, Anmeldung und ob Videos darüber laufen.",
                         ) { openGroup = if (openGroup == "proxy") null else "proxy" }
                     }
                     if (openGroup == "proxy") {
+                        val proxyOn = settings.proxyMode != de.ayutv.data.net.ProxyMode.OFF
+                        val route = settings.proxyRoute
                         item {
                             SettingRow(
                                 "Proxy",
-                                settings.proxyMode.label,
-                                "Nur DnA-TV läuft über den Proxy, andere Apps und die Handy-Fernbedienung nicht. Fällt der Proxy aus, " +
+                                settings.proxyChoiceLabel,
+                                when {
+                                    !proxyOn -> "Alles läuft direkt. OK wechselt: Nur Proxy 1 → Nur Proxy 2 → Proxy 1 + Proxy 2 → Aus."
+                                    route == de.ayutv.data.net.ProxyRoute.CHAIN ->
+                                        "Doppelter Schutz: DnA-TV → Proxy 1 → Proxy 2 → Anbieter. Der Anbieter sieht nur die IP von Proxy 2, " +
+                                            "Proxy 2 nur die von Proxy 1 – deine eigene IP kennt allein Proxy 1. Beide Proxys müssen Tunnel " +
+                                            "erlauben (SOCKS5 immer, HTTP-Proxys meist). Jedes Datenpaket läuft über zwei Proxys: Ping höher, " +
+                                            "für 4K beide schnell genug wählen (Proxy-Speedtest)."
+                                    else -> "DnA-TV → ${settings.proxyConfig.label} → Anbieter: Der Anbieter sieht die IP von ${settings.proxyConfig.label}."
+                                } + " Nur DnA-TV läuft über den Proxy, andere Apps und die Handy-Fernbedienung nicht. Fällt ein Proxy aus, " +
                                     "spielt die App nicht heimlich ohne ihn weiter, sondern meldet es.",
-                            ) { update { it.copy(proxyMode = it.proxyMode.cycle()) } }
+                            ) { update { it.nextProxyChoice() } }
                         }
-                        item {
-                            SettingRow("Art", settings.proxyType.label, "Steht beim Anbieter in den Zugangsdaten (HTTP/HTTPS-Proxy oder SOCKS5).") {
-                                update { it.copy(proxyType = it.proxyType.cycle()) }
+                        if (proxyOn) item {
+                            SettingRow(
+                                "Gilt für",
+                                settings.proxyScope.label,
+                                "Alle Verbindungen oder nur die ausgewählten Playlists (deren Server laufen über den Proxy, der Rest direkt).",
+                            ) { update { it.nextProxyScope() } }
+                        }
+                        // Proxy 1 und Proxy 2: immer beide eintragbar (auch vorbereiten, solange der andere Weg gewählt ist).
+                        listOf(1, 2).forEach { n ->
+                            val used = n in when (route) {
+                                de.ayutv.data.net.ProxyRoute.FIRST -> listOf(1)
+                                de.ayutv.data.net.ProxyRoute.SECOND -> listOf(2)
+                                de.ayutv.data.net.ProxyRoute.CHAIN -> listOf(1, 2)
                             }
-                        }
-                        item {
-                            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                                CredentialField(settings.proxyHost, "Adresse (IP oder Name)", Modifier.weight(2f)) { host ->
-                                    update { it.copy(proxyHost = host) }
-                                }
-                                CredentialField(settings.proxyPort.takeIf { it > 0 }?.toString().orEmpty(), "Port", Modifier.weight(1f), keyboardType = KeyboardType.Number) { port ->
-                                    update { it.copy(proxyPort = port.trim().toIntOrNull() ?: 0) }
+                            item(key = "proxy-hop-$n") {
+                                Text(
+                                    "Proxy $n" + when {
+                                        !proxyOn -> ""
+                                        !used -> " – gerade nicht genutzt"
+                                        route == de.ayutv.data.net.ProxyRoute.CHAIN -> if (n == 1) " – erstes Glied (sieht deine IP)" else " – zweites Glied (Ausgang zum Anbieter)"
+                                        else -> " – in Betrieb"
+                                    },
+                                    color = if (proxyOn && used) AyuColors.Accent else AyuColors.TextSecondary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(top = 12.dp, bottom = 2.dp),
+                                )
+                            }
+                            item {
+                                SettingRow(
+                                    "Art Proxy $n",
+                                    (if (n == 1) settings.proxyType else settings.proxy2Type).label,
+                                    "Steht beim Anbieter des Proxys in den Zugangsdaten (HTTP/HTTPS-Proxy oder SOCKS5).",
+                                ) {
+                                    update { if (n == 1) it.copy(proxyType = it.proxyType.cycle()) else it.copy(proxy2Type = it.proxy2Type.cycle()) }
                                 }
                             }
-                        }
-                        item {
-                            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                                CredentialField(settings.proxyUser, "Benutzer (falls verlangt)", Modifier.weight(1f)) { user ->
-                                    update { it.copy(proxyUser = user) }
+                            item {
+                                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                    CredentialField(if (n == 1) settings.proxyHost else settings.proxy2Host, "Proxy $n: Adresse (IP oder Name)", Modifier.weight(2f)) { host ->
+                                        update { if (n == 1) it.copy(proxyHost = host) else it.copy(proxy2Host = host) }
+                                    }
+                                    CredentialField(
+                                        (if (n == 1) settings.proxyPort else settings.proxy2Port).takeIf { it > 0 }?.toString().orEmpty(),
+                                        "Port", Modifier.weight(1f), keyboardType = KeyboardType.Number,
+                                    ) { port ->
+                                        val value = port.trim().toIntOrNull() ?: 0
+                                        update { if (n == 1) it.copy(proxyPort = value) else it.copy(proxy2Port = value) }
+                                    }
                                 }
-                                CredentialField(settings.proxyPassword, "Passwort", Modifier.weight(1f), password = true) { pw ->
-                                    update { it.copy(proxyPassword = pw) }
+                            }
+                            item {
+                                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                    CredentialField(if (n == 1) settings.proxyUser else settings.proxy2User, "Benutzer Proxy $n (falls verlangt)", Modifier.weight(1f)) { user ->
+                                        update { if (n == 1) it.copy(proxyUser = user) else it.copy(proxy2User = user) }
+                                    }
+                                    CredentialField(if (n == 1) settings.proxyPassword else settings.proxy2Password, "Passwort", Modifier.weight(1f), password = true) { pw ->
+                                        update { if (n == 1) it.copy(proxyPassword = pw) else it.copy(proxy2Password = pw) }
+                                    }
                                 }
                             }
                         }
@@ -966,7 +1014,7 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                         }
                         if (settings.proxyMode != de.ayutv.data.net.ProxyMode.OFF && !settings.proxyConfig.complete) {
                             item {
-                                Text("Adresse und Port fehlen noch: Bis dahin geht alles direkt.", color = AyuColors.Live, fontSize = 14.sp)
+                                Text("${settings.proxyConfig.missing}: Bis dahin geht alles direkt.", color = AyuColors.Live, fontSize = 14.sp)
                             }
                         }
                     }
@@ -1133,7 +1181,10 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                     result != null -> "✗"
                                     else -> "Jetzt prüfen"
                                 },
-                                result?.summary() ?: "Zeigt, mit welcher IP und aus welchem Land der Stick direkt und über den Proxy zu sehen ist.",
+                                result?.summary() ?: ("Zeigt, mit welcher IP und aus welchem Land der Stick direkt und über ${settings.proxyConfig.label} " +
+                                    "zu sehen ist." + if (settings.proxyRoute == de.ayutv.data.net.ProxyRoute.CHAIN) {
+                                        " Bei Proxy 1 + Proxy 2: über Proxy 1 allein und über die ganze Kette (Proxy 2 allein nie – er soll deine IP nicht sehen)."
+                                    } else ""),
                             ) {
                                 if (running) return@SettingRow
                                 running = true
@@ -1144,16 +1195,17 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                             }
                         }
                         if (settings.proxyConfig.complete) item {
-                            // Speedtest: Ping und Geschwindigkeit über den Proxy und direkt (neutraler Messserver, eine Verbindung).
+                            // Speedtest: direkt, Proxy 1 (bzw. Proxy 2) und bei der Kette Proxy 1 → Proxy 2 (neutraler Messserver, eine Verbindung).
                             var phase by remember { mutableStateOf<String?>(null) }
                             var result by remember { mutableStateOf(de.ayutv.data.net.ProxySpeedTest.last) }
+                            val ways = listOf("direkt") + de.ayutv.data.net.ProxyCheck.plan(settings.proxyConfig).map { "über ${it.first}" }
                             SettingRow(
                                 "Proxy-Speedtest",
                                 phase?.let { "misst $it" } ?: "Jetzt messen",
                                 result?.summary()
-                                    ?: "Misst Ping und Geschwindigkeit über den Proxy und zum Vergleich direkt, je etwa 10 Sekunden über eine " +
-                                        "Verbindung wie bei einem Videostream. Die schwächste Sekunde zeigt, ob 4K oder Full HD ohne Hänger " +
-                                        "durchkommt. Verbraucht bis zu 300 MB, vorher die Wiedergabe beenden.",
+                                    ?: ("Misst Ping und Geschwindigkeit nacheinander ${ways.joinToString(", ")}, je etwa 10 Sekunden über eine " +
+                                        "Verbindung wie bei einem Videostream – so ist zu sehen, welcher Proxy bremst. Die schwächste Sekunde zeigt, " +
+                                        "ob 4K oder Full HD ohne Hänger durchkommt. Verbraucht bis zu ${ways.size * 150} MB, vorher die Wiedergabe beenden."),
                             ) {
                                 if (phase != null) return@SettingRow
                                 phase = "…"
@@ -1170,14 +1222,14 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                             SettingRow(
                                 "Meine IP-Adresse",
                                 if (running) "prüft …" else if (result == null) "Jetzt prüfen" else "",
-                                result ?: "Zeigt, mit welcher IP und aus welchem Land der Fire TV im Internet zu sehen ist – direkt und über den Proxy.",
+                                result ?: "Zeigt, mit welcher IP und aus welchem Land der Fire TV im Internet zu sehen ist – direkt und über die eingestellten Proxys.",
                             ) {
                                 if (running) return@SettingRow
                                 running = true
                                 scope.launch {
                                     val check = de.ayutv.data.net.ProxyCheck.run(container.http, settings.proxyConfig)
                                     result = if (settings.proxyConfig.active) check.summary()
-                                    else "Direkt: " + (check.direct?.let { "${it.country} · ${it.ip}" } ?: "nicht ermittelt") + "\nProxy: aus"
+                                    else "Direkt: " + (check.direct?.label ?: "nicht ermittelt") + "\nProxy: aus"
                                     running = false
                                 }
                             }

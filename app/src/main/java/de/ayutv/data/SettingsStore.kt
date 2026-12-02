@@ -3,6 +3,7 @@ package de.ayutv.data
 import de.ayutv.data.security.Credentials
 import de.ayutv.data.net.ProxyConfig
 import de.ayutv.data.net.ProxyMode
+import de.ayutv.data.net.ProxyRoute
 import de.ayutv.data.net.ProxyType
 import android.content.Context
 import androidx.datastore.preferences.core.Preferences
@@ -254,6 +255,15 @@ data class AppSettings(
      * direkt. Viele Proxys liefern nur 10–20 Mbit/s, zu wenig für 4K.
      */
     val proxyStreams: Boolean = true,
+    /** Welche Proxys: nur Proxy 1, nur Proxy 2 oder beide als Kette (DnA-TV → Proxy 1 → Proxy 2 → Anbieter). */
+    val proxyRoute: ProxyRoute = ProxyRoute.FIRST,
+    /** „Gilt für“: alle Verbindungen oder nur ausgewählte Playlists (bleibt gemerkt, solange der Proxy aus ist). */
+    val proxyScope: ProxyMode = ProxyMode.ALL,
+    val proxy2Type: ProxyType = ProxyType.HTTP,
+    val proxy2Host: String = "",
+    val proxy2Port: Int = 0,
+    val proxy2User: String = "",
+    val proxy2Password: String = "",
     /** Eigener DeepL-API-Schlüssel (Free endet auf „:fx“). */
     val deeplKey: String = "",
 ) {
@@ -261,7 +271,26 @@ data class AppSettings(
         get() = ProxyConfig(
             proxyMode, proxyType, proxyHost.trim(), proxyPort, proxyUser.trim(), proxyPassword,
             proxyPlaylists.mapNotNull { it.toLongOrNull() }.toSet(),
+            route = proxyRoute,
+            second = de.ayutv.data.net.ProxyHop(proxy2Type, proxy2Host.trim(), proxy2Port, proxy2User.trim(), proxy2Password),
         )
+
+    /** Einstellung „Proxy“: „Aus“, „Nur Proxy 1“, „Nur Proxy 2“ oder „Proxy 1 + Proxy 2“. */
+    val proxyChoiceLabel: String get() = if (proxyMode == ProxyMode.OFF) ProxyMode.OFF.label else proxyRoute.label
+
+    /** Nächste Wahl: Aus → Nur Proxy 1 → Nur Proxy 2 → Proxy 1 + Proxy 2 → Aus. */
+    fun nextProxyChoice(): AppSettings = when {
+        proxyMode == ProxyMode.OFF -> copy(proxyMode = proxyScope.takeIf { it != ProxyMode.OFF } ?: ProxyMode.ALL, proxyRoute = ProxyRoute.FIRST)
+        proxyRoute == ProxyRoute.FIRST -> copy(proxyRoute = ProxyRoute.SECOND)
+        proxyRoute == ProxyRoute.SECOND -> copy(proxyRoute = ProxyRoute.CHAIN)
+        else -> copy(proxyMode = ProxyMode.OFF)
+    }
+
+    /** „Gilt für“ umschalten: alle Verbindungen ↔ nur ausgewählte Playlists (ändert nichts, solange der Proxy aus ist). */
+    fun nextProxyScope(): AppSettings {
+        val scope = if (proxyScope == ProxyMode.SELECTED) ProxyMode.ALL else ProxyMode.SELECTED
+        return copy(proxyScope = scope, proxyMode = if (proxyMode == ProxyMode.OFF) ProxyMode.OFF else scope)
+    }
 
     /** Eigener Schlüssel aus den Einstellungen, sonst der in die App eingebaute. */
     /** Nur der eigene Schlüssel des Nutzers (die App bringt keinen mit). */
@@ -358,10 +387,19 @@ class SettingsStore(private val context: Context) {
         val proxyPassword = stringPreferencesKey("proxy_password")
         val proxyPlaylists = stringSetPreferencesKey("proxy_playlists")
         val proxyStreams = booleanPreferencesKey("proxy_streams")
+        /** Nur noch zum Lesen älterer Stände (Kette ein/aus), ersetzt durch [proxyRoute]. */
+        val proxyChain = booleanPreferencesKey("proxy_chain")
+        val proxyRoute = stringPreferencesKey("proxy_route")
+        val proxyScope = stringPreferencesKey("proxy_scope")
+        val proxy2Type = stringPreferencesKey("proxy2_type")
+        val proxy2Host = stringPreferencesKey("proxy2_host")
+        val proxy2Port = intPreferencesKey("proxy2_port")
+        val proxy2User = stringPreferencesKey("proxy2_user")
+        val proxy2Password = stringPreferencesKey("proxy2_password")
         val deeplKey = stringPreferencesKey("deepl_key")
 
         /** Verschlüsselt gespeicherte Werte (in Sicherungen im Klartext, der Schlüssel gilt nur auf diesem Gerät). */
-        val secrets = setOf(osPassword, proxyPassword, deeplKey)
+        val secrets = setOf(osPassword, proxyPassword, proxy2Password, deeplKey)
     }
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data.map { it.toSettings() }
@@ -511,6 +549,15 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.proxyPassword] = Credentials.protect(next.proxyPassword).orEmpty()
             prefs[Keys.proxyPlaylists] = next.proxyPlaylists
             prefs[Keys.proxyStreams] = next.proxyStreams
+            prefs[Keys.proxyRoute] = next.proxyRoute.name
+            // Bei eingeschaltetem Proxy ist „Gilt für“ der Modus selbst (auch wenn er von woanders kam, z. B. Handy-Einrichtung).
+            prefs[Keys.proxyScope] = (if (next.proxyMode != ProxyMode.OFF) next.proxyMode else next.proxyScope).name
+            prefs.remove(Keys.proxyChain)
+            prefs[Keys.proxy2Type] = next.proxy2Type.name
+            prefs[Keys.proxy2Host] = next.proxy2Host.trim()
+            prefs[Keys.proxy2Port] = next.proxy2Port
+            prefs[Keys.proxy2User] = next.proxy2User.trim()
+            prefs[Keys.proxy2Password] = Credentials.protect(next.proxy2Password).orEmpty()
             prefs[Keys.deeplKey] = Credentials.protect(next.deeplKey.trim()).orEmpty()
         }
     }
@@ -591,6 +638,15 @@ class SettingsStore(private val context: Context) {
         proxyUser = this[Keys.proxyUser].orEmpty(),
         proxyPassword = Credentials.reveal(this[Keys.proxyPassword]).orEmpty(),
         proxyPlaylists = this[Keys.proxyPlaylists] ?: emptySet(),
+        proxyRoute = enumOrDefault(this[Keys.proxyRoute], if (this[Keys.proxyChain] == true) ProxyRoute.CHAIN else ProxyRoute.FIRST),
+        // Ältere Stände ohne „Gilt für“: aus dem Modus (nur ausgewählte Playlists bleibt so).
+        proxyScope = enumOrDefault(this[Keys.proxyScope], ProxyMode.OFF).takeIf { it != ProxyMode.OFF }
+            ?: if (enumOrDefault(this[Keys.proxyMode], ProxyMode.OFF) == ProxyMode.SELECTED) ProxyMode.SELECTED else ProxyMode.ALL,
+        proxy2Type = enumOrDefault(this[Keys.proxy2Type], ProxyType.HTTP),
+        proxy2Host = this[Keys.proxy2Host].orEmpty(),
+        proxy2Port = this[Keys.proxy2Port] ?: 0,
+        proxy2User = this[Keys.proxy2User].orEmpty(),
+        proxy2Password = Credentials.reveal(this[Keys.proxy2Password]).orEmpty(),
         deeplKey = Credentials.reveal(this[Keys.deeplKey]).orEmpty(),
     )
 

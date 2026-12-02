@@ -786,9 +786,12 @@ private fun TechLine(stats: StreamStats, bufferedMs: Long, cushion: Boolean, dro
         add("Verworfene Frames: ${stats.droppedFrames}")
         if (stats.startupMs > 0) add("Start in ${stats.startupMs} ms")
         if (drops.isNotEmpty()) add(drops)
-        add(route)
     }
-    Text(parts.joinToString("  ·  "), color = AyuColors.Accent, fontSize = 13.sp)
+    Column {
+        Text(parts.joinToString("  ·  "), color = AyuColors.Accent, fontSize = 13.sp)
+        // Weg in eigener Zeile: bei Proxys jedes Glied der Reihe nach (Proxy 1 → Proxy 2 → Anbieter).
+        Text(route, color = AyuColors.Accent, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 2.dp))
+    }
 }
 
 @Composable

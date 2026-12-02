@@ -136,7 +136,7 @@ class BackupImport(private val store: Store) {
         // Proxy (Fire TV: Einstellungen → Proxy). Das Passwort steht nur in Sicherungen mit Passwort.
         val proxyIds = settings.firstNotNullOfOrNull { it["proxy_playlists"] as? JsonArray }.orEmpty()
             .mapNotNull { it.jsonPrimitive.contentOrNull?.toLongOrNull()?.let(ids::get) }.toSet()
-        val proxy = setting("proxy_host")?.let { host ->
+        val proxy = (setting("proxy_host") ?: setting("proxy2_host")?.let { "" })?.let { host ->
             val before = store.user.value.proxy
             ProxySettings(
                 mode = setting("proxy_mode") ?: "OFF",
@@ -146,6 +146,13 @@ class BackupImport(private val store: Store) {
                 user = setting("proxy_user").orEmpty(),
                 password = setting("proxy_password") ?: before.password.takeIf { before.host == host }.orEmpty(),
                 playlists = proxyIds,
+                // Weg (nur Proxy 1, nur Proxy 2, Kette) und Proxy 2; Passwort wie oben nur aus Sicherungen mit Passwort.
+                route = setting("proxy_route") ?: if (setting("proxy_chain") == "true") "CHAIN" else "FIRST",
+                type2 = setting("proxy2_type") ?: "HTTP",
+                host2 = setting("proxy2_host").orEmpty(),
+                port2 = setting("proxy2_port")?.toIntOrNull() ?: 0,
+                user2 = setting("proxy2_user").orEmpty(),
+                password2 = setting("proxy2_password") ?: before.password2.takeIf { before.host2 == setting("proxy2_host") }.orEmpty(),
             )
         }
 

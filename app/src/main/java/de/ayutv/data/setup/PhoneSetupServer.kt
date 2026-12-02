@@ -183,7 +183,10 @@ class PhoneSetupServer(private val container: AppContainer) {
             field("deepl_key").takeIf { it.isNotEmpty() }?.let {
                 next = next.copy(deeplKey = it, translationProvider = de.ayutv.data.TranslationProvider.DEEPL)
             }
-            // Proxy: Adresse und Port zusammen, Zugangsdaten nur wenn ausgefüllt.
+            // Proxy 1 und Proxy 2: Adresse und Port zusammen, Zugangsdaten nur wenn ausgefüllt.
+            val wasOff = next.proxyMode == de.ayutv.data.net.ProxyMode.OFF
+            val new1 = field("proxy_host").isNotEmpty()
+            val new2 = field("proxy2_host").isNotEmpty()
             field("proxy_host").takeIf { it.isNotEmpty() }?.let { hostPort ->
                 val host = hostPort.substringBeforeLast(':').removePrefix("http://").removePrefix("socks5://").trim()
                 val port = hostPort.substringAfterLast(':', "").toIntOrNull() ?: field("proxy_port").toIntOrNull() ?: next.proxyPort
@@ -191,11 +194,43 @@ class PhoneSetupServer(private val container: AppContainer) {
                     proxyHost = host,
                     proxyPort = port,
                     proxyType = if (form["proxy_type"] == "socks5") de.ayutv.data.net.ProxyType.SOCKS5 else de.ayutv.data.net.ProxyType.HTTP,
-                    proxyMode = if (next.proxyMode == de.ayutv.data.net.ProxyMode.OFF) de.ayutv.data.net.ProxyMode.ALL else next.proxyMode,
                 )
             }
             field("proxy_user").takeIf { it.isNotEmpty() }?.let { next = next.copy(proxyUser = it) }
             form["proxy_password"]?.takeIf { it.isNotEmpty() }?.let { next = next.copy(proxyPassword = it) }
+            field("proxy2_host").takeIf { it.isNotEmpty() }?.let { hostPort ->
+                val host = hostPort.substringBeforeLast(':').removePrefix("http://").removePrefix("socks5://").trim()
+                val port = hostPort.substringAfterLast(':', "").toIntOrNull() ?: next.proxy2Port
+                next = next.copy(
+                    proxy2Host = host,
+                    proxy2Port = port,
+                    proxy2Type = if (form["proxy2_type"] == "socks5") de.ayutv.data.net.ProxyType.SOCKS5 else de.ayutv.data.net.ProxyType.HTTP,
+                )
+            }
+            field("proxy2_user").takeIf { it.isNotEmpty() }?.let { next = next.copy(proxy2User = it) }
+            form["proxy2_password"]?.takeIf { it.isNotEmpty() }?.let { next = next.copy(proxy2Password = it) }
+            // Weg: aus, nur Proxy 1, nur Proxy 2 oder beide. War der Proxy aus und bleibt die Auswahl auf „Aus“, schaltet eine
+            // neu eingetragene Adresse ihn ein (nur Proxy 1, nur Proxy 2 oder – mit beiden Adressen – die Kette).
+            val picked = form["proxy_route"]
+            if (picked == "off" && !wasOff) {
+                next = next.copy(proxyMode = de.ayutv.data.net.ProxyMode.OFF)
+            } else {
+                val route = when (picked) {
+                    "first" -> de.ayutv.data.net.ProxyRoute.FIRST
+                    "second" -> de.ayutv.data.net.ProxyRoute.SECOND
+                    "chain" -> de.ayutv.data.net.ProxyRoute.CHAIN
+                    else -> if (!wasOff) null else when {
+                        new1 && new2 -> de.ayutv.data.net.ProxyRoute.CHAIN
+                        new1 -> de.ayutv.data.net.ProxyRoute.FIRST
+                        new2 -> de.ayutv.data.net.ProxyRoute.SECOND
+                        else -> null
+                    }
+                }
+                if (route != null) next = next.copy(
+                    proxyRoute = route,
+                    proxyMode = if (wasOff) next.proxyScope.takeIf { it != de.ayutv.data.net.ProxyMode.OFF } ?: de.ayutv.data.net.ProxyMode.ALL else next.proxyMode,
+                )
+            }
             next
         }
         val lines = mutableListOf<KeyCheck.Line>()
@@ -258,13 +293,33 @@ class PhoneSetupServer(private val container: AppContainer) {
             dann unter „API-Schlüssel“ den Schlüssel kopieren (endet auf <b>:fx</b>). Mit dem Speichern wird DeepL als Übersetzer eingestellt.</p>
             <label>DeepL-API-Schlüssel<input name=deepl_key autocomplete=off placeholder="${if (settings.deeplKey.isNotBlank()) "gespeichert – nur zum Ändern ausfüllen" else "…:fx"}"></label>
 
-            <h2>Proxy nur für DnA-TV (optional) ${status(settings.proxyHost.isNotBlank())}</h2>
-            <p>Zugangsdaten vom Proxy-Anbieter. Mit dem Speichern läuft DnA-TV über den Proxy (einschränken auf
-            einzelne Playlists: am Fernseher unter Einstellungen → Proxy).</p>
+            <h2>Proxy nur für DnA-TV (optional) ${status(settings.proxyMode != de.ayutv.data.net.ProxyMode.OFF && settings.proxyConfig.complete)}</h2>
+            <p>Zugangsdaten vom Proxy-Anbieter. Weg: nur Proxy 1, nur Proxy 2 oder beide hintereinander – doppelter Schutz:
+            DnA-TV → Proxy 1 → Proxy 2 → Anbieter, der Anbieter sieht nur die IP von Proxy 2, deine eigene IP kennt allein
+            Proxy 1 (beide Proxys müssen Tunnel erlauben: SOCKS5 immer, HTTP-Proxys meist). Steht der Weg auf „Aus“, schaltet
+            eine neu eingetragene Adresse den Proxy gleich ein. Auf einzelne Playlists einschränken: am Fernseher unter
+            Einstellungen → Proxy.</p>
+            <label>Weg<select name=proxy_route>${
+                listOf("off" to "Aus", "first" to "Nur Proxy 1", "second" to "Nur Proxy 2", "chain" to "Proxy 1 + Proxy 2").joinToString("") { (value, label) ->
+                    val current = when {
+                        settings.proxyMode == de.ayutv.data.net.ProxyMode.OFF -> "off"
+                        settings.proxyRoute == de.ayutv.data.net.ProxyRoute.SECOND -> "second"
+                        settings.proxyRoute == de.ayutv.data.net.ProxyRoute.CHAIN -> "chain"
+                        else -> "first"
+                    }
+                    "<option value=$value${if (value == current) " selected" else ""}>$label</option>"
+                }
+            }</select></label>
+            <p><b>Proxy 1</b></p>
             <label>Art<select name=proxy_type><option value=http${if (settings.proxyType == de.ayutv.data.net.ProxyType.HTTP) " selected" else ""}>HTTP</option><option value=socks5${if (settings.proxyType == de.ayutv.data.net.ProxyType.SOCKS5) " selected" else ""}>SOCKS5</option></select></label>
             <label>Adresse:Port<input name=proxy_host autocomplete=off placeholder="${if (settings.proxyHost.isNotBlank()) esc(settings.proxyHost + ":" + settings.proxyPort) else "z. B. 203.0.113.5:8080"}"></label>
             <label>Benutzer<input name=proxy_user autocomplete=off value="${esc(settings.proxyUser)}"></label>
             <label>Passwort<input name=proxy_password type=password autocomplete=off placeholder="${if (settings.proxyPassword.isNotEmpty()) "gespeichert" else ""}"></label>
+            <p><b>Proxy 2</b></p>
+            <label>Art<select name=proxy2_type><option value=http${if (settings.proxy2Type == de.ayutv.data.net.ProxyType.HTTP) " selected" else ""}>HTTP</option><option value=socks5${if (settings.proxy2Type == de.ayutv.data.net.ProxyType.SOCKS5) " selected" else ""}>SOCKS5</option></select></label>
+            <label>Adresse:Port<input name=proxy2_host autocomplete=off placeholder="${if (settings.proxy2Host.isNotBlank()) esc(settings.proxy2Host + ":" + settings.proxy2Port) else "z. B. 198.51.100.7:1080"}"></label>
+            <label>Benutzer<input name=proxy2_user autocomplete=off value="${esc(settings.proxy2User)}"></label>
+            <label>Passwort<input name=proxy2_password type=password autocomplete=off placeholder="${if (settings.proxy2Password.isNotEmpty()) "gespeichert" else ""}"></label>
 
             <h2>Playlist hinzufügen (optional)</h2>
             <label>Name<input name=m3u_name placeholder="z. B. Mein Anbieter"></label>

@@ -81,7 +81,10 @@ data class Programme(
 /** Titel für TV-Guide, Senderliste und Vorschau; bei Sport mit der Partie vorn (wie auf dem Fire TV). */
 fun Programme.display(): String = de.ayutv.data.parse.ProgrammeText.display(title, subtitle, description, category, start, stop)
 
-/** Proxy: [mode] OFF/ALL/SELECTED, [type] HTTP/SOCKS5, [playlists] = Playlists bei SELECTED. */
+/**
+ * Proxy: [mode] OFF/ALL/SELECTED, [type] HTTP/SOCKS5, [playlists] = Playlists bei SELECTED. [chain]: zweiter Proxy
+ * dahinter (DnA-TV → Proxy 1 → Proxy 2 → Anbieter) mit den Angaben `…2`.
+ */
 @Serializable
 data class ProxySettings(
     val mode: String = "OFF",
@@ -91,6 +94,13 @@ data class ProxySettings(
     val user: String = "",
     val password: String = "",
     val playlists: Set<Long> = emptySet(),
+    /** Weg: „FIRST“ (nur Proxy 1), „SECOND“ (nur Proxy 2) oder „CHAIN“ (Proxy 1 → Proxy 2), wie [de.ayutv.data.net.ProxyRoute]. */
+    val route: String = "FIRST",
+    val type2: String = "HTTP",
+    val host2: String = "",
+    val port2: Int = 0,
+    val user2: String = "",
+    val password2: String = "",
 )
 
 @Serializable

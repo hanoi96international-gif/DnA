@@ -231,7 +231,7 @@ class Backup(private val container: AppContainer) {
     companion object {
         const val FORMAT = "dna-tv-backup"
         /** Einstellungen mit Passwörtern und Schlüsseln (nur in Sicherungen mit Passwort). */
-        private val SECRET_SETTINGS = setOf("opensubtitles_password", "proxy_password", "deepl_key")
+        private val SECRET_SETTINGS = setOf("opensubtitles_password", "proxy_password", "proxy2_password", "deepl_key")
         private val PRETTY = Json { prettyPrint = true }
 
         /** Favoriten-Schlüssel beginnen mit der Playlist-Nummer („3:c:1234“): auf die neue Nummer umschreiben. */
