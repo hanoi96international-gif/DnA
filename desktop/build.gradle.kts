@@ -72,6 +72,7 @@ sourceSets {
             "de/ayutv/data/sport/Venues.kt",
             "de/ayutv/data/sport/IntlScores.kt",
             "de/ayutv/data/net/AppProxy.kt",
+            "de/ayutv/data/net/ProxyChain.kt",
             "de/ayutv/data/net/ProxyCheck.kt",
             "de/ayutv/data/net/SecureNet.kt",
             "de/ayutv/data/net/DlnaCast.kt",

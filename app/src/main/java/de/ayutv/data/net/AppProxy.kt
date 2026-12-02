@@ -24,6 +24,20 @@ enum class ProxyType(val label: String) {
     SOCKS5("SOCKS5"),
 }
 
+/** Ein Proxy: Art, Adresse und Anmeldung (für die Kette, [ProxyChain]). */
+data class ProxyHop(
+    val type: ProxyType = ProxyType.HTTP,
+    val host: String = "",
+    val port: Int = 0,
+    val user: String = "",
+    val password: String = "",
+) {
+    val complete: Boolean get() = host.isNotBlank() && port in 1..65535
+
+    /** Ohne Passwort (Protokolle, Fehlerberichte). */
+    override fun toString(): String = "${type.label} ${host.trim()}:$port" + if (user.isNotEmpty()) " mit Anmeldung" else ""
+}
+
 data class ProxyConfig(
     val mode: ProxyMode = ProxyMode.OFF,
     val type: ProxyType = ProxyType.HTTP,
@@ -33,9 +47,27 @@ data class ProxyConfig(
     val password: String = "",
     /** Playlists (IDs), deren Verbindungen über den Proxy laufen ([ProxyMode.SELECTED]). */
     val playlists: Set<Long> = emptySet(),
+    /** Zweiter Proxy hinter dem ersten: DnA-TV → Proxy 1 → [second] → Anbieter ([ProxyChain]). */
+    val chain: Boolean = false,
+    val second: ProxyHop = ProxyHop(),
 ) {
     val complete: Boolean get() = host.isNotBlank() && port in 1..65535
     val active: Boolean get() = mode != ProxyMode.OFF && complete
+
+    /** Proxy 1 (die Felder oben). */
+    val first: ProxyHop get() = ProxyHop(type, host.trim(), port, user, password)
+
+    /** Beide Proxys vollständig eingetragen und die Kette eingeschaltet (auch testbar, solange der Proxy aus ist). */
+    val chainComplete: Boolean get() = chain && complete && second.complete
+
+    /** Die Kette ist in Betrieb: Verbindungen laufen über Proxy 1 und Proxy 2. */
+    val chained: Boolean get() = active && chainComplete
+
+    /** Kette eingeschaltet, Proxy 2 aber unvollständig: Bis dahin läuft alles nur über Proxy 1. */
+    val secondMissing: Boolean get() = chain && !second.complete
+
+    /** Die Proxys der Reihe nach (einer oder zwei). */
+    val hops: List<ProxyHop> get() = if (chainComplete) listOf(first, second.copy(host = second.host.trim())) else listOf(first)
 
     fun toProxy(): Proxy = Proxy(
         if (type == ProxyType.SOCKS5) Proxy.Type.SOCKS else Proxy.Type.HTTP,
@@ -49,14 +81,19 @@ data class ProxyConfig(
  * die Server dieser Playlists und die, auf die sie weiterleiten (Lastverteiler der Anbieter). Geräte im
  * Heimnetz (Handy-Fernbedienung) laufen nie über den Proxy.
  *
+ * Mit zweitem Proxy (Kette) geht jede dieser Verbindungen über Proxy 1 und dann Proxy 2 ([ProxyChain]); OkHttp
+ * spricht dafür den lokalen Eingang der Kette an.
+ *
  * Fällt der Proxy aus, geht nichts heimlich direkt raus: OkHttp bekommt nur den Proxy als Weg, die Verbindung
- * scheitert, und [lastFailure] sagt dem Player, warum.
+ * scheitert, und [lastFailure] sagt dem Player, warum. Dasselbe gilt für jedes Glied der Kette.
  */
 object AppProxy {
     @Volatile private var config: ProxyConfig? = null
     @Volatile private var hosts: Set<String> = emptySet()
     private val learned: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val loaded = CountDownLatch(1)
+    /** Eingang der Kette (nur solange die Kette in Betrieb ist). */
+    @Volatile private var relay: ProxyChain.Relay? = null
 
     class Failure(val at: Long, val message: String)
 
@@ -75,8 +112,33 @@ object AppProxy {
             lastFailure = null
         }
         config = next
+        // Kette aus: Eingang schließen (laufende Verbindungen laufen über ihn zu Ende).
+        if (!next.chained) synchronized(this) {
+            relay?.close()
+            relay = null
+        }
         loaded.countDown()
     }
+
+    /**
+     * Weg über die Kette: der lokale Eingang ([ProxyChain.Relay]). Startet er nicht, ein Weg ins Leere – die
+     * Verbindung scheitert, statt direkt rauszugehen.
+     */
+    private fun chainRoute(): Proxy {
+        relay?.takeIf { it.isOpen }?.let { return it.proxy }
+        synchronized(this) {
+            relay?.takeIf { it.isOpen }?.let { return it.proxy }
+            return try {
+                ProxyChain.Relay({ current.takeIf { it.chained }?.hops.orEmpty() }) { fail(it) }.also { relay = it }.proxy
+            } catch (e: IOException) {
+                fail("Proxy-Kette startet nicht (${e.message ?: e.javaClass.simpleName})")
+                NOWHERE
+            }
+        }
+    }
+
+    /** Gibt es nicht (Endung .invalid): Verbindungen darüber scheitern sicher. */
+    private val NOWHERE = Proxy(Proxy.Type.SOCKS, InetSocketAddress.createUnresolved("proxy-kette.invalid", 9))
 
     /** Läuft eine Verbindung zu [host] über den Proxy? */
     fun proxies(host: String?): Boolean {
@@ -101,7 +163,11 @@ object AppProxy {
             // Gleich nach dem Start: kurz auf die Einstellungen warten, damit nichts vorher direkt rausgeht.
             if (config == null) runCatching { loaded.await(5, TimeUnit.SECONDS) }
             val c = config
-            return if (c != null && proxies(uri?.host)) listOf(c.toProxy()) else listOf(Proxy.NO_PROXY)
+            return when {
+                c == null || !proxies(uri?.host) -> listOf(Proxy.NO_PROXY)
+                c.chained -> listOf(chainRoute())
+                else -> listOf(c.toProxy())
+            }
         }
 
         override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {
@@ -110,10 +176,17 @@ object AppProxy {
             val text = ioe?.message.orEmpty()
             if (text.contains("closed", ignoreCase = true) || text.contains("canceled", ignoreCase = true) || ioe is java.io.InterruptedIOException && text.isEmpty()) return
             if (config?.active != true) return
+            val target = uri?.host?.lowercase()
+            // Kette: Der Eingang hat schon genau gemeldet, welcher Proxy scheiterte und warum.
+            ProxyChain.relayAt(sa)?.let { r ->
+                if (System.currentTimeMillis() - r.lastErrorAt > 15_000) {
+                    fail("Proxy-Kette: keine Verbindung (${ioe?.message ?: "keine Antwort"})" + (target?.let { " · Ziel $it" } ?: ""))
+                }
+                return
+            }
             // SOCKS-Antwort 2: Der Proxy ist erreichbar, lässt aber dieses Ziel nicht zu (Regel beim Proxy-Anbieter).
             // Kurzbericht 28.11. hieß das „Proxy nicht erreichbar (SOCKS: Connection not allowed by ruleset)“ – ohne
             // Ziel war nicht zu sehen, welcher Server (Anbieter, TV-Guide, Bilder, Updates) gesperrt ist.
-            val target = uri?.host?.lowercase()
             if (text.contains("not allowed by ruleset", ignoreCase = true)) {
                 fail("Proxy sperrt das Ziel ${target ?: "?"} (Regel des Proxys)")
             } else {
@@ -173,6 +246,10 @@ object AppProxy {
     /** SOCKS5 mit Anmeldung: Java fragt die Zugangsdaten über den systemweiten Authenticator ab. */
     val socksAuthenticator = object : java.net.Authenticator() {
         override fun getPasswordAuthentication(): PasswordAuthentication? {
+            // Eingang der Kette auf diesem Gerät: dessen zufällige Anmeldung.
+            if (requestingProtocol?.startsWith("SOCKS", ignoreCase = true) == true) {
+                ProxyChain.credentialsFor(requestingHost, requestingSite, requestingPort)?.let { return it }
+            }
             val c = config ?: return null
             if (c.type != ProxyType.SOCKS5 || c.user.isEmpty()) return null
             if (requestingProtocol?.startsWith("SOCKS", ignoreCase = true) != true) return null

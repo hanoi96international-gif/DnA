@@ -254,6 +254,13 @@ data class AppSettings(
      * direkt. Viele Proxys liefern nur 10–20 Mbit/s, zu wenig für 4K.
      */
     val proxyStreams: Boolean = true,
+    /** Zweiter Proxy (Kette): DnA-TV → Proxy 1 → Proxy 2 → Anbieter. */
+    val proxyChain: Boolean = false,
+    val proxy2Type: ProxyType = ProxyType.HTTP,
+    val proxy2Host: String = "",
+    val proxy2Port: Int = 0,
+    val proxy2User: String = "",
+    val proxy2Password: String = "",
     /** Eigener DeepL-API-Schlüssel (Free endet auf „:fx“). */
     val deeplKey: String = "",
 ) {
@@ -261,6 +268,8 @@ data class AppSettings(
         get() = ProxyConfig(
             proxyMode, proxyType, proxyHost.trim(), proxyPort, proxyUser.trim(), proxyPassword,
             proxyPlaylists.mapNotNull { it.toLongOrNull() }.toSet(),
+            chain = proxyChain,
+            second = de.ayutv.data.net.ProxyHop(proxy2Type, proxy2Host.trim(), proxy2Port, proxy2User.trim(), proxy2Password),
         )
 
     /** Eigener Schlüssel aus den Einstellungen, sonst der in die App eingebaute. */
@@ -358,10 +367,16 @@ class SettingsStore(private val context: Context) {
         val proxyPassword = stringPreferencesKey("proxy_password")
         val proxyPlaylists = stringSetPreferencesKey("proxy_playlists")
         val proxyStreams = booleanPreferencesKey("proxy_streams")
+        val proxyChain = booleanPreferencesKey("proxy_chain")
+        val proxy2Type = stringPreferencesKey("proxy2_type")
+        val proxy2Host = stringPreferencesKey("proxy2_host")
+        val proxy2Port = intPreferencesKey("proxy2_port")
+        val proxy2User = stringPreferencesKey("proxy2_user")
+        val proxy2Password = stringPreferencesKey("proxy2_password")
         val deeplKey = stringPreferencesKey("deepl_key")
 
         /** Verschlüsselt gespeicherte Werte (in Sicherungen im Klartext, der Schlüssel gilt nur auf diesem Gerät). */
-        val secrets = setOf(osPassword, proxyPassword, deeplKey)
+        val secrets = setOf(osPassword, proxyPassword, proxy2Password, deeplKey)
     }
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data.map { it.toSettings() }
@@ -511,6 +526,12 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.proxyPassword] = Credentials.protect(next.proxyPassword).orEmpty()
             prefs[Keys.proxyPlaylists] = next.proxyPlaylists
             prefs[Keys.proxyStreams] = next.proxyStreams
+            prefs[Keys.proxyChain] = next.proxyChain
+            prefs[Keys.proxy2Type] = next.proxy2Type.name
+            prefs[Keys.proxy2Host] = next.proxy2Host.trim()
+            prefs[Keys.proxy2Port] = next.proxy2Port
+            prefs[Keys.proxy2User] = next.proxy2User.trim()
+            prefs[Keys.proxy2Password] = Credentials.protect(next.proxy2Password).orEmpty()
             prefs[Keys.deeplKey] = Credentials.protect(next.deeplKey.trim()).orEmpty()
         }
     }
@@ -591,6 +612,12 @@ class SettingsStore(private val context: Context) {
         proxyUser = this[Keys.proxyUser].orEmpty(),
         proxyPassword = Credentials.reveal(this[Keys.proxyPassword]).orEmpty(),
         proxyPlaylists = this[Keys.proxyPlaylists] ?: emptySet(),
+        proxyChain = this[Keys.proxyChain] ?: false,
+        proxy2Type = enumOrDefault(this[Keys.proxy2Type], ProxyType.HTTP),
+        proxy2Host = this[Keys.proxy2Host].orEmpty(),
+        proxy2Port = this[Keys.proxy2Port] ?: 0,
+        proxy2User = this[Keys.proxy2User].orEmpty(),
+        proxy2Password = Credentials.reveal(this[Keys.proxy2Password]).orEmpty(),
         deeplKey = Credentials.reveal(this[Keys.deeplKey]).orEmpty(),
     )
 

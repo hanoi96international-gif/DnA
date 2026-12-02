@@ -146,6 +146,13 @@ class BackupImport(private val store: Store) {
                 user = setting("proxy_user").orEmpty(),
                 password = setting("proxy_password") ?: before.password.takeIf { before.host == host }.orEmpty(),
                 playlists = proxyIds,
+                // Zweiter Proxy (Kette); Passwort wie oben nur aus Sicherungen mit Passwort.
+                chain = setting("proxy_chain") == "true",
+                type2 = setting("proxy2_type") ?: "HTTP",
+                host2 = setting("proxy2_host").orEmpty(),
+                port2 = setting("proxy2_port")?.toIntOrNull() ?: 0,
+                user2 = setting("proxy2_user").orEmpty(),
+                password2 = setting("proxy2_password") ?: before.password2.takeIf { before.host2 == setting("proxy2_host") }.orEmpty(),
             )
         }
 

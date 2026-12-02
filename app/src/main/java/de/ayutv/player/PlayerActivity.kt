@@ -359,7 +359,9 @@ class PlayerActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         watchMirroring()
         // Proxy an: einmal nachsehen, mit welcher IP und welchem Land die Streams laufen (für die Stream-Info).
-        if (de.ayutv.data.net.AppProxy.current.active && de.ayutv.data.net.ProxyCheck.last?.proxied == null) {
+        if (de.ayutv.data.net.AppProxy.current.active &&
+            de.ayutv.data.net.ProxyCheck.last.let { it == null || it.proxied == null || it.chain != de.ayutv.data.net.AppProxy.current.chained }
+        ) {
             lifecycleScope.launch { runCatching { de.ayutv.data.net.ProxyCheck.run(container.http, de.ayutv.data.net.AppProxy.current) } }
         }
         frameRateMatcher = FrameRateMatcher(this)
@@ -1074,7 +1076,10 @@ class PlayerActivity : ComponentActivity() {
         // Land/IP stammen aus der letzten Proxy-Prüfung, nicht aus diesem Stream: Wechselt der Proxy den Ausgang, stand hier
         // ein alter Standort (Kurzbericht 21.11.: Wiedergabe „France“, Prüfung desselben Tages „Austria“). Deshalb mit Zeit.
         val check = de.ayutv.data.net.ProxyCheck.last
-        return "Weg: über Proxy" + (check?.let { c -> c.proxied?.let { " (${it.country} · ${it.ip}, geprüft ${c.timeLabel()})" } } ?: "")
+        // Kette: Land/IP sind der Ausgang von Proxy 2 (nur der ist beim Anbieter zu sehen).
+        val chain = de.ayutv.data.net.AppProxy.current.chained
+        return (if (chain) "Weg: über Proxy-Kette (Proxy 1 → Proxy 2)" else "Weg: über Proxy") +
+            (check?.takeIf { it.chain == chain }?.let { c -> c.proxied?.let { " (${it.country} · ${it.ip}, geprüft ${c.timeLabel()})" } } ?: "")
     }
 
     private fun retryLater() {

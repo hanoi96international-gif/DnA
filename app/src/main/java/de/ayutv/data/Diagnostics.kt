@@ -91,7 +91,9 @@ object Diagnostics {
 
         de.ayutv.data.net.NetInfo.sample(context).let { out.append("Verbindung jetzt: ${it.label}" + (if (it.rssi < 0) ", Signal ${it.rssi} dBm" else "") + "\n") }
         de.ayutv.data.net.ProxyCheck.last?.let { r ->
-            out.append("Proxy-Prüfung ${r.timeLabel()}: " + (r.proxied?.let { "über Proxy ${it.country} · ${it.ip}" } ?: "Proxy nicht erreichbar") +
+            val via = if (r.chain) "Kette" else "Proxy"
+            out.append("Proxy-Prüfung ${r.timeLabel()}: " + (r.proxied?.let { "über $via ${it.country} · ${it.ip}" } ?: "$via nicht erreichbar") +
+                (if (r.chain) ", Proxy 1 allein " + (r.first?.let { it.country } ?: "nicht erreichbar") else "") +
                 (r.direct?.let { ", direkt ${it.country}" } ?: "") + (r.error?.let { ", Fehler: $it" } ?: "") + "\n")
         }
         de.ayutv.data.net.ProxySpeedTest.last?.let { out.append(it.report()).append('\n') }
@@ -158,6 +160,7 @@ object Diagnostics {
             out.append("Zeitversatz ${s.liveTimeshift} (${s.timeshiftMinutes} min), TV-Guide eigener ${s.ownGuideOnly}, frei ${s.internetGuide}, Verschiebung ${s.epgShiftHours} h\n")
             out.append("Vereine ${s.followedTeams.size}, Stichwörter ${s.alertKeywords.size}, Handy-Fernbedienung ${s.phoneRemote}\n")
             out.append("Proxy ${s.proxyMode}" + (if (s.proxyMode != de.ayutv.data.net.ProxyMode.OFF) " ${s.proxyType}, Anmeldung ${s.proxyUser.isNotBlank()}, Videos über Proxy ${if (s.proxyStreams) "An" else "Aus"}, Playlists ${s.proxyPlaylists.size}" else "") +
+                (if (s.proxyChain) ", Kette: Proxy 2 ${s.proxy2Type}, Anmeldung ${s.proxy2User.isNotBlank()}" + (if (s.proxyConfig.second.complete) "" else ", unvollständig (nur Proxy 1)") else "") +
                 (de.ayutv.data.net.AppProxy.lastFailure?.let { ", zuletzt: ${it.message}" } ?: "") + "\n")
         }
 
@@ -255,7 +258,7 @@ object Diagnostics {
         }
         runCatching {
             val s = container.settings.current()
-            out += listOf(s.openSubtitlesUser, s.openSubtitlesPassword, s.openSubtitlesApiKey, s.proxyUser, s.proxyPassword, s.deeplKey)
+            out += listOf(s.openSubtitlesUser, s.openSubtitlesPassword, s.openSubtitlesApiKey, s.proxyUser, s.proxyPassword, s.proxy2User, s.proxy2Password, s.deeplKey)
         }
         return out
     }

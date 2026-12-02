@@ -737,7 +737,7 @@ private fun chooseFile(): File? {
     return File(dialog.directory, name)
 }
 
-/** Proxy wie auf dem Fire TV: aus, für alles oder nur für ausgewählte Playlists; HTTP oder SOCKS5. */
+/** Proxy wie auf dem Fire TV: aus, für alles oder nur für ausgewählte Playlists; HTTP oder SOCKS5; auf Wunsch zwei als Kette. */
 @Composable
 private fun ProxySection(app: AppState, playlists: List<Playlist>) {
     val saved = app.store.user.collectAsState().value.proxy
@@ -748,9 +748,18 @@ private fun ProxySection(app: AppState, playlists: List<Playlist>) {
     var user by remember(saved) { mutableStateOf(saved.user) }
     var password by remember(saved) { mutableStateOf(saved.password) }
     var selected by remember(saved) { mutableStateOf(saved.playlists) }
+    var chain by remember(saved) { mutableStateOf(saved.chain) }
+    var type2 by remember(saved) { mutableStateOf(saved.type2) }
+    var host2 by remember(saved) { mutableStateOf(saved.host2) }
+    var port2 by remember(saved) { mutableStateOf(if (saved.port2 > 0) saved.port2.toString() else "") }
+    var user2 by remember(saved) { mutableStateOf(saved.user2) }
+    var password2 by remember(saved) { mutableStateOf(saved.password2) }
     var testing by remember { mutableStateOf(false) }
 
-    fun current() = ProxySettings(mode, type, host.trim(), port.trim().toIntOrNull() ?: 0, user.trim(), password, selected)
+    fun current() = ProxySettings(
+        mode, type, host.trim(), port.trim().toIntOrNull() ?: 0, user.trim(), password, selected,
+        chain, type2, host2.trim(), port2.trim().toIntOrNull() ?: 0, user2.trim(), password2,
+    )
 
     Column(Modifier.width(560.dp)) {
         Label("Nur für DnA-TV, keine VPN-App nötig. Geräte im Heimnetz (Fire TV, Handy) laufen nie über den Proxy.", Type.small, maxLines = 2)
@@ -775,6 +784,28 @@ private fun ProxySection(app: AppState, playlists: List<Playlist>) {
             }
             Field("Benutzer (optional)", user, { user = it })
             Field("Passwort (optional)", password, { password = it }, secret = true)
+            Spacer(Modifier.height(6.dp))
+            ListRow((if (chain) "☑ " else "☐ ") + "Zweiter Proxy (Kette): DnA-TV → Proxy 1 → Proxy 2 → Anbieter", { chain = !chain })
+            if (chain) {
+                Label(
+                    "Der Anbieter sieht nur die IP von Proxy 2, deine eigene IP kennt allein Proxy 1. Beide Proxys müssen Tunnel " +
+                        "erlauben (SOCKS5 immer, HTTP meist). Jedes Paket läuft über zwei Proxys: Ping höher.",
+                    Type.small, maxLines = 3,
+                )
+                Row {
+                    listOf("HTTP", "SOCKS5").forEach { value ->
+                        Selectable({ type2 = value }, selected = type2 == value) { Label(value) }
+                        Spacer(Modifier.width(6.dp))
+                    }
+                }
+                Row {
+                    Field("Server Proxy 2", host2, { host2 = it }, Modifier.weight(1f))
+                    Spacer(Modifier.width(8.dp))
+                    Field("Port", port2, { port2 = it.filter(Char::isDigit).take(5) }, Modifier.width(110.dp))
+                }
+                Field("Benutzer Proxy 2 (optional)", user2, { user2 = it })
+                Field("Passwort Proxy 2 (optional)", password2, { password2 = it }, secret = true)
+            }
             if (mode == "SELECTED") {
                 Label("Über den Proxy:", Type.small, Modifier.padding(top = 6.dp))
                 playlists.forEach { p ->
@@ -788,9 +819,18 @@ private fun ProxySection(app: AppState, playlists: List<Playlist>) {
             TextButton("Speichern", {
                 val next = current()
                 if (next.mode != "OFF" && (next.host.isEmpty() || next.port !in 1..65535)) return@TextButton app.toast("Bitte Server und Port eintragen")
+                if (next.mode != "OFF" && next.chain && (next.host2.isEmpty() || next.port2 !in 1..65535)) {
+                    return@TextButton app.toast("Bitte Server und Port von Proxy 2 eintragen")
+                }
                 app.store.updateUser { it.copy(proxy = next) }
                 app.applyProxy()
-                app.toast(if (next.mode == "OFF") "Proxy aus" else "Proxy gespeichert. Gilt ab dem nächsten Sender.")
+                app.toast(
+                    when {
+                        next.mode == "OFF" -> "Proxy aus"
+                        next.chain -> "Proxy-Kette gespeichert (Proxy 1 → Proxy 2). Gilt ab dem nächsten Sender."
+                        else -> "Proxy gespeichert. Gilt ab dem nächsten Sender."
+                    },
+                )
             }, primary = true)
             Spacer(Modifier.width(8.dp))
             TextButton(if (testing) "Teste …" else "Testen", {

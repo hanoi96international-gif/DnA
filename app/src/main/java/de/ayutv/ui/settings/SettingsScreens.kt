@@ -893,8 +893,8 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                     item(key = "group-proxy") {
                         SettingRow(
                             if (openGroup == "proxy") "Proxy  ▾" else "Proxy  ›",
-                            settings.proxyMode.label,
-                            "Eigene IP nur für DnA-TV, z. B. aus einem anderen Land: Art, Adresse, Anmeldung und ob Videos darüber laufen.",
+                            settings.proxyMode.label + if (settings.proxyMode != de.ayutv.data.net.ProxyMode.OFF && settings.proxyChain) " · 2 Proxys" else "",
+                            "Eigene IP nur für DnA-TV, z. B. aus einem anderen Land: Art, Adresse, Anmeldung, zweiter Proxy (Kette) und ob Videos darüber laufen.",
                         ) { openGroup = if (openGroup == "proxy") null else "proxy" }
                     }
                     if (openGroup == "proxy") {
@@ -907,13 +907,17 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                             ) { update { it.copy(proxyMode = it.proxyMode.cycle()) } }
                         }
                         item {
-                            SettingRow("Art", settings.proxyType.label, "Steht beim Anbieter in den Zugangsdaten (HTTP/HTTPS-Proxy oder SOCKS5).") {
+                            SettingRow(
+                                if (settings.proxyChain) "Art (Proxy 1)" else "Art",
+                                settings.proxyType.label,
+                                "Steht beim Anbieter in den Zugangsdaten (HTTP/HTTPS-Proxy oder SOCKS5).",
+                            ) {
                                 update { it.copy(proxyType = it.proxyType.cycle()) }
                             }
                         }
                         item {
                             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                                CredentialField(settings.proxyHost, "Adresse (IP oder Name)", Modifier.weight(2f)) { host ->
+                                CredentialField(settings.proxyHost, if (settings.proxyChain) "Proxy 1: Adresse (IP oder Name)" else "Adresse (IP oder Name)", Modifier.weight(2f)) { host ->
                                     update { it.copy(proxyHost = host) }
                                 }
                                 CredentialField(settings.proxyPort.takeIf { it > 0 }?.toString().orEmpty(), "Port", Modifier.weight(1f), keyboardType = KeyboardType.Number) { port ->
@@ -928,6 +932,48 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                 }
                                 CredentialField(settings.proxyPassword, "Passwort", Modifier.weight(1f), password = true) { pw ->
                                     update { it.copy(proxyPassword = pw) }
+                                }
+                            }
+                        }
+                        item {
+                            SettingRow(
+                                "Zweiter Proxy (Kette)",
+                                onOff(settings.proxyChain),
+                                "Doppelter Schutz: DnA-TV → Proxy 1 → Proxy 2 → Anbieter. Der Anbieter sieht nur die IP von Proxy 2, " +
+                                    "Proxy 2 nur die von Proxy 1 – deine eigene IP kennt allein Proxy 1. Beide Proxys müssen Tunnel " +
+                                    "erlauben (SOCKS5 immer, HTTP-Proxys meist). Jedes Datenpaket läuft über zwei Proxys: Ping höher, " +
+                                    "für 4K beide Wege schnell genug wählen (Proxy-Speedtest).",
+                            ) { update { it.copy(proxyChain = !it.proxyChain) } }
+                        }
+                        if (settings.proxyChain) {
+                            item {
+                                SettingRow("Art (Proxy 2)", settings.proxy2Type.label, "Steht beim Anbieter des zweiten Proxys in den Zugangsdaten.") {
+                                    update { it.copy(proxy2Type = it.proxy2Type.cycle()) }
+                                }
+                            }
+                            item {
+                                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                    CredentialField(settings.proxy2Host, "Proxy 2: Adresse (IP oder Name)", Modifier.weight(2f)) { host ->
+                                        update { it.copy(proxy2Host = host) }
+                                    }
+                                    CredentialField(settings.proxy2Port.takeIf { it > 0 }?.toString().orEmpty(), "Port", Modifier.weight(1f), keyboardType = KeyboardType.Number) { port ->
+                                        update { it.copy(proxy2Port = port.trim().toIntOrNull() ?: 0) }
+                                    }
+                                }
+                            }
+                            item {
+                                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                    CredentialField(settings.proxy2User, "Benutzer Proxy 2 (falls verlangt)", Modifier.weight(1f)) { user ->
+                                        update { it.copy(proxy2User = user) }
+                                    }
+                                    CredentialField(settings.proxy2Password, "Passwort", Modifier.weight(1f), password = true) { pw ->
+                                        update { it.copy(proxy2Password = pw) }
+                                    }
+                                }
+                            }
+                            if (settings.proxyConfig.secondMissing) {
+                                item {
+                                    Text("Proxy 2: Adresse und Port fehlen noch – bis dahin läuft alles nur über Proxy 1.", color = AyuColors.Live, fontSize = 14.sp)
                                 }
                             }
                         }
@@ -1133,7 +1179,8 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                     result != null -> "✗"
                                     else -> "Jetzt prüfen"
                                 },
-                                result?.summary() ?: "Zeigt, mit welcher IP und aus welchem Land der Stick direkt und über den Proxy zu sehen ist.",
+                                result?.summary() ?: ("Zeigt, mit welcher IP und aus welchem Land der Stick direkt und über den Proxy zu sehen ist." +
+                                    if (settings.proxyChain) " Mit zweitem Proxy: über Proxy 1 allein und über die ganze Kette." else ""),
                             ) {
                                 if (running) return@SettingRow
                                 running = true

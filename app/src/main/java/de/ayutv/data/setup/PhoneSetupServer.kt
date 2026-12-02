@@ -196,6 +196,19 @@ class PhoneSetupServer(private val container: AppContainer) {
             }
             field("proxy_user").takeIf { it.isNotEmpty() }?.let { next = next.copy(proxyUser = it) }
             form["proxy_password"]?.takeIf { it.isNotEmpty() }?.let { next = next.copy(proxyPassword = it) }
+            // Zweiter Proxy (Kette): mit Adresse gleich eingeschaltet.
+            field("proxy2_host").takeIf { it.isNotEmpty() }?.let { hostPort ->
+                val host = hostPort.substringBeforeLast(':').removePrefix("http://").removePrefix("socks5://").trim()
+                val port = hostPort.substringAfterLast(':', "").toIntOrNull() ?: next.proxy2Port
+                next = next.copy(
+                    proxyChain = true,
+                    proxy2Host = host,
+                    proxy2Port = port,
+                    proxy2Type = if (form["proxy2_type"] == "socks5") de.ayutv.data.net.ProxyType.SOCKS5 else de.ayutv.data.net.ProxyType.HTTP,
+                )
+            }
+            field("proxy2_user").takeIf { it.isNotEmpty() }?.let { next = next.copy(proxy2User = it) }
+            form["proxy2_password"]?.takeIf { it.isNotEmpty() }?.let { next = next.copy(proxy2Password = it) }
             next
         }
         val lines = mutableListOf<KeyCheck.Line>()
@@ -265,6 +278,15 @@ class PhoneSetupServer(private val container: AppContainer) {
             <label>Adresse:Port<input name=proxy_host autocomplete=off placeholder="${if (settings.proxyHost.isNotBlank()) esc(settings.proxyHost + ":" + settings.proxyPort) else "z. B. 203.0.113.5:8080"}"></label>
             <label>Benutzer<input name=proxy_user autocomplete=off value="${esc(settings.proxyUser)}"></label>
             <label>Passwort<input name=proxy_password type=password autocomplete=off placeholder="${if (settings.proxyPassword.isNotEmpty()) "gespeichert" else ""}"></label>
+
+            <h2>Zweiter Proxy – Kette (optional) ${status(settings.proxyChain && settings.proxy2Host.isNotBlank())}</h2>
+            <p>Doppelter Schutz: DnA-TV → Proxy 1 (oben) → Proxy 2 → Anbieter. Der Anbieter sieht nur die IP von Proxy 2,
+            deine eigene IP kennt allein Proxy 1. Beide Proxys müssen Tunnel erlauben (SOCKS5 immer, HTTP-Proxys meist).
+            Mit dem Speichern ist die Kette an (ausschalten am Fernseher unter Einstellungen → Proxy).</p>
+            <label>Art<select name=proxy2_type><option value=http${if (settings.proxy2Type == de.ayutv.data.net.ProxyType.HTTP) " selected" else ""}>HTTP</option><option value=socks5${if (settings.proxy2Type == de.ayutv.data.net.ProxyType.SOCKS5) " selected" else ""}>SOCKS5</option></select></label>
+            <label>Adresse:Port<input name=proxy2_host autocomplete=off placeholder="${if (settings.proxy2Host.isNotBlank()) esc(settings.proxy2Host + ":" + settings.proxy2Port) else "z. B. 198.51.100.7:1080"}"></label>
+            <label>Benutzer<input name=proxy2_user autocomplete=off value="${esc(settings.proxy2User)}"></label>
+            <label>Passwort<input name=proxy2_password type=password autocomplete=off placeholder="${if (settings.proxy2Password.isNotEmpty()) "gespeichert" else ""}"></label>
 
             <h2>Playlist hinzufügen (optional)</h2>
             <label>Name<input name=m3u_name placeholder="z. B. Mein Anbieter"></label>

@@ -20,21 +20,24 @@ import java.util.concurrent.TimeUnit
 object ProxySpeedTest {
     data class Route(val pingMs: Long?, val jitterMs: Long?, val download: SpeedStats.Download?, val error: String?)
 
-    data class Result(val at: Long, val proxied: Route, val direct: Route?) {
+    /** [chain]: gemessen über Proxy 1 → Proxy 2. */
+    data class Result(val at: Long, val proxied: Route, val direct: Route?, val chain: Boolean = false) {
+        private val via: String get() = if (chain) "die Proxy-Kette" else "den Proxy"
+
         fun summary(): String = buildString {
-            append("Über den Proxy: ").append(line(proxied))
+            append("Über $via: ").append(line(proxied))
             direct?.let { append("\nDirekt: ").append(line(it)) }
             val p = proxied.download
             val d = direct?.download
-            if (p != null) append("\nÜber den Proxy ${SpeedStats.verdict(p)}.")
+            if (p != null) append("\nÜber $via ${SpeedStats.verdict(p)}.")
             if (p != null && d != null && d.lowKbps > p.lowKbps * 2) {
-                append(" Direkt ist die Leitung mehr als doppelt so schnell – der Proxy bremst.")
+                append(if (chain) " Direkt ist die Leitung mehr als doppelt so schnell – die Kette bremst." else " Direkt ist die Leitung mehr als doppelt so schnell – der Proxy bremst.")
             }
         }
 
         /** Eine Zeile für den Kurzbericht. */
         fun report(): String = "Proxy-Speedtest ${SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY).format(Date(at))}: " +
-            "über Proxy ${line(proxied)}" + (direct?.let { " · direkt ${line(it)}" } ?: "")
+            (if (chain) "über Kette (2 Proxys) " else "über Proxy ") + line(proxied) + (direct?.let { " · direkt ${line(it)}" } ?: "")
 
         private fun line(r: Route): String {
             r.error?.let { if (r.download == null) return "Fehler ($it)" }
@@ -58,15 +61,15 @@ object ProxySpeedTest {
 
     /** [onPhase]: was gerade gemessen wird (für die Anzeige). */
     suspend fun run(http: OkHttpClient, config: ProxyConfig, onPhase: (String) -> Unit = {}): Result = withContext(Dispatchers.IO) {
-        val base = http.newBuilder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS)
-        onPhase("über den Proxy …")
-        val proxied = route(ProxyCheck.proxiedClient(base, config))
+        fun base() = http.newBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS)
+        onPhase(if (config.chainComplete) "über die Kette …" else "über den Proxy …")
+        val proxied = ProxyCheck.withProxiedClient(base(), config) { client, why -> route(client, why) }
         onPhase("direkt …")
-        val direct = route(base.proxy(Proxy.NO_PROXY).build())
-        Result(System.currentTimeMillis(), proxied, direct).also { last = it }
+        val direct = route(base().proxy(Proxy.NO_PROXY).build(), ProxyCheck::explain)
+        Result(System.currentTimeMillis(), proxied, direct, chain = config.chainComplete).also { last = it }
     }
 
-    private fun route(client: OkHttpClient): Route {
+    private fun route(client: OkHttpClient, explain: (Throwable) -> String): Route {
         val times = ArrayList<Long>()
         var failure: String? = null
         repeat(5) {
@@ -77,7 +80,7 @@ object ProxySpeedTest {
                     r.body.bytes()
                 }
                 times += SystemClock.elapsedRealtime() - started
-            }.onFailure { if (failure == null) failure = ProxyCheck.explain(it) }
+            }.onFailure { if (failure == null) failure = explain(it) }
         }
         val ping = SpeedStats.ping(times)
         var speed: SpeedStats.Download? = null
@@ -85,7 +88,7 @@ object ProxySpeedTest {
             val measured = runCatching { measure(client, url) }
             speed = measured.getOrNull()
             if (speed != null) break
-            measured.exceptionOrNull()?.let { if (failure == null) failure = ProxyCheck.explain(it) }
+            measured.exceptionOrNull()?.let { if (failure == null) failure = explain(it) }
         }
         if (speed == null && failure == null) failure = "keine Daten"
         return Route(ping?.first, ping?.second, speed, failure.takeIf { speed == null || ping == null })
