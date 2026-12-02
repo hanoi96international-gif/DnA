@@ -159,7 +159,7 @@ object WatchLog {
         out.append("\nWeg: " + recent.map { it.route }.filter { it.isNotBlank() }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }
             .joinToString { "${it.key} (${it.value}×)" }.ifEmpty { "unbekannt" } + "\n")
         // Je Weg: Neuverbindungen pro Stunde (zeigt, ob es am Proxy liegt).
-        val byRoute = recent.groupBy { if (it.route.contains("Proxy")) "über Proxy" else "direkt" }
+        val byRoute = recent.groupBy { if (it.route.startsWith("über")) "über Proxy" else "direkt" }
         if (byRoute.size > 1) out.append("Neu verbunden pro Stunde: " + byRoute.entries.joinToString { (route, list) ->
             val h = list.sumOf { it.watchedS } / 3600f
             "$route ${if (h > 0f) fmt(list.sumOf { it.dropCount } / h) else "-"}"

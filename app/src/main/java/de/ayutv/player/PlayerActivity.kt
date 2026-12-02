@@ -358,10 +358,9 @@ class PlayerActivity : ComponentActivity() {
         // Die Menüs und der Stream erscheinen in Aufnahmen schwarz.
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         watchMirroring()
-        // Proxy an: einmal nachsehen, mit welcher IP und welchem Land die Streams laufen (für die Stream-Info).
-        if (de.ayutv.data.net.AppProxy.current.active &&
-            de.ayutv.data.net.ProxyCheck.last.let { it == null || it.proxied == null || it.chain != de.ayutv.data.net.AppProxy.current.chained }
-        ) {
+        // Proxy an: einmal nachsehen, mit welcher IP und welchem Land die Streams laufen (für die Stream-Info) – je Proxy,
+        // bei der Kette also Proxy 1 und Proxy 1 → Proxy 2. Neu, sobald andere Proxys eingestellt sind.
+        if (de.ayutv.data.net.AppProxy.current.active && de.ayutv.data.net.ProxyCheck.stale(de.ayutv.data.net.AppProxy.current)) {
             lifecycleScope.launch { runCatching { de.ayutv.data.net.ProxyCheck.run(container.http, de.ayutv.data.net.AppProxy.current) } }
         }
         frameRateMatcher = FrameRateMatcher(this)
@@ -840,9 +839,10 @@ class PlayerActivity : ComponentActivity() {
                 closed >= silent ->
                     "Der Anbieter beendet die Verbindung immer wieder (${recent.size}× in 10 Min.). Das liegt am Anbieter oder an " +
                         "zu vielen Geräten mit demselben Zugang. DnA-TV verbindet jedes Mal neu."
-                routeLabel().startsWith("Weg: über Proxy") ->
-                    "Vom Anbieter kamen mehrmals 8 Sekunden lang keine Daten an (${recent.size}× in 10 Min.). Der Sender läuft über den " +
-                        "Proxy: Meist hakt es auf diesem Weg oder beim Anbieter, nicht im WLAN. DnA-TV verbindet jedes Mal neu."
+                streamViaProxy() ->
+                    "Vom Anbieter kamen mehrmals 8 Sekunden lang keine Daten an (${recent.size}× in 10 Min.). Der Sender läuft über " +
+                        "${de.ayutv.data.net.AppProxy.current.label}: Meist hakt es auf diesem Weg oder beim Anbieter, nicht im WLAN. " +
+                        "DnA-TV verbindet jedes Mal neu."
                 else ->
                     "Vom Anbieter kamen mehrmals 8 Sekunden lang keine Daten an (${recent.size}× in 10 Min.). Meist liegt das am WLAN: " +
                         "LAN-Kabel oder Router näher hilft. DnA-TV verbindet jedes Mal neu."
@@ -1068,18 +1068,26 @@ class PlayerActivity : ComponentActivity() {
         return "Vorrat %.1f s".format(p.totalBufferedDuration / 1000f) + (dna?.let { " · Bilder ${it.renderedFrames}, verworfen ${it.droppedFrames}" } ?: "")
     }
 
-    /** Für die Stream-Info: läuft dieser Stream über den Proxy (mit Land, sobald einmal geprüft) oder direkt? */
-    fun routeLabel(): String {
+    /** Läuft dieser Stream über den Proxy (bzw. Proxy 1 → Proxy 2)? */
+    fun streamViaProxy(): Boolean = settings.proxyStreams && de.ayutv.data.net.AppProxy.proxies(de.ayutv.data.net.AppProxy.hostOf(originalUrl()))
+
+    /** Für die Stream-Info: „Weg: …“ ([routeText]). */
+    fun routeLabel(): String = "Weg: " + routeText()
+
+    /**
+     * Weg dieses Streams: „direkt“ oder „über Proxy 1 (SOCKS5 · Netherlands (NL) · 5.6.7.8) → Proxy 2 (HTTP · Germany (DE)
+     * · 9.9.9.9) → Anbieter · geprüft 21.11. 12:52“ – bei „nur Proxy 1“ bzw. „nur Proxy 2“ nur dieser eine. [live]: dazu,
+     * wie viele Verbindungen gerade durch die Kette laufen (nur für die Anzeige, nicht fürs Protokoll).
+     */
+    fun routeText(live: Boolean = true): String {
         val host = de.ayutv.data.net.AppProxy.hostOf(originalUrl())
-        if (!de.ayutv.data.net.AppProxy.proxies(host)) return "Weg: direkt"
-        if (!settings.proxyStreams) return "Weg: direkt (Proxy nur für Listen und Anmeldung)"
+        val proxied = de.ayutv.data.net.AppProxy.proxies(host)
+        if (proxied && !settings.proxyStreams) return "direkt (${de.ayutv.data.net.AppProxy.current.label} nur für Listen und Anmeldung)"
         // Land/IP stammen aus der letzten Proxy-Prüfung, nicht aus diesem Stream: Wechselt der Proxy den Ausgang, stand hier
         // ein alter Standort (Kurzbericht 21.11.: Wiedergabe „France“, Prüfung desselben Tages „Austria“). Deshalb mit Zeit.
-        val check = de.ayutv.data.net.ProxyCheck.last
-        // Kette: Land/IP sind der Ausgang von Proxy 2 (nur der ist beim Anbieter zu sehen).
-        val chain = de.ayutv.data.net.AppProxy.current.chained
-        return (if (chain) "Weg: über Proxy-Kette (Proxy 1 → Proxy 2)" else "Weg: über Proxy") +
-            (check?.takeIf { it.chain == chain }?.let { c -> c.proxied?.let { " (${it.country} · ${it.ip}, geprüft ${c.timeLabel()})" } } ?: "")
+        val tunnels = de.ayutv.data.net.AppProxy.chainTunnels()?.takeIf { live && proxied }
+            ?.let { " · Kette: $it ${if (it == 1) "Verbindung" else "Verbindungen"} offen" }.orEmpty()
+        return de.ayutv.data.net.ProxyCheck.routeText(host) + tunnels
     }
 
     private fun retryLater() {
@@ -1255,7 +1263,7 @@ class PlayerActivity : ComponentActivity() {
             lowKbps = (watchRateLow / 1000).toInt(), minBufferS = if (watchMinBufferMs < 0) -1 else (watchMinBufferMs / 1000).toInt(),
             stalls = watchStalls, stallS = watchStallSeconds, drops = drops, droppedFrames = stats.droppedFrames,
             startMs = stats.startupMs.toInt(), errors = playerErrors - watchErrorsAtStart,
-            route = routeLabel().removePrefix("Weg: "), net = watchNet, worstRssi = watchWorstRssi,
+            route = routeText(live = false), net = watchNet, worstRssi = watchWorstRssi,
             audio = if (stats.audioCodec.isBlank()) "" else listOfNotNull(
                 stats.audioCodec, stats.audioChannels.takeIf { it > 0 }?.let { "${it}ch" },
                 // Durchreichen hat auch einen Namen („Durchreichen an Receiver (AC3)“) – zählte bisher als „im Gerät“
@@ -4347,7 +4355,7 @@ class PlayerActivity : ComponentActivity() {
                 statusHistory += "Fernseher ${renderer.name} (${renderer.controlUrl}): ${error ?: "startet nicht"} – $steps"
                 de.ayutv.data.Diagnostics.saveCast(
                     this@PlayerActivity, "${renderer.name} · $title · gescheitert",
-                    listOf("Fehler: ${error ?: "startet nicht"}", "Schritte: $steps", "Weg: ${routeLabel()}") + statusHistory.takeLast(15),
+                    listOf("Fehler: ${error ?: "startet nicht"}", "Schritte: $steps", "Weg: ${routeText()}") + statusHistory.takeLast(15),
                 )
                 castStatus = null
                 handler.postDelayed({ message = null }, 20_000)
@@ -4373,7 +4381,7 @@ class PlayerActivity : ComponentActivity() {
                             de.ayutv.data.Diagnostics.saveCast(
                                 this@PlayerActivity, "${renderer.name} · $title · läuft seit ${(lastSaved - started) / 1000} s",
                                 listOf("Art: ${castMode ?: "?"} · ${if (relay.remux != null) "Film umverpackt" else if (relay.liveWindow) "Live (eigene Liste)" else "Weiterleitung"}",
-                                    "Stand: ${relay.summary()}", "Weg: ${routeLabel()}") + statusHistory.takeLast(10),
+                                    "Stand: ${relay.summary()}", "Weg: ${routeText()}") + statusHistory.takeLast(10),
                             )
                         }
                         if (relay.remux == null || SystemClock.elapsedRealtime() - started < 30_000) castStatus = "über das Handy weitergeleitet · ${relay.summary()}"
@@ -6129,7 +6137,7 @@ class PlayerActivity : ComponentActivity() {
                         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "Keine Verbindung zum Server"
                         // Allgemeiner Lesefehler: Der Sender lieferte (über Proxy oder direkt) eine Weile nichts Brauchbares.
                         PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> "Sender liefert gerade nichts" +
-                            (if (routeLabel().startsWith("Weg: über Proxy")) " (Anbieter oder Proxy-Weg)" else " (Anbieter)")
+                            (if (streamViaProxy()) " (Anbieter oder Proxy-Weg)" else " (Anbieter)")
                         else -> "Stream nicht verfügbar (${error.errorCodeName})"
                     }.let { base -> de.ayutv.data.net.AppProxy.recentFailure()?.let { "$it (Einstellungen → Proxy)" } ?: base }
                     if (tryNextVariant(reason)) return

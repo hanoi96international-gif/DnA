@@ -94,7 +94,8 @@ data class ProxySettings(
     val user: String = "",
     val password: String = "",
     val playlists: Set<Long> = emptySet(),
-    val chain: Boolean = false,
+    /** Weg: „FIRST“ (nur Proxy 1), „SECOND“ (nur Proxy 2) oder „CHAIN“ (Proxy 1 → Proxy 2), wie [de.ayutv.data.net.ProxyRoute]. */
+    val route: String = "FIRST",
     val type2: String = "HTTP",
     val host2: String = "",
     val port2: Int = 0,

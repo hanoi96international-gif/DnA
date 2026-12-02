@@ -40,24 +40,54 @@ class ProxyChainTest {
     private fun <T : AutoCloseable> T.closeLater(): T = also { closing += it }
 
     @Test
-    fun configNeedsBothProxies() {
+    fun routeChoosesProxies() {
+        val p2 = ProxyHop(ProxyType.SOCKS5, " p2.example ", 1080, "u", "geheim")
         val first = ProxyConfig(ProxyMode.ALL, ProxyType.HTTP, "p1.example", 8080)
+        assertTrue(first.active)
         assertFalse(first.chained)
-        assertEquals(1, first.hops.size)
-        // Kette an, Proxy 2 fehlt: nur Proxy 1, mit Hinweis.
-        val missing = first.copy(chain = true)
-        assertFalse(missing.chained)
-        assertTrue(missing.secondMissing)
-        assertEquals(listOf(first.first), missing.hops)
-        val both = missing.copy(second = ProxyHop(ProxyType.SOCKS5, " p2.example ", 1080, "u", "geheim"))
+        assertEquals(listOf("Proxy 1"), first.names)
+        assertEquals("p1.example", first.single?.host)
+
+        // Nur Proxy 2, aber Proxy 2 fehlt: nicht in Betrieb (alles direkt), mit Grund.
+        val onlySecond = first.copy(route = ProxyRoute.SECOND)
+        assertFalse(onlySecond.active)
+        assertEquals("Proxy 2: Adresse und Port fehlen", onlySecond.missing)
+        val second = onlySecond.copy(second = p2)
+        assertTrue(second.active)
+        assertFalse(second.chained)
+        assertEquals("Proxy 2", second.label)
+        assertEquals(listOf("p2.example"), second.hops.map { it.host })
+        assertEquals(InetSocketAddress.createUnresolved("p2.example", 1080), second.toProxy().address())
+        assertEquals(Proxy.Type.SOCKS, second.toProxy().type())
+
+        // Beide: Kette, Proxy 1 zuerst.
+        val chainMissing = first.copy(route = ProxyRoute.CHAIN)
+        assertFalse(chainMissing.active)
+        assertEquals("Proxy 2: Adresse und Port fehlen", chainMissing.missing)
+        val both = chainMissing.copy(second = p2)
         assertTrue(both.chained)
-        assertFalse(both.secondMissing)
+        assertNull(both.single)
+        assertNull(both.missing)
         assertEquals(listOf("p1.example", "p2.example"), both.hops.map { it.host })
-        // Proxy aus: nicht in Betrieb, aber testbar.
+        assertEquals("Proxy 1 → Proxy 2", both.label)
+        assertEquals("Proxy 1 und Proxy 2: Adresse und Port fehlen", ProxyConfig(ProxyMode.ALL, route = ProxyRoute.CHAIN).missing)
+        // Proxy aus: nicht in Betrieb, aber vollständig (testbar).
         assertFalse(both.copy(mode = ProxyMode.OFF).chained)
-        assertTrue(both.copy(mode = ProxyMode.OFF).chainComplete)
+        assertTrue(both.copy(mode = ProxyMode.OFF).complete)
         // Kein Passwort in Texten.
-        assertFalse(both.second.toString().contains("geheim"))
+        assertFalse(both.hops.toString().contains("geheim"))
+    }
+
+    @Test
+    fun checkPlanNeverShowsProxy2TheOwnIp() {
+        val p2 = ProxyHop(ProxyType.SOCKS5, "p2.example", 1080)
+        val base = ProxyConfig(ProxyMode.ALL, ProxyType.HTTP, "p1.example", 8080, second = p2)
+        assertEquals(listOf("Proxy 1"), ProxyCheck.plan(base).map { it.first })
+        assertEquals(listOf("Proxy 2"), ProxyCheck.plan(base.copy(route = ProxyRoute.SECOND)).map { it.first })
+        val chain = ProxyCheck.plan(base.copy(route = ProxyRoute.CHAIN))
+        // Kette: Proxy 1 allein, dann beide – Proxy 2 allein nie (er sähe sonst die eigene IP).
+        assertEquals(listOf("Proxy 1", "Proxy 1 → Proxy 2"), chain.map { it.first })
+        assertEquals(listOf(listOf("p1.example"), listOf("p1.example", "p2.example")), chain.map { way -> way.second.map { it.host } })
     }
 
     @Test
@@ -93,7 +123,7 @@ class ProxyChainTest {
         AppProxy.configure(
             ProxyConfig(
                 ProxyMode.ALL, ProxyType.SOCKS5, "127.0.0.1", p1.port,
-                chain = true, second = ProxyHop(ProxyType.HTTP, "203.0.113.7", 8080, "u2", "pw2"),
+                route = ProxyRoute.CHAIN, second = ProxyHop(ProxyType.HTTP, "203.0.113.7", 8080, "u2", "pw2"),
             ),
             emptySet(),
         )
@@ -116,6 +146,55 @@ class ProxyChainTest {
         assertTrue(p2.targets.all { it == "provider.example:80" })
         assertEquals(2, target.requests.size)
         assertNull(AppProxy.recentFailure())
+        // Stream-Info: beide Proxys der Reihe nach (noch ohne Prüfung: nur die Art).
+        assertNotNull(AppProxy.chainTunnels())
+        assertEquals("über Proxy 1 (SOCKS5) → Proxy 2 (HTTP) → Anbieter", ProxyCheck.routeText("provider.example"))
+        assertEquals("direkt", ProxyCheck.routeText("192.168.1.5"))
+    }
+
+    @Test
+    fun onlySecondProxyCarriesTraffic() {
+        val target = Target().closeLater()
+        val p2 = FakeProxy(ProxyType.SOCKS5, "u2", "pw2", mapOf("provider.example" to target.port)).closeLater()
+        val unused = ServerSocket(0).let { s -> s.localPort.also { s.close() } }
+        AppProxy.configure(
+            ProxyConfig(
+                ProxyMode.ALL, ProxyType.HTTP, "127.0.0.1", unused, "u1", "pw1",
+                route = ProxyRoute.SECOND, second = ProxyHop(ProxyType.SOCKS5, "127.0.0.1", p2.port, "u2", "pw2"),
+            ),
+            emptySet(),
+        )
+        // Direkt zu Proxy 2 (kein Eingang einer Kette, Proxy 1 bleibt außen vor).
+        val routes = AppProxy.selector.select(URI("http://provider.example/live/1.ts"))
+        assertEquals(listOf(Proxy.Type.SOCKS), routes.map { it.type() })
+        assertEquals(p2.port, (routes[0].address() as InetSocketAddress).port)
+        assertNull(AppProxy.chainTunnels())
+        client().newCall(Request.Builder().url("http://provider.example/live/1.ts").build()).execute().use { response ->
+            assertEquals("stream", response.body.string())
+        }
+        assertEquals(listOf("provider.example:80"), p2.targets)
+        assertEquals("über Proxy 2 (SOCKS5) → Anbieter", ProxyCheck.routeText("provider.example"))
+        // Eingeschaltet, aber Proxy 2 fehlt: direkt, mit Grund.
+        AppProxy.configure(ProxyConfig(ProxyMode.ALL, ProxyType.HTTP, "127.0.0.1", unused, route = ProxyRoute.CHAIN), emptySet())
+        assertEquals("direkt (Proxy 2: Adresse und Port fehlen)", ProxyCheck.routeText("provider.example"))
+    }
+
+    @Test
+    fun testClientUsesTypedLoginAndNamesTheProxy() {
+        // Proxy-Test und Speedtest mit noch nicht gespeicherten Angaben: Die SOCKS-Anmeldung kommt aus den Feldern, und die
+        // Meldung nennt den Proxy so, wie er in den Einstellungen heißt („nur Proxy 2“ → Proxy 2).
+        val target = Target().closeLater()
+        val p2 = FakeProxy(ProxyType.SOCKS5, "u2", "richtig", mapOf("provider.example" to target.port)).closeLater()
+        val draft = ProxyConfig(route = ProxyRoute.SECOND, second = ProxyHop(ProxyType.SOCKS5, "127.0.0.1", p2.port, "u2", "falsch"))
+        val failed = ProxyCheck.withProxiedClient(OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS), draft) { client, why ->
+            runCatching { client.newCall(Request.Builder().url("http://provider.example/").build()).execute().close() }.exceptionOrNull()?.let(why)
+        }
+        assertEquals("Proxy 2 lehnt die Anmeldung ab (Benutzer oder Passwort falsch)", failed)
+        val ok = draft.copy(second = draft.second.copy(password = "richtig"))
+        val body = ProxyCheck.withProxiedClient(OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS), ok) { client, _ ->
+            client.newCall(Request.Builder().url("http://provider.example/").build()).execute().use { it.body.string() }
+        }
+        assertEquals("stream", body)
     }
 
     @Test
@@ -126,7 +205,7 @@ class ProxyChainTest {
         val p2 = FakeProxy(ProxyType.SOCKS5, null, null, mapOf("provider.example" to target.port)).closeLater()
         val p1 = FakeProxy(ProxyType.HTTP, null, null, mapOf("proxy2.example" to p2.port)).closeLater()
         AppProxy.configure(
-            ProxyConfig(ProxyMode.ALL, ProxyType.HTTP, "127.0.0.1", p1.port, chain = true, second = ProxyHop(ProxyType.SOCKS5, "proxy2.example", 1080)),
+            ProxyConfig(ProxyMode.ALL, ProxyType.HTTP, "127.0.0.1", p1.port, route = ProxyRoute.CHAIN, second = ProxyHop(ProxyType.SOCKS5, "proxy2.example", 1080)),
             emptySet(),
         )
         client().newCall(Request.Builder().url("http://provider.example/movie/1.mkv").build()).execute().use { response ->
@@ -142,7 +221,7 @@ class ProxyChainTest {
         val p2 = FakeProxy(ProxyType.SOCKS5, "u2", "richtig", mapOf("provider.example" to target.port)).closeLater()
         val p1 = FakeProxy(ProxyType.HTTP, null, null, mapOf("proxy2.example" to p2.port)).closeLater()
         AppProxy.configure(
-            ProxyConfig(ProxyMode.ALL, ProxyType.HTTP, "127.0.0.1", p1.port, chain = true, second = ProxyHop(ProxyType.SOCKS5, "proxy2.example", 1080, "u2", "falsch")),
+            ProxyConfig(ProxyMode.ALL, ProxyType.HTTP, "127.0.0.1", p1.port, route = ProxyRoute.CHAIN, second = ProxyHop(ProxyType.SOCKS5, "proxy2.example", 1080, "u2", "falsch")),
             emptySet(),
         )
         try {
@@ -216,18 +295,68 @@ class ProxyChainTest {
 
     @Test
     fun proxyCheckComparesFirstProxyAndChain() {
+        val config = ProxyConfig(
+            ProxyMode.ALL, ProxyType.HTTP, "p1.example", 8080, route = ProxyRoute.CHAIN,
+            second = ProxyHop(ProxyType.SOCKS5, "p2.example", 1080, "u2", "pw2"),
+        )
+        val (first, both) = ProxyCheck.plan(config)
         val result = ProxyCheck.Result(
             direct = ProxyCheck.Seen("1.1.1.1", "Deutschland (DE)"),
-            proxied = ProxyCheck.Seen("3.3.3.3", "Türkiye (TR)"),
-            error = null,
-            chain = true,
-            first = ProxyCheck.Seen("2.2.2.2", "Niederlande (NL)"),
+            ways = listOf(
+                ProxyCheck.Way(first.first, ProxyCheck.key(first.second), 1, ProxyCheck.Seen("2.2.2.2", "Niederlande (NL)"), null),
+                ProxyCheck.Way(both.first, ProxyCheck.key(both.second), 2, ProxyCheck.Seen("3.3.3.3", "Türkiye (TR)"), null),
+            ),
         )
         val text = result.summary()
+        assertTrue(text, text.contains("Direkt: Deutschland (DE) · 1.1.1.1"))
         assertTrue(text, text.contains("Über Proxy 1: Niederlande (NL) · 2.2.2.2"))
         assertTrue(text, text.contains("Über Proxy 1 → Proxy 2: Türkiye (TR) · 3.3.3.3"))
-        val same = result.copy(proxied = ProxyCheck.Seen("2.2.2.2", "Niederlande (NL)")).summary()
+        assertTrue(text, text.contains("Der Anbieter sieht nur die IP von Proxy 2"))
+        assertEquals(ProxyCheck.Seen("3.3.3.3", "Türkiye (TR)"), result.proxied)
+        // Stream-Info: jedes Glied mit seinem Ausgang.
+        assertEquals(
+            "Proxy 1 (HTTP · Niederlande (NL) · 2.2.2.2) → Proxy 2 (SOCKS5 · Türkiye (TR) · 3.3.3.3)",
+            ProxyCheck.path(config, result),
+        )
+        assertNotNull(ProxyCheck.checkedAt(config, result))
+        // Anderer Benutzer bei Proxy 2 (oft ein anderes Land): alte Prüfung passt nicht mehr.
+        val changed = config.copy(second = config.second.copy(user = "u2-country-us"))
+        assertEquals("Proxy 1 (HTTP · Niederlande (NL) · 2.2.2.2) → Proxy 2 (SOCKS5)", ProxyCheck.path(changed, result))
+        assertNull(ProxyCheck.checkedAt(changed, result))
+
+        val same = result.copy(ways = listOf(result.ways[0], result.ways[1].copy(seen = ProxyCheck.Seen("2.2.2.2", "Niederlande (NL)")))).summary()
         assertTrue(same, same.contains("Proxy 2 wirkt nicht"))
+        val leak = result.copy(ways = listOf(result.ways[0].copy(seen = ProxyCheck.Seen("1.1.1.1", "Deutschland (DE)")))).summary()
+        assertTrue(leak, leak.contains("gleiche IP wie direkt – der Proxy wirkt nicht"))
+        val missing = ProxyCheck.Result(null, emptyList(), "Proxy 2: Adresse und Port fehlen").summary()
+        assertEquals("Direkt: nicht ermittelt\nProxy 2: Adresse und Port fehlen", missing)
+    }
+
+    @Test
+    fun speedTestNamesTheSlowLink() {
+        fun route(label: String, hops: Int, ping: Long, low: Int) =
+            ProxySpeedTest.Route(label, hops, ping, 3, SpeedStats.Download(low + 5_000, low, 10_000_000, 8.0), null)
+        val chain = ProxySpeedTest.Result(
+            0,
+            listOf(route("Direkt", 0, 15, 90_000), route("Proxy 1", 1, 40, 60_000), route("Proxy 1 → Proxy 2", 2, 130, 9_000)),
+        )
+        val text = chain.summary()
+        assertTrue(text, text.startsWith("Direkt: Ping 15 ms (±3)"))
+        assertTrue(text, text.contains("\nProxy 1: Ping 40 ms"))
+        assertTrue(text, text.contains("\nProxy 1 → Proxy 2: Ping 130 ms"))
+        assertTrue(text, text.contains("Über Proxy 1 → Proxy 2 Full HD knapp"))
+        assertTrue(text, text.contains("Proxy 2 (oder die Strecke dorthin) bremst"))
+        assertTrue(text, text.contains("Proxy 2 kostet etwa 90 ms Ping"))
+        assertTrue(chain.report(), chain.report().contains("direkt Ping 15 ms") && chain.report().contains("über Proxy 1 → Proxy 2 Ping 130 ms"))
+        // Proxy 1 schon langsam, Proxy 2 kaum langsamer: Proxy 1 bremst.
+        val first = ProxySpeedTest.Result(
+            0,
+            listOf(route("Direkt", 0, 15, 90_000), route("Proxy 1", 1, 40, 20_000), route("Proxy 1 → Proxy 2", 2, 60, 18_000)),
+        ).summary()
+        assertTrue(first, first.contains("die Kette bremst") && first.contains("Schon Proxy 1 bremst"))
+        // Nur Proxy 2, Proxy 2 nicht erreichbar.
+        val down = ProxySpeedTest.Result(0, listOf(route("Direkt", 0, 15, 90_000), ProxySpeedTest.Route("Proxy 2", 1, null, null, null, "Proxy 2 nicht erreichbar"))).summary()
+        assertTrue(down, down.endsWith("Proxy 2: Fehler (Proxy 2 nicht erreichbar)"))
     }
 
     private fun client() = OkHttpClient.Builder()

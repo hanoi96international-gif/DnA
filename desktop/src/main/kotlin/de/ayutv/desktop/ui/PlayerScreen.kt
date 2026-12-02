@@ -214,6 +214,14 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
             delay(1_000)
         }
     }
+    // Proxy an: beim Öffnen der Stream-Info einmal nachsehen, mit welcher IP und welchem Land es über jeden Proxy läuft
+    // (bei der Kette Proxy 1 und Proxy 1 → Proxy 2). Neu, sobald andere Proxys eingestellt sind.
+    LaunchedEffect(tech) {
+        val config = de.ayutv.data.net.AppProxy.current
+        if (tech && config.active && de.ayutv.data.net.ProxyCheck.stale(config)) {
+            runCatching { de.ayutv.data.net.ProxyCheck.run(de.ayutv.desktop.data.Network.http, config) }
+        }
+    }
     // Beim Umschalten kurz die Info zeigen.
     LaunchedEffect((playback as? Playback.Live)?.channel?.key) { if (layer != Layer.CHANNELS) show() }
     // Stand von Filmen regelmäßig merken; am Ende einer Folge die nächste.
@@ -426,7 +434,11 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
         }
 
         if (tech) {
-            TechPanel(info, Modifier.align(Alignment.TopStart).padding(24.dp))
+            val url = when (playback) {
+                is Playback.Live -> playback.channel.url
+                is Playback.Vod -> playback.url
+            }
+            TechPanel(info, routeOf(url), Modifier.align(Alignment.TopStart).padding(24.dp))
         }
 
         // Leisten blenden weich ein und aus (wie auf dem Fire TV).
@@ -608,8 +620,19 @@ private fun Notice(text: String, modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * Weg des Streams für die Stream-Info: „direkt“ oder „über Proxy 1 (…) → Proxy 2 (…) → Anbieter“, dazu bei der Kette, wie
+ * viele Verbindungen gerade durch sie laufen.
+ */
+private fun routeOf(url: String?): String {
+    val host = de.ayutv.data.net.AppProxy.hostOf(url)
+    val tunnels = de.ayutv.data.net.AppProxy.chainTunnels()?.takeIf { de.ayutv.data.net.AppProxy.proxies(host) }
+        ?.let { " · Kette: $it ${if (it == 1) "Verbindung" else "Verbindungen"} offen" }.orEmpty()
+    return de.ayutv.data.net.ProxyCheck.routeText(host) + tunnels
+}
+
 @Composable
-private fun TechPanel(info: StreamInfo?, modifier: Modifier = Modifier) {
+private fun TechPanel(info: StreamInfo?, route: String, modifier: Modifier = Modifier) {
     Column(modifier.width(330.dp).background(Color(0xDD0B0F14), RoundedCornerShape(12.dp)).padding(16.dp)) {
         Label("Stream-Info", Type.heading)
         Spacer(Modifier.height(8.dp))
@@ -622,6 +645,11 @@ private fun TechPanel(info: StreamInfo?, modifier: Modifier = Modifier) {
                     Label(value, Type.body, maxLines = 2)
                 }
             }
+        }
+        // Weg: bei Proxys jedes Glied der Reihe nach (Proxy 1 → Proxy 2 → Anbieter).
+        Row(Modifier.padding(vertical = 2.dp)) {
+            Label("Weg", Type.small, Modifier.width(96.dp))
+            Label(route, Type.body, maxLines = 5)
         }
     }
 }

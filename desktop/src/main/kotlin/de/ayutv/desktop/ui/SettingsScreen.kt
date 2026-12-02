@@ -737,61 +737,88 @@ private fun chooseFile(): File? {
     return File(dialog.directory, name)
 }
 
-/** Proxy wie auf dem Fire TV: aus, für alles oder nur für ausgewählte Playlists; HTTP oder SOCKS5; auf Wunsch zwei als Kette. */
+/**
+ * Proxy wie auf dem Fire TV: aus, nur Proxy 1, nur Proxy 2 oder beide als Kette (Proxy 1 → Proxy 2); für alle
+ * Verbindungen oder nur für ausgewählte Playlists; je Proxy HTTP oder SOCKS5. Testen und Speedtest messen jeden Weg.
+ */
 @Composable
 private fun ProxySection(app: AppState, playlists: List<Playlist>) {
     val saved = app.store.user.collectAsState().value.proxy
     var mode by remember(saved) { mutableStateOf(saved.mode) }
+    var scope by remember(saved) { mutableStateOf(if (saved.mode == "SELECTED") "SELECTED" else "ALL") }
+    var route by remember(saved) { mutableStateOf(saved.route) }
     var type by remember(saved) { mutableStateOf(saved.type) }
     var host by remember(saved) { mutableStateOf(saved.host) }
     var port by remember(saved) { mutableStateOf(if (saved.port > 0) saved.port.toString() else "") }
     var user by remember(saved) { mutableStateOf(saved.user) }
     var password by remember(saved) { mutableStateOf(saved.password) }
     var selected by remember(saved) { mutableStateOf(saved.playlists) }
-    var chain by remember(saved) { mutableStateOf(saved.chain) }
     var type2 by remember(saved) { mutableStateOf(saved.type2) }
     var host2 by remember(saved) { mutableStateOf(saved.host2) }
     var port2 by remember(saved) { mutableStateOf(if (saved.port2 > 0) saved.port2.toString() else "") }
     var user2 by remember(saved) { mutableStateOf(saved.user2) }
     var password2 by remember(saved) { mutableStateOf(saved.password2) }
-    var testing by remember { mutableStateOf(false) }
+    var testing by remember { mutableStateOf<String?>(null) }
+    var result by remember { mutableStateOf<String?>(null) }
 
     fun current() = ProxySettings(
         mode, type, host.trim(), port.trim().toIntOrNull() ?: 0, user.trim(), password, selected,
-        chain, type2, host2.trim(), port2.trim().toIntOrNull() ?: 0, user2.trim(), password2,
+        route, type2, host2.trim(), port2.trim().toIntOrNull() ?: 0, user2.trim(), password2,
     )
 
     Column(Modifier.width(560.dp)) {
         Label("Nur für DnA-TV, keine VPN-App nötig. Geräte im Heimnetz (Fire TV, Handy) laufen nie über den Proxy.", Type.small, maxLines = 2)
         Spacer(Modifier.height(6.dp))
         Row {
-            listOf("OFF" to "Aus", "ALL" to "Alle Verbindungen", "SELECTED" to "Nur ausgewählte Playlists").forEach { (value, label) ->
-                Selectable({ mode = value }, selected = mode == value) { Label(label) }
+            listOf("OFF" to "Aus", "FIRST" to "Nur Proxy 1", "SECOND" to "Nur Proxy 2", "CHAIN" to "Proxy 1 + Proxy 2").forEach { (value, label) ->
+                val on = if (value == "OFF") mode == "OFF" else mode != "OFF" && route == value
+                Selectable({
+                    if (value == "OFF") {
+                        mode = "OFF"
+                    } else {
+                        route = value
+                        if (mode == "OFF") mode = scope
+                    }
+                }, selected = on) { Label(label) }
                 Spacer(Modifier.width(6.dp))
             }
         }
         if (mode != "OFF") {
-            Row {
-                listOf("HTTP", "SOCKS5").forEach { value ->
-                    Selectable({ type = value }, selected = type == value) { Label(value) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Label("Gilt für:", Type.small)
+                Spacer(Modifier.width(8.dp))
+                listOf("ALL" to "Alle Verbindungen", "SELECTED" to "Nur ausgewählte Playlists").forEach { (value, label) ->
+                    Selectable({ scope = value; mode = value }, selected = mode == value) { Label(label) }
                     Spacer(Modifier.width(6.dp))
                 }
             }
-            Row {
-                Field("Server", host, { host = it }, Modifier.weight(1f))
-                Spacer(Modifier.width(8.dp))
-                Field("Port", port, { port = it.filter(Char::isDigit).take(5) }, Modifier.width(110.dp))
+            Label(
+                when (route) {
+                    "CHAIN" -> "Doppelter Schutz: DnA-TV → Proxy 1 → Proxy 2 → Anbieter. Der Anbieter sieht nur die IP von Proxy 2, Proxy 2 nur " +
+                        "die von Proxy 1 – deine eigene IP kennt allein Proxy 1. Beide müssen Tunnel erlauben (SOCKS5 immer, HTTP meist). Ping höher."
+                    "SECOND" -> "DnA-TV → Proxy 2 → Anbieter: Der Anbieter sieht die IP von Proxy 2."
+                    else -> "DnA-TV → Proxy 1 → Anbieter: Der Anbieter sieht die IP von Proxy 1."
+                } + " Fällt ein Proxy aus, geht nichts heimlich direkt raus.",
+                Type.small, maxLines = 3,
+            )
+            if (route != "SECOND") {
+                Label("Proxy 1" + if (route == "CHAIN") " – erstes Glied (sieht deine IP)" else "", Type.heading, Modifier.padding(top = 8.dp))
+                Row {
+                    listOf("HTTP", "SOCKS5").forEach { value ->
+                        Selectable({ type = value }, selected = type == value) { Label(value) }
+                        Spacer(Modifier.width(6.dp))
+                    }
+                }
+                Row {
+                    Field("Server Proxy 1", host, { host = it }, Modifier.weight(1f))
+                    Spacer(Modifier.width(8.dp))
+                    Field("Port", port, { port = it.filter(Char::isDigit).take(5) }, Modifier.width(110.dp))
+                }
+                Field("Benutzer Proxy 1 (optional)", user, { user = it })
+                Field("Passwort Proxy 1 (optional)", password, { password = it }, secret = true)
             }
-            Field("Benutzer (optional)", user, { user = it })
-            Field("Passwort (optional)", password, { password = it }, secret = true)
-            Spacer(Modifier.height(6.dp))
-            ListRow((if (chain) "☑ " else "☐ ") + "Zweiter Proxy (Kette): DnA-TV → Proxy 1 → Proxy 2 → Anbieter", { chain = !chain })
-            if (chain) {
-                Label(
-                    "Der Anbieter sieht nur die IP von Proxy 2, deine eigene IP kennt allein Proxy 1. Beide Proxys müssen Tunnel " +
-                        "erlauben (SOCKS5 immer, HTTP meist). Jedes Paket läuft über zwei Proxys: Ping höher.",
-                    Type.small, maxLines = 3,
-                )
+            if (route != "FIRST") {
+                Label("Proxy 2" + if (route == "CHAIN") " – zweites Glied (Ausgang zum Anbieter)" else "", Type.heading, Modifier.padding(top = 8.dp))
                 Row {
                     listOf("HTTP", "SOCKS5").forEach { value ->
                         Selectable({ type2 = value }, selected = type2 == value) { Label(value) }
@@ -818,30 +845,38 @@ private fun ProxySection(app: AppState, playlists: List<Playlist>) {
         Row {
             TextButton("Speichern", {
                 val next = current()
-                if (next.mode != "OFF" && (next.host.isEmpty() || next.port !in 1..65535)) return@TextButton app.toast("Bitte Server und Port eintragen")
-                if (next.mode != "OFF" && next.chain && (next.host2.isEmpty() || next.port2 !in 1..65535)) {
-                    return@TextButton app.toast("Bitte Server und Port von Proxy 2 eintragen")
-                }
+                val missing = next.config().missing
+                if (next.mode != "OFF" && missing != null) return@TextButton app.toast("Bitte eintragen – $missing")
                 app.store.updateUser { it.copy(proxy = next) }
                 app.applyProxy()
-                app.toast(
-                    when {
-                        next.mode == "OFF" -> "Proxy aus"
-                        next.chain -> "Proxy-Kette gespeichert (Proxy 1 → Proxy 2). Gilt ab dem nächsten Sender."
-                        else -> "Proxy gespeichert. Gilt ab dem nächsten Sender."
-                    },
-                )
+                app.toast(if (next.mode == "OFF") "Proxy aus" else "Proxy gespeichert: ${next.config().label}. Gilt ab dem nächsten Sender.")
             }, primary = true)
             Spacer(Modifier.width(8.dp))
-            TextButton(if (testing) "Teste …" else "Testen", {
-                if (testing) return@TextButton
-                testing = true
+            // Testen und Speedtest gehen auch bei „Aus“ (vor dem Einschalten): über den zuletzt gewählten Weg.
+            TextButton(if (testing == "check") "Teste …" else "Testen", {
+                if (testing != null) return@TextButton
+                val config = current().config()
+                testing = "check"
                 app.scope.launch {
-                    val result = ProxyCheck.run(Network.http, current().config())
-                    testing = false
-                    app.toast(result.summary())
+                    result = ProxyCheck.run(Network.http, config).summary()
+                    testing = null
+                }
+            })
+            Spacer(Modifier.width(8.dp))
+            TextButton(testing?.takeIf { it != "check" }?.let { "Misst $it" } ?: "Speedtest", {
+                if (testing != null) return@TextButton
+                val config = current().config()
+                testing = "…"
+                app.scope.launch {
+                    result = de.ayutv.data.net.ProxySpeedTest.run(Network.http, config) { phase -> testing = phase }.summary()
+                    testing = null
                 }
             })
         }
+        Label(
+            result ?: "Testen zeigt IP und Land direkt und über jeden Proxy (bei der Kette Proxy 1 allein und Proxy 1 → Proxy 2). " +
+                "Speedtest misst nacheinander direkt, Proxy 1 bzw. Proxy 2 und bei der Kette Proxy 1 → Proxy 2 (je Weg etwa 10 Sekunden, bis zu 150 MB).",
+            Type.small, Modifier.padding(top = 6.dp), maxLines = 12,
+        )
     }
 }

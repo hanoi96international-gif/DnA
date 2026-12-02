@@ -71,7 +71,7 @@ object ProxyChain {
                 val last = i == hops.lastIndex
                 val nextHost = if (last) host else hops[i + 1].host.trim()
                 val nextPort = if (last) port else hops[i + 1].port
-                val nextLabel = if (last) "das Ziel ${host.trim('[', ']')}" else "Proxy ${i + 2}"
+                val nextLabel = if (last) "das Ziel ${host.trim('[', ']')}" else who(hops[i + 1], i + 2)
                 handshake(hops[i], i + 1, input, output, nextHost, nextPort, nextLabel)
             }
             socket.soTimeout = 0
@@ -82,12 +82,15 @@ object ProxyChain {
         }
     }
 
+    /** Name eines Proxys in Meldungen: „Proxy 1“, „Proxy 2“ (bei „nur Proxy 2“ heißt das einzige Glied Proxy 2). */
+    private fun who(hop: ProxyHop, index: Int): String = hop.name.ifEmpty { "Proxy $index" }
+
     private fun connect(hop: ProxyHop, timeoutMs: Int): Socket {
         val host = hop.host.trim()
         val addresses = try {
             literal(host)?.let { listOf(InetAddress.getByAddress(host.trim('[', ']'), it)) } ?: SecureDns.lookup(host)
         } catch (e: IOException) {
-            throw ChainException(1, Reason.UNREACHABLE, "Proxy 1: Adresse unbekannt ($host)", e)
+            throw ChainException(1, Reason.UNREACHABLE, "${who(hop, 1)}: Adresse unbekannt ($host)", e)
         }
         var failure: IOException? = null
         for (address in addresses) {
@@ -107,7 +110,7 @@ object ProxyChain {
             null -> "keine Adresse"
             else -> failure.message ?: failure.javaClass.simpleName
         }
-        throw ChainException(1, if (failure is SocketTimeoutException) Reason.TIMEOUT else Reason.UNREACHABLE, "Proxy 1 nicht erreichbar ($why)", failure)
+        throw ChainException(1, if (failure is SocketTimeoutException) Reason.TIMEOUT else Reason.UNREACHABLE, "${who(hop, 1)} nicht erreichbar ($why)", failure)
     }
 
     private fun handshake(hop: ProxyHop, index: Int, input: InputStream, output: OutputStream, host: String, port: Int, next: String) {
@@ -119,11 +122,11 @@ object ProxyChain {
         } catch (e: ChainException) {
             throw e
         } catch (e: SocketTimeoutException) {
-            throw ChainException(index, Reason.TIMEOUT, "Proxy $index antwortet nicht", e)
+            throw ChainException(index, Reason.TIMEOUT, "${who(hop, index)} antwortet nicht", e)
         } catch (e: EOFException) {
-            throw ChainException(index, Reason.PROTOCOL, "Proxy $index hat die Verbindung getrennt (Art ${hop.type.label} richtig?)", e)
+            throw ChainException(index, Reason.PROTOCOL, "${who(hop, index)} hat die Verbindung getrennt (Art ${hop.type.label} richtig?)", e)
         } catch (e: IOException) {
-            throw ChainException(index, Reason.UNREACHABLE, "Proxy $index: ${e.message ?: e.javaClass.simpleName}", e)
+            throw ChainException(index, Reason.UNREACHABLE, "${who(hop, index)}: ${e.message ?: e.javaClass.simpleName}", e)
         }
     }
 
@@ -144,20 +147,20 @@ object ProxyChain {
         val head = try {
             readHead(input)
         } catch (e: SocketTimeoutException) {
-            throw ChainException(index, Reason.TIMEOUT, "Proxy $index antwortet nicht ($next nicht erreichbar oder Art falsch?)", e)
+            throw ChainException(index, Reason.TIMEOUT, "${who(hop, index)} antwortet nicht ($next nicht erreichbar oder Art falsch?)", e)
         }
         val status = head.lineSequence().firstOrNull().orEmpty()
-        if (!status.startsWith("HTTP/")) throw ChainException(index, Reason.PROTOCOL, "Proxy $index antwortet nicht wie ein HTTP-Proxy (Art prüfen)")
+        if (!status.startsWith("HTTP/")) throw ChainException(index, Reason.PROTOCOL, "${who(hop, index)} antwortet nicht wie ein HTTP-Proxy (Art prüfen)")
         val code = status.split(' ').getOrNull(1)?.toIntOrNull()
-            ?: throw ChainException(index, Reason.PROTOCOL, "Proxy $index antwortet nicht wie ein HTTP-Proxy (Art prüfen)")
+            ?: throw ChainException(index, Reason.PROTOCOL, "${who(hop, index)} antwortet nicht wie ein HTTP-Proxy (Art prüfen)")
         if (code in 200..299) return
         val text = status.substringAfter(' ')
         throw when (code) {
-            407 -> if (hop.user.isEmpty()) ChainException(index, Reason.LOGIN, "Proxy $index verlangt eine Anmeldung (Benutzer und Passwort eintragen)")
-            else ChainException(index, Reason.LOGIN, "Proxy $index lehnt die Anmeldung ab (Benutzer oder Passwort falsch)")
-            403, 405 -> ChainException(index, Reason.DENIED, "Proxy $index lässt keinen Tunnel zu $next zu (HTTP $text)")
-            502, 503, 504 -> ChainException(index, Reason.UNREACHABLE, "Proxy $index erreicht $next nicht (HTTP $text)")
-            else -> ChainException(index, Reason.PROTOCOL, "Proxy $index: Tunnel zu $next abgelehnt (HTTP $text)")
+            407 -> if (hop.user.isEmpty()) ChainException(index, Reason.LOGIN, "${who(hop, index)} verlangt eine Anmeldung (Benutzer und Passwort eintragen)")
+            else ChainException(index, Reason.LOGIN, "${who(hop, index)} lehnt die Anmeldung ab (Benutzer oder Passwort falsch)")
+            403, 405 -> ChainException(index, Reason.DENIED, "${who(hop, index)} lässt keinen Tunnel zu $next zu (HTTP $text)")
+            502, 503, 504 -> ChainException(index, Reason.UNREACHABLE, "${who(hop, index)} erreicht $next nicht (HTTP $text)")
+            else -> ChainException(index, Reason.PROTOCOL, "${who(hop, index)}: Tunnel zu $next abgelehnt (HTTP $text)")
         }
     }
 
@@ -187,35 +190,35 @@ object ProxyChain {
         val version = try {
             data.readUnsignedByte()
         } catch (e: SocketTimeoutException) {
-            throw ChainException(index, Reason.PROTOCOL, "Proxy $index antwortet nicht wie ein SOCKS5-Proxy (Art prüfen)", e)
+            throw ChainException(index, Reason.PROTOCOL, "${who(hop, index)} antwortet nicht wie ein SOCKS5-Proxy (Art prüfen)", e)
         }
-        if (version != 5) throw ChainException(index, Reason.PROTOCOL, "Proxy $index antwortet nicht wie ein SOCKS5-Proxy (Art prüfen)")
+        if (version != 5) throw ChainException(index, Reason.PROTOCOL, "${who(hop, index)} antwortet nicht wie ein SOCKS5-Proxy (Art prüfen)")
         when (data.readUnsignedByte()) {
             0 -> Unit
             2 -> {
-                if (!login) throw ChainException(index, Reason.LOGIN, "Proxy $index verlangt eine Anmeldung (Benutzer und Passwort eintragen)")
+                if (!login) throw ChainException(index, Reason.LOGIN, "${who(hop, index)} verlangt eine Anmeldung (Benutzer und Passwort eintragen)")
                 val user = hop.user.toByteArray(Charsets.UTF_8)
                 val password = hop.password.toByteArray(Charsets.UTF_8)
-                if (user.size > 255 || password.size > 255) throw ChainException(index, Reason.LOGIN, "Proxy $index: Benutzer oder Passwort zu lang")
+                if (user.size > 255 || password.size > 255) throw ChainException(index, Reason.LOGIN, "${who(hop, index)}: Benutzer oder Passwort zu lang")
                 output.write(byteArrayOf(1, user.size.toByte()) + user + byteArrayOf(password.size.toByte()) + password)
                 output.flush()
                 data.readUnsignedByte()
-                if (data.readUnsignedByte() != 0) throw ChainException(index, Reason.LOGIN, "Proxy $index lehnt die Anmeldung ab (Benutzer oder Passwort falsch)")
+                if (data.readUnsignedByte() != 0) throw ChainException(index, Reason.LOGIN, "${who(hop, index)} lehnt die Anmeldung ab (Benutzer oder Passwort falsch)")
             }
             0xFF -> throw ChainException(
                 index, Reason.LOGIN,
-                if (login) "Proxy $index lehnt die Anmeldung ab (andere Anmeldeart verlangt)" else "Proxy $index verlangt eine Anmeldung (Benutzer und Passwort eintragen)",
+                if (login) "${who(hop, index)} lehnt die Anmeldung ab (andere Anmeldeart verlangt)" else "${who(hop, index)} verlangt eine Anmeldung (Benutzer und Passwort eintragen)",
             )
-            else -> throw ChainException(index, Reason.PROTOCOL, "Proxy $index antwortet nicht wie ein SOCKS5-Proxy (Art prüfen)")
+            else -> throw ChainException(index, Reason.PROTOCOL, "${who(hop, index)} antwortet nicht wie ein SOCKS5-Proxy (Art prüfen)")
         }
-        output.write(byteArrayOf(5, 1, 0) + address(host, index) + byteArrayOf((port shr 8).toByte(), port.toByte()))
+        output.write(byteArrayOf(5, 1, 0) + address(host, hop, index) + byteArrayOf((port shr 8).toByte(), port.toByte()))
         output.flush()
         val replyVersion = try {
             data.readUnsignedByte()
         } catch (e: SocketTimeoutException) {
-            throw ChainException(index, Reason.TIMEOUT, "Proxy $index: $next antwortet nicht", e)
+            throw ChainException(index, Reason.TIMEOUT, "${who(hop, index)}: $next antwortet nicht", e)
         }
-        if (replyVersion != 5) throw ChainException(index, Reason.PROTOCOL, "Proxy $index antwortet nicht wie ein SOCKS5-Proxy (Art prüfen)")
+        if (replyVersion != 5) throw ChainException(index, Reason.PROTOCOL, "${who(hop, index)} antwortet nicht wie ein SOCKS5-Proxy (Art prüfen)")
         val reply = data.readUnsignedByte()
         data.readUnsignedByte()
         // Gebundene Adresse überspringen (wird nicht gebraucht).
@@ -223,24 +226,24 @@ object ProxyChain {
             1 -> 4
             4 -> 16
             3 -> data.readUnsignedByte()
-            else -> throw ChainException(index, Reason.PROTOCOL, "Proxy $index antwortet nicht wie ein SOCKS5-Proxy (Art prüfen)")
+            else -> throw ChainException(index, Reason.PROTOCOL, "${who(hop, index)} antwortet nicht wie ein SOCKS5-Proxy (Art prüfen)")
         }
         data.readFully(ByteArray(skip + 2))
         if (reply == 0) return
         throw when (reply) {
-            2 -> ChainException(index, Reason.DENIED, "Proxy $index sperrt $next (Regel des Proxys)")
-            3, 4 -> ChainException(index, Reason.UNREACHABLE, "Proxy $index erreicht $next nicht")
-            5 -> ChainException(index, Reason.REFUSED, "Proxy $index: $next lehnt die Verbindung ab")
-            6 -> ChainException(index, Reason.TIMEOUT, "Proxy $index: $next antwortet nicht")
-            else -> ChainException(index, Reason.UNREACHABLE, "Proxy $index: Verbindung zu $next gescheitert (SOCKS-Antwort $reply)")
+            2 -> ChainException(index, Reason.DENIED, "${who(hop, index)} sperrt $next (Regel des Proxys)")
+            3, 4 -> ChainException(index, Reason.UNREACHABLE, "${who(hop, index)} erreicht $next nicht")
+            5 -> ChainException(index, Reason.REFUSED, "${who(hop, index)}: $next lehnt die Verbindung ab")
+            6 -> ChainException(index, Reason.TIMEOUT, "${who(hop, index)}: $next antwortet nicht")
+            else -> ChainException(index, Reason.UNREACHABLE, "${who(hop, index)}: Verbindung zu $next gescheitert (SOCKS-Antwort $reply)")
         }
     }
 
     /** SOCKS5-Adresse: IPv4/IPv6 als Zahlen, sonst der Name (das Ziel löst der Proxy auf, nicht das Gerät). */
-    private fun address(host: String, index: Int): ByteArray {
+    private fun address(host: String, hop: ProxyHop, index: Int): ByteArray {
         literal(host)?.let { bytes -> return byteArrayOf(if (bytes.size == 4) 1 else 4) + bytes }
         val name = host.toByteArray(Charsets.ISO_8859_1)
-        if (name.isEmpty() || name.size > 255) throw ChainException(index, Reason.PROTOCOL, "Proxy $index: Adresse ungültig ($host)")
+        if (name.isEmpty() || name.size > 255) throw ChainException(index, Reason.PROTOCOL, "${who(hop, index)}: Adresse ungültig ($host)")
         return byteArrayOf(3, name.size.toByte()) + name
     }
 
@@ -295,6 +298,11 @@ object ProxyChain {
             private set
 
         val isOpen: Boolean get() = !server.isClosed
+
+        private val liveTunnels = java.util.concurrent.atomic.AtomicInteger()
+
+        /** Verbindungen, die gerade durch die Kette laufen. */
+        val tunnels: Int get() = liveTunnels.get()
 
         init {
             relays[port] = this
@@ -360,7 +368,12 @@ object ProxyChain {
                 }
                 reply(client, 0, close = false)
                 client.soTimeout = 0
-                pipe(client, upstream)
+                liveTunnels.incrementAndGet()
+                try {
+                    pipe(client, upstream)
+                } finally {
+                    liveTunnels.decrementAndGet()
+                }
             } catch (_: Exception) {
                 // Abgebrochen oder unerwartet: beide Seiten zu, nie halb offen liegen lassen.
                 runCatching { client.close() }

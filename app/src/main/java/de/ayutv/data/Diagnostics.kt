@@ -91,10 +91,9 @@ object Diagnostics {
 
         de.ayutv.data.net.NetInfo.sample(context).let { out.append("Verbindung jetzt: ${it.label}" + (if (it.rssi < 0) ", Signal ${it.rssi} dBm" else "") + "\n") }
         de.ayutv.data.net.ProxyCheck.last?.let { r ->
-            val via = if (r.chain) "Kette" else "Proxy"
-            out.append("Proxy-Prüfung ${r.timeLabel()}: " + (r.proxied?.let { "über $via ${it.country} · ${it.ip}" } ?: "$via nicht erreichbar") +
-                (if (r.chain) ", Proxy 1 allein " + (r.first?.let { it.country } ?: "nicht erreichbar") else "") +
-                (r.direct?.let { ", direkt ${it.country}" } ?: "") + (r.error?.let { ", Fehler: $it" } ?: "") + "\n")
+            out.append("Proxy-Prüfung ${r.timeLabel()}: " + (r.direct?.let { "direkt ${it.country}" } ?: "direkt nicht ermittelt") +
+                r.ways.joinToString("") { w -> ", über ${w.label} " + (w.seen?.label ?: "nicht erreichbar (${w.error ?: "keine Antwort"})") } +
+                (r.problem?.let { ", $it" } ?: "") + "\n")
         }
         de.ayutv.data.net.ProxySpeedTest.last?.let { out.append(it.report()).append('\n') }
 
@@ -159,8 +158,10 @@ object Diagnostics {
                     (de.ayutv.data.translate.DeepLTranslator.problem?.let { ", zuletzt: $it" } ?: "") else "") + "\n")
             out.append("Zeitversatz ${s.liveTimeshift} (${s.timeshiftMinutes} min), TV-Guide eigener ${s.ownGuideOnly}, frei ${s.internetGuide}, Verschiebung ${s.epgShiftHours} h\n")
             out.append("Vereine ${s.followedTeams.size}, Stichwörter ${s.alertKeywords.size}, Handy-Fernbedienung ${s.phoneRemote}\n")
-            out.append("Proxy ${s.proxyMode}" + (if (s.proxyMode != de.ayutv.data.net.ProxyMode.OFF) " ${s.proxyType}, Anmeldung ${s.proxyUser.isNotBlank()}, Videos über Proxy ${if (s.proxyStreams) "An" else "Aus"}, Playlists ${s.proxyPlaylists.size}" else "") +
-                (if (s.proxyChain) ", Kette: Proxy 2 ${s.proxy2Type}, Anmeldung ${s.proxy2User.isNotBlank()}" + (if (s.proxyConfig.second.complete) "" else ", unvollständig (nur Proxy 1)") else "") +
+            out.append("Proxy ${s.proxyMode}" + (if (s.proxyMode != de.ayutv.data.net.ProxyMode.OFF) ", Proxy 1 ${s.proxyType}, Anmeldung ${s.proxyUser.isNotBlank()}, Videos über Proxy ${if (s.proxyStreams) "An" else "Aus"}, Playlists ${s.proxyPlaylists.size}" else "") +
+                ", Weg ${s.proxyRoute.label}" +
+                (if (s.proxyRoute != de.ayutv.data.net.ProxyRoute.FIRST) ", Proxy 2 ${s.proxy2Type}, Anmeldung ${s.proxy2User.isNotBlank()}" else "") +
+                (s.proxyConfig.missing?.let { ", unvollständig ($it)" } ?: "") +
                 (de.ayutv.data.net.AppProxy.lastFailure?.let { ", zuletzt: ${it.message}" } ?: "") + "\n")
         }
 

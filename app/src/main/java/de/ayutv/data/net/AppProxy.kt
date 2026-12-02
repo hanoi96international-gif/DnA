@@ -24,22 +24,39 @@ enum class ProxyType(val label: String) {
     SOCKS5("SOCKS5"),
 }
 
-/** Ein Proxy: Art, Adresse und Anmeldung (für die Kette, [ProxyChain]). */
+/** Welche Proxys DnA-TV nutzt, solange der Proxy an ist ([ProxyMode]). */
+enum class ProxyRoute(val label: String) {
+    FIRST("Nur Proxy 1"),
+    SECOND("Nur Proxy 2"),
+    /** Kette: DnA-TV → Proxy 1 → Proxy 2 → Anbieter ([ProxyChain]). */
+    CHAIN("Proxy 1 + Proxy 2"),
+}
+
+/** Ein Proxy: Art, Adresse und Anmeldung. */
 data class ProxyHop(
     val type: ProxyType = ProxyType.HTTP,
     val host: String = "",
     val port: Int = 0,
     val user: String = "",
     val password: String = "",
+    /** „Proxy 1“ oder „Proxy 2“ (für Meldungen). */
+    val name: String = "",
 ) {
     val complete: Boolean get() = host.isNotBlank() && port in 1..65535
 
+    fun toProxy(): Proxy = Proxy(
+        if (type == ProxyType.SOCKS5) Proxy.Type.SOCKS else Proxy.Type.HTTP,
+        InetSocketAddress.createUnresolved(host.trim(), port),
+    )
+
     /** Ohne Passwort (Protokolle, Fehlerberichte). */
-    override fun toString(): String = "${type.label} ${host.trim()}:$port" + if (user.isNotEmpty()) " mit Anmeldung" else ""
+    override fun toString(): String =
+        (if (name.isNotEmpty()) "$name: " else "") + "${type.label} ${host.trim()}:$port" + if (user.isNotEmpty()) " mit Anmeldung" else ""
 }
 
 data class ProxyConfig(
     val mode: ProxyMode = ProxyMode.OFF,
+    /** Proxy 1: Art, Adresse, Port, Anmeldung. */
     val type: ProxyType = ProxyType.HTTP,
     val host: String = "",
     val port: Int = 0,
@@ -47,32 +64,48 @@ data class ProxyConfig(
     val password: String = "",
     /** Playlists (IDs), deren Verbindungen über den Proxy laufen ([ProxyMode.SELECTED]). */
     val playlists: Set<Long> = emptySet(),
-    /** Zweiter Proxy hinter dem ersten: DnA-TV → Proxy 1 → [second] → Anbieter ([ProxyChain]). */
-    val chain: Boolean = false,
+    /** Nur Proxy 1, nur Proxy 2 oder beide hintereinander. */
+    val route: ProxyRoute = ProxyRoute.FIRST,
+    /** Proxy 2. */
     val second: ProxyHop = ProxyHop(),
 ) {
-    val complete: Boolean get() = host.isNotBlank() && port in 1..65535
+    /** Proxy 1 (die Felder oben). */
+    val first: ProxyHop get() = ProxyHop(type, host.trim(), port, user, password, "Proxy 1")
+
+    /** Proxy 2. */
+    val secondHop: ProxyHop get() = second.copy(host = second.host.trim(), name = "Proxy 2")
+
+    /** Die Proxys des gewählten Wegs der Reihe nach: Proxy 1, Proxy 2 oder Proxy 1 → Proxy 2. */
+    val hops: List<ProxyHop>
+        get() = when (route) {
+            ProxyRoute.FIRST -> listOf(first)
+            ProxyRoute.SECOND -> listOf(secondHop)
+            ProxyRoute.CHAIN -> listOf(first, secondHop)
+        }
+
+    /** Namen dazu: „Proxy 1“, „Proxy 2“. */
+    val names: List<String> get() = hops.map { it.name }
+
+    /** „Proxy 1“, „Proxy 2“ oder „Proxy 1 → Proxy 2“. */
+    val label: String get() = names.joinToString(" → ")
+
+    /** Alle Proxys des gewählten Wegs eingetragen (auch testbar, solange der Proxy aus ist). */
+    val complete: Boolean get() = hops.all { it.complete }
     val active: Boolean get() = mode != ProxyMode.OFF && complete
 
-    /** Proxy 1 (die Felder oben). */
-    val first: ProxyHop get() = ProxyHop(type, host.trim(), port, user, password)
+    /** Die Kette ist in Betrieb: Verbindungen laufen über Proxy 1 und dann Proxy 2. */
+    val chained: Boolean get() = active && route == ProxyRoute.CHAIN
 
-    /** Beide Proxys vollständig eingetragen und die Kette eingeschaltet (auch testbar, solange der Proxy aus ist). */
-    val chainComplete: Boolean get() = chain && complete && second.complete
+    /** Der eine Proxy (nur Proxy 1 oder nur Proxy 2), null bei der Kette. */
+    val single: ProxyHop? get() = hops.singleOrNull()
 
-    /** Die Kette ist in Betrieb: Verbindungen laufen über Proxy 1 und Proxy 2. */
-    val chained: Boolean get() = active && chainComplete
+    /** Was für den gewählten Weg noch fehlt, z. B. „Proxy 2: Adresse und Port fehlen“; null = vollständig. */
+    val missing: String?
+        get() = names.zip(hops).filter { !it.second.complete }.map { it.first }
+            .takeIf { it.isNotEmpty() }?.joinToString(" und ", postfix = ": Adresse und Port fehlen")
 
-    /** Kette eingeschaltet, Proxy 2 aber unvollständig: Bis dahin läuft alles nur über Proxy 1. */
-    val secondMissing: Boolean get() = chain && !second.complete
-
-    /** Die Proxys der Reihe nach (einer oder zwei). */
-    val hops: List<ProxyHop> get() = if (chainComplete) listOf(first, second.copy(host = second.host.trim())) else listOf(first)
-
-    fun toProxy(): Proxy = Proxy(
-        if (type == ProxyType.SOCKS5) Proxy.Type.SOCKS else Proxy.Type.HTTP,
-        InetSocketAddress.createUnresolved(host.trim(), port),
-    )
+    /** Für OkHttp (ein Proxy; die Kette läuft über [ProxyChain.Relay]). */
+    fun toProxy(): Proxy = hops.first().toProxy()
 }
 
 /**
@@ -81,8 +114,8 @@ data class ProxyConfig(
  * die Server dieser Playlists und die, auf die sie weiterleiten (Lastverteiler der Anbieter). Geräte im
  * Heimnetz (Handy-Fernbedienung) laufen nie über den Proxy.
  *
- * Mit zweitem Proxy (Kette) geht jede dieser Verbindungen über Proxy 1 und dann Proxy 2 ([ProxyChain]); OkHttp
- * spricht dafür den lokalen Eingang der Kette an.
+ * Weg je nach [ProxyRoute]: nur Proxy 1, nur Proxy 2 oder beide als Kette – dann geht jede dieser Verbindungen über
+ * Proxy 1 und dann Proxy 2 ([ProxyChain]); OkHttp spricht dafür den lokalen Eingang der Kette an.
  *
  * Fällt der Proxy aus, geht nichts heimlich direkt raus: OkHttp bekommt nur den Proxy als Weg, die Verbindung
  * scheitert, und [lastFailure] sagt dem Player, warum. Dasselbe gilt für jedes Glied der Kette.
@@ -145,7 +178,7 @@ object AppProxy {
         val c = config ?: return false
         if (!c.active || host.isNullOrBlank() || isLocal(host)) return false
         val h = host.lowercase()
-        if (h == c.host.trim().lowercase()) return false
+        if (c.hops.any { h == it.host.lowercase() }) return false
         // Untertitel und Übersetzung nie über den Proxy: Er ist für den IPTV-Anbieter da. Über ihn dauerte jede Suche,
         // jeder Download und jede DeepL-Zeile länger, und bei Zeitüberschreitungen am Proxy (Kurzbericht 21.11.) kamen
         // die Untertitel erst nach Minuten oder gar nicht.
@@ -187,28 +220,30 @@ object AppProxy {
             // SOCKS-Antwort 2: Der Proxy ist erreichbar, lässt aber dieses Ziel nicht zu (Regel beim Proxy-Anbieter).
             // Kurzbericht 28.11. hieß das „Proxy nicht erreichbar (SOCKS: Connection not allowed by ruleset)“ – ohne
             // Ziel war nicht zu sehen, welcher Server (Anbieter, TV-Guide, Bilder, Updates) gesperrt ist.
+            val name = config?.label ?: "Proxy"
             if (text.contains("not allowed by ruleset", ignoreCase = true)) {
-                fail("Proxy sperrt das Ziel ${target ?: "?"} (Regel des Proxys)")
+                fail("$name sperrt das Ziel ${target ?: "?"} (Regel des Proxys)")
             } else {
-                fail("Proxy nicht erreichbar (${ioe?.message ?: "keine Antwort"})" + (target?.let { " · Ziel $it" } ?: ""))
+                fail("$name nicht erreichbar (${ioe?.message ?: "keine Antwort"})" + (target?.let { " · Ziel $it" } ?: ""))
             }
         }
     }
 
-    /** HTTP-Proxy mit Anmeldung (Antwort 407). */
+    /** HTTP-Proxy mit Anmeldung (Antwort 407). Bei der Kette meldet sich [ProxyChain] selbst an. */
     val authenticator = Authenticator { _, response ->
         val c = config ?: return@Authenticator null
+        val hop = c.single ?: return@Authenticator null
         if (response.code != 407) return@Authenticator null
-        if (c.user.isEmpty()) {
-            fail("Proxy verlangt eine Anmeldung (Benutzer und Passwort eintragen)")
+        if (hop.user.isEmpty()) {
+            fail("${c.label} verlangt eine Anmeldung (Benutzer und Passwort eintragen)")
             return@Authenticator null
         }
         // Schon mit Anmeldung abgelehnt: falsche Zugangsdaten, nicht endlos wiederholen.
         if (response.request.header("Proxy-Authorization") != null && response.challenges().none { it.scheme == "OkHttp-Preemptive" }) {
-            fail("Proxy lehnt die Anmeldung ab (Benutzer oder Passwort falsch)")
+            fail("${c.label} lehnt die Anmeldung ab (Benutzer oder Passwort falsch)")
             return@Authenticator null
         }
-        response.request.newBuilder().header("Proxy-Authorization", basic(c)).build()
+        response.request.newBuilder().header("Proxy-Authorization", basic(hop)).build()
     }
 
     /**
@@ -228,10 +263,11 @@ object AppProxy {
             }
         }
         val route = chain.connection()?.route()
-        if (c != null && c.user.isNotEmpty() && route?.proxy?.type() == Proxy.Type.HTTP && !request.isHttps &&
+        val hop = c?.single
+        if (hop != null && hop.user.isNotEmpty() && route?.proxy?.type() == Proxy.Type.HTTP && !request.isHttps &&
             request.header("Proxy-Authorization") == null
         ) {
-            request = request.newBuilder().header("Proxy-Authorization", basic(c)).build()
+            request = request.newBuilder().header("Proxy-Authorization", basic(hop)).build()
         }
         val response = chain.proceed(request)
         if (c?.mode == ProxyMode.SELECTED && response.isRedirect && proxies(request.url.host)) {
@@ -239,7 +275,7 @@ object AppProxy {
                 if (!isLocal(target)) learned += target.lowercase()
             }
         }
-        if (route?.proxy?.type() == Proxy.Type.HTTP && response.code == 407) fail("Proxy lehnt die Anmeldung ab (Benutzer oder Passwort falsch)")
+        if (route?.proxy?.type() == Proxy.Type.HTTP && response.code == 407) fail("${c?.label ?: "Proxy"} lehnt die Anmeldung ab (Benutzer oder Passwort falsch)")
         response
     }
 
@@ -250,11 +286,11 @@ object AppProxy {
             if (requestingProtocol?.startsWith("SOCKS", ignoreCase = true) == true) {
                 ProxyChain.credentialsFor(requestingHost, requestingSite, requestingPort)?.let { return it }
             }
-            val c = config ?: return null
-            if (c.type != ProxyType.SOCKS5 || c.user.isEmpty()) return null
+            val hop = config?.single ?: return null
+            if (hop.type != ProxyType.SOCKS5 || hop.user.isEmpty()) return null
             if (requestingProtocol?.startsWith("SOCKS", ignoreCase = true) != true) return null
-            if (!requestingHost.equals(c.host.trim(), ignoreCase = true)) return null
-            return PasswordAuthentication(c.user, c.password.toCharArray())
+            if (!requestingHost.equals(hop.host, ignoreCase = true)) return null
+            return PasswordAuthentication(hop.user, hop.password.toCharArray())
         }
     }
 
@@ -266,7 +302,10 @@ object AppProxy {
         lastFailure = Failure(System.currentTimeMillis(), message)
     }
 
-    private fun basic(c: ProxyConfig) = okhttp3.Credentials.basic(c.user, c.password)
+    private fun basic(hop: ProxyHop) = okhttp3.Credentials.basic(hop.user, hop.password)
+
+    /** Verbindungen, die gerade über die Kette laufen (für die Stream-Info); null = Kette nicht in Betrieb. */
+    fun chainTunnels(): Int? = relay?.takeIf { it.isOpen && current.chained }?.tunnels
 
     /** Server einer Adresse (ohne Port und Zugangsdaten), klein geschrieben; null bei Unsinn. */
     fun hostOf(url: String?): String? {
