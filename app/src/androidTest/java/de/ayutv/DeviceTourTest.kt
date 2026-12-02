@@ -1550,6 +1550,11 @@ class DeviceTourTest {
                     (dna()?.player as? de.ayutv.player.dna.engine.DnaEnginePlayer)?.let { speed = it.decoderSpeedPercent }
                 }
                 log("dna_engine: engine=$engine video=$video advanced_ms=$advanced rendered=$rendered dropped=$dropped decoder=$speed% rewindable=${dnaRewindable()} info=${dnaInfo()} ${engineInfo()}")
+                // Immer ins Ergebnis: ob und wie das Bild aufgeholt hat (Ton-Halt, Auslassen). Rot war der Abschnitt am
+                // 29./30.11. bei 100 % Decoder, weil der Halt nie kam – grün nur, wenn der Emulator gerade langsam war.
+                de.ayutv.player.dna.engine.DnaEngineCore.journal()
+                    .filter { "angehalten" in it || "aufgeholt" in it || "ohne Bezug" in it || "Schlüsselbild –" in it }
+                    .takeLast(10).forEach { log("dna_engine catch_up: $it") }
                 assertTrue("DNA Player nutzt nicht die DNA Engine", engine)
                 assertTrue("DNA Engine zeigt kein Bild", video)
                 assertTrue("Uhr der DNA Engine läuft nicht ($advanced ms in 5 s)", advanced in 3_500..6_500)

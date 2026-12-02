@@ -359,11 +359,10 @@ class DnaEngineCore(
         val shortHold = behindUs <= SHORT_HOLD_MAX_US && decodeSpeed >= SHORT_HOLD_MIN_SPEED
         if (catchUpHold || paused || buffering || !audioStarted || behindUs > CATCH_UP_HOLD_MAX_US ||
             (!shortHold && decodeSpeed < CATCH_UP_MIN_SPEED)) return false
-        val now = SystemClock.elapsedRealtime()
-        while (catchUpHolds.isNotEmpty() && now - catchUpHolds.first() > 60_000) catchUpHolds.removeFirst()
-        if (catchUpHolds.size >= CATCH_UP_HOLDS_PER_MINUTE) return false
+        if (!catchUpHoldsLeft()) return false
         val ahead = synchronized(lock) { videoQueue.lastOrNull()?.timeUs?.let { it - clock.nowUs() } ?: 0L }
         if (ahead < behindUs + 1_000_000) return false
+        val now = SystemClock.elapsedRealtime()
         catchUpHolds.addLast(now)
         catchUpHold = true
         catchUpHoldSinceMs = now
@@ -371,6 +370,13 @@ class DnaEngineCore(
         currentAudioTrack?.let { runCatching { it.pause() } }
         DnaLog.w(TAG, "Bild ${behindUs / 1000} ms hinter dem Ton – Ton kurz angehalten, bis das Bild aufgeholt hat")
         return true
+    }
+
+    /** Auf dem Video-Thread: Ist in dieser Minute noch ein Halt erlaubt ([CATCH_UP_HOLDS_PER_MINUTE])? */
+    private fun catchUpHoldsLeft(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        while (catchUpHolds.isNotEmpty() && now - catchUpHolds.first() > 60_000) catchUpHolds.removeFirst()
+        return catchUpHolds.size < CATCH_UP_HOLDS_PER_MINUTE
     }
 
     /** Halt beenden: Bild hat aufgeholt oder es dauert zu lange. */
@@ -1462,6 +1468,11 @@ class DnaEngineCore(
         /** Weit hinter der Uhr: Eingaben bis zum nächsten Schlüsselbild auslassen (Decoder holt auf). */
         private var skipToKey = false
         private var lastRenderNs = 0L
+        /**
+         * Kommt das Bild anhaltend zu spät (über [LATE_US], erst unter [ON_TIME_US] wieder pünktlich)? Steht vor dem
+         * init-Block: Felder mit Objekten sind erst ab ihrer Zeile in der Datei gesetzt (siehe [syncLoop]).
+         */
+        private val lateWatch = LateWatch(LATE_US, ON_TIME_US, LATE_SUSTAINED_NS)
         /** Tunneling für diesen Decoder (eingeschaltet und von ihm unterstützt). */
         private val tunneled: Boolean = tunnelActive && decoderSupportsTunneling(name, config.mime)
 
@@ -1881,9 +1892,11 @@ class DnaEngineCore(
             // Anhaltend zu spät (über LATE_US, länger als eine Sekunde) oder weit zurück: Ton kurz anhalten statt Bilder
             // zu verwerfen (siehe startCatchUpHold). Gilt nicht im Tunneling (dort gleicht das Gerät selbst ab).
             if (firstFrameShown && !tunneled) {
+                // Anhaltend zu spät mit Hysterese (siehe LateWatch): Schwankt der Rückstand um LATE_US, läuft die Frist
+                // trotzdem ab – früher begann sie bei jedem Bild knapp unter der Grenze von vorn, der Halt kam nie.
+                val sustainedLate = lateWatch.update(earlyUs, nowNs)
                 if (earlyUs < -LATE_US) {
-                    if (lateSinceNs == 0L) lateSinceNs = nowNs
-                    if (!catchUpHold && (earlyUs < -CATCH_UP_US || nowNs - lateSinceNs > LATE_SUSTAINED_NS)) {
+                    if (!catchUpHold && (earlyUs < -CATCH_UP_US || sustainedLate)) {
                         // Halt nicht möglich (Decoder zu langsam): H.264 – Bilder ohne Bezug gar nicht erst dekodieren.
                         // Ohne Messung (gerade gestartet) kein Halt: Ob der Decoder Echtzeit schafft, ist noch offen.
                         // Auslassen aber nur bei GEMESSEN langsamem Decoder. Früher auch ohne Messung: Der Decoder gibt das
@@ -1891,20 +1904,31 @@ class DnaEngineCore(
                         // (vor der 2-s-Messung) begann das Auslassen – und darin wird seit 0.61.28 nicht gemessen, es endete
                         // nie. Rundgang 21.11.: Decoder schafft Echtzeit, trotzdem 166 von 241 Bildern verworfen (Fire TV:
                         // „bei Full HD öfter Bilder verworfen“). Jetzt: weiter messen, dann Halt (schnell) oder Auslassen.
+                        // Auslassen auch, wenn der Decoder gemessen knapp Echtzeit schafft, die Halte dieser Minute aber
+                        // aufgebraucht sind: Das Bild fällt dann immer wieder zurück, und ohne Halt blieben nur verworfene
+                        // fertige Bilder – die sparen dem Decoder keine Arbeit, das Bild holt so nie auf.
                         val slowDecoder = speedMeasured && decodeSpeed < CATCH_UP_MIN_SPEED
-                        if (!startCatchUpHold(-earlyUs, if (speedMeasured && !hurryInput) decodeSpeed else 0.0) && h264 && !hurryInput && slowDecoder) {
+                        if (!startCatchUpHold(-earlyUs, if (speedMeasured && !hurryInput) decodeSpeed else 0.0) && h264 && !hurryInput &&
+                            (slowDecoder || speedMeasured && !catchUpHoldsLeft())
+                        ) {
                             hurryInput = true
                             hurrySinceNs = nowNs
-                            DnaLog.w(TAG, "$name schafft nur ${(decodeSpeed * 100).toInt()} % Echtzeit – lasse Bilder ohne Bezug aus")
+                            DnaLog.w(TAG, if (slowDecoder) "$name schafft nur ${(decodeSpeed * 100).toInt()} % Echtzeit – lasse Bilder ohne Bezug aus"
+                            else "$name: Bild fällt immer wieder ${-earlyUs / 1000} ms zurück (Decoder ${(decodeSpeed * 100).toInt()} % Echtzeit, " +
+                                "Ton-Halte dieser Minute aufgebraucht) – lasse Bilder ohne Bezug aus")
                         }
                     }
-                } else {
-                    lateSinceNs = 0L
-                    if (hurryInput && earlyUs > -CAUGHT_UP_US) hurryInput = false
+                } else if (hurryInput && earlyUs > -CAUGHT_UP_US) {
+                    hurryInput = false
                 }
-                if (catchUpHold && (earlyUs > -CAUGHT_UP_US ||
-                        SystemClock.elapsedRealtime() - catchUpHoldSinceMs > CATCH_UP_HOLD_MAX_US / 1000 + 1_000)
-                ) endCatchUpHold(if (earlyUs > -CAUGHT_UP_US) "eingeholt" else "Zeit abgelaufen")
+                if (catchUpHold) {
+                    val caughtUp = earlyUs > -CAUGHT_UP_US
+                    if (caughtUp || SystemClock.elapsedRealtime() - catchUpHoldSinceMs > CATCH_UP_HOLD_MAX_US / 1000 + 1_000) {
+                        endCatchUpHold(if (caughtUp) "eingeholt" else "Zeit abgelaufen")
+                        // Nicht aufgeholt: nicht gleich der nächste Halt, erst wieder nach der vollen Frist.
+                        if (!caughtUp) lateWatch.restart(nowNs)
+                    }
+                }
             }
             when {
                 // Während des Halts: jedes Bild sofort zeigen – die Uhr steht, das Bild läuft im Takt des Decoders weiter.
@@ -1971,8 +1995,6 @@ class DnaEngineCore(
         // Warum Bilder verworfen wurden (für das Protokoll): zu spät einzeln bzw. Sprung zum nächsten Schlüsselbild.
         private var droppedLate = 0
         private var skippedToKey = 0
-        /** Seit wann jedes Bild über [LATE_US] zu spät kommt (0 = gerade nicht). */
-        private var lateSinceNs = 0L
         private val h264 = config.mime == Codec.H264.mime
         /** Rückstand bei zu langsamem Decoder: H.264-Bilder ohne Bezug vor dem Dekodieren verwerfen. */
         @Volatile private var hurryInput = false
@@ -3110,6 +3132,8 @@ class DnaEngineCore(
         private const val CATCH_UP_US = 600_000L
         /** So lange (ns) ununterbrochen zu spät, dann hält der Ton zum Aufholen kurz an. */
         private const val LATE_SUSTAINED_NS = 1_000_000_000L
+        /** Erst ab so wenig Rückstand (µs) gilt das Bild wieder als pünktlich und die Frist oben beginnt von vorn. */
+        private const val ON_TIME_US = 60_000L
         /** Weiter zurück als das: kein Halt (ein so großer Rückstand ist ein Sprung), sondern wie bisher zum Schlüsselbild. */
         private const val CATCH_UP_HOLD_MAX_US = 2_500_000L
         /** Halt endet, sobald ein Bild höchstens so spät kommt. */
