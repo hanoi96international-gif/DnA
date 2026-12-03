@@ -1511,6 +1511,14 @@ class DeviceTourTest {
             }
             return text
         }
+        /** Messwerte des Tonwegs (siehe [de.ayutv.player.dna.engine.AudioStats]); null ohne PCM-Tonausgabe. */
+        fun dnaAudio(): de.ayutv.player.dna.engine.AudioStats? {
+            var stats: de.ayutv.player.dna.engine.AudioStats? = null
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                stats = (dna()?.player as? de.ayutv.player.dna.engine.DnaEnginePlayer)?.audioStats()
+            }
+            return stats
+        }
         fun dnaStats(): Triple<Long, Int, Int> {
             var result = Triple(0L, 0, 0)
             androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync {
@@ -1547,11 +1555,18 @@ class DeviceTourTest {
                 // wenn die Wiedergabe wirklich läuft, und nach einer Sekunde Anlauf.
                 waitFor(15_000) { scenario.read { it.player?.playbackState == Player.STATE_READY && it.player?.isPlaying == true } }
                 Thread.sleep(1_000)
+                val a0 = dnaAudio()
+                val w0 = System.nanoTime()
                 val (p0, r0, d0) = dnaStats()
+                val t0 = System.nanoTime()
                 Thread.sleep(5_000)
                 val (p1, r1, d1) = dnaStats()
+                val t1 = System.nanoTime()
+                val a1 = dnaAudio()
+                val audio = if (a0 != null && a1 != null) a1.since(a0, (System.nanoTime() - w0) / 1_000_000) else null
                 shot("97_dna_engine_hd")
                 val advanced = p1 - p0
+                val windowMs = (t1 - t0) / 1_000_000
                 val rendered = r1 - r0
                 val dropped = d1 - d0
                 var speed = 100
@@ -1564,9 +1579,19 @@ class DeviceTourTest {
                 de.ayutv.player.dna.engine.DnaEngineCore.journal()
                     .filter { "angehalten" in it || "aufgeholt" in it || "ohne Bezug" in it || "Schlüsselbild –" in it }
                     .takeLast(10).forEach { log("dna_engine catch_up: $it") }
+                // Tonweg im selben Fenster: Tempo der Tonausgabe, geschriebener Ton, Leerläufe, Wartezeiten, Halt der Engine.
+                log("dna_engine audio: ${audio ?: "nicht messbar"}")
                 assertTrue("DNA Player nutzt nicht die DNA Engine", engine)
                 assertTrue("DNA Engine zeigt kein Bild", video)
-                assertTrue("Uhr der DNA Engine läuft nicht ($advanced ms in 5 s)", advanced in 3_500..6_500)
+                // Die Uhr folgt dem Ton. Spielt die Tonausgabe selbst langsamer als die echte Zeit (im Emulator unter Last:
+                // Ton-Uhr 0,54–0,75 in den Rundgängen 22.11.–02.12.), folgt sie ihr zu Recht – Bild und Ton bleiben zusammen.
+                // Das gilt nur, wenn die Engine nachweislich nicht bremste: Tonausgabe nie leergelaufen, kein Halt, kein
+                // Puffern, normales Tempo, Uhr durchgehend am Ton – und die Uhr lief genau im Takt der Tonausgabe. Hält die
+                // Engine an (Zeitlupe durch Halte, Rundgang 22.11.) oder liefert zu wenig Ton, bleibt es ein Fehler.
+                val followsSlowOutput = audio?.clockFollowsSlowOutput(advanced, windowMs) == true
+                if (followsSlowOutput) log("dna_engine: Tonausgabe spielt nur mit ${((audio?.slowOutput ?: 0.0) * 100).toInt()} % der echten Zeit – Uhr folgt ihr ($advanced ms in $windowMs ms)")
+                assertTrue("Uhr der DNA Engine läuft nicht ($advanced ms in 5 s; Ton: ${audio ?: "nicht messbar"})",
+                    advanced in 3_500..6_500 || followsSlowOutput)
                 // 50 fps: in 5 s um die 250 Bilder. Geprüft wird die Engine, nicht das Tempo des Emulators: Sie muss
                 // mindestens 60 % dessen zeigen, was der Decoder gerade schafft (der Software-Decoder des Emulators
                 // schwankt je nach Last zwischen gut einem Drittel und voller Echtzeit), und nie unter 8 Bilder/s fallen.
@@ -1649,11 +1674,16 @@ class DeviceTourTest {
             val scenario = launchPlayer(PlayerActivity.liveIntent(app, uhd.key, null))
             try {
                 val shown = waitFor(45_000) { dnaPicture() }
+                val a0 = dnaAudio()
+                val w0 = System.nanoTime()
                 val (p0, r0, _) = dnaStats()
                 Thread.sleep(5_000)
                 val (position, rendered, dropped) = dnaStats()
+                val a1 = dnaAudio()
                 shot("99_dna_engine_4k")
                 log("dna_engine_4k: shown=$shown position_ms=$position advanced_ms=${position - p0} rendered=${rendered - r0} dropped=$dropped info=${dnaInfo()} ${engineInfo()}")
+                // Zum Vergleich mit dem HD-Abschnitt (dort Bild-Decoder auf dem Host, hier in der App).
+                log("dna_engine_4k audio: ${(if (a0 != null && a1 != null) a1.since(a0, (System.nanoTime() - w0) / 1_000_000) else null) ?: "nicht messbar"}")
                 // Gerät ohne 4K-HEVC-Decoder, auf dem der eigene Software-Decoder bewusst aus ist (Fernseher-Sticks und
                 // Geräte unter 2,5 GB Arbeitsspeicher, auch der Emulator): Erwartet ist eine klare Meldung statt eines Bildes.
                 val noSoft = !de.ayutv.player.dna.engine.DnaEngineCore.softVideoSupported("video/hevc")

@@ -212,6 +212,52 @@ class DnaEngineCore(
     @Volatile var passthrough = false
         private set
 
+    // Messwerte des Tonwegs (Rundgang, Fehlersuche), fortlaufend gezählt – ausgewertet werden Differenzen ([audioStats]).
+    /** In die PCM-Tonausgabe geschriebene Proben (Frames). */
+    @Volatile private var audioWrittenFrames = 0L
+    /** So lange wartete der Ton-Thread, weil die laufende Tonausgabe voll war (ms). */
+    @Volatile private var audioSinkFullMs = 0L
+    /** So lange wartete der Ton-Thread auf einen freien Eingang des Ton-Decoders (ms). */
+    @Volatile private var audioDecoderWaitMs = 0L
+    /** Abtastrate der PCM-Tonausgabe (0 = keine). */
+    @Volatile private var audioOutRate = 0
+    private val heldLock = Any()
+    private var heldTotalMs = 0L
+    private var heldSinceMs = 0L
+
+    /** Uhr von der Engine selbst angehalten (Puffern, Halt zum Aufholen – nicht Anhalten durch den Nutzer), in ms. */
+    private fun heldMs(): Long = synchronized(heldLock) {
+        heldTotalMs + if (heldSinceMs > 0L) SystemClock.elapsedRealtime() - heldSinceMs else 0L
+    }
+
+    private fun noteHeld() {
+        val held = buffering || catchUpHold
+        val now = SystemClock.elapsedRealtime()
+        synchronized(heldLock) {
+            if (held && heldSinceMs == 0L) {
+                heldSinceMs = now
+            } else if (!held && heldSinceMs > 0L) {
+                heldTotalMs += now - heldSinceMs
+                heldSinceMs = 0L
+            }
+        }
+    }
+
+    /** Messwerte des Tonwegs (siehe [AudioStats]); null ohne PCM-Tonausgabe (kein Ton, Durchreichen). */
+    fun audioStats(): AudioStats? {
+        val t = currentAudioTrack ?: return null
+        val rate = audioOutRate
+        if (rate <= 0 || passthrough) return null
+        val stamp = AudioTimestamp()
+        val hasStamp = runCatching { t.getTimestamp(stamp) }.getOrDefault(false)
+        val underruns = if (android.os.Build.VERSION.SDK_INT >= 24) runCatching { t.underrunCount }.getOrDefault(-1) else -1
+        return AudioStats(
+            rate, audioWrittenFrames, if (hasStamp) stamp.framePosition else -1L, if (hasStamp) stamp.nanoTime else 0L,
+            underruns, audioSinkFullMs, audioDecoderWaitMs, heldMs(), clock.followsAudio, playSpeed,
+            synchronized(lock) { audioAheadLocked() } / 1000,
+        )
+    }
+
     // ================================================================ Steuerung
 
     /**
@@ -333,7 +379,10 @@ class DnaEngineCore(
         listener.onBuffering(value)
     }
 
-    private fun applyClockPause() = clock.setPaused(paused || buffering || catchUpHold)
+    private fun applyClockPause() {
+        clock.setPaused(paused || buffering || catchUpHold)
+        noteHeld()
+    }
 
     /**
      * Bild hängt hinter dem Ton (Decoder kam kurz nicht mit, etwa beim Start oder wenn das Gerät nebenbei beschäftigt
@@ -2229,6 +2278,7 @@ class DnaEngineCore(
                 createPcmTrack(rate, 2)
             }
             newTrack(t)
+            audioOutRate = rate
             configureProcessors(rate, if (downmixFrom > 0) 2 else channels)
         }
         fun mix(pcm: ByteBuffer): ByteBuffer = if (downmixFrom > 2) downmixToStereo(pcm, downmixFrom) else pcm
@@ -2295,6 +2345,7 @@ class DnaEngineCore(
                 if (n == AudioTrack.ERROR_DEAD_OBJECT) throw AudioPathFailed("Tonausgabe meldet Fehler $n", deadOutput = true)
                 if (n < 0) throw AudioPathFailed("Tonausgabe meldet Fehler $n", hard = true)
                 if (n > 0) {
+                    if (!passthroughMode) audioWrittenFrames += n / (2 * t.channelCount.coerceAtLeast(1))
                     stalledSinceMs = 0L
                     continue
                 }
@@ -2303,11 +2354,13 @@ class DnaEngineCore(
                 // blieb bei 0 stehen.
                 if (!started) ensurePlaying(t)
                 val now = SystemClock.elapsedRealtime()
-                if (t.playState == AudioTrack.PLAYSTATE_PLAYING && !paused && !buffering && !catchUpHold) {
+                val running = t.playState == AudioTrack.PLAYSTATE_PLAYING && !paused && !buffering && !catchUpHold
+                if (running) {
                     if (stalledSinceMs == 0L) stalledSinceMs = now
                     else if (now - stalledSinceMs > stallLimitMs(t)) throw AudioPathFailed("Tonausgabe nimmt nichts an")
                 } else stalledSinceMs = 0L
                 Thread.sleep(5)
+                if (running) audioSinkFullMs += SystemClock.elapsedRealtime() - now
             }
             // Spielt die Tonausgabe überhaupt? (Durchreichen an ein Gerät, das das Format doch nicht kann: Daten gehen
             // hinein, aber die Wiedergabe steht.)
@@ -2585,7 +2638,9 @@ class DnaEngineCore(
                     var queued = false
                     var waitSince = SystemClock.elapsedRealtime()
                     while (!queued && alive(gen)) {
+                        val askedMs = SystemClock.elapsedRealtime()
                         val inIndex = d.dequeueInputBuffer(5_000)
+                        if (inIndex < 0) audioDecoderWaitMs += SystemClock.elapsedRealtime() - askedMs
                         if (inIndex >= 0) {
                             val buf = d.getInputBuffer(inIndex)!!
                             buf.clear()
@@ -2847,10 +2902,15 @@ class DnaEngineCore(
                     checkAudioUs = Long.MIN_VALUE
                     audioDistrusted = false
                     smoothUs = Long.MIN_VALUE
+                    slowAudioNoted = false
                 }
             }
         /** Die Ton-Uhr läuft nicht im Takt der Zeit (falsch gemeldete Position, etwa beim Durchreichen): Uhr ohne Ton. */
         @Volatile private var audioDistrusted = false
+        /** Langsame Ton-Uhr schon im Protokoll (einmal je Tonausgabe). */
+        private var slowAudioNoted = false
+        /** Die Uhr richtet sich gerade nach dem Ton. */
+        val followsAudio: Boolean get() = audio != null && !audioDistrusted
         private var checkAudioUs = Long.MIN_VALUE
         private var checkRealUs = 0L
         @Volatile var started = false
@@ -2995,6 +3055,12 @@ class DnaEngineCore(
             val ratio = (audioUs - checkAudioUs).toDouble() / (elapsed * speed)
             // Weit gefasst: kurze Aussetzer im Ton sollen nicht zählen, nur grundfalsche Einheiten (doppelt, vierfach …).
             if (ratio in 0.6..1.6) {
+                // Glaubwürdig, aber deutlich langsamer als die Zeit: Die Tonausgabe spielt so langsam (oder läuft immer
+                // wieder leer) – Bild und Uhr folgen ihr. Einmal ins Protokoll, damit ein „Zeitlupe“-Bericht erklärbar ist.
+                if (ratio < SLOW_AUDIO_RATIO && !slowAudioNoted) {
+                    slowAudioNoted = true
+                    DnaLog.w(TAG, "Ton-Uhr läuft nur mit ${(ratio * 100).toInt()} % der echten Zeit – Bild folgt dem Ton")
+                }
                 checkAudioUs = audioUs
                 checkRealUs = real
                 return
@@ -3218,6 +3284,8 @@ class DnaEngineCore(
         private const val REPLAY_MAX_US = 120_000_000L
         /** Prüfzeitraum der Ton-Uhr gegen die echte Zeit. */
         private const val CLOCK_CHECK_US = 4_000_000L
+        /** Darunter (Ton-Uhr zur echten Zeit) steht eine langsame Tonausgabe im Protokoll ([Clock.verify]). */
+        private const val SLOW_AUDIO_RATIO = 0.9
 
         /** Formate, bei denen der Decoder des Geräts in dieser Sitzung versagt hat (dann gleich der eigene). */
         private val brokenDeviceDecoders: MutableSet<Codec> = java.util.concurrent.ConcurrentHashMap.newKeySet()
