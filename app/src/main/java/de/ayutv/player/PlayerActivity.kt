@@ -3226,13 +3226,15 @@ class PlayerActivity : ComponentActivity() {
                 // Fraglicher Treffer: wenig Übereinstimmung UND weit verschoben oder andere Bildrate. Kurzbericht 29.11.: Die
                 // Datei eines anderen Films („Obi-Wan Kenobi“ zu „Harry Potter: Return to Hogwarts“) wurde mit Güte 6,6 bei
                 // +499 s, Faktor 0,959 und „passt 33 %“ übernommen. Die richtige Datei erreicht in SpeechSyncTest ≥ 60 %.
-                val suspectPercent = estimated?.takeIf { !externalExact && (abs(it.timing.offsetMs) > SPEECH_SUSPECT_SHIFT_MS || it.timing.ratio != 1.0) }
-                    ?.let { candidate -> withContext(Dispatchers.Default) { SpeechSync.matchPercent(signal, cues, candidate.timing) } }
-                    ?.takeIf { it < SPEECH_MIN_PERCENT }
-                if (suspectPercent != null && estimated != null) {
-                    subLog("Am Ton fraglicher Takt verworfen: ${estimated.timing} (Güte ${estimated.votes / 10.0}, passt nur $suspectPercent %)")
+                // Nicht messbare Übereinstimmung (Ton ohne Satzanfänge) bestätigt einen fraglichen Treffer nicht (Rundgang 02.12.).
+                val suspect = estimated?.takeIf { !externalExact && SpeechSync.suspect(it.timing) }
+                val suspectPercent = suspect?.let { candidate -> withContext(Dispatchers.Default) { SpeechSync.matchPercent(signal, cues, candidate.timing) } }
+                val rejected = suspect != null && !SpeechSync.confirmed(suspectPercent)
+                if (suspect != null && rejected) {
+                    subLog("Am Ton fraglicher Takt verworfen: ${suspect.timing} (Güte ${suspect.votes / 10.0}, " +
+                        (suspectPercent?.let { "passt nur $it %" } ?: "Übereinstimmung nicht messbar – zu wenige Satzanfänge im Ton") + ")")
                 }
-                val fit = if (suspectPercent != null) null else estimated
+                val fit = if (rejected) null else estimated
                 // Abschnittsweise am Ton (gekürzte Fassung, fehlende Szene, Werbepause): Sprach-Einsätze als Anker.
                 if (!afterSeek && !syncedByReference && !manualSync && (elasticTiming == null || elasticFromSpeech)) {
                     if (alignBySpeechOnsets(signal, cues, fit)) continue
@@ -6619,9 +6621,6 @@ class PlayerActivity : ComponentActivity() {
         private const val DECIDE_REFERENCES = 20
         /** Spätestens so lange nach der Suche sollen geladene Untertitel zeitgenau stehen (sonst Grund ins Protokoll). */
         private const val SUBTITLE_DEADLINE_MS = 20_000L
-        /** Ausrichtung am Ton: unter so viel Übereinstimmung (%) gilt ein weit verschobener Treffer als fraglich. */
-        private const val SPEECH_MIN_PERCENT = 45
-        private const val SPEECH_SUSPECT_SHIFT_MS = 60_000L
         /** Darunter ist die Datei schon bei den ersten Einblendungen klar daneben. */
         private const val EARLY_MISS_PERCENT = 40
         /** Zeilen-Abgleich: ab so viel Prozent übernehmen, darunter vergleichen. */

@@ -936,8 +936,17 @@ class DeviceTourTest {
                     ok
                 }
                 assertTrue("Gespeicherte Untertitel nicht geladen", shown)
-                val rejected = waitFor(420_000) { scenario.read { a -> a.statusHistory.any { "anderen Film" in it } } }
-                log("wrong_subtitles: rejected=$rejected synced=${scenario.read { it.subtitleAutoSynced }} statuses=${scenario.read { it.statusHistory.toList() }.takeLast(3)}")
+                // Verworfen wird nach Filmzeit: 60 Einblendungen der eigenen Spur ohne gemeinsamen Takt (die 60. kommt hier
+                // bei 236 s). Gewartet wird darum bis 330 s Film, nicht 7 min Uhrzeit: Der Emulator spielt unter Last nur mit
+                // gut 2/3 Tempo – in den roten Läufen 21.–30.11. waren nach 7 min erst ~4 min Film gelaufen, statuses=[].
+                var filmMs = 0L
+                val rejected = waitFor(900_000) {
+                    scenario.read { a ->
+                        filmMs = a.player?.currentPosition ?: 0L
+                        a.statusHistory.any { "anderen Film" in it }
+                    } || filmMs >= 330_000
+                } && scenario.read { a -> a.statusHistory.any { "anderen Film" in it } }
+                log("wrong_subtitles: rejected=$rejected film_ms=$filmMs synced=${scenario.read { it.subtitleAutoSynced }} statuses=${scenario.read { it.statusHistory.toList() }.takeLast(3)}")
                 // CI 29.11. (0.61.42): rejected=false, statuses=[] – woran es hing, stand nirgends (nur Warnungen im Logcat).
                 if (!rejected) de.ayutv.data.repo.SubtitleJournal.excerpt(40, 10).forEach { log("wrong_subtitles journal: $it") }
                 assertTrue("Falsche Untertitel nicht erkannt", rejected)
