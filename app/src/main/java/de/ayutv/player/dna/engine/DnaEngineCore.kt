@@ -1874,7 +1874,9 @@ class DnaEngineCore(
                     skipToKey = false
                     skipLandedUs = sample.timeUs
                 }
-                if (hurryInput && h264 && !sample.keyframe && h264Disposable(sample.data)) {
+                // Nur so viele, wie nötig (siehe HurryPacer): jedes Bild zählt, nur Bilder ohne Bezug fallen weg.
+                if (hurryInput && h264 && pacer.next() && !sample.keyframe && h264Disposable(sample.data)) {
+                    pacer.take()
                     droppedFrames++
                     droppedNonRef++
                     nonRefSkipped++
@@ -2001,6 +2003,8 @@ class DnaEngineCore(
                 } else if (hurryInput && earlyUs > -CAUGHT_UP_US) {
                     hurryInput = false
                 }
+                // Wie viele Bilder ohne Bezug wegfallen: was dem Decoder fehlt, plus Aufholen, mehr je weiter zurück.
+                if (hurryInput) pacer.update(if (speedMeasured) decodeSpeed else null, -earlyUs, CATCH_UP_US)
                 if (catchUpHold) {
                     val caughtUp = earlyUs > -CAUGHT_UP_US
                     if (caughtUp || SystemClock.elapsedRealtime() - catchUpHoldSinceMs > CATCH_UP_HOLD_MAX_US / 1000 + 1_000) {
@@ -2091,6 +2095,7 @@ class DnaEngineCore(
         private val h264 = config.mime == Codec.H264.mime
         /** Rückstand bei zu langsamem Decoder: H.264-Bilder ohne Bezug vor dem Dekodieren verwerfen. */
         @Volatile private var hurryInput = false
+        private val pacer = HurryPacer()
         private var hurrySinceNs = 0L
         private var droppedNonRef = 0
         /** Bilder ohne Bezug, die bisher ausgelassen wurden (für die Wirkung des Auslassens; [droppedNonRef] zählt je 5 s). */
@@ -2104,6 +2109,7 @@ class DnaEngineCore(
 
         /** Bilder ohne Bezug vor dem Dekodieren auslassen, bis das Bild aufgeholt hat. */
         private fun startHurry(nowNs: Long, message: String) {
+            pacer.start()
             hurryInput = true
             hurrySinceNs = nowNs
             nonRefAtHurry = nonRefSkipped
@@ -2116,7 +2122,7 @@ class DnaEngineCore(
                 DnaLog.w(TAG, message)
             }
         }
-        /** Wie schnell der Decoder Bilder liefert, gemessen an ihren Zeitstempeln (1.0 = Echtzeit, Fenster 2 s). */
+        /** Wie schnell der Decoder Bilder liefert, gemessen an ihren Zeitstempeln (1.0 = Echtzeit, Fenster 2 s, das erste 1 s). */
         private var decodeSpeed = 1.0
         private var speedMeasured = false
         private var speedStartMs = 0L
@@ -2138,7 +2144,7 @@ class DnaEngineCore(
             if (speedStartMs == 0L || ptsUs < speedStartPts) {
                 speedStartMs = now
                 speedStartPts = ptsUs
-            } else if (now - speedStartMs >= 2_000) {
+            } else if (now - speedStartMs >= if (speedMeasured) 2_000L else FIRST_SPEED_WINDOW_MS) {
                 decodeSpeed = (ptsUs - speedStartPts) / 1000.0 / (now - speedStartMs)
                 decoderSpeedPercent = (decodeSpeed * 100).toInt()
                 speedMeasured = true
@@ -3361,6 +3367,12 @@ class DnaEngineCore(
         private const val SHORT_HOLD_MIN_SPEED = 0.9
         /** So lange (ns) dürfen ausgelassene Bilder ohne Bezug den Rückstand abbauen, bevor zum Schlüsselbild gesprungen wird. */
         private const val HURRY_BEFORE_SKIP_NS = 3_000_000_000L
+        /**
+         * Erste Messung des Decoders schon nach so vielen ms (danach alle 2 s). Ohne Messung kein Halt und kein Auslassen, nur
+         * verworfene fertige Bilder – Rundgang 03.12. (0.61.50): Decoder 90 %, bis zur Messung nach 2 s 64 Bilder als „zu spät“
+         * verworfen. Eine zu grobe erste Messung richtet die nächste.
+         */
+        private const val FIRST_SPEED_WINDOW_MS = 1_000L
         /** Sprung zum Schlüsselbild: so weit (µs) darf es nach der Uhr liegen (der Decoder braucht bis zum ersten Bild). */
         private const val SKIP_AHEAD_US = 300_000L
         /**
