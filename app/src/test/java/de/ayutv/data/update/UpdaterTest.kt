@@ -18,6 +18,17 @@ class UpdaterTest {
     }
 
     @Test
+    fun installsTheNewestReleaseNotTheOneOfferedEarlier() {
+        // Stick 03.12.: 0.61.49 angeboten (Prüfung vor Stunden), inzwischen ist 0.61.51 draußen.
+        val offered = Updater.Release("0.61.49", "https://x/49.apk", 1, "")
+        val latest = Updater.Release("0.61.51", "https://x/51.apk", 1, "")
+        assertEquals("0.61.51", Updater.newest(offered, latest).version)
+        // Keine Verbindung oder nichts Neueres: die angebotene.
+        assertEquals("0.61.49", Updater.newest(offered, null).version)
+        assertEquals("0.61.49", Updater.newest(offered, Updater.Release("0.61.48", "https://x/48.apk", 1, "")).version)
+    }
+
+    @Test
     fun releaseFromGitHub() {
         val body = """{"tag_name":"v0.27.0","body":"Neu: …","assets":[
             {"name":"DnA-TV-debug.apk","size":41000000,"browser_download_url":"https://x/debug.apk"},

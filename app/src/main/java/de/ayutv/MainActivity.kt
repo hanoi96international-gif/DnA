@@ -99,7 +99,7 @@ class MainActivity : ComponentActivity() {
         // Menüs in der Bildwiederholrate des zuletzt geschauten Senders lassen: Kein Umschalten (schwarzes Bild)
         // beim Verlassen des Players und keins beim nächsten Sender mit derselben Rate.
         de.ayutv.player.FrameRateMatcher.applyKept(this, enabled = true)
-        // Neue Version bei GitHub? (höchstens alle 6 Stunden nachfragen)
+        // Neue Version bei GitHub? (höchstens alle 30 Minuten nachfragen, siehe Updater.check)
         (application as AyuApp).container.let { c -> c.scope.launch { c.updates.check() } }
         if (!de.ayutv.data.translate.OnDeviceTranslator.hasPendingPreparation(filesDir)) return
         val container = (application as AyuApp).container

@@ -46,8 +46,12 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
     val state: StateFlow<State> = _state.asStateFlow()
     private var lastCheck = 0L
 
-    /** Höchstens alle [minIntervalMs] bei GitHub nachfragen (beim App-Start), auf Wunsch sofort. */
-    suspend fun check(force: Boolean = false, minIntervalMs: Long = 6 * HOUR): Release? = withContext(Dispatchers.IO) {
+    /**
+     * Höchstens alle [minIntervalMs] bei GitHub nachfragen (bei jeder Rückkehr ins Menü), auf Wunsch sofort. Früher alle
+     * 6 Stunden: Der Fire TV hält die App stundenlang offen – am 03.12. bot der Stick noch 0.61.49 an, als 0.61.51 schon
+     * zwei Stunden draußen war.
+     */
+    suspend fun check(force: Boolean = false, minIntervalMs: Long = CHECK_INTERVAL_MS): Release? = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         if (!force && now - lastCheck < minIntervalMs) return@withContext (state.value as? State.Available)?.release
         lastCheck = now
@@ -188,26 +192,34 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
             .putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
     }
 
-    /** Ablauf beim Klick auf „Installieren“: Erlaubnis holen, laden, Installer öffnen. */
+    /** Ablauf beim Klick auf „Installieren“: neueste Version bestimmen, Erlaubnis holen, laden, Installer öffnen. */
     suspend fun downloadAndInstall(release: Release, start: (Intent) -> Unit) {
+        // Vor dem Laden noch einmal nachfragen: Seit der Prüfung kann eine neuere Version erschienen sein – sonst installiert
+        // „OK“ die angebotene ältere (Stick 03.12.: 0.61.49 angeboten, obwohl 0.61.51 schon draußen war).
+        val ready = state.value as? State.Ready
+        val latest = if (System.currentTimeMillis() - lastCheck > FRESH_MS) check(force = true) else null
+        val target = newest(release, latest)
         if (browserOnly) {
-            runCatching { start(Intent(Intent.ACTION_VIEW, Uri.parse(release.apkUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            runCatching { start(Intent(Intent.ACTION_VIEW, Uri.parse(target.apkUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
                 .onFailure { _state.value = State.Failed("Browser nicht verfügbar: ${it.message}") }
             return
         }
         if (!canInstall()) {
             // Nach dem Erlauben einfach noch einmal auf „Installieren“.
             permissionIntent()?.let { runCatching { start(it) } }
-            _state.value = State.Available(release)
+            _state.value = State.Available(target)
             return
         }
-        val file = (state.value as? State.Ready)?.file?.takeIf { it.isFile } ?: download(release) ?: return
+        val file = ready?.takeIf { it.release.version == target.version && it.file.isFile }?.file ?: download(target) ?: return
         runCatching { start(installIntent(file)) }.onFailure { _state.value = State.Failed("Installer nicht verfügbar: ${it.message}") }
     }
 
     companion object {
         private const val TAG = "DnAUpdate"
-        private const val HOUR = 3_600_000L
+        /** So oft höchstens bei GitHub nachfragen (ohne Anmeldung erlaubt GitHub 60 Anfragen je Stunde). */
+        const val CHECK_INTERVAL_MS = 30 * 60_000L
+        /** So lange gilt die letzte Prüfung beim Klick auf „Installieren“ als aktuell. */
+        private const val FRESH_MS = 60_000L
         const val LATEST_URL = "https://api.github.com/repos/hanoi96international-gif/DnA/releases/latest"
         private val json = Json { ignoreUnknownKeys = true }
 
@@ -228,6 +240,10 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
                 ?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
             return Release(tag.removePrefix("v"), url, size, notes, digest)
         }
+
+        /** Was installiert wird: die angebotene Version, oder die gerade gefundene, wenn sie neuer ist. */
+        fun newest(offered: Release, latest: Release?): Release =
+            latest?.takeIf { isNewer(it.version, offered.version) } ?: offered
 
         /** "0.26.1" neuer als "0.26.0"? Zahlen je Stelle vergleichen, Zusätze („-beta“) ignorieren. */
         fun isNewer(candidate: String, current: String): Boolean {
