@@ -16,15 +16,21 @@ package de.ayutv.player.dna.engine
  * Jetzt steht die Uhr an der hochgerechneten Stelle beim Anhalten plus dem Nachlauf der Tonausgabe. Den Nachlauf misst sie
  * nach jedem kurzen Anhalten selbst ([settleNs] nach dem Weiterspielen: Wo steht der Ton, wo stünde die Uhr ohne ihn?) – er
  * hängt vom Gerät und vom Ausgang ab und lässt sich vorab nicht erfragen. Negativ heißt: Der Ton setzt später wieder ein.
+ * Einzelne Messungen streuen (Emulator: einmal 186 ms daneben); es gilt der Median der letzten drei, bei zweien die
+ * kleinere.
  */
 internal class AudioPause(
     private val settleNs: Long = SETTLE_NS,
     private val maxPauseNs: Long = MAX_PAUSE_NS,
     private val maxDrainUs: Long = MAX_DRAIN_US,
 ) {
-    /** Nachlauf der Tonausgabe nach dem Anhalten (µs), zuletzt gemessen. */
+    /** Nachlauf der Tonausgabe nach dem Anhalten (µs), aus den letzten Messungen. */
     var drainUs = 0L
         private set
+
+    /** Die letzten Messungen des Nachlaufs (µs), älteste zuerst. */
+    val samples: List<Long> get() = history.toList()
+    private val history = ArrayDeque<Long>()
 
     private var frozenUs = Long.MIN_VALUE
     private var drainAtPauseUs = 0L
@@ -34,9 +40,22 @@ internal class AudioPause(
     private var learning = false
     private var underrunsAtResume = -1
 
-    /** Nachlauf derselben Tonausgabe übernehmen (gemessen beim vorigen Strom). */
-    fun preset(drain: Long) {
-        drainUs = drain.coerceIn(-maxDrainUs, maxDrainUs)
+    /** Messungen derselben Tonausgabe übernehmen (beim vorigen Strom). */
+    fun preset(samples: List<Long>) {
+        history.clear()
+        samples.takeLast(HISTORY).forEach { history.addLast(it) }
+        drainUs = combined()
+    }
+
+    private fun combined(): Long {
+        val sorted = history.sorted()
+        val value = when (sorted.size) {
+            0 -> 0L
+            1 -> sorted[0]
+            2 -> if (kotlin.math.abs(sorted[0]) <= kotlin.math.abs(sorted[1])) sorted[0] else sorted[1]
+            else -> sorted[sorted.size / 2]
+        }
+        return value.coerceIn(-maxDrainUs, maxDrainUs)
     }
 
     /** Tonausgabe angehalten; [positionUs] = Stelle der Uhr in diesem Moment, hochgerechnet (null = unbekannt). */
@@ -87,7 +106,9 @@ internal class AudioPause(
         // Leergelaufen: Der Ton stand zwischendurch – der Abstand sagt nichts über den Nachlauf.
         if (underruns >= 0 && underrunsAtResume >= 0 && underruns != underrunsAtResume) return null
         val jump = actualUs - expectedUs(nowNanos, speed)
-        drainUs = (drainAtPauseUs + jump).coerceIn(-maxDrainUs, maxDrainUs)
+        history.addLast((drainAtPauseUs + jump).coerceIn(-maxDrainUs, maxDrainUs))
+        while (history.size > HISTORY) history.removeFirst()
+        drainUs = combined()
         return jump
     }
 
@@ -101,5 +122,7 @@ internal class AudioPause(
         const val MAX_PAUSE_NS = 5_000_000_000L
         /** Mehr Nachlauf ist kein Nachlauf, sondern ein Fehler der Zeitstempel. */
         const val MAX_DRAIN_US = 250_000L
+        /** So viele Messungen zählen. */
+        const val HISTORY = 3
     }
 }
