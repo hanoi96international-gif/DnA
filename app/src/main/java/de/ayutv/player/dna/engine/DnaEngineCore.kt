@@ -2241,7 +2241,10 @@ class DnaEngineCore(
         var reusedTrack: AudioTrack? = null
         /** Schon einmal eine vom System geschlossene Tonausgabe fürs Durchreichen neu angelegt (nur einmal je Sender). */
         var deadOutputRetried = false
+        /** Liefert der Ton-Decoder des Geräts genug (siehe [AudioDecoderWatch])? */
+        val decoderWatch = AudioDecoderWatch()
         fun releaseAll(park: Boolean = false) {
+            decoderWatch.reset()
             // Erst die Uhr lösen, dann freigeben (sonst fragt die Anzeige eine freigegebene Tonausgabe ab).
             clock.audio = null
             currentAudioTrack = null
@@ -2282,6 +2285,31 @@ class DnaEngineCore(
             configureProcessors(rate, if (downmixFrom > 0) 2 else channels)
         }
         fun mix(pcm: ByteBuffer): ByteBuffer = if (downmixFrom > 2) downmixToStereo(pcm, downmixFrom) else pcm
+        /**
+         * Ton-Decoder des Geräts beobachten: Liefert er dauerhaft zu wenig Ton (Tonausgabe läuft leer, obwohl Ton im Vorrat
+         * liegt und auf den Decoder gewartet wird), auf den eigenen Decoder wechseln. Die Uhr folgt dem Ton – das Bild lief
+         * sonst in Zeitlupe (Rundgang 03.12.: AAC-Decoder des Geräts neben 1080p50 bei 71 %, Uhr 3,7 s in 5 s).
+         */
+        fun watchDecoder() {
+            val t = track
+            val now = SystemClock.elapsedRealtime()
+            if (t == null || !started || paused || buffering || catchUpHold || t.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                decoderWatch.reset()
+                return
+            }
+            val underruns = if (android.os.Build.VERSION.SDK_INT >= 24) runCatching { t.underrunCount }.getOrDefault(-1) else -1
+            if (!decoderWatch.measuring) {
+                decoderWatch.start(now, audioWrittenFrames, audioDecoderWaitMs, audioSinkFullMs, underruns)
+                return
+            }
+            if (!decoderWatch.due(now)) return
+            val ahead = synchronized(lock) { audioAheadLocked() } / 1000
+            val pace = decoderWatch.evaluate(now, audioWrittenFrames, outRate, playSpeed, audioDecoderWaitMs, audioSinkFullMs, underruns, ahead)
+                ?: return
+            // Nur wechseln, wenn der eigene Decoder das Format kann – sonst bliebe gar kein Ton.
+            if (codecTrack?.codec?.let { NativeAudio.supports(it) } != true) return
+            throw AudioPathFailed("Decoder schafft nur ${(pace * 100).toInt()} % Echtzeit")
+        }
         /**
          * Durchreichen: Soundbar/Receiver brauchen zum Umschalten auf Dolby (DD+) oft ein paar Sekunden. Umgekehrt genauso:
          * Am Fernseher/Stick schaltet HDMI auch von Dolby zurück auf normalen Ton um – bis die Tonausgabe das erste Mal
@@ -2660,6 +2688,7 @@ class DnaEngineCore(
                     pathInputs++
                     // Alles Fertige ausgeben.
                     drainAudio(d)
+                    watchDecoder()
                     // Decoder, die alles annehmen und nie Ton liefern (kommt bei Dolby-Decodern vor): nicht ewig warten.
                     if (pathOutputs == 0 && pathInputs >= SILENT_AUDIO_INPUTS && SystemClock.elapsedRealtime() - pathSinceMs > SILENT_AUDIO_MS) {
                         throw AudioPathFailed("Decoder liefert keinen Ton")
@@ -2897,8 +2926,18 @@ class DnaEngineCore(
         /** Ton-Uhr; eine neue wird erst geprüft, bevor ihr ganz vertraut wird. */
         @Volatile var audio: AudioClock? = null
             set(value) {
+                val detached = field != null && value == null
                 field = value
                 synchronized(this) {
+                    // Tonweg gelöst (Wechsel des Decoders, neue Tonausgabe, Ton aufgegeben): ohne Ton nahtlos von der
+                    // letzten Stelle weiterzählen. Sonst fiel die Uhr auf ihren Anker vom Start des Stroms zurück – lief
+                    // der Ton bis dahin langsam, sprang sie um die ganze Abweichung nach vorn.
+                    val last = lastUs
+                    if (detached && started && last != Long.MIN_VALUE) {
+                        val stopped = pausedAt > 0
+                        anchorUs = last + if (!stopped && lastRunning) ((System.nanoTime() - lastNanos) / 1000 * lastSpeed).toLong() else 0L
+                        anchorRealtime = if (stopped) pausedAt else realtimeUs()
+                    }
                     checkAudioUs = Long.MIN_VALUE
                     audioDistrusted = false
                     smoothUs = Long.MIN_VALUE
