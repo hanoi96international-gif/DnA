@@ -120,7 +120,7 @@ class AudioPauseTest {
     @Test
     fun positionUnknownAtPauseIsTakenLater() {
         val p = AudioPause()
-        p.preset(40_000)
+        p.preset(listOf(40_000L))
         p.pause(null, 2 * s)
         assertEquals(1_040_000L, p.pausedUs { 1_000_000 })
         assertEquals(1_040_000L, p.pausedUs { null })
@@ -132,7 +132,7 @@ class AudioPauseTest {
         val r = hold(p, Output(0), 1_000_000, 2 * s)
         p.settle(1_000_000 + 2_000_000 + 400_000, r + AudioPause.SETTLE_NS, 1f, 0)
         assertEquals(AudioPause.MAX_DRAIN_US, p.drainUs)
-        p.preset(-900_000)
+        p.preset(listOf(-900_000L))
         assertEquals(-AudioPause.MAX_DRAIN_US, p.drainUs)
     }
 
@@ -141,7 +141,7 @@ class AudioPauseTest {
         // So hält AudioClock an: gerade weiter und noch ohne frischen Zeitstempel – der fortgezählte Wert gilt, nicht der
         // alte Zeitstempel über die ganze vorige Pause hochgerechnet.
         val p = AudioPause()
-        p.preset(50_000)
+        p.preset(listOf(50_000L))
         p.pause(1_000_000, 2 * s)
         p.resume(2 * s + 300 * ms, 0)
         val now = 2 * s + 310 * ms
@@ -151,6 +151,29 @@ class AudioPauseTest {
         // Der Nachlauf kommt beim zweiten Anhalten wieder dazu.
         assertEquals(1_110_000L, p.pausedUs { null })
         assertEquals(false, p.settleDue(now + s))
+    }
+
+    @Test
+    fun aSingleOutlierDoesNotMoveTheDrain() {
+        // Rundgang 03.12. (0.61.49): Messungen 38, −148 (Ausreißer), dann wieder ~38 ms.
+        val p = AudioPause()
+        fun measure(drainUs: Long, at: Long) {
+            val out = Output(drainUs)
+            val r = hold(p, out, 1_000_000, at)
+            val now = r + AudioPause.SETTLE_NS
+            p.settle(out.positionUs(now), now, 1f, 0)
+        }
+        measure(38_000, 10 * s)
+        assertEquals(38_000L, p.drainUs)
+        measure(-148_000, 20 * s)
+        assertEquals("bei zweien die kleinere", 38_000L, p.drainUs)
+        measure(40_000, 30 * s)
+        assertEquals("Median der letzten drei", 38_000L, p.drainUs)
+        assertEquals(listOf(38_000L, -148_000L, 40_000L), p.samples)
+        // Weitergegeben an die nächste Tonausgabe derselben Art.
+        val next = AudioPause()
+        next.preset(p.samples)
+        assertEquals(38_000L, next.drainUs)
     }
 
     @Test

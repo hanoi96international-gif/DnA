@@ -1577,7 +1577,7 @@ class DeviceTourTest {
                 // Immer ins Ergebnis: ob und wie das Bild aufgeholt hat (Ton-Halt, Auslassen). Rot war der Abschnitt am
                 // 29./30.11. bei 100 % Decoder, weil der Halt nie kam – grün nur, wenn der Emulator gerade langsam war.
                 de.ayutv.player.dna.engine.DnaEngineCore.journal()
-                    .filter { "angehalten" in it || "aufgeholt" in it || "ohne Bezug" in it || "Schlüsselbild –" in it || "Ton: " in it || "Ton-Uhr" in it }
+                    .filter { "angehalten" in it || "aufgeholt" in it || "ohne Bezug" in it || "Schlüsselbild –" in it || "hinter der Uhr – weiter ab" in it || "Ton: " in it || "Ton-Uhr" in it }
                     .takeLast(14).forEach { log("dna_engine catch_up: $it") }
                 // Tonweg im selben Fenster: Tempo der Tonausgabe, geschriebener Ton, Leerläufe, Wartezeiten, Halt der Engine.
                 log("dna_engine audio: ${audio ?: "nicht messbar"}")
