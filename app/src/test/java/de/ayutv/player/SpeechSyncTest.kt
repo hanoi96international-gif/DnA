@@ -294,4 +294,15 @@ class SpeechSyncTest {
         }
         println("45 s Ton: $right richtige Ergebnisse")
     }
+
+    @Test
+    fun suspectFitNeedsMeasuredMatch() {
+        // Rundgang 02.12. (rot): fremde Datei am Dauerton des Testfilms mit Faktor 0,959, −29,9 s und „passt ? %“ übernommen.
+        assertTrue(SpeechSync.suspect(SubtitleTiming(0.95904, -29_900)))
+        assertTrue(SpeechSync.suspect(SubtitleTiming(1.0, 61_000)))
+        assertTrue(!SpeechSync.suspect(SubtitleTiming(1.0, -29_900)))
+        assertTrue("nicht messbar ist nicht bestätigt", !SpeechSync.confirmed(null))
+        assertTrue(!SpeechSync.confirmed(SpeechSync.MIN_MATCH_PERCENT - 1))
+        assertTrue(SpeechSync.confirmed(SpeechSync.MIN_MATCH_PERCENT))
+    }
 }

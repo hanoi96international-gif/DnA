@@ -208,6 +208,26 @@ object SpeechSync {
     const val MIN_SECONDS = 45
     private val RATIOS = listOf(1.0, 25.0 / 23.976, 23.976 / 25.0, 24.0 / 23.976, 23.976 / 24.0, 25.0 / 24.0, 24.0 / 25.0)
 
+    /** Ab so weit verschoben gilt ein Treffer als fraglich (siehe [suspect]). */
+    const val SUSPECT_SHIFT_MS = 60_000L
+    /** So viele Satzanfänge im Ton (%) müssen bei einem fraglichen Treffer eine Zeile haben (siehe [confirmed]). */
+    const val MIN_MATCH_PERCENT = 45
+
+    /**
+     * Fraglicher Treffer: weit verschoben oder mit anderer Bildrate. Dort gibt es mehr zufällige Gipfel – Kurzbericht 29.11.:
+     * die Datei eines anderen Films mit Güte 6,6 bei +499 s und Faktor 0,959 übernommen.
+     */
+    fun suspect(timing: SubtitleTiming): Boolean = abs(timing.offsetMs) > SUSPECT_SHIFT_MS || timing.ratio != 1.0
+
+    /**
+     * Gilt ein fraglicher Treffer? Nur mit gemessener Übereinstimmung: [percent] aus [matchPercent] mindestens
+     * [MIN_MATCH_PERCENT]. Nicht messbar (null: zu wenige Satzanfänge im Ton, etwa Musik oder ein Dauerton) heißt nicht
+     * bestätigt. Früher galt das als bestanden – Rundgang 02.12.: Eine fremde Datei (Zeilen mit zufälligen Zeiten) wurde am
+     * Dauerton des Testfilms mit Güte 5,5, Faktor 0,959 und „passt ? %“ übernommen; danach wurde sie nie mehr als falsch
+     * erkannt, weil sie als ausgerichtet galt.
+     */
+    fun confirmed(percent: Int?): Boolean = percent != null && percent >= MIN_MATCH_PERCENT
+
     /** [signal] aus [SpeechActivity.signal], [cues] Start/Ende der geladenen Untertitel (Dateizeit, ms). */
     fun estimate(signal: FloatArray, cues: List<Pair<Long, Long>>): SubtitleSync.Fit? {
         val e = evaluate(signal, cues)
