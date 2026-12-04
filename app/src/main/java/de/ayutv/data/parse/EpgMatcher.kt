@@ -191,8 +191,8 @@ class EpgMatcher(private val country: String = Hid.s("IAs=")) {
          * Regionalfenster wie „Sendername“, fällt also auf das Hauptprogramm zurück (Kurzbericht 04.12.2026: neun solche
          * Sender ohne TV-Guide).
          */
-        private val ORF2_STATE = Regex(Hid.s("GgEzS2Z+KGChdS8SL1E7KmQmsH04Gj1bKCFrP+ot"))
-        private val ORF2 = Hid.s("KxwnHw==")
+        private val STATE_SUFFIX = Regex(Hid.s("GgEzS2Z+KGChdS8SL1E7KmQmsH04Gj1bKCFrP+ot"))
+        private val STATE_MAIN = Hid.s("KxwnHw==")
 
         /** Anstalten mit Regionalprogrammen: „Sendername“ fällt auf „Sendername“ zurück. */
         private val REGIONAL = setOf(Hid.s("KQoz"), Hid.s("Mwoz"), Hid.s("Kgoz"), Hid.s("Jhw="), Hid.s("Nxkz"), Hid.s("LBw="), Hid.s("Ngwj"), Hid.s("Nxw="), Hid.s("KxwnHw=="), Hid.s("NxwnHA=="))
@@ -321,7 +321,7 @@ class EpgMatcher(private val country: String = Hid.s("IAs=")) {
             val weakTokens = tokens.filter { it !in FILLER }
             val weak = canonical(if (weakTokens.isEmpty()) tokens.joinToString("") else weakTokens.joinToString(""))
             val first = tokens.firstOrNull()?.let { if (it == Hid.s("Kxwn") || it == Hid.s("Nxwn")) it + tokens.getOrNull(1).orEmpty() else it }
-                ?.let { if (ORF2_STATE.matches(it)) ORF2 else it }
+                ?.let { if (STATE_SUFFIX.matches(it)) STATE_MAIN else it }
             val region = first?.takeIf { it in REGIONAL && canonical(it) != strong }
             return Key(strong, weak, country, region, uhd)
         }
