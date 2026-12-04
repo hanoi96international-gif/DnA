@@ -83,13 +83,15 @@ class WatchLogTest {
         assertEquals("", WatchLog.routeKind(""))
         val text = WatchLog.summary(
             listOf(
-                entry(now - 3000, stalls = 6, route = chain).copy(avgKbps = 6_000),
-                entry(now - 2000, stalls = 4, route = chain).copy(avgKbps = 8_000),
-                entry(now - 1000, route = single).copy(watchedS = 120, avgKbps = 19_300),
+                entry(now - 3000, stalls = 6, route = chain).copy(avgKbps = 6_000, startMs = 13_402),
+                entry(now - 2000, stalls = 4, route = chain).copy(avgKbps = 8_000, startMs = 2_400),
+                entry(now - 1000, route = single).copy(watchedS = 120, avgKbps = 19_300, startMs = 1_800),
             ),
             now,
         )
-        assertTrue(text, text.contains("Ruckler pro Stunde je Weg: Proxy 1 → Proxy 2 10,0 (1,0 h, 7,0 Mbit/s) · Proxy 1 0,0 (2 min, 19,3 Mbit/s)"))
+        assertTrue(text, text.contains("Ruckler pro Stunde je Weg: Proxy 1 → Proxy 2 10,0 (1,0 h, 7,0 Mbit/s, Start 13402 ms) · Proxy 1 0,0 (2 min, 19,3 Mbit/s, Start 1800 ms)"))
+        // Langsamster Start mit Sender und Weg
+        assertTrue(text, Regex("""Startzeit: Mitte 2400 ms, langsamster 13402 ms \(.+, Proxy 1 → Proxy 2, .+\)""").containsMatchIn(text))
         // Nur ein Weg: keine Zeile
         assertTrue(!WatchLog.summary(listOf(entry(now - 1000, route = chain)), now).contains("je Weg"))
     }

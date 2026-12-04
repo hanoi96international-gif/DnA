@@ -153,8 +153,13 @@ object WatchLog {
                 "$way ${list.sumOf { it.droppedFrames }} (${list.size} Sender)"
             } + "\n")
         }
-        val starts = recent.filter { it.startMs > 0 }.map { it.startMs }.sorted()
-        if (starts.isNotEmpty()) out.append("Startzeit: Mitte ${starts[starts.size / 2]} ms, langsamster ${starts.last()} ms\n")
+        // Langsamster Start mit Sender, Weg und Uhrzeit (Kurzbericht 04.12.: „langsamster 13402 ms“ – welcher Sender, welcher Weg?).
+        val started = recent.filter { it.startMs > 0 }
+        if (started.isNotEmpty()) {
+            val slowest = started.maxBy { it.startMs }
+            val way = routeKind(slowest.route).takeIf { it.isNotEmpty() }?.let { ", $it" }.orEmpty()
+            out.append("Startzeit: Mitte ${medianStart(started)} ms, langsamster ${slowest.startMs} ms (${slowest.channel}$way, ${time(slowest.at)})\n")
+        }
         val mismatch = recent.count(::cadenceMismatch)
         if (mismatch > 0) out.append("Bildrate passt nicht zum Fernseher (25/50 fps auf 60 Hz): $mismatch von ${recent.size} Sendern\n")
         out.append("Netz: " + recent.map { it.net }.filter { it.isNotBlank() }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }
@@ -178,7 +183,8 @@ object WatchLog {
                 val rated = list.filter { it.avgKbps > 0 }
                 val rate = if (rated.isEmpty()) "" else ", " + mbit((rated.sumOf { it.avgKbps.toLong() * it.watchedS } / rated.sumOf { it.watchedS }.coerceAtLeast(1)).toInt())
                 val duration = if (seconds >= 3600) "${fmt(h)} h" else "${seconds / 60} min"
-                "$kind ${if (h > 0f) fmt(list.sumOf { it.stalls } / h) else "-"} ($duration$rate)"
+                val start = list.filter { it.startMs > 0 }.takeIf { it.isNotEmpty() }?.let { ", Start ${medianStart(it)} ms" }.orEmpty()
+                "$kind ${if (h > 0f) fmt(list.sumOf { it.stalls } / h) else "-"} ($duration$rate$start)"
             } + "\n")
         val worst = recent.filter { it.stalls > 0 || it.dropCount > 0 || it.errors > 0 || it.droppedFrames >= 100 || cadenceMismatch(it) }
             .sortedByDescending {
@@ -201,6 +207,8 @@ object WatchLog {
      * Art des Wegs für den Vergleich: „direkt“, „Proxy 1“, „Proxy 2“ oder „Proxy 1 → Proxy 2“ (ältere Einträge ohne
      * Namen: „über Proxy“); leer, wenn unbekannt.
      */
+    private fun medianStart(entries: List<Entry>): Int = entries.map { it.startMs }.sorted().let { it[it.size / 2] }
+
     fun routeKind(route: String): String {
         if (route.isBlank()) return ""
         if (!route.startsWith("über")) return "direkt"

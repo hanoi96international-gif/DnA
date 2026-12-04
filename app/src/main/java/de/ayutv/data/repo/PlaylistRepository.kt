@@ -538,6 +538,8 @@ class PlaylistRepository(
         // Sender, deren Kennung beim Anbieter nicht zum Namen passt: Das freie EPG darf sie neu zuordnen.
         val suspects = HashSet<Long>()
         val counts = ArrayList<Pair<String, Int>>()
+        // Einem TV-Guide-Sender zugeordnet, der im Zeitraum keine Sendungen hat (für den Bericht, siehe [writeStatus]).
+        val idle = HashSet<Long>()
         var cleared = false
         var firstError: Exception? = null
         // Mit „Internet bevorzugen“ kommt das freie EPG zuerst, der Anbieter füllt nur noch auf.
@@ -561,7 +563,7 @@ class PlaylistRepository(
                 val used = HashSet<String>()
                 db.runInTransaction(Runnable {
                     if (!cleared) db.programmes().deleteForPlaylist(playlist.id)
-                    importEpgSource(playlist, source, open, shift, taken, found, used, if (isPublic) null else suspects, forced, guideIndex, EpgSources.label(url))
+                    importEpgSource(playlist, source, open, shift, taken, found, used, if (isPublic) null else suspects, forced, guideIndex, EpgSources.label(url), idle = idle)
                 })
                 cleared = true
                 covered += found
@@ -596,7 +598,7 @@ class PlaylistRepository(
             counts += "Events aus dem Sendernamen" to events.count { it in visible }
         }
         runCatching { unifyVariants(playlist.id, forced) }.onFailure { Log.w(TAG, "TV-Guide der Fassungen angleichen", it) }
-        writeStatus(playlist.id, channels, visible, covered, counts)
+        writeStatus(playlist.id, channels, visible, covered, counts, idle - covered)
         runCatching { File(statusDir, "epg-guide-${playlist.id}.tsv").writeText(guideIndex.joinToString("\n")) }
     }
 
@@ -708,12 +710,18 @@ class PlaylistRepository(
         }.distinctBy { it.id to it.name }
     }.getOrDefault(emptyList())
 
-    private fun writeStatus(playlistId: Long, channels: List<EpgChannel>, visible: Set<Long>, covered: Set<Long>, counts: List<Pair<String, Int>>) {
+    private fun writeStatus(
+        playlistId: Long, channels: List<EpgChannel>, visible: Set<Long>, covered: Set<Long>, counts: List<Pair<String, Int>>,
+        idle: Set<Long> = emptySet(),
+    ) {
         // Ohne Programm, aber ohne eines haben zu können (Trennzeilen, 24/7-Schleifen, Event-Sender ohne Spiel):
         // nicht als „fehlt“ zählen, sondern getrennt nennen. So steht im Bericht nur, was sich verbessern lässt.
+        // Ebenso Sender, die einem TV-Guide-Sender zugeordnet sind, der gerade keine Sendungen hat (nummerierte
+        // Sport-Sender außerhalb der Spieltage): Kurzbericht 04.12. – unter den 422 „ohne TV-Guide“ standen solche neben
+        // Sendern, die sich wirklich nicht zuordnen ließen, und waren davon nicht zu unterscheiden.
         val visibleChannels = channels.filter { it.id in visible }
         val reasons = visibleChannels.filter { it.id !in covered }
-            .associate { it.id to de.ayutv.data.parse.EventNames.noGuideReason(it.name, it.groupTitle) }
+            .associate { it.id to (de.ayutv.data.parse.EventNames.noGuideReason(it.name, it.groupTitle) ?: IDLE_GUIDE.takeIf { _ -> it.id in idle }) }
         val shown = visibleChannels.filter { reasons[it.id] == null }
         val excluded = reasons.values.filterNotNull().groupingBy { it }.eachCount()
         val missing = shown.filter { it.id !in covered }.distinctBy { it.groupTitle.trim() to it.name.trim() }
@@ -748,6 +756,8 @@ class PlaylistRepository(
         sourceLabel: String = "",
         /** Zweiter Durchgang: nur diese EPG-Sender (die mit Sendungen) zuordnen. */
         onlyGuides: Set<String>? = null,
+        /** Hier eintragen, wer einem EPG-Sender ohne Sendungen im Zeitraum zugeordnet blieb (null = nicht sammeln). */
+        idle: MutableSet<Long>? = null,
     ) {
         val now = System.currentTimeMillis()
         // Mit Archiv (Catch-up) auch vergangene Tage behalten, sonst nur die letzten 2 Stunden.
@@ -891,6 +901,8 @@ class PlaylistRepository(
                 )
             }
         }
+        // Auch danach ohne Sendungen, aber einem EPG-Sender zugeordnet, der im Zeitraum keine hat.
+        idle?.let { set -> for ((channelId, guideId) in matchedGuide) if (channelId !in found && guideId !in withProgrammes) set += channelId }
     }
 
     private fun <T> ArrayList<T>.drain(): List<T> = toList().also { clear() }
@@ -989,8 +1001,10 @@ class PlaylistRepository(
         private const val EPG_MAX_AGE = 8 * HOUR
         private const val PUBLIC_MAX_AGE = 20 * HOUR
         private const val MAX_MISSING_LISTED = 20_000
+        /** Grund im Bericht: zugeordnet, aber der TV-Guide-Sender hat im Zeitraum keine Sendungen. */
+        private const val IDLE_GUIDE = "im TV-Guide, gerade ohne Sendungen"
         private fun String.clean() = replace('\t', ' ').replace('\n', ' ')
         /** Erhöhen, wenn sich die Senderzuordnung verbessert: Dann wird nach dem Update neu zugeordnet. */
-        private const val EPG_MATCH_VERSION = "9"
+        private const val EPG_MATCH_VERSION = "10"
     }
 }

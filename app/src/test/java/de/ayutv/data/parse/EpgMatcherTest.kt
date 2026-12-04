@@ -124,6 +124,10 @@ class EpgMatcherTest {
         real(Hid.s("CSoTAzAz"), Hid.s("ACt7DRkSRXqQSAcmEmgadl8e"))
         real(Hid.s("FzkTAgcEOT6m"), Hid.s("ACt7DQcBRXqBXg=="))
         real(Hid.s("CzwHA2Z4di4="), Hid.s("BTp7DRsEUXrxKRMHJEM="))
+        // … auch mit angehängtem Kürzel des Bundeslands (Kurzbericht 04.12.2026)
+        real(Hid.s("CzwHA2Z4di4="), Hid.s("BTp7DRsEUWiUKQwq"))
+        real(Hid.s("CzwHA2Z4di4="), Hid.s("BTp7DRsEUWiQfWQmBQ=="))
+        real(Hid.s("CzwHA2Z4di4="), Hid.s("BTp7DRsEUXrxSw=="))
     }
 
     @Test
@@ -307,5 +311,23 @@ class EpgMatcherTest {
         assertEquals(G(Hid.s("FwU4AwcmeCi3JwYbL0kxJXszpGhqWm9JMQ=="), Hid.s("FwU4DQcmeCi3KQYbL0kxJXszpGhkWg==")), ranked.first())
         // Jeder EPG-Sender nur einmal.
         assertEquals(ranked.size, ranked.map { it.id }.distinct().size)
+    }
+
+    /** Kurzbericht 04.12.2026: Bundesland als Kürzel angehängt, Schreibfehler des Anbieters. */
+    @Test
+    fun regionalSuffixAndMisspellingFromReport() {
+        val m = EpgMatcher().apply {
+            addGuideChannel(Hid.s("CzwHA2Z4di4="), listOf(Hid.s("CzwHDWY=")))
+            addGuideChannel(Hid.s("FzwHA2V4dDI="), listOf(Hid.s("FzwHDWU=")))
+            addGuideChannel(Hid.s("FzwHAy4hcjPtaiw="), listOf(Hid.s("FzwHDS4hcjM=")))
+        }
+        assertEquals(Hid.s("CzwHA2Z4di4="), m.match(null, Hid.s("BTp7DRsEUWiUKQwq")))
+        assertEquals(true, m.fitsName(Hid.s("CzwHA2Z4di4="), Hid.s("BTp7DRsEUWiUKQwq")))
+        assertEquals(Hid.s("CzwHA2Z4di4="), m.match(null, Hid.s("BTp7DRsEUWjjQQA=")))
+        assertEquals(Hid.s("FzwHA2V4dDI="), m.match(null, Hid.s("BTp7DQcQRXryKQwq")))
+        assertEquals(Hid.s("FzwHAy4hcjPtaiw="), m.match(null, Hid.s("BTp7DQcQRXrxKQwq")))
+        // Hat der TV-Guide das Regionalfenster als eigenen Sender, bekommt es dessen Programm.
+        m.addGuideChannel(Hid.s("CzwHHwN4di4="), listOf(Hid.s("CzwHHwM=")))
+        assertEquals(Hid.s("CzwHHwN4di4="), m.match(null, Hid.s("BTp7DRsEUWiUKQwq")))
     }
 }

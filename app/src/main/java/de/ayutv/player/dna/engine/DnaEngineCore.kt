@@ -197,7 +197,15 @@ class DnaEngineCore(
         }
 
     /** Vorrat in µs ab der Wiedergabestelle. */
-    val bufferedUs: Long get() = synchronized(lock) { bufferedAheadLocked() }
+    val bufferedUs: Long
+        get() {
+            // Hauptthread (Puffer-Anzeige und Wiedergabe-Protokoll jede Sekunde, Player-Zustand): die Uhr wie bei [positionUs]
+            // ohne Abfrage der Tonausgabe, und zwar vor der Sperre. Bisher fragte jede Abfrage des Vorrats unter der Sperre die
+            // Tonausgabe ab (Systemaufruf, auf dem Fire TV teils 75 ms) – Lese-, Bild- und Ton-Thread warteten so lange auf die
+            // Sperre, der Hauptthread umgekehrt auf sie (Kurzbericht 04.12.: Player-Takt einmal 207 ms im Hauptthread).
+            val now = if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) positionUs else null
+            return synchronized(lock) { bufferedAheadLocked(now) }
+        }
 
     @Volatile var droppedFrames = 0
         private set
@@ -1044,8 +1052,9 @@ class DnaEngineCore(
         return out
     }
 
-    private fun bufferedAheadLocked(): Long {
-        val now = if (clock.started) clock.nowUs() else seekTargetUs
+    /** [nowUs]: schon bekannte Wiedergabestelle (Hauptthread), sonst fragt die Uhr. */
+    private fun bufferedAheadLocked(nowUs: Long? = null): Long {
+        val now = nowUs ?: if (clock.started) clock.nowUs() else seekTargetUs
         fun ahead(q: ArrayDeque<Sample>) = q.lastOrNull()?.let { (it.timeUs - now).coerceAtLeast(0) } ?: 0L
         val v = ahead(videoQueue)
         val a = ahead(audioQueue)
