@@ -127,6 +127,8 @@ class Pretranslation(private val context: Context, private val container: AppCon
         runCatching { de.ayutv.data.StorageCleaner.clean(context) }.onSuccess { Log.i(PretranslateWorker.TAG, "Speicher: $it") }
         val settings = container.settings.current()
         if (!settings.pretranslate) return "aus"
+        // DeepL: Stand nachsehen (kostenlos) – davon hängt ab, ob DeepL beim Schauen übersetzt oder das Gerät vorbereitet.
+        Translators.checkDeepL(settings)
         val started = SystemClock.elapsedRealtime()
         fun timeLeft() = budgetMs - (SystemClock.elapsedRealtime() - started)
         val done = mutableListOf<String>()
@@ -140,10 +142,15 @@ class Pretranslation(private val context: Context, private val container: AppCon
             de.ayutv.player.CastService.relay == null && (manual || night())
         for (item in items(settings.subtitleLanguage, settings.subtitlesAutoOn, settings.lastTranslationTarget)) {
             if (timeLeft() < 30_000 || !idle()) break
+            // Übersetzt wird in der Ruhezeit nur auf dem Gerät, nie über DeepL ([Translators.background]): Früher gingen
+            // nachts bis zu 40 Filme und Folgen komplett an DeepL, und das Monatskontingent war nach wenigen Tagen leer.
+            // Übersetzt DeepL, braucht es nachts weder das Lesen der Filme (je einige GB) noch das Übersetzen: DeepL
+            // schafft das beim Schauen in Sekundenbruchteilen. Fertige Untertitel (Schritt 1) gibt es weiterhin.
+            val translator = if (settings.translationEnabled) Translators.background(settings, item.language) else null
             // 0. Eingebettete Untertitel gehen vor: aus der Datei selbst, passen immer exakt.
-            if (settings.translationEnabled && embedded.readable(item.url)) {
+            if (translator != null && embedded.readable(item.url)) {
                 val before = embedded.isDone(item.key, item.language)
-                when (embedded.prepare(item.key, item.url, item.language, ::timeLeft, ::idle)) {
+                when (embedded.prepare(item.key, item.url, item.language, translator, ::timeLeft, ::idle)) {
                     EmbeddedPrep.Outcome.DONE -> {
                         if (!before) done += "${item.title}: aus den eingebetteten Untertiteln übersetzt"
                         continue
@@ -169,13 +176,13 @@ class Pretranslation(private val context: Context, private val container: AppCon
                     continue
                 }
             }
-            // 2. Aus einer anderen Sprache auf dem Gerät übersetzen
-            if (!settings.translationEnabled) continue
+            // 2. Aus einer anderen Sprache auf dem Gerät übersetzen (nicht, solange DeepL übersetzt: siehe oben)
+            if (translator == null) continue
             if (container.subtitles.cachedAll(item.key).isEmpty() && !(settings.onlineSubtitlesEnabled && takeDownload(settings.openSubtitlesUser.isNotBlank()))) continue
             val source = runCatching { container.subtitles.findSource(item.key, item.url, item.title, item.language, settings, film) }
                 .getOrNull() ?: continue
             if (source.language == item.language) continue
-            val finished = translate(item, source, timeLeft = ::timeLeft) ?: break
+            val finished = translate(item, source, translator, timeLeft = ::timeLeft) ?: break
             done += "${item.title}: übersetzt ($finished Zeilen)"
         }
         val summary = if (done.isEmpty()) "nichts zu tun" else done.joinToString(" · ")
@@ -185,7 +192,7 @@ class Pretranslation(private val context: Context, private val container: AppCon
     }
 
     /** Übersetzt die Datei Stück für Stück; null, wenn die Zeit vorher endet (der Stand bleibt gespeichert). */
-    private suspend fun translate(item: Item, source: SubtitleRepository.Result, timeLeft: () -> Long): Int? {
+    private suspend fun translate(item: Item, source: SubtitleRepository.Result, translator: Translator, timeLeft: () -> Long): Int? {
         val cues = runCatching { Srt.parse(source.file.readText()) }.getOrDefault(emptyList())
         if (cues.isEmpty()) return 0
         val partial = container.subtitles.lineTranslations(item.key, PARTIAL_TRACK, item.language).toMutableMap()
@@ -193,7 +200,6 @@ class Pretranslation(private val context: Context, private val container: AppCon
         // Sätze über mehrere Einblendungen als Ganzes übersetzen (wie im Player).
         val sentenceCues = cues.map { de.ayutv.data.translate.SubtitleSentences.Cue(startOf(it), millis(it.end) ?: startOf(it), it.text) }
         val groups = de.ayutv.data.translate.SubtitleSentences.groups(sentenceCues)
-        val translator = Translators.from(container.settings.current()) ?: Translators.remote
         // Namen der Serie schützen (wie im Player) und kurze Zeilen mit dem Satz davor übersetzen.
         val seriesKey = de.ayutv.data.parse.Episodes.seriesKeyOf(item.key) ?: item.key
         val names = de.ayutv.data.translate.SeriesNames(context)

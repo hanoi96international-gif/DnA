@@ -42,7 +42,8 @@ class EmbeddedPrep(private val context: Context, private val container: AppConta
         return !path.endsWith(".m3u8") && !path.endsWith(".ts") && !path.endsWith(".mpd") && !path.contains("/live/")
     }
 
-    suspend fun prepare(key: String, url: String, language: String, timeLeft: () -> Long, keepGoing: () -> Boolean): Outcome {
+    /** [translator]: übersetzt in der Ruhezeit ([Translators.background]: auf dem Gerät, nie über DeepL). */
+    suspend fun prepare(key: String, url: String, language: String, translator: Translator, timeLeft: () -> Long, keepGoing: () -> Boolean): Outcome {
         val state = prefs.getString(stateKey(key), null)?.split('\t')
         val status = state?.getOrNull(0)
         when (status) {
@@ -99,19 +100,20 @@ class EmbeddedPrep(private val context: Context, private val container: AppConta
             }
             save(key, "read", track, source)
         }
-        val finished = translate(key, track, source, language, timeLeft, keepGoing)
+        val finished = translate(key, track, source, language, translator, timeLeft, keepGoing)
         if (finished) save(key, "done-$language", track, source)
         return if (finished) Outcome.DONE else Outcome.PAUSED
     }
 
     /** Übersetzt die gelesenen Zeilen satzweise (wie im Player); false, wenn die Zeit vorher endet. */
-    private suspend fun translate(key: String, track: String, source: String?, language: String, timeLeft: () -> Long, keepGoing: () -> Boolean): Boolean {
+    private suspend fun translate(
+        key: String, track: String, source: String?, language: String, translator: Translator, timeLeft: () -> Long, keepGoing: () -> Boolean,
+    ): Boolean {
         val lines = readLines(key)
         if (lines.isEmpty()) return true
         val done = container.subtitles.lineTranslations(key, track, language).toMutableMap()
         val cues = lines.map { SubtitleSentences.Cue(it.startMs, if (it.endMs >= 0) it.endMs else it.startMs + 3_000, it.text) }
         val groups = SubtitleSentences.groups(cues)
-        val translator = Translators.from(container.settings.current()) ?: Translators.remote
         val seriesKey = de.ayutv.data.parse.Episodes.seriesKeyOf(key) ?: key
         val names = de.ayutv.data.translate.SeriesNames(context).add(seriesKey, de.ayutv.data.translate.TranslationNames.learn(lines.map { it.text }))
         val smart = de.ayutv.data.translate.SubtitleTranslator(translator, names)

@@ -287,6 +287,23 @@ object OpenSubtitlesParsing {
         }
     }
 
+    /**
+     * Der Film zu [query] – nur, wenn ein Name oder Zweitname genau passt (wie bei [bestShow]); gleichnamige Filme
+     * (Neuverfilmungen) unterscheidet das [year] (±1), sonst null. Für die Titelsuche mit deutschem Namen: OpenSubtitles
+     * nennt die Treffer mit dem Originaltitel („Die Unglaublichen 2“ → „Incredibles 2“), die Wortprüfung
+     * ([titleMatches]) verwarf sie dann alle, und es gab keine Untertitel, obwohl es welche gab.
+     */
+    fun bestMovie(features: List<Feature>, query: String, year: Int? = null): Feature? {
+        val wanted = nameKey(query)
+        if (wanted.length < 3) return null
+        val matching = features
+            .filter { it.type.equals("movie", ignoreCase = true) }
+            .filter { movie -> movie.names.any { nameKey(it) == wanted } }
+            .distinctBy { it.id }
+        if (year == null) return matching.singleOrNull()
+        return matching.filter { it.year == null || kotlin.math.abs(it.year - year) <= 1 }.singleOrNull()
+    }
+
     /** Gehört die Folge [c] sicher zur Serie [names] (wenn OpenSubtitles die Serie nennt)? Ohne Angabe: ja. */
     /**
      * Gehört der Treffer dem Titel nach zu [title]? Mindestens die Hälfte der kennzeichnenden Wörter muss in die eine

@@ -186,6 +186,14 @@ class EpgMatcher(private val country: String = Hid.s("IAs=")) {
         /** Füllwörter, ohne die ein Name meist noch eindeutig ist. Nur für den zweiten, schwächeren Abgleich. */
         private val FILLER = setOf(Hid.s("MBg="), Hid.s("MAstSCI/ZDOsZw=="), Hid.s("JwYgQzozew=="), Hid.s("IAs0WSc1fzaiZyA="), Hid.s("IwszQDU4bg=="), Hid.s("IwszQDU4"), Hid.s("NwsvSTEk"), Hid.s("IgszQyczfz+t"), Hid.s("IAs="))
 
+        /**
+         * Sender mit angehängtem Kürzel des Bundeslands („Sendername“ = Wien, „Sendername“ = Steiermark, auch „Sendername“):
+         * Regionalfenster wie „Sendername“, fällt also auf das Hauptprogramm zurück (Kurzbericht 04.12.2026: neun solche
+         * Sender ohne TV-Guide).
+         */
+        private val STATE_SUFFIX = Regex(Hid.s("GgEzS2Z+KGChdS8SL1E7KmQmsH04Gj1bKCFrP+ot"))
+        private val STATE_MAIN = Hid.s("KxwnHw==")
+
         /** Anstalten mit Regionalprogrammen: „Sendername“ fällt auf „Sendername“ zurück. */
         private val REGIONAL = setOf(Hid.s("KQoz"), Hid.s("Mwoz"), Hid.s("Kgoz"), Hid.s("Jhw="), Hid.s("Nxkz"), Hid.s("LBw="), Hid.s("Ngwj"), Hid.s("Nxw="), Hid.s("KxwnHw=="), Hid.s("NxwnHA=="))
 
@@ -217,6 +225,8 @@ class EpgMatcher(private val country: String = Hid.s("IAs=")) {
             Hid.s("LAEsSDM3ZS6mZzAY") to Hid.s("LAEsSDU4cz2ieyALL1ki"), Hid.s("LAEsSDM3ZT6mZzAY") to Hid.s("LAEsSDU4cz2ieyALL1ki"), Hid.s("IQsvWTEkYzuqZyk=") to Hid.s("IQsvWTEkYzuqZykLL1k="),
             // Sender heißt in manchen TV-Guides „Sendername“ (gleicher Sender von Discovery).
             Hid.s("LAk1Ww==") to Hid.s("LAEsSDU4cz2ieyALL1ki"),
+            // Kurzbericht 04.12.2026: Schreibweise des Anbieters („Sendername“) für die Sender im TV-Guide.
+            Hid.s("NwgzHA==") to Hid.s("NxwnHA=="), Hid.s("NwgzHw==") to Hid.s("NxwnHw=="),
         )
 
         private val BRACKETS = Regex("""\[[^\]]*\]|\([^)]*\)|\{[^}]*\}""")
@@ -311,6 +321,7 @@ class EpgMatcher(private val country: String = Hid.s("IAs=")) {
             val weakTokens = tokens.filter { it !in FILLER }
             val weak = canonical(if (weakTokens.isEmpty()) tokens.joinToString("") else weakTokens.joinToString(""))
             val first = tokens.firstOrNull()?.let { if (it == Hid.s("Kxwn") || it == Hid.s("Nxwn")) it + tokens.getOrNull(1).orEmpty() else it }
+                ?.let { if (STATE_SUFFIX.matches(it)) STATE_MAIN else it }
             val region = first?.takeIf { it in REGIONAL && canonical(it) != strong }
             return Key(strong, weak, country, region, uhd)
         }

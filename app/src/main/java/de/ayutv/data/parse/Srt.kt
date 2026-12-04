@@ -12,7 +12,9 @@ object Srt {
         val cues = ArrayList<SrtCue>()
         var i = 0
         while (i < lines.size) {
-            val match = timing.find(lines[i])
+            // Ohne „-->“ keine Zeitangabe: den regulären Ausdruck nur dort prüfen (Nummern, Text und Leerzeilen sind die
+            // meisten Zeilen; auf dem Fire TV dauerte das Lesen einer Datei sonst bis zu 0,8 s).
+            val match = if (lines[i].contains("-->")) timing.find(lines[i]) else null
             if (match == null) {
                 i++
                 continue
@@ -21,7 +23,7 @@ object Srt {
             i++
             while (i < lines.size && lines[i].isNotBlank()) {
                 // Eine Zeile, die nur aus einer Zahl besteht und von einer Zeitangabe gefolgt wird, ist die nächste Nummer.
-                if (i + 1 < lines.size && lines[i].trim().all(Char::isDigit) && timing.matches(lines[i + 1])) break
+                if (i + 1 < lines.size && lines[i].trim().all(Char::isDigit) && lines[i + 1].contains("-->") && timing.matches(lines[i + 1])) break
                 if (text.isNotEmpty()) text.append('\n')
                 text.append(lines[i].trimEnd())
                 i++

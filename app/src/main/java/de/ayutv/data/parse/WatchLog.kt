@@ -44,6 +44,8 @@ object WatchLog {
         val otherDrop: String = "",
         /** Passt die Bildrate nicht zum Fernseher: warum (aus der Anpassung), z. B. „Modus gesperrt …“. */
         val afr: String = "",
+        /** Warum Bilder verworfen wurden, z. B. „zu spät 1200, bis Schlüsselbild 568 (12 Sprünge), Ton-Halte 3, Decoder 99 %“. */
+        val dropDetail: String = "",
     ) {
         val dropCount: Int get() = drops.values.sum()
     }
@@ -69,6 +71,7 @@ object WatchLog {
         "1", e.at, clean(e.channel), e.watchedS, e.height, e.fps, e.displayHz, clean(e.codec), e.avgKbps, e.lowKbps,
         e.minBufferS, e.stalls, e.stallS, e.drops.entries.joinToString(";") { "${clean(it.key).replace(";", ",").replace("=", "-")}=${it.value}" },
         e.droppedFrames, e.startMs, e.errors, clean(e.route), clean(e.net), e.worstRssi, clean(e.audio), clean(e.lastError).take(160), clean(e.otherDrop).take(120), clean(e.afr).take(120),
+        clean(e.dropDetail).take(160),
     ).joinToString("\t")
 
     fun decode(line: String): Entry? = runCatching {
@@ -84,6 +87,7 @@ object WatchLog {
             lastError = f.getOrNull(21).orEmpty(),
             otherDrop = f.getOrNull(22).orEmpty(),
             afr = f.getOrNull(23).orEmpty(),
+            dropDetail = f.getOrNull(24).orEmpty(),
         )
     }.getOrNull()
 
@@ -149,8 +153,13 @@ object WatchLog {
                 "$way ${list.sumOf { it.droppedFrames }} (${list.size} Sender)"
             } + "\n")
         }
-        val starts = recent.filter { it.startMs > 0 }.map { it.startMs }.sorted()
-        if (starts.isNotEmpty()) out.append("Startzeit: Mitte ${starts[starts.size / 2]} ms, langsamster ${starts.last()} ms\n")
+        // Langsamster Start mit Sender, Weg und Uhrzeit (Kurzbericht 04.12.: „langsamster 13402 ms“ – welcher Sender, welcher Weg?).
+        val started = recent.filter { it.startMs > 0 }
+        if (started.isNotEmpty()) {
+            val slowest = started.maxBy { it.startMs }
+            val way = routeKind(slowest.route).takeIf { it.isNotEmpty() }?.let { ", $it" }.orEmpty()
+            out.append("Startzeit: Mitte ${medianStart(started)} ms, langsamster ${slowest.startMs} ms (${slowest.channel}$way, ${time(slowest.at)})\n")
+        }
         val mismatch = recent.count(::cadenceMismatch)
         if (mismatch > 0) out.append("Bildrate passt nicht zum Fernseher (25/50 fps auf 60 Hz): $mismatch von ${recent.size} Sendern\n")
         out.append("Netz: " + recent.map { it.net }.filter { it.isNotBlank() }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }
@@ -164,6 +173,19 @@ object WatchLog {
             val h = list.sumOf { it.watchedS } / 3600f
             "$route ${if (h > 0f) fmt(list.sumOf { it.dropCount } / h) else "-"}"
         } + "\n")
+        // Je Weg genauer (direkt, ein Proxy, Kette): Ruckler pro Stunde und Datenrate. Kurzbericht 04.12.: alle 27 Ruckler über
+        // Proxy 1 → Proxy 2 mit 5–9 Mbit/s, derselbe 4K-Film über Proxy 1 allein mit 19 Mbit/s ohne Ruckler – stand so nirgends.
+        val kinds = recent.groupBy { routeKind(it.route) }.filterKeys { it.isNotEmpty() }
+        if (kinds.size > 1) out.append("Ruckler pro Stunde je Weg: " + kinds.entries.sortedByDescending { e -> e.value.sumOf { it.watchedS } }
+            .joinToString(" · ") { (kind, list) ->
+                val seconds = list.sumOf { it.watchedS }
+                val h = seconds / 3600f
+                val rated = list.filter { it.avgKbps > 0 }
+                val rate = if (rated.isEmpty()) "" else ", " + mbit((rated.sumOf { it.avgKbps.toLong() * it.watchedS } / rated.sumOf { it.watchedS }.coerceAtLeast(1)).toInt())
+                val duration = if (seconds >= 3600) "${fmt(h)} h" else "${seconds / 60} min"
+                val start = list.filter { it.startMs > 0 }.takeIf { it.isNotEmpty() }?.let { ", Start ${medianStart(it)} ms" }.orEmpty()
+                "$kind ${if (h > 0f) fmt(list.sumOf { it.stalls } / h) else "-"} ($duration$rate$start)"
+            } + "\n")
         val worst = recent.filter { it.stalls > 0 || it.dropCount > 0 || it.errors > 0 || it.droppedFrames >= 100 || cadenceMismatch(it) }
             .sortedByDescending {
                 it.stalls * 10 + it.dropCount * 3 + it.errors * 5 + it.droppedFrames / 200 + (if (cadenceMismatch(it)) 1 else 0)
@@ -181,6 +203,19 @@ object WatchLog {
         return out.toString()
     }
 
+    /**
+     * Art des Wegs für den Vergleich: „direkt“, „Proxy 1“, „Proxy 2“ oder „Proxy 1 → Proxy 2“ (ältere Einträge ohne
+     * Namen: „über Proxy“); leer, wenn unbekannt.
+     */
+    private fun medianStart(entries: List<Entry>): Int = entries.map { it.startMs }.sorted().let { it[it.size / 2] }
+
+    fun routeKind(route: String): String {
+        if (route.isBlank()) return ""
+        if (!route.startsWith("über")) return "direkt"
+        val names = Regex("""Proxy \d""").findAll(route.substringBefore(" · geprüft")).map { it.value }.distinct().toList()
+        return if (names.isEmpty()) "über Proxy" else names.joinToString(" → ")
+    }
+
     fun line(e: Entry): String = buildString {
         append("${time(e.at)} ${e.channel} · ${e.watchedS / 60} min")
         if (e.height > 0) append(" · ${e.height}p" + (if (e.fps > 0f) fmt(e.fps).removeSuffix(",0") else "") + " ${e.codec}".trimEnd())
@@ -192,7 +227,7 @@ object WatchLog {
             (if (e.otherDrop.isNotBlank()) ", andere vor allem: ${e.otherDrop}" else ""))
         if (e.minBufferS >= 0) append(" · Puffer min ${e.minBufferS} s")
         if (e.audio.isNotBlank()) append(" · Ton ${e.audio}")
-        if (e.droppedFrames > 0) append(" · verworfen ${e.droppedFrames}")
+        if (e.droppedFrames > 0) append(" · verworfen ${e.droppedFrames}" + if (e.dropDetail.isNotBlank()) " (${e.dropDetail})" else "")
         if (e.errors > 0) append(" · Fehler ${e.errors}" + (if (e.lastError.isNotBlank()) " (zuletzt ${e.lastError})" else ""))
         if (e.route.isNotBlank()) append(" · ${e.route}")
         if (e.worstRssi < 0) append(" · WLAN bis ${e.worstRssi} dBm")

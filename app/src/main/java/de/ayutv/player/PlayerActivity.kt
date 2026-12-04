@@ -1272,6 +1272,7 @@ class PlayerActivity : ComponentActivity() {
             ).joinToString(" "),
             lastError = watchLastError,
             otherDrop = otherReason,
+            dropDetail = dna?.dropDetail().orEmpty(),
             afr = run {
                 // Bildrate passt nicht zum Fernseher: Grund mitschreiben (Kurzbericht 29.11.: 29 min DAZN auf 59,9 Hz, ohne Grund).
                 val hz = stats.displayHz.takeIf { it > 0f } ?: frameRateMatcher.currentRefreshRate()
@@ -1983,11 +1984,12 @@ class PlayerActivity : ComponentActivity() {
         else -> "Keine Datei bei OpenSubtitles"
     }
 
-    private fun attachLoaded(language: String, result: SubtitleRepository.Result) {
+    private suspend fun attachLoaded(language: String, result: SubtitleRepository.Result) {
         lastOnlineProblem = null
         subtitleFiles[language] = result.file
         loadedLanguages = subtitleFiles.keys.toList()
-        if (!showLoaded(language)) return
+        if (overlay == Overlay.TRACKS) closeOverlay()
+        if (!showLoadedNow(language)) return
         externalExact = result.source == SubtitleRepository.Source.HASH
         val sinceSearch = if (subtitleSearchStartedAt > 0) SystemClock.elapsedRealtime() - subtitleSearchStartedAt else -1L
         if (externalExact) subLog("Zeitgenau per Datei-Hash nach ${sinceSearch / 1000} s ab Suche")
@@ -2093,15 +2095,15 @@ class PlayerActivity : ComponentActivity() {
      * Fire TV Stick dauert das bis zu einer Minute, so steht die erste Zeile früher da.
      */
     private fun warmUpTranslator() {
-        if (warmUpJob?.isActive == true || liveTranslateTarget != null || Translators.from(settings) == null) return
+        val translator = translator()
+        if (warmUpJob?.isActive == true || liveTranslateTarget != null || translator == null) return
         val target = settings.lastTranslationTarget.ifEmpty { return }
         val source = bestTranslationSource()?.let { (g, i) -> Languages.normalize(g.getTrackFormat(i).language) } ?: return
         if (source == target || Translators.remote.isWarm(source, target)) return
-        // Rechnet das Handy mit oder übersetzt DeepL, braucht der Fernseher das Modell nicht.
+        // Rechnet das Handy mit oder übersetzt DeepL, braucht der Fernseher das Modell nicht. Ist das DeepL-Kontingent
+        // leer, übersetzt das Gerät: dann das Modell wie ohne DeepL vorab laden.
         if (de.ayutv.data.translate.PhoneHelper.usable) return
-        if (settings.translationProvider == de.ayutv.data.TranslationProvider.DEEPL && settings.deeplKey.isNotBlank() &&
-            de.ayutv.data.translate.DeepLTranslator.targetCode(target) != null
-        ) return
+        if (translator.online(target)) return
         warmUpJob = lifecycleScope.launch {
             runCatching { Translators.remote.translate(listOf("Hello."), target, source) }
                 .onFailure { subLog("Übersetzer vorab laden: ${it.message}") }
@@ -2137,8 +2139,8 @@ class PlayerActivity : ComponentActivity() {
         liveTranslateTarget = target
         if (settings.lastTranslationTarget != target) container.scope.launch { container.settings.update { it.copy(lastTranslationTarget = target) } }
         startAhead(format, target)
-        if (preroll && vod != null && !isLive) startPreroll(format, thorough = onlineTranslation())
-        val via = Translators.from(settings)?.name?.let { " mit $it" }.orEmpty()
+        if (preroll && vod != null && !isLive) startPreroll(format, thorough = onlineTranslation(target))
+        val via = translator()?.let { " " + translatorLabel(it, target) }.orEmpty()
         val kind = if (format.isBitmapSubtitle()) "Bild-Untertitel " else ""
         subtitleStatus = "Übersetze ${kind}${liveSourceLanguage?.let { Languages.label(it) + " " }.orEmpty()}→ ${Languages.label(target)}$via"
     }
@@ -2158,7 +2160,7 @@ class PlayerActivity : ComponentActivity() {
         aheadFormat = format
         val request = vod
         aheadKey = request?.let { Triple(it.key, EmbeddedSubtitles.trackKey(format), target) }
-        val translator = Translators.from(settings) ?: return
+        val translator = translator() ?: return
         val bitmap = format.isBitmapSubtitle()
         if (bitmap) {
             embedded?.readImagesOf(format)
@@ -2204,7 +2206,7 @@ class PlayerActivity : ComponentActivity() {
                         // Noch nicht übersetzt: das Original zeigen (Text selbst, Bild-Untertitel über den Player)
                         // statt gar nichts, solange der Übersetzer lädt oder nicht hinterherkommt. Mit DeepL kommt die
                         // Übersetzung meist binnen einer Sekunde: so lange nichts zeigen, statt Englisch und dann Deutsch.
-                        val waitForOnline = entry != null && translated == null && !bitmap && onlineTranslation() &&
+                        val waitForOnline = entry != null && translated == null && !bitmap && translator.online(target) &&
                             position - entry.startMs < ONLINE_HOLD_MS
                         translatedCue = (translated ?: if (bitmap || waitForOnline) null else entry?.text)?.let(SubtitleLines::dedupe)
                         originalVisible = bitmap && entry != null && translated == null
@@ -2217,6 +2219,13 @@ class PlayerActivity : ComponentActivity() {
             val seriesNames = de.ayutv.data.translate.SeriesNames(this@PlayerActivity)
             var names = namesKey?.let { seriesNames.get(it) }.orEmpty()
             var smart = de.ayutv.data.translate.SubtitleTranslator(translator, names)
+            // Blöcke nur über DeepL selbst, ohne Ausweichen aufs Gerät: Klappt DeepL nicht (Kontingent leer, Netz weg), geht
+            // es unten Zeile für Zeile auf dem Gerät weiter. Früher übersetzte dann das Gerät den ganzen Block von bis zu
+            // 40 Zeilen auf einmal – minutenlang ohne Untertitel (Kurzbericht 04.12.: „DeepL läuft nicht wirklich“).
+            val onlineOnly = (translator as? de.ayutv.data.translate.DeepLTranslator)?.alone()
+            var smartOnline = onlineOnly?.let { de.ayutv.data.translate.SubtitleTranslator(it, names) }
+            // Nach einem gescheiterten Block eine Weile nur Zeile für Zeile (sonst ginge derselbe Block sofort wieder hinaus).
+            var blocksPausedUntil = 0L
             val seen = ArrayList<String>()
             // Vorherige Zeile mit Übersetzung und Ende: Zusammenhang für eine kurze nächste Zeile.
             var lastLine: Triple<String, String, Long>? = null
@@ -2244,23 +2253,33 @@ class PlayerActivity : ComponentActivity() {
                 }
                 store.upcoming(format, earliest, 20, untilMs = next.startMs) { wanted(it) && lateFor(it) }.forEach { skipped += it.startMs }
                 // Übersetzer im Internet (DeepL): alle schon gelesenen Zeilen auf einmal schicken statt jede einzeln,
-                // so ist die nächste Minute mit einer Anfrage (unter einer Sekunde) übersetzt.
-                if (translator is de.ayutv.data.translate.DeepLTranslator && de.ayutv.data.translate.DeepLTranslator.problem == null &&
-                    de.ayutv.data.translate.DeepLTranslator.targetCode(target) != null
-                ) {
+                // so ist die nächste Minute mit einer Anfrage (unter einer Sekunde) übersetzt. Nur solange DeepL wirklich
+                // übersetzt (Kontingent frei, erreichbar) – sonst gleich Zeile für Zeile auf dem Gerät.
+                val blockTranslator = smartOnline
+                if (blockTranslator != null && SystemClock.elapsedRealtime() >= blocksPausedUntil && translator.online(target)) {
                     val batch = store.upcoming(format, earliest, ONLINE_BATCH) { wanted(it) && !it.text.isNullOrBlank() }
                     if (batch.size > 1) {
-                        val done = runCatching { translateBatch(batch, smart, target, lastLine?.let { (src, tr, _) -> src to tr }) }
-                            .onFailure { Log.w(SUBTITLE_TAG, "Übersetzung im Block fehlgeschlagen", it) }.getOrNull()
+                        val done = try {
+                            translateBatch(batch, blockTranslator, target, lastLine?.let { (src, tr, _) -> src to tr })
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w(SUBTITLE_TAG, "Übersetzung im Block fehlgeschlagen", e)
+                            null
+                        }
                         if (done != null) {
                             lastLine = done
                             if (++unsaved >= 10) {
                                 unsaved = 0
                                 saveAheadTranslations()
                             }
-                            de.ayutv.data.translate.DeepLTranslator.problem?.let { subtitleStatus = "$it – übersetze auf dem Gerät (langsamer)" }
                             continue
                         }
+                        // DeepL ging gerade nicht: sagen, warum, und Zeile für Zeile weiter (auf dem Gerät, solange DeepL nicht kann).
+                        blocksPausedUntil = SystemClock.elapsedRealtime() + BLOCK_RETRY_MS
+                        val why = (translator as? de.ayutv.data.translate.DeepLTranslator)?.offlineReason(target) ?: de.ayutv.data.translate.DeepLTranslator.problem
+                        subLog("DeepL-Block fehlgeschlagen (${why ?: "unbekannt"}) – Zeile für Zeile weiter")
+                        if (!translator.online(target)) subtitleStatus = "${why ?: "DeepL nicht erreichbar"} – übersetze auf dem Gerät (langsamer)"
                     }
                 }
                 try {
@@ -2271,10 +2290,15 @@ class PlayerActivity : ComponentActivity() {
                     if (text.isNotBlank() && !bitmap) {
                         seen += text
                         if (seen.size % 25 == 0 && namesKey != null) {
-                            val learned = seriesNames.add(namesKey, de.ayutv.data.translate.TranslationNames.learn(seen))
+                            // Abseits des Hauptthreads: lernt jedes Mal aus allen bisher gesehenen Zeilen (wächst über den Film).
+                            val lines = seen.toList()
+                            val learned = withContext(Dispatchers.Default) {
+                                seriesNames.add(namesKey, de.ayutv.data.translate.TranslationNames.learn(lines))
+                            }
                             if (learned != names) {
                                 names = learned
                                 smart = de.ayutv.data.translate.SubtitleTranslator(translator, names)
+                                smartOnline = onlineOnly?.let { de.ayutv.data.translate.SubtitleTranslator(it, names) }
                             }
                         }
                     }
@@ -2313,7 +2337,9 @@ class PlayerActivity : ComponentActivity() {
                         subLog("Gerät zu langsam: $done Zeilen übersetzt, ${skipped.size} übersprungen, $lineMs ms pro Zeile")
                         // Ein DeepL-Schlüssel ist gespeichert, übersetzt wird aber auf dem Gerät (Kurzbericht 22.11.: 17 s pro Zeile,
                         // die Hälfte blieb im Original): von selbst auf DeepL wechseln und die Übersetzung neu starten.
-                        if (settings.translationProvider != de.ayutv.data.TranslationProvider.DEEPL && settings.deeplKey.isNotBlank()) {
+                        if (settings.translationProvider != de.ayutv.data.TranslationProvider.DEEPL && settings.deeplKey.isNotBlank() &&
+                            de.ayutv.data.translate.DeepLTranslator(Translators.http, settings.deeplKey, null, Translators.deeplBase).online(target)
+                        ) {
                             settings = settings.copy(translationProvider = de.ayutv.data.TranslationProvider.DEEPL)
                             container.scope.launch { container.settings.update { it.copy(translationProvider = de.ayutv.data.TranslationProvider.DEEPL) } }
                             subLog("Auf DeepL umgestellt (Schlüssel vorhanden, Gerät zu langsam)")
@@ -2484,10 +2510,28 @@ class PlayerActivity : ComponentActivity() {
     private fun prepared(positionMs: Long): Boolean =
         storedAhead.count { it in positionMs..positionMs + PREPARED_WINDOW_MS } >= PREPARED_MIN_LINES
 
-    /** Übersetzt gerade ein Dienst im Internet (DeepL, ohne Störung)? Dann lohnt kurzes Warten auf die Übersetzung. */
-    private fun onlineTranslation(): Boolean =
-        settings.translationProvider == de.ayutv.data.TranslationProvider.DEEPL && settings.deeplKey.isNotBlank() &&
-            de.ayutv.data.translate.DeepLTranslator.problem == null
+    /**
+     * Übersetzt gerade wirklich ein Dienst im Internet (DeepL) nach [target]? Dann lohnt kurzes Warten auf die Übersetzung.
+     * Nicht, solange das DeepL-Kontingent leer ist oder DeepL gerade nicht erreichbar war: Dann rechnet das Gerät, und
+     * früher wurde trotzdem auf DeepL gewartet und in DeepL-Blöcken übersetzt (Kurzbericht 04.12.).
+     */
+    private fun onlineTranslation(target: String): Boolean = translator()?.online(target) == true
+
+    /**
+     * Übersetzer gemäß Einstellung für das, was gerade läuft. Sender (Live-TV) lassen bei DeepL einen Rest des
+     * Kontingents für Filme und Serien übrig ([de.ayutv.data.translate.DeepLUsage]).
+     */
+    private fun translator(): de.ayutv.data.repo.Translator? = Translators.from(
+        settings,
+        if (isLive) de.ayutv.data.translate.DeepLUsage.Purpose.LIVE else de.ayutv.data.translate.DeepLUsage.Purpose.FILM,
+    )
+
+    /** Wer nach [target] gerade wirklich übersetzt, für Hinweise: „mit DeepL“ oder „auf dem Gerät (DeepL: …)“. */
+    private fun translatorLabel(translator: de.ayutv.data.repo.Translator, target: String): String {
+        val deepl = translator as? de.ayutv.data.translate.DeepLTranslator ?: return "mit ${translator.name}"
+        val why = deepl.offlineReason(target) ?: return "mit ${translator.name}"
+        return "auf dem Gerät ($why)"
+    }
 
     /** Vorlauf beenden und den Film weiterlaufen lassen (falls er vorher lief). */
     fun endPreroll() {
@@ -2592,11 +2636,26 @@ class PlayerActivity : ComponentActivity() {
 
     // ---------------------------------------------------------------- Geladene Untertitel
 
-    /** Gespeicherte Untertitel in [language] einblenden. false, wenn die Datei leer oder kaputt ist. */
+    /**
+     * Gespeicherte Untertitel in [language] einblenden (Menü). false, wenn für die Sprache (noch) keine Datei da ist;
+     * sonst wird sie im Hintergrund gelesen und dann gezeigt.
+     */
     fun showLoaded(language: String): Boolean {
         if (overlay == Overlay.TRACKS) closeOverlay()
+        if (subtitleFiles[language] == null) return false
+        lifecycleScope.launch { showLoadedNow(language) }
+        return true
+    }
+
+    /**
+     * Wie [showLoaded]; die Datei wird abseits des Hauptthreads gelesen und zerlegt (Kurzbericht 04.12.: Srt.parse
+     * 817 ms im Hauptthread – das Bild stand so lange). false, wenn die Datei leer oder kaputt ist.
+     */
+    private suspend fun showLoadedNow(language: String): Boolean {
         val file = subtitleFiles[language] ?: return false
-        val cues = parseCues(file)
+        val cues = withContext(Dispatchers.IO) { parseCues(file) }
+        // Inzwischen eine andere Datei für die Sprache (Menü, Vergleich): die gilt.
+        if (subtitleFiles[language] != file) return false
         if (cues.isEmpty()) {
             subtitleStatus = "Die gefundenen Untertitel sind leer"
             return false
@@ -2811,7 +2870,7 @@ class PlayerActivity : ComponentActivity() {
         }
         if (externalLanguage != language) return true
         sourceDecided = true
-        if (!onlineTranslation() || bestTranslationSource(allowForced = false) == null) {
+        if (!onlineTranslation(language) || bestTranslationSource(allowForced = false) == null) {
             subLog("OpenSubtitles passt nur $percent %, keine schnelle Übersetzung – bleibt")
             return false
         }
@@ -2856,7 +2915,13 @@ class PlayerActivity : ComponentActivity() {
     val hasTranslatableTrack: Boolean get() = bestTranslationSource(allowForced = false) != null
 
     /** Name des Übersetzers für das Menü („DeepL“, „DnA-Übersetzer“ …). */
-    val translatorName: String get() = Translators.from(settings)?.name ?: "Übersetzer"
+    val translatorName: String get() {
+        val translator = translator() ?: return "Übersetzer"
+        // DeepL-Kontingent leer o. ä.: Es übersetzt das Gerät – so auch im Menü nennen.
+        val target = liveTranslateTarget ?: externalLanguage ?: settings.lastTranslationTarget
+        val deepl = translator as? de.ayutv.data.translate.DeepLTranslator ?: return translator.name
+        return if (deepl.online(target)) deepl.name else deepl.fallbackName ?: deepl.name
+    }
 
     /** Im Menü gewählt: OpenSubtitles ([translate] = false) oder Übersetzung der Spur; je Film bzw. Serie gemerkt. */
     fun chooseSubtitleSource(language: String, translate: Boolean) {
@@ -3628,7 +3693,7 @@ class PlayerActivity : ComponentActivity() {
         translatedCue = text
         cueJob?.cancel()
         cueJob = lifecycleScope.launch {
-            val translator = Translators.from(settings) ?: return@launch
+            val translator = translator() ?: return@launch
             val source = sourceFor(text)
             runCatching { translator.translate(listOf(text), target, source).first() }
                 .onSuccess {
@@ -3649,23 +3714,37 @@ class PlayerActivity : ComponentActivity() {
      * Übersetzt eine Untertiteldatei vorausschauend: immer die Zeilen ab der aktuellen Stelle zuerst,
      * so dass sie fertig sind, bevor sie erscheinen (auch nach dem Spulen). Angezeigt wird nach der
      * Zeit der Datei. Ist alles übersetzt, wird die Datei gespeichert und steht beim nächsten Mal sofort bereit.
+     *
+     * Mit DeepL nur [ONLINE_FILE_AHEAD_MS] voraus (40 Sätze brauchen dort unter einer Sekunde): Früher ging gleich die
+     * ganze Datei an DeepL – jeder kurz angespielte Film kostete 50.000–80.000 Zeichen des Monatskontingents. Rechnet
+     * das Gerät (auch wenn DeepL eingestellt ist, aber gerade nicht übersetzt), geht es in kleinen Schritten.
      */
-    private fun startFileTranslation(request: VodRequest, target: String, file: java.io.File, sourceLanguage: String?) {
+    private suspend fun startFileTranslation(request: VodRequest, target: String, file: java.io.File, sourceLanguage: String?) {
         stopLiveTranslation()
-        val cues = parseCues(file)
+        val translator = translator() ?: return
+        // Lesen und Zerlegen abseits des Hauptthreads (Kurzbericht 04.12.: Srt.parse 817 ms im Hauptthread).
+        // Namen, die zugleich Wörter sind („Will“, „Hope“), aus der ganzen Datei lernen und je Serie merken.
+        val seriesKey = de.ayutv.data.parse.Episodes.seriesKeyOf(request.key) ?: request.key
+        val (cues, partial, names) = withContext(Dispatchers.IO) {
+            val cues = parseCues(file)
+            Triple(
+                cues,
+                // In der Ruhezeit oder beim letzten Schauen schon übersetzte Zeilen gleich übernehmen.
+                container.subtitles.lineTranslations(request.key, de.ayutv.data.repo.Pretranslation.PARTIAL_TRACK, target),
+                de.ayutv.data.translate.SeriesNames(this@PlayerActivity)
+                    .add(seriesKey, de.ayutv.data.translate.TranslationNames.learn(cues.map { it.text })),
+            )
+        }
         if (cues.isEmpty()) {
             subtitleStatus = "Die gefundenen Untertitel sind leer"
             return
         }
-        val translator = Translators.from(settings) ?: return
         val translations = java.util.concurrent.atomic.AtomicReferenceArray<String>(cues.size)
-        // In der Ruhezeit oder beim letzten Schauen schon übersetzte Zeilen gleich übernehmen.
-        val partial = container.subtitles.lineTranslations(request.key, de.ayutv.data.repo.Pretranslation.PARTIAL_TRACK, target)
         cues.forEachIndexed { i, cue -> partial[cue.start]?.let { translations.set(i, it) } }
         // Wie geladene Untertitel einblenden (verschiebbar, automatisch ausgerichtet); fertig
         // übersetzte Zeilen ersetzen nach und nach das Original.
         beginExternal(target, cues, translations)
-        subtitleStatus = "Übersetze ${sourceLanguage?.let { Languages.label(it) + " " }.orEmpty()}→ ${Languages.label(target)} mit ${translator.name}"
+        subtitleStatus = "Übersetze ${sourceLanguage?.let { Languages.label(it) + " " }.orEmpty()}→ ${Languages.label(target)} ${translatorLabel(translator, target)}"
         fun indexAt(position: Long): Int {
             val at = subtitleTimeAt(position)
             val i = cues.indexOfFirst { it.end > at }
@@ -3675,21 +3754,51 @@ class PlayerActivity : ComponentActivity() {
         val sentenceCues = cues.map { de.ayutv.data.translate.SubtitleSentences.Cue(it.start, it.end, it.text) }
         val groups = de.ayutv.data.translate.SubtitleSentences.groups(sentenceCues)
         val groupOf = IntArray(cues.size).also { index -> groups.forEachIndexed { g, range -> range.forEach { index[it] = g } } }
-        // Namen, die zugleich Wörter sind („Will“, „Hope“), aus der ganzen Datei lernen und je Serie merken.
-        val seriesKey = de.ayutv.data.parse.Episodes.seriesKeyOf(request.key) ?: request.key
-        val names = de.ayutv.data.translate.SeriesNames(this)
-            .add(seriesKey, de.ayutv.data.translate.TranslationNames.learn(cues.map { it.text }))
         val smart = de.ayutv.data.translate.SubtitleTranslator(translator, names)
+        // Große Blöcke nur über DeepL selbst (ohne Ausweichen aufs Gerät, siehe [startAhead]): Scheitert DeepL, geht es in
+        // kleinen Schritten weiter, statt 40 Sätze auf einmal auf dem Gerät zu übersetzen.
+        val onlineOnly = (translator as? de.ayutv.data.translate.DeepLTranslator)?.alone()?.let { de.ayutv.data.translate.SubtitleTranslator(it, names) }
+        // Bisher Übersetztes für das nächste Mal aufheben (abseits des Hauptthreads).
+        fun savePartial() {
+            val lines = cues.indices.mapNotNull { i -> translations.get(i)?.let { cues[i].start to it } }.toMap()
+            if (lines.isEmpty()) return
+            container.scope.launch(Dispatchers.IO) {
+                container.subtitles.saveLineTranslations(request.key, de.ayutv.data.repo.Pretranslation.PARTIAL_TRACK, target, lines)
+            }
+        }
         fileTranslationJob = lifecycleScope.launch {
             var done = 0
+            var unsaved = 0
+            var savedAt = SystemClock.elapsedRealtime()
+            var blocksPausedUntil = 0L
             fileTranslationInfo = "Übersetzung startet …"
-            val batch = if (translator.name == de.ayutv.data.translate.OnDeviceTranslator.NAME) 3 else 40
             try {
                 while (true) {
-                    val from = indexAt(player?.currentPosition ?: 0L)
-                    val next = (from until cues.size).firstOrNull { translations.get(it) == null }
-                        ?: (0 until from).firstOrNull { translations.get(it) == null }
-                        ?: break
+                    val position = player?.currentPosition ?: 0L
+                    val from = indexAt(position)
+                    // Übersetzt gerade DeepL (kostet Kontingent)?
+                    val online = translator.online(target)
+                    val ahead = (from until cues.size).firstOrNull { translations.get(it) == null }
+                    val next = when {
+                        // DeepL: nur bis [ONLINE_FILE_AHEAD_MS] voraus, dann warten, bis der Film näher kommt.
+                        ahead != null -> ahead.takeIf { !online || cues[it].start <= subtitleTimeAt(position) + ONLINE_FILE_AHEAD_MS }
+                        // Auf dem Gerät (kostet nichts) danach auch den Anfang, damit die Datei einmal vollständig wird.
+                        !online -> (0 until from).firstOrNull { translations.get(it) == null }
+                        else -> null
+                    }
+                    if (next == null) {
+                        if ((0 until cues.size).all { translations.get(it) != null }) break
+                        if (unsaved > 0 && SystemClock.elapsedRealtime() - savedAt >= PARTIAL_SAVE_MS) {
+                            unsaved = 0
+                            savedAt = SystemClock.elapsedRealtime()
+                            savePartial()
+                        }
+                        delay(1_000)
+                        continue
+                    }
+                    // Viele Sätze je Aufruf nur, wenn nicht der Fernseher selbst rechnet (DeepL, Handy).
+                    val block = online && onlineOnly != null && SystemClock.elapsedRealtime() >= blocksPausedUntil
+                    val batch = if (block || de.ayutv.data.translate.PhoneHelper.usable) ONLINE_BATCH else 3
                     val chosen = (groupOf[next] until minOf(groups.size, groupOf[next] + batch)).map { groups[it] }
                         .filter { range -> range.any { translations.get(it) == null } }
                     // Der Satz davor (falls schon übersetzt) als Zusammenhang für eine kurze erste Zeile.
@@ -3698,7 +3807,22 @@ class PlayerActivity : ComponentActivity() {
                         if (done.any { it == null }) null
                         else de.ayutv.data.translate.SubtitleSentences.joined(sentenceCues, range) to done.joinToString(" ") { it!!.replace('\n', ' ') }
                     }
-                    val result = smart.translate(chosen.map { de.ayutv.data.translate.SubtitleSentences.joined(sentenceCues, it) }, target, sourceLanguage, before)
+                    val texts = chosen.map { de.ayutv.data.translate.SubtitleSentences.joined(sentenceCues, it) }
+                    val result = if (block && onlineOnly != null) {
+                        try {
+                            onlineOnly.translate(texts, target, sourceLanguage, before)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            // DeepL ging gerade nicht: eine Weile in kleinen Schritten (auf dem Gerät, solange DeepL nicht kann).
+                            blocksPausedUntil = SystemClock.elapsedRealtime() + BLOCK_RETRY_MS
+                            val why = (translator as? de.ayutv.data.translate.DeepLTranslator)?.offlineReason(target) ?: de.ayutv.data.translate.DeepLTranslator.problem
+                            subLog("DeepL-Block fehlgeschlagen (${why ?: e.message}) – in kleinen Schritten weiter")
+                            if (!translator.online(target)) subtitleStatus = "${why ?: "DeepL nicht erreichbar"} – übersetze auf dem Gerät (langsamer)"
+                            null
+                        }
+                    } else smart.translate(texts, target, sourceLanguage, before)
+                    if (result == null) continue
                     chosen.forEachIndexed { k, range ->
                         val sentence = result.getOrNull(k)
                         if (sentence == null) {
@@ -3709,9 +3833,16 @@ class PlayerActivity : ComponentActivity() {
                         range.forEachIndexed { j, index -> translations.set(index, de.ayutv.data.translate.SubtitleSentences.wrap(parts[j])) }
                     }
                     done += chosen.sumOf { it.count() }
+                    unsaved++
+                    if (SystemClock.elapsedRealtime() - savedAt >= PARTIAL_SAVE_MS) {
+                        unsaved = 0
+                        savedAt = SystemClock.elapsedRealtime()
+                        savePartial()
+                    }
                     // Wie weit die Übersetzung vor der aktuellen Stelle ist (im Untertitel-Menü zu sehen).
-                    val ahead = (indexAt(player?.currentPosition ?: 0L) until cues.size).takeWhile { translations.get(it) != null }.count()
-                    fileTranslationInfo = "Übersetzt: $done von ${cues.size} Zeilen · ab hier $ahead Zeilen fertig"
+                    val readyAhead = (indexAt(player?.currentPosition ?: 0L) until cues.size).takeWhile { translations.get(it) != null }.count()
+                    fileTranslationInfo = "Übersetzt: $done von ${cues.size} Zeilen · ab hier $readyAhead Zeilen fertig" +
+                        if (online) " (DeepL übersetzt laufend ${ONLINE_FILE_AHEAD_MS / 60_000} min voraus)" else ""
                 }
                 fileTranslationInfo = null
                 val finished = cues.mapIndexed { i, cue -> cue.original.copy(text = translations.get(i) ?: cue.text) }
@@ -3721,12 +3852,12 @@ class PlayerActivity : ComponentActivity() {
                 subLog("Übersetzung von ${cues.size} Zeilen fertig und gespeichert")
             } catch (e: kotlinx.coroutines.CancellationException) {
                 // Abgebrochen (Film beendet, andere Untertitel): Bisheriges für das nächste Mal aufheben.
-                val lines = cues.indices.mapNotNull { i -> translations.get(i)?.let { cues[i].start to it } }.toMap()
-                container.subtitles.saveLineTranslations(request.key, de.ayutv.data.repo.Pretranslation.PARTIAL_TRACK, target, lines)
+                savePartial()
                 throw e
             } catch (e: Exception) {
                 Log.w(SUBTITLE_TAG, "Übersetzung der Datei fehlgeschlagen", e)
                 if (e is de.ayutv.data.translate.RemoteTranslator.NoAnswer) Translators.remote.abort(e.message.orEmpty())
+                savePartial()
                 subtitleStatus = "Übersetzung nicht möglich: ${e.message ?: e.javaClass.simpleName}"
                 stopLiveTranslation()
             }
@@ -5988,7 +6119,7 @@ class PlayerActivity : ComponentActivity() {
                 // Übersetzung mit DeepL: An der neuen Stelle sind die Zeilen noch nicht gelesen. Kurz anhalten, bis
                 // sie übersetzt sind, statt erst Englisch und dann Deutsch zu zeigen.
                 val format = aheadFormat
-                if (vod != null && !isLive && format != null && liveTranslateTarget != null && onlineTranslation() && player?.playWhenReady == true &&
+                if (vod != null && !isLive && format != null && liveTranslateTarget?.let(::onlineTranslation) == true && player?.playWhenReady == true &&
                     abs(newPosition.positionMs - oldPosition.positionMs) >= ONLINE_SEEK_JUMP_MS
                 ) {
                     // Zurück an eine schon übersetzte Stelle: kein Halt nötig.
@@ -6590,6 +6721,18 @@ class PlayerActivity : ComponentActivity() {
         private const val MAX_TRANSLATOR_RESTARTS = 2
         /** So viele Zeilen gehen höchstens in eine Anfrage an einen Übersetzer im Internet (DeepL erlaubt 50). */
         private const val ONLINE_BATCH = 40
+
+        /**
+         * Übersetzung einer Datei mit DeepL: so weit voraus (Film-Zeit). Reicht, falls DeepL kurz ausfällt, und kostet bei
+         * kurz angespielten Filmen nicht das halbe Monatskontingent.
+         */
+        private const val ONLINE_FILE_AHEAD_MS = 10 * 60_000L
+
+        /** Halb übersetzte Dateien so oft zwischenspeichern (Absturz, Speichermangel: nichts geht verloren). */
+        private const val PARTIAL_SAVE_MS = 60_000L
+
+        /** Nach einem gescheiterten DeepL-Block so lange nur in kleinen Schritten übersetzen. */
+        private const val BLOCK_RETRY_MS = 60_000L
         /** Nur in den ersten Sekunden entscheidet sich, ob angehalten wird. */
         private const val PREROLL_DECIDE_MS = 3_000L
         /** DeepL: Vorlauf beim Start und nach dem Spulen, mindestens und höchstens. */

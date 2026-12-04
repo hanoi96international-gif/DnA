@@ -4,9 +4,13 @@ import de.ayutv.data.repo.Translator
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
 import org.junit.Test
+import java.io.IOException
 import java.net.ServerSocket
 import java.util.Collections
 import kotlin.concurrent.thread
@@ -39,6 +43,16 @@ class DeepLTranslatorTest {
         }
 
         override fun close() = socket.close()
+
+        /** Nur die Übersetzungs-Anfragen (ohne die kostenlose Abfrage des Kontingents). */
+        fun translations(): List<String> = requests.filter { it.contains("/v2/translate") }
+    }
+
+    /** Kontingent und Pausen gelten für die ganze App: vor jedem Test vergessen. */
+    @Before
+    fun reset() {
+        DeepLUsage.reset()
+        DeepLTranslator.resetForTests()
     }
 
     private class Local : Translator {
@@ -52,7 +66,7 @@ class DeepLTranslatorTest {
         val deepl = DeepLTranslator(OkHttpClient(), "abc:fx", Local(), server.url)
         val out = runBlocking { deepl.translate(listOf("Hello", "Where is he?"), "id", "en") }
         assertEquals(listOf("ID:Hello", "ID:Where is he?"), out)
-        val request = server.requests.single()
+        val request = server.translations().single()
         assertTrue(request, request.contains("Authorization: DeepL-Auth-Key abc:fx"))
         assertTrue(request, request.contains("\"target_lang\":\"ID\"") && request.contains("\"source_lang\":\"EN\""))
         assertNull(DeepLTranslator.problem)
@@ -65,6 +79,69 @@ class DeepLTranslatorTest {
         val out = runBlocking { deepl.translate(listOf("Hello"), "id", "en") }
         assertEquals(listOf("lokal:Hello"), out)
         assertEquals("DeepL: Monatskontingent aufgebraucht", DeepLTranslator.problem)
+    }
+
+    @Test
+    fun emptyQuotaIsRememberedInsteadOfAskingForEveryLine() = FakeDeepL(456).use { server ->
+        val deepl = DeepLTranslator(OkHttpClient(), "abc:fx", Local(), server.url)
+        assertTrue(deepl.online("id"))
+        runBlocking { deepl.translate(listOf("Hello"), "id", "en") }
+        assertEquals(1, server.translations().size)
+        // Kurzbericht 04.12.: Jede Zeile ging erst an DeepL, bekam die Absage und dann doch ans Gerät. Jetzt gleich das Gerät.
+        assertFalse(deepl.online("id"))
+        assertEquals(DeepLTranslator.QUOTA_USED, deepl.offlineReason("id"))
+        assertEquals(listOf("lokal:A", "lokal:B"), runBlocking { deepl.translate(listOf("A", "B"), "id", "en") })
+        assertEquals(1, server.translations().size)
+        // Neuer Monat: Die kostenlose Abfrage meldet wieder freies Kontingent, die Sperre endet sofort.
+        DeepLUsage.noteUsage(0, 500_000)
+        assertTrue(deepl.online("id"))
+    }
+
+    @Test
+    fun blockTranslatorAloneNeverFallsBackToDevice() = FakeDeepL(456).use { server ->
+        val deepl = DeepLTranslator(OkHttpClient(), "abc:fx", Local(), server.url)
+        try {
+            runBlocking { deepl.alone().translate(listOf("Hello"), "id", "en") }
+            fail("Ohne Ausweichen muss der Block scheitern, statt 40 Zeilen auf dem Gerät zu übersetzen")
+        } catch (expected: IOException) {
+        }
+        assertEquals("lokal:Hello", runBlocking { deepl.translate(listOf("Hello"), "id", "en") }.single())
+    }
+
+    @Test
+    fun contextGoesAlongButIsNotTranslated() = FakeDeepL(200).use { server ->
+        val deepl = DeepLTranslator(OkHttpClient(), "abc:fx", Local(), server.url)
+        val out = runBlocking { deepl.translate(listOf("Yes."), "id", "en", "Do you love him?") }
+        assertEquals(listOf("ID:Yes."), out)
+        val request = server.translations().single()
+        assertTrue(request, request.contains("\"context\":\"Do you love him?\""))
+        // Gezählt werden nur die übersetzten Zeichen (der Zusammenhang kostet bei DeepL nichts).
+        assertEquals(mapOf(DeepLUsage.Purpose.FILM to 4L), DeepLUsage.counts())
+    }
+
+    @Test
+    fun channelsLeaveTheRestOfTheQuotaToFilms() = FakeDeepL(200).use { server ->
+        DeepLUsage.select("abc:fx")
+        DeepLUsage.noteUsage(400_000, 500_000)
+        val live = DeepLTranslator(OkHttpClient(), "abc:fx", Local(), server.url, purpose = DeepLUsage.Purpose.LIVE)
+        val film = DeepLTranslator(OkHttpClient(), "abc:fx", Local(), server.url)
+        assertFalse(live.online("en"))
+        assertTrue(film.online("en"))
+        assertEquals(listOf("lokal:Hallo"), runBlocking { live.translate(listOf("Hallo"), "en", "de") })
+        assertEquals(listOf("ID:Hallo"), runBlocking { film.translate(listOf("Hallo"), "en", "de") })
+        assertEquals(1, server.translations().size)
+    }
+
+    @Test
+    fun anotherKeyStartsWithoutHold() {
+        DeepLUsage.select("old:fx")
+        DeepLUsage.exhausted()
+        assertTrue(DeepLUsage.onHold())
+        DeepLUsage.select("new:fx")
+        assertFalse(DeepLUsage.onHold())
+        assertTrue(DeepLTranslator(OkHttpClient(), "new:fx", null).online("de"))
+        assertFalse(DeepLTranslator(OkHttpClient(), "", null).online("de"))
+        assertFalse(DeepLTranslator(OkHttpClient(), "new:fx", null).online("hi"))
     }
 
     @Test

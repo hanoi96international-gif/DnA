@@ -197,10 +197,27 @@ class DnaEngineCore(
         }
 
     /** Vorrat in µs ab der Wiedergabestelle. */
-    val bufferedUs: Long get() = synchronized(lock) { bufferedAheadLocked() }
+    val bufferedUs: Long
+        get() {
+            // Hauptthread (Puffer-Anzeige und Wiedergabe-Protokoll jede Sekunde, Player-Zustand): die Uhr wie bei [positionUs]
+            // ohne Abfrage der Tonausgabe, und zwar vor der Sperre. Bisher fragte jede Abfrage des Vorrats unter der Sperre die
+            // Tonausgabe ab (Systemaufruf, auf dem Fire TV teils 75 ms) – Lese-, Bild- und Ton-Thread warteten so lange auf die
+            // Sperre, der Hauptthread umgekehrt auf sie (Kurzbericht 04.12.: Player-Takt einmal 207 ms im Hauptthread).
+            val now = if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) positionUs else null
+            return synchronized(lock) { bufferedAheadLocked(now) }
+        }
 
     @Volatile var droppedFrames = 0
         private set
+
+    // Warum Bilder verworfen wurden, seit dem Start des Stroms (Kurzbericht je Sender, siehe [dropDetail]). Kurzbericht 04.12.:
+    // „SKY SPORTS F1 UHD · verworfen 1768“ in unter einer Minute – ob zu spät, beim Sprung zum Schlüsselbild oder nach Ton-Halten,
+    // stand nirgends (das Engine-Protokoll hat nur die letzte Wiedergabe).
+    @Volatile private var dropLate = 0
+    @Volatile private var dropToKey = 0
+    @Volatile private var keyJumps = 0
+    @Volatile private var dropNonRef = 0
+    @Volatile private var holdCount = 0
     @Volatile var renderedFrames = 0
     /** Zuletzt gemessene Geschwindigkeit des Bild-Decoders in % der Echtzeit (100 = schafft den Strom). */
     @Volatile var decoderSpeedPercent = 100
@@ -291,6 +308,12 @@ class DnaEngineCore(
         textTracks = emptyList()
         droppedFrames = 0
         renderedFrames = 0
+        dropLate = 0
+        dropToKey = 0
+        keyJumps = 0
+        dropNonRef = 0
+        holdCount = 0
+        clock.distrusts = 0
         start(startUs.coerceAtLeast(0), first = true)
     }
 
@@ -415,6 +438,7 @@ class DnaEngineCore(
         if (ahead < behindUs + 1_000_000) return false
         val now = SystemClock.elapsedRealtime()
         catchUpHolds.addLast(now)
+        holdCount++
         catchUpHold = true
         catchUpHoldSinceMs = now
         applyClockPause()
@@ -460,6 +484,26 @@ class DnaEngineCore(
             }
         }
         videoHandler?.postDelayed(check, 1_000)
+    }
+
+    /**
+     * Warum Bilder verworfen wurden, seit dem Start des Stroms – für das Wiedergabe-Protokoll je Sender, z. B. „zu spät 1200,
+     * bis Schlüsselbild 568 (12 Sprünge), Ton-Halte 3, Ton durchgereicht, Decoder 99 %“. Leer, wenn nichts verworfen wurde.
+     */
+    fun dropDetail(): String {
+        if (droppedFrames == 0) return ""
+        val parts = ArrayList<String>()
+        if (dropLate > 0) parts += "zu spät $dropLate"
+        if (dropToKey > 0) parts += "bis Schlüsselbild $dropToKey" + if (keyJumps > 0) " ($keyJumps Sprünge)" else ""
+        if (dropNonRef > 0) parts += "ohne Bezug $dropNonRef"
+        if (holdCount > 0) parts += "Ton-Halte $holdCount"
+        // Uhr ohne Ton: Die Tonausgabe meldete ihre Stelle unglaubwürdig (siehe Clock.verify) – Bild und Ton laufen dann
+        // getrennt, und was die Uhr überholt, wird verworfen.
+        val distrusts = clock.distrusts
+        if (distrusts > 0) parts += "Uhr ohne Ton" + if (distrusts > 1) " ${distrusts}×" else ""
+        if (passthrough) parts += "Ton durchgereicht"
+        parts += "Decoder $decoderSpeedPercent %"
+        return parts.joinToString(", ")
     }
 
     /** Zustand für das Protokoll (Hänger, Tests). */
@@ -1008,8 +1052,9 @@ class DnaEngineCore(
         return out
     }
 
-    private fun bufferedAheadLocked(): Long {
-        val now = if (clock.started) clock.nowUs() else seekTargetUs
+    /** [nowUs]: schon bekannte Wiedergabestelle (Hauptthread), sonst fragt die Uhr. */
+    private fun bufferedAheadLocked(nowUs: Long? = null): Long {
+        val now = nowUs ?: if (clock.started) clock.nowUs() else seekTargetUs
         fun ahead(q: ArrayDeque<Sample>) = q.lastOrNull()?.let { (it.timeUs - now).coerceAtLeast(0) } ?: 0L
         val v = ahead(videoQueue)
         val a = ahead(audioQueue)
@@ -1291,6 +1336,7 @@ class DnaEngineCore(
                     pending = null
                     if (needKey && !sample.keyframe) {
                         droppedFrames++
+                        dropToKey++
                         continue
                     }
                     needKey = false
@@ -1329,6 +1375,7 @@ class DnaEngineCore(
                 if (earlyUs < -LATE_US && !(live && kotlin.math.abs(earlyUs) > JUMP_US)) {
                     decoder.drop()
                     droppedFrames++
+                    dropLate++
                     noteLate(1)
                     return
                 }
@@ -1474,6 +1521,7 @@ class DnaEngineCore(
             }
             if (firstFrameShown && earlyUs < -LATE_US) {
                 droppedFrames++
+                dropLate++
                 lateAtDisplay.incrementAndGet()
                 return
             }
@@ -1868,6 +1916,7 @@ class DnaEngineCore(
                     skipPrevUs = sample.timeUs
                     if (!sample.keyframe || sample.timeUs < skipTargetUs) {
                         droppedFrames++
+                        dropToKey++
                         skippedToKey++
                         continue
                     }
@@ -1878,6 +1927,7 @@ class DnaEngineCore(
                 if (hurryInput && h264 && pacer.next() && !sample.keyframe && h264Disposable(sample.data)) {
                     pacer.take()
                     droppedFrames++
+                    dropNonRef++
                     droppedNonRef++
                     nonRefSkipped++
                     continue
@@ -2029,6 +2079,7 @@ class DnaEngineCore(
                 // stand (39 von 250 Bildern gezeigt, 196 übersprungen).
                 firstFrameShown && earlyUs < -CATCH_UP_US && (skipToKey || ptsUs < skipLandedUs) -> {
                     droppedFrames++
+                    dropToKey++
                     skippedToKey++
                     codec.releaseOutputBuffer(index, false)
                 }
@@ -2037,6 +2088,8 @@ class DnaEngineCore(
                 firstFrameShown && earlyUs < -CATCH_UP_US && keyframeQueued() &&
                     (!hurryInput || System.nanoTime() - hurrySinceNs > HURRY_BEFORE_SKIP_NS) -> {
                     droppedFrames++
+                    dropToKey++
+                    keyJumps++
                     skippedToKey++
                     val now = clock.nowUs()
                     skipTargetUs = keyframeTarget(now)
@@ -2056,6 +2109,7 @@ class DnaEngineCore(
                 // Dekodieren und – ab CATCH_UP_US – der Sprung zum Schlüsselbild ab.
                 firstFrameShown && earlyUs < -LATE_US && nowNs - lastRenderNs < MIN_FRAME_GAP_NS && !hurryInput -> {
                     droppedFrames++
+                    dropLate++
                     droppedLate++
                     codec.releaseOutputBuffer(index, false)
                 }
@@ -3052,6 +3106,8 @@ class DnaEngineCore(
             }
         /** Die Ton-Uhr läuft nicht im Takt der Zeit (falsch gemeldete Position, etwa beim Durchreichen): Uhr ohne Ton. */
         @Volatile private var audioDistrusted = false
+        /** So oft lief die Uhr seit dem Start des Stroms deshalb ohne Ton (für [dropDetail]). */
+        @Volatile var distrusts = 0
         /** Langsame Ton-Uhr schon im Protokoll (einmal je Tonausgabe). */
         private var slowAudioNoted = false
         /** Die Uhr richtet sich gerade nach dem Ton. */
@@ -3211,6 +3267,7 @@ class DnaEngineCore(
                 return
             }
             audioDistrusted = true
+            distrusts++
             anchorUs = checkAudioUs + (elapsed * speed).toLong()
             anchorRealtime = real
             DnaLog.w(TAG, "Ton-Uhr läuft im Verhältnis ${"%.2f".format(ratio)} zur echten Zeit – Uhr ohne Ton")
