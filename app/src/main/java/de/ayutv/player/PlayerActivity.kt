@@ -1272,6 +1272,7 @@ class PlayerActivity : ComponentActivity() {
             ).joinToString(" "),
             lastError = watchLastError,
             otherDrop = otherReason,
+            dropDetail = dna?.dropDetail().orEmpty(),
             afr = run {
                 // Bildrate passt nicht zum Fernseher: Grund mitschreiben (Kurzbericht 29.11.: 29 min DAZN auf 59,9 Hz, ohne Grund).
                 val hz = stats.displayHz.takeIf { it > 0f } ?: frameRateMatcher.currentRefreshRate()
@@ -2289,7 +2290,11 @@ class PlayerActivity : ComponentActivity() {
                     if (text.isNotBlank() && !bitmap) {
                         seen += text
                         if (seen.size % 25 == 0 && namesKey != null) {
-                            val learned = seriesNames.add(namesKey, de.ayutv.data.translate.TranslationNames.learn(seen))
+                            // Abseits des Hauptthreads: lernt jedes Mal aus allen bisher gesehenen Zeilen (wächst über den Film).
+                            val lines = seen.toList()
+                            val learned = withContext(Dispatchers.Default) {
+                                seriesNames.add(namesKey, de.ayutv.data.translate.TranslationNames.learn(lines))
+                            }
                             if (learned != names) {
                                 names = learned
                                 smart = de.ayutv.data.translate.SubtitleTranslator(translator, names)

@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.lifecycleScope
 import de.ayutv.ui.LocalContainer
 import de.ayutv.ui.AyuRoot
 import de.ayutv.ui.components.FitToScreen
@@ -43,10 +44,15 @@ class MainActivity : ComponentActivity() {
             }
         }
         handleSearchIntent(intent)
-        // Ist beim letzten Mal etwas abgestürzt, den Grund zeigen (zum Fotografieren und Melden).
-        if (savedInstanceState == null) CrashReport.takePending(this)?.let { report ->
-            de.ayutv.data.Diagnostics.saveCrash(this, report)
-            android.app.AlertDialog.Builder(this)
+        // Ist beim letzten Mal etwas abgestürzt, den Grund zeigen (zum Fotografieren und Melden). Ermittelt abseits des
+        // Hauptthreads: Dafür liest die App das Systemprotokoll bzw. die Stapel aller Threads – auf dem Fire TV teils Sekunden.
+        if (savedInstanceState == null) lifecycleScope.launch {
+            val app = applicationContext
+            val report = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                CrashReport.takePending(app)?.also { de.ayutv.data.Diagnostics.saveCrash(app, it) }
+            } ?: return@launch
+            if (isFinishing || isDestroyed) return@launch
+            android.app.AlertDialog.Builder(this@MainActivity)
                 .setTitle("Beim letzten Mal ist etwas schiefgegangen")
                 .setMessage("$report\n\nAlles Weitere steht im Fehlerbericht: Einstellungen → Daten & Info → Fehlerbericht.")
                 .setPositiveButton("OK", null)

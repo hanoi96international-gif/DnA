@@ -171,14 +171,14 @@ class RemoteTranslator(private val context: Context) : Translator {
                 disconnects++
                 // Neu gestarteter Prozess muss die Modelle wieder laden: nächste Anfrage mit der langen Wartezeit.
                 warm.clear()
-                failAll(exitReason())
+                failWithExitReason()
             }
 
             override fun onBindingDied(name: ComponentName) {
                 service = null
                 disconnects++
                 warm.clear()
-                failAll(exitReason())
+                failWithExitReason()
             }
         }
         val bound = withContext(Dispatchers.Main) {
@@ -194,6 +194,22 @@ class RemoteTranslator(private val context: Context) : Translator {
         val error = Bundle().apply { putString(ERROR, reason) }
         pending.values.toList().forEach { it.complete(error) }
         pending.clear()
+    }
+
+    /**
+     * Die beim Ende des Prozesses offenen Anfragen mit dem Grund beenden. Der Grund wird abseits des Hauptthreads ermittelt
+     * (dort kommen die Rückrufe an): Er fragt das System nach dem Ende des Prozesses und liest nach einem nativen Absturz
+     * das Systemprotokoll (logcat, 4000 Zeilen) – im Hauptthread hing so die ganze App, gerade wenn der Speicher knapp
+     * war und das System den Übersetzer deshalb beendet hatte (Kurzbericht 04.12.: „reagierte nicht mehr · 616 MB belegt“).
+     * Anfragen, die inzwischen an den neu gestarteten Prozess gingen, bleiben unberührt.
+     */
+    private fun failWithExitReason() {
+        val affected = pending.keys.toList()
+        Thread({
+            val reason = runCatching { exitReason() }.getOrDefault("Übersetzer wurde beendet")
+            val error = Bundle().apply { putString(ERROR, reason) }
+            affected.forEach { id -> pending.remove(id)?.complete(error) }
+        }, "mt-exit").start()
     }
 
     /** Warum das System den Übersetzer beendet hat (ab Android 11 bekannt) und woran er gerade gerechnet hat. */

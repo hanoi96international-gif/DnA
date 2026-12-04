@@ -221,6 +221,8 @@ class DnaEnginePlayer(
     val streamFrameRate: Float get() = core.streamFrameRate
     /** Zustand der Engine für Protokoll und Tests (Vorrat, Uhr, Ton). */
     fun engineState(): String = core.stateLine()
+    /** Warum Bilder verworfen wurden (seit dem Start des Stroms), für das Wiedergabe-Protokoll; leer = keine. */
+    fun dropDetail(): String = core.dropDetail()
     /** Messwerte des Tonwegs (Rundgang): spielt die Tonausgabe in Echtzeit, liefert die Engine genug Ton? */
     fun audioStats(): AudioStats? = core.audioStats()
     /** Laufender Bild-Decoder (Anzeige, Fehlerbericht). */

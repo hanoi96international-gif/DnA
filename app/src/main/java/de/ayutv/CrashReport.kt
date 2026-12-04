@@ -28,7 +28,10 @@ object CrashReport {
         }
     }
 
-    /** Bericht über den letzten Absturz, oder null. Jeder Vorfall wird nur einmal gemeldet. */
+    /**
+     * Bericht über den letzten Absturz, oder null. Jeder Vorfall wird nur einmal gemeldet. Nicht im Hauptthread aufrufen:
+     * Nach einem nativen Absturz wird dafür das Systemprotokoll gelesen, nach „reagierte nicht mehr“ die Stapel aller Threads.
+     */
     fun takePending(context: Context): String? {
         val file = File(context.filesDir, FILE)
         val trace = file.takeIf { it.isFile }?.let { f -> runCatching { f.readText() }.getOrNull().also { f.delete() } }
@@ -66,8 +69,25 @@ object CrashReport {
         val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(bad.timestamp))
         // Nativer Absturz: Signal und Stelle aus dem eigenen Protokoll (falls noch vorhanden).
         val native = if (bad.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) NativeCrashLog.capture(context.filesDir, bad.timestamp) else null
+        // Reagierte nicht mehr: Woran der Hauptthread hing, steht in den Stapeln, die das System beilegt (Kurzbericht 04.12.:
+        // „reagierte nicht mehr · 616 MB belegt“ – ohne sie war nicht zu sehen, wo).
+        val anr = if (bad.reason == ApplicationExitInfo.REASON_ANR) runCatching {
+            bad.traceInputStream?.bufferedReader()?.use { AnrTrace.summary(readLimited(it)) }
+        }.getOrNull() else null
         return "$part um $time: $what · ${bad.pss / 1024} MB belegt" + (bad.description?.let { "\n$it" } ?: "") +
-            (native?.let { "\n$it" } ?: "")
+            (native?.let { "\n$it" } ?: "") + (anr?.let { "\n$it" } ?: "")
+    }
+
+    /** Höchstens [max] Zeichen lesen (die Stapel aller Threads können einige MB groß sein). */
+    private fun readLimited(reader: java.io.Reader, max: Int = 3_000_000): String {
+        val out = StringBuilder()
+        val buffer = CharArray(16 * 1024)
+        while (out.length < max) {
+            val n = reader.read(buffer)
+            if (n < 0) break
+            out.append(buffer, 0, n)
+        }
+        return out.toString()
     }
 
     private val BAD = setOf(
