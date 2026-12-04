@@ -259,4 +259,20 @@ class OpenSubtitlesParsingTest {
         assertEquals(emptyList<SubtitleCandidate>(), OpenSubtitlesParsing.bestFeature(listOf(obiWan, badSeed), 2022, title = wanted))
         assertEquals(listOf(3L), OpenSubtitlesParsing.bestFeature(listOf(obiWan, right, badSeed), 2022, title = wanted).map { it.fileId })
     }
+
+    @Test
+    fun movieFoundByItsGermanAlternativeTitle() {
+        // Deutscher Name beim Anbieter, OpenSubtitles nennt den Originaltitel: Die Zweitnamen entscheiden, nie das Raten.
+        val body = """{"data":[
+            {"id":"1","type":"feature","attributes":{"feature_id":"646","feature_type":"Movie","title":"Incredibles 2","original_title":"Incredibles 2","year":"2018","title_aka":["Die Unglaublichen 2","Les Indestructibles 2"]}},
+            {"id":"2","type":"feature","attributes":{"feature_id":"647","feature_type":"Movie","title":"The Incredibles","year":"2004","title_aka":["Die Unglaublichen"]}},
+            {"id":"3","type":"feature","attributes":{"feature_id":"648","feature_type":"Tvshow","title":"Die Unglaublichen","year":"2018","title_aka":[]}}
+        ]}"""
+        val features = OpenSubtitlesParsing.features(body)
+        assertEquals(646L, OpenSubtitlesParsing.bestMovie(features, "Die Unglaublichen 2", 2018)?.id)
+        assertEquals(647L, OpenSubtitlesParsing.bestMovie(features, "Die Unglaublichen", 2004)?.id)
+        // Falsches Jahr oder kein Film dieses Namens: nichts.
+        assertEquals(null, OpenSubtitlesParsing.bestMovie(features, "Die Unglaublichen 2", 2004))
+        assertEquals(null, OpenSubtitlesParsing.bestMovie(features, "First Shift", 2024))
+    }
 }

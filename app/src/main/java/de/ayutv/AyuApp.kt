@@ -35,6 +35,7 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
         if (process.endsWith(":mt")) return
         de.ayutv.ui.UiPerformance.init(this)
         de.ayutv.data.repo.OpenSubtitlesQuota.init(this)
+        de.ayutv.data.translate.DeepLUsage.init(this)
         // Speicher fast voll: gleich aufräumen, nicht erst nachts (sonst wird der ganze Fire TV träge).
         Thread {
             runCatching { if (de.ayutv.data.StorageCleaner.isLow(this)) android.util.Log.i("AyuStorage", de.ayutv.data.StorageCleaner.clean(this)) }

@@ -155,7 +155,9 @@ object Diagnostics {
                 " (eigener Schlüssel ${s.openSubtitlesKey.isNotBlank()}, Konto ${s.openSubtitlesUser.isNotBlank()})\n")
             out.append("Übersetzung ${s.translationProvider}, zuletzt ${s.lastTranslationTarget.ifEmpty { "-" }}" +
                 (if (s.translationProvider == de.ayutv.data.TranslationProvider.DEEPL) ", DeepL-Schlüssel ${s.deeplKey.isNotBlank()}" +
-                    (de.ayutv.data.translate.DeepLTranslator.problem?.let { ", zuletzt: $it" } ?: "") else "") + "\n")
+                    (de.ayutv.data.translate.DeepLTranslator.problem?.let { ", zuletzt: $it" } ?: "") +
+                    // Wohin das Kontingent ging (Filme oder Sender) und ob es gerade leer ist.
+                    "\nDeepL: " + de.ayutv.data.translate.DeepLUsage.summary() else "") + "\n")
             out.append("Zeitversatz ${s.liveTimeshift} (${s.timeshiftMinutes} min), TV-Guide eigener ${s.ownGuideOnly}, frei ${s.internetGuide}, Verschiebung ${s.epgShiftHours} h\n")
             out.append("Vereine ${s.followedTeams.size}, Stichwörter ${s.alertKeywords.size}, Handy-Fernbedienung ${s.phoneRemote}\n")
             out.append("Proxy ${s.proxyMode}" + (if (s.proxyMode != de.ayutv.data.net.ProxyMode.OFF) ", Proxy 1 ${s.proxyType}, Anmeldung ${s.proxyUser.isNotBlank()}, Videos über Proxy ${if (s.proxyStreams) "An" else "Aus"}, Playlists ${s.proxyPlaylists.size}" else "") +

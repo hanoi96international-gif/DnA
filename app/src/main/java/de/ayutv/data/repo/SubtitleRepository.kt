@@ -48,7 +48,18 @@ object SubtitleJournal {
     private var seq = 0L
     private val format = java.text.SimpleDateFormat("HH:mm:ss", Locale.GERMANY)
 
+    private var lastText = ""
+    private var lastAt = 0L
+
     @Synchronized fun add(text: String, isRoutine: Boolean = false) {
+        // Dieselbe Meldung gleich noch einmal (Hinweis im Player und Fortschritt der Suche): nur einmal aufnehmen
+        // (Kurzbericht 04.12.: „Suche Untertitel (Indonesisch) …“ stand jedes Mal doppelt da).
+        val now = System.currentTimeMillis()
+        if (!isRoutine && text == lastText && now - lastAt < DUPLICATE_MS) return
+        if (!isRoutine) {
+            lastText = text
+            lastAt = now
+        }
         val target = if (isRoutine) routine else lines
         target.addLast(Line(seq++, format.format(java.util.Date()) + " " + text))
         while (target.size > (if (isRoutine) ROUTINE_MAX else MAX)) target.removeFirst()
@@ -63,6 +74,7 @@ object SubtitleJournal {
 
     private const val MAX = 60
     private const val ROUTINE_MAX = 20
+    private const val DUPLICATE_MS = 3_000L
 }
 
 /**
@@ -308,6 +320,16 @@ class SubtitleRepository(
                 // Nur Dateien des einen passenden Films, nicht die beliebtesten aller ähnlich heißenden.
                 candidates = OpenSubtitlesParsing.bestFeature(found, year, wantMovie = !episode, title = cleanTitle)
                 searchLog("Titelsuche „$cleanTitle“ ($year): ${found.size} Treffer, gewählt: ${candidates.firstOrNull()?.release}")
+                // Kein Treffer heißt so – vielleicht nur, weil OpenSubtitles den Originaltitel nennt (deutscher Name beim
+                // Anbieter, ohne Originaltitel): über die Zweitnamen im Verzeichnis prüfen, welcher Film es genau ist.
+                if (candidates.isEmpty() && found.isNotEmpty() && !episode) {
+                    val movie = runCatching { findMovie(apiKey, cleanTitle, year) }.getOrNull()
+                    if (movie != null) {
+                        candidates = OpenSubtitlesParsing.bestFeature(found.filter { it.featureId == movie.id }, year)
+                        searchLog("Titelsuche: „$cleanTitle“ heißt bei OpenSubtitles „${movie.title}“ (${movie.year ?: "?"}) – " +
+                            "${candidates.size} Dateien")
+                    }
+                }
             }
         }
         return Candidates(source, candidates)
@@ -525,6 +547,29 @@ class SubtitleRepository(
     /** Serien im Verzeichnis von OpenSubtitles, je Suchbegriff einmal nachgeschlagen (nur im Speicher). */
     private val showCache = java.util.concurrent.ConcurrentHashMap<String, OpenSubtitlesParsing.Feature>()
     private val noShow = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val movieCache = java.util.concurrent.ConcurrentHashMap<String, OpenSubtitlesParsing.Feature>()
+    private val noMovie = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** Der Film zu [query] im Verzeichnis von OpenSubtitles, nur bei genau passendem Namen oder Zweitnamen. */
+    private fun findMovie(apiKey: String, query: String, year: Int?): OpenSubtitlesParsing.Feature? {
+        val cacheKey = query.lowercase() + "|" + (year ?: "")
+        movieCache[cacheKey]?.let { return it }
+        if (cacheKey in noMovie || System.currentTimeMillis() < blockedUntil) return null
+        val url = "$API/features".toHttpUrl().newBuilder()
+            .addQueryParameter("query", query.lowercase())
+            .addQueryParameter("type", "movie")
+            .build()
+        val body = http.newCall(apiRequest(apiKey).url(url).get().build()).execute().use { response ->
+            if (!response.isSuccessful) {
+                if (response.code == 429) blockedUntil = System.currentTimeMillis() + 10_000
+                return null
+            }
+            response.body.string()
+        }
+        val movie = OpenSubtitlesParsing.bestMovie(OpenSubtitlesParsing.features(body), query, year)
+        if (movie == null) noMovie += cacheKey else movieCache[cacheKey] = movie
+        return movie
+    }
 
     /** Serie zu einem Namen (auch deutschen Zweitnamen) im Verzeichnis von OpenSubtitles; null, wenn keine passt. */
     private fun findShow(apiKey: String, query: String, year: Int?): OpenSubtitlesParsing.Feature? {

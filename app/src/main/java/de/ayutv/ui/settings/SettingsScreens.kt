@@ -514,7 +514,8 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                 "Hat ein Film keine Untertitel in der Wunschsprache, werden vorhandene übersetzt. Auf dem Gerät: ohne Konto und " +
                                     "ohne Grenze, pro Sprache einmalig ein Modell (ca. 110 MB), auf schwachen Sticks aber langsam. DeepL: über das " +
                                     "Internet, schnell und besser, eigener Schlüssel nötig (DeepL API Free: 500.000 Zeichen im Monat kostenlos, " +
-                                    "etwa 8–12 Filme). Geht DeepL nicht, übersetzt das Gerät.",
+                                    "etwa 8–12 Filme). DeepL übersetzt nur, was geschaut wird (Filme bis 10 Minuten voraus), Sender nur, solange " +
+                                    "mehr als 30 % übrig sind. Geht DeepL nicht (Kontingent leer), übersetzt das Gerät.",
                             ) { update { it.copy(translationProvider = it.translationProvider.next()) } }
                         }
                         if (settings.translationProvider == de.ayutv.data.TranslationProvider.DEEPL) item {
@@ -533,7 +534,8 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                 "Wenn der Fire TV nicht benutzt wird: Untertitel für „Weiter schauen“, die nächste Folge und „Meine Liste“ " +
                                     "vorbereiten. Eingebettete Untertitel (Englisch bevorzugt) werden dafür aus der Filmdatei gelesen – der Stick lädt " +
                                     "den Film einmal (je Film einige GB, höchstens ${de.ayutv.data.repo.EmbeddedPrep.MAX_READS_PER_DAY} pro Nacht) – und " +
-                                    "übersetzt. Beim Schauen sind sie dann sofort da und passen exakt." +
+                                    "übersetzt. Beim Schauen sind sie dann sofort da und passen exakt. Mit DeepL wird nachts nichts übersetzt " +
+                                    "(das schafft DeepL beim Schauen, und das Kontingent bleibt für das, was wirklich geschaut wird)." +
                                     (last?.let { "\nZuletzt $it" } ?: ""),
                             ) { update { it.copy(pretranslate = !it.pretranslate) } }
                             if (settings.pretranslate) {
@@ -1149,7 +1151,11 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                     result = runCatching {
                                         val usage = de.ayutv.data.translate.DeepLTranslator(container.http, settings.deeplKey, null).usage()
                                         val format = java.text.NumberFormat.getIntegerInstance(java.util.Locale.GERMANY)
-                                        "✓ Schlüssel gültig · ${format.format(usage.used)} von ${format.format(usage.limit)} Zeichen in diesem Monat verbraucht"
+                                        val head = if (usage.limit > 0 && usage.used >= usage.limit) "✗ Kontingent für diesen Monat aufgebraucht – bis dahin übersetzt das Gerät"
+                                        else "✓ Schlüssel gültig"
+                                        // Dazu, wohin es ging (Filme/Serien oder Sender): Nachts wird nicht mehr über DeepL übersetzt.
+                                        "$head · ${format.format(usage.used)} von ${format.format(usage.limit)} Zeichen in diesem Monat verbraucht · " +
+                                            de.ayutv.data.translate.DeepLUsage.sent()
                                     }.getOrElse { "✗ ${it.message}" }
                                 }
                             }

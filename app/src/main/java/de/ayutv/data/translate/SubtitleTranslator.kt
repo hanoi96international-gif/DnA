@@ -17,6 +17,12 @@ class SubtitleTranslator(private val base: Translator, private val names: Set<St
      */
     suspend fun translate(texts: List<String>, target: String, source: String?, before: Pair<String, String>? = null): List<String> {
         if (texts.isEmpty()) return emptyList()
+        if (base.online(target)) {
+            // DeepL: Der Satz davor und die Zeilen selbst gehen als Zusammenhang mit (wird nicht übersetzt und nicht
+            // berechnet). Die zweite Übersetzung kurzer Zeilen zusammen mit dem Satz davor kostete sonst noch einmal Zeichen.
+            val context = (listOfNotNull(before?.first) + texts).joinToString(" ") { SubtitleSentences.plain(it) }.trim()
+            return translateProtected(texts, target, source, context = context.ifEmpty { null })
+        }
         val out = translateProtected(texts, target, source).toMutableList()
         // Zusammenhang: kurze Zeilen mit dem vorherigen Satz zusammen übersetzen, dessen Übersetzung vorn abschneiden.
         val previous = texts.indices.map { i -> if (i == 0) before else texts[i - 1] to out[i - 1] }
@@ -36,16 +42,21 @@ class SubtitleTranslator(private val base: Translator, private val names: Set<St
         return out
     }
 
-    /** Mit geschützten Namen; Zeilen, bei denen das schiefgeht, ohne Schutz (oder mit [fallback] = false: leer). */
-    private suspend fun translateProtected(texts: List<String>, target: String, source: String?, fallback: Boolean = true): List<String> {
+    /**
+     * Mit geschützten Namen; Zeilen, bei denen das schiefgeht, ohne Schutz (oder mit [fallback] = false: leer).
+     * [context]: Zusammenhang für DeepL (nicht übersetzt, nicht berechnet).
+     */
+    private suspend fun translateProtected(
+        texts: List<String>, target: String, source: String?, fallback: Boolean = true, context: String? = null,
+    ): List<String> {
         val protected = texts.map { TranslationNames.protect(it, names) }
-        if (protected.all { it.names.isEmpty() }) return base.translate(texts, target, source)
-        val raw = base.translate(protected.map { it.text }, target, source)
+        if (protected.all { it.names.isEmpty() }) return base.translate(texts, target, source, context)
+        val raw = base.translate(protected.map { it.text }, target, source, context)
         val out = texts.indices.map { i -> raw.getOrNull(i)?.let { TranslationNames.restore(it, protected[i]) } }.toMutableList()
         val failed = out.indices.filter { out[it] == null }
         if (failed.isNotEmpty()) {
             if (!fallback) failed.forEach { out[it] = "" } else {
-                val plain = base.translate(failed.map { texts[it] }, target, source)
+                val plain = base.translate(failed.map { texts[it] }, target, source, context)
                 failed.forEachIndexed { k, i -> out[i] = plain.getOrNull(k) ?: texts[i] }
             }
         }
