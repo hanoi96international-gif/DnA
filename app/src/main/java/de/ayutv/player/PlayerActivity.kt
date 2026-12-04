@@ -2631,10 +2631,15 @@ class PlayerActivity : ComponentActivity() {
 
     // ---------------------------------------------------------------- Geladene Untertitel
 
-    /** Gespeicherte Untertitel in [language] einblenden (Menü). */
-    fun showLoaded(language: String) {
+    /**
+     * Gespeicherte Untertitel in [language] einblenden (Menü). false, wenn für die Sprache (noch) keine Datei da ist;
+     * sonst wird sie im Hintergrund gelesen und dann gezeigt.
+     */
+    fun showLoaded(language: String): Boolean {
         if (overlay == Overlay.TRACKS) closeOverlay()
+        if (subtitleFiles[language] == null) return false
         lifecycleScope.launch { showLoadedNow(language) }
+        return true
     }
 
     /**
