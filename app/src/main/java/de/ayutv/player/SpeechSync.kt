@@ -121,7 +121,13 @@ class SpeechActivity(maxMinutes: Int = 300) {
     /**
      * Sprachsignal je 100 ms zwischen [fromMs] und [toMs] (sonst und wo nicht gehört: NaN): Lautstärke
      * und Silbenschwankung, jeweils über dem örtlichen Grundpegel (±15 s), damit laute Musikszenen
-     * nicht als Dauersprechen gelten.
+     * nicht als Dauersprechen gelten. Index = Filmzeit / 100 ms; das Feld endet bei [toMs] (dahinter wäre ohnehin alles NaN).
+     *
+     * Ohne eingepackte Zahlen und mit einem Puffer für den Grundpegel: Die Ausrichtung am Ton ruft das alle 20 s mit
+     * 15 Minuten Ton auf. Früher entstanden dabei je Aufruf rund 5 MB Speichermüll (720-KB-Feld für 5 Stunden, ein Feld je
+     * Sekunde für den Median) – auf dem Fire TV mit 1,6 GB musste die Speicherbereinigung dauernd laufen, und die hält
+     * alle Threads kurz an, auch den, der die Bilder zur Zeit zeigt (Kurzbericht 05.12.: 3493 verworfene Bilder bei Serien
+     * mit am Ton ausgerichteten Untertiteln).
      */
     fun signal(fromMs: Long = 0, toMs: Long = Long.MAX_VALUE): FloatArray {
         val from = (fromMs / 100).coerceIn(0, bins.toLong()).toInt()
@@ -135,28 +141,35 @@ class SpeechActivity(maxMinutes: Int = 300) {
             f = flux.copyOfRange(from, to)
             sh = share.copyOfRange(from, to)
         }
-        val out = FloatArray(bins) { Float.NaN }
-        val known = l.indices.filter { !l[it].isNaN() }
-        if (known.isEmpty()) return out
-        val lb = localBaseline(l, known)
-        val fb = localBaseline(f, known)
-        val sb = localBaseline(sh, known)
+        val out = FloatArray(to)
+        out.fill(Float.NaN)
+        var count = 0
+        for (v in l) if (!v.isNaN()) count++
+        if (count == 0) return out
+        val known = IntArray(count)
+        count = 0
+        for (i in l.indices) if (!l[i].isNaN()) known[count++] = i
+        val scratch = FloatArray(minOf(known.size, 2 * BASELINE_WINDOW + 1))
+        val lb = localBaseline(l, known, scratch)
+        val fb = localBaseline(f, known, scratch)
+        val sb = localBaseline(sh, known, scratch)
         for (i in known) out[from + i] = (l[i] - lb[i]) + 2f * (f[i] - fb[i]) + SHARE_WEIGHT * (sh[i] - sb[i])
         return out
     }
 
-    private fun localBaseline(values: FloatArray, known: List<Int>): FloatArray {
+    private fun localBaseline(values: FloatArray, known: IntArray, scratch: FloatArray): FloatArray {
         val base = FloatArray(values.size)
-        val window = 150
+        val window = BASELINE_WINDOW
         // Median über ein gleitendes Fenster, in Schritten von 1 s (genügt für einen Grundpegel).
         var i = 0
         while (i < known.size) {
             val center = known[i]
-            val from = known.binarySearch(center - window).let { if (it < 0) -it - 1 else it }
-            val to = known.binarySearch(center + window).let { if (it < 0) -it - 1 else it + 1 }
-            val sample = FloatArray(to - from) { values[known[from + it]] }
-            sample.sort()
-            val median = sample[sample.size / 2]
+            val from = java.util.Arrays.binarySearch(known, center - window).let { if (it < 0) -it - 1 else it }
+            val to = java.util.Arrays.binarySearch(known, center + window).let { if (it < 0) -it - 1 else it + 1 }
+            val n = to - from
+            for (k in 0 until n) scratch[k] = values[known[from + k]]
+            java.util.Arrays.sort(scratch, 0, n)
+            val median = scratch[n / 2]
             var j = i
             while (j < known.size && known[j] < center + 10) { base[known[j]] = median; j++ }
             i = j
@@ -167,6 +180,8 @@ class SpeechActivity(maxMinutes: Int = 300) {
     private companion object {
         /** Gewicht des Sprachband-Anteils im Sprachsignal. */
         const val SHARE_WEIGHT = 1f
+        /** Grundpegel: Median über ±15 s (in 100-ms-Fächern). */
+        const val BASELINE_WINDOW = 150
     }
 
     private class Biquad {
@@ -256,21 +271,27 @@ object SpeechSync {
     class Evaluation(val timing: SubtitleTiming, val z: Double, val runnerUpZ: Double, val heardSeconds: Int)
 
     fun evaluate(signal: FloatArray, cues: List<Pair<Long, Long>>, nearMs: Long = MAX_SHIFT_MS, minSeconds: Int = MIN_SECONDS): Evaluation? {
-        val heard = signal.indices.filter { !signal[it].isNaN() }
+        val heard = heardIndices(signal)
         if (heard.size < minSeconds * 10 || cues.size < 20) return null
         // Sprachsignal standardisieren (nur gehörte Stellen).
-        val mean = heard.sumOf { signal[it].toDouble() } / heard.size
-        val sd = sqrt(heard.sumOf { (signal[it] - mean) * (signal[it] - mean) } / heard.size).takeIf { it > 1e-6 } ?: return null
+        var sum = 0.0
+        for (i in heard) sum += signal[i].toDouble()
+        val mean = sum / heard.size
+        var squares = 0.0
+        for (i in heard) squares += (signal[i] - mean) * (signal[i] - mean)
+        val sd = sqrt(squares / heard.size).takeIf { it > 1e-6 } ?: return null
         val x = FloatArray(signal.size) { if (signal[it].isNaN()) 0f else ((signal[it] - mean) / sd).toFloat() }
         // Nur noch „gesprochen“ (lauteste 40 %) oder „still“, mittelwertfrei: Laute Geräusche und Musikeinsätze
         // überstimmen so nicht mehr ganze Sätze. Gemessen findet das den Versatz mit gut halb so viel Ton.
-        val threshold = heard.map { x[it] }.sorted()[heard.size * 6 / 10]
+        val threshold = FloatArray(heard.size) { x[heard[it]] }.also { it.sort() }[heard.size * 6 / 10]
         for (i in heard) x[i] = if (x[i] > threshold) 1f else -2f / 3f
 
         val sortedCues = cues.sortedBy { it.first }
         val first = heard.first().toLong() * BIN_MS
         val last = heard.last().toLong() * BIN_MS
-        val found = RATIOS.mapNotNull { ratio -> search(x, heard, sortedCues, ratio, nearMs)?.let { Found(ratio, it.first, it.second, it.third) } }
+        // Spektrum des Sprachsignals einmal für alle Bildraten (es hängt nur von der FFT-Länge ab).
+        val spectra = HashMap<Int, Spectrum>()
+        val found = RATIOS.mapNotNull { ratio -> search(x, heard, sortedCues, ratio, nearMs, spectra)?.let { Found(ratio, it.first, it.second, it.third) } }
         val winner = found.maxByOrNull { it.z } ?: return null
         // Andere Lösung = andere Zuordnung irgendwo im gehörten Stück (Bildraten wie 24 und 23,976 fps
         // liegen über kurze Strecken praktisch aufeinander und sind keine Konkurrenz).
@@ -317,9 +338,9 @@ object SpeechSync {
      * Fassung mit fehlenden Szenen oder Werbepausen ihre Lage abschnittsweise (Idee wie alass).
      */
     fun onsets(signal: FloatArray): List<Long> {
-        val heard = signal.indices.filter { !signal[it].isNaN() }
+        val heard = heardIndices(signal)
         if (heard.size < 100) return emptyList()
-        val threshold = heard.map { signal[it] }.sorted()[heard.size * 6 / 10]
+        val threshold = FloatArray(heard.size) { signal[heard[it]] }.also { it.sort() }[heard.size * 6 / 10]
         val out = ArrayList<Long>()
         var silent = 0
         var i = 0
@@ -362,8 +383,24 @@ object SpeechSync {
         val timing = SubtitleTiming(ratio, offset)
     }
 
+    /** Gehörte Stellen (nicht NaN), aufsteigend – als IntArray statt Liste eingepackter Zahlen (siehe [SpeechActivity.signal]). */
+    private fun heardIndices(signal: FloatArray): IntArray {
+        var count = 0
+        for (v in signal) if (!v.isNaN()) count++
+        val out = IntArray(count)
+        count = 0
+        for (i in signal.indices) if (!signal[i].isNaN()) out[count++] = i
+        return out
+    }
+
+    /** Spektrum (FFT) einer Folge, für mehrere Kreuzkorrelationen gleicher Länge. */
+    private class Spectrum(val re: DoubleArray, val im: DoubleArray)
+
     /** Bester Versatz für eine Bildrate: grob in 500-ms-Schritten, dann fein in 100 ms. */
-    private fun search(x: FloatArray, heard: List<Int>, cues: List<Pair<Long, Long>>, ratio: Double, nearMs: Long): Triple<Long, Double, Double>? {
+    private fun search(
+        x: FloatArray, heard: IntArray, cues: List<Pair<Long, Long>>, ratio: Double, nearMs: Long,
+        spectra: MutableMap<Int, Spectrum>,
+    ): Triple<Long, Double, Double>? {
         val from = heard.first()
         val to = heard.last()
         // Untertitel als 0/1-Folge auf dem 100-ms-Raster der Datei (mit Bildrate umgerechnet in Filmzeit).
@@ -389,7 +426,7 @@ object SpeechSync {
         val base = from / COARSE
         // Alle Verschiebungen auf einmal per FFT (Kreuzkorrelation, wie ffsubsync): gleiche Werte wie Verschiebung für
         // Verschiebung, aber in Millisekunden statt Sekunden – bei mehreren Bildraten und Dateien zählt das.
-        val correlation = crossCorrelation(coarseX, coarseSub)
+        val correlation = crossCorrelation(coarseX, coarseSub, spectra)
         val scores = DoubleArray(shifts.count()) { k -> correlation(base - (shifts.first + k)) }
         val m = scores.average()
         val sd = sqrt(scores.sumOf { (it - m) * (it - m) } / scores.size).takeIf { it > 1e-9 } ?: return null
@@ -416,27 +453,32 @@ object SpeechSync {
 
     /**
      * Kreuzkorrelation c(d) = Σ a[i]·b[i+d] (Werte außerhalb zählen als 0) für alle d per FFT; Abfrage über die
-     * zurückgegebene Funktion.
+     * zurückgegebene Funktion. Das Spektrum von [a] kommt aus [spectra], wenn es für diese Länge schon berechnet ist (bei
+     * allen Bildraten dasselbe Sprachsignal); das Produkt landet in den Feldern von [b], [a] bleibt unverändert.
      */
-    private fun crossCorrelation(a: FloatArray, b: FloatArray): (Int) -> Double {
+    private fun crossCorrelation(a: FloatArray, b: FloatArray, spectra: MutableMap<Int, Spectrum>): (Int) -> Double {
         var n = 1
         while (n < a.size + b.size) n = n shl 1
-        val ar = DoubleArray(n); val ai = DoubleArray(n)
+        val spectrum = spectra.getOrPut(n) {
+            val re = DoubleArray(n); val im = DoubleArray(n)
+            for (i in a.indices) re[i] = a[i].toDouble()
+            fft(re, im, inverse = false)
+            Spectrum(re, im)
+        }
+        val ar = spectrum.re; val ai = spectrum.im
         val br = DoubleArray(n); val bi = DoubleArray(n)
-        for (i in a.indices) ar[i] = a[i].toDouble()
         for (i in b.indices) br[i] = b[i].toDouble()
-        fft(ar, ai, inverse = false)
         fft(br, bi, inverse = false)
         // conj(A)·B
         for (k in 0 until n) {
             val re = ar[k] * br[k] + ai[k] * bi[k]
             val im = ar[k] * bi[k] - ai[k] * br[k]
-            ar[k] = re; ai[k] = im
+            br[k] = re; bi[k] = im
         }
-        fft(ar, ai, inverse = true)
+        fft(br, bi, inverse = true)
         val minD = -(a.size - 1)
         val maxD = b.size - 1
-        return { d -> if (d < minD || d > maxD) 0.0 else ar[if (d >= 0) d else n + d] }
+        return { d -> if (d < minD || d > maxD) 0.0 else br[if (d >= 0) d else n + d] }
     }
 
     /** Radix-2-FFT an Ort und Stelle (Länge Zweierpotenz); invers mit Teilung durch n. */
@@ -498,4 +540,32 @@ object SpeechSync {
     private const val CLEAR = 1.3
     private const val SAME_MS = 1_500L
     private const val TIE_Z = 1.0
+}
+
+/**
+ * Wie oft die Ausrichtung am Ton rechnet (gespielte Zeit zwischen zwei Runden). Jede Runde wertet das ganze Fenster aus
+ * (15 Minuten Ton); auf dem Fire TV Stick dauert das gut eine Sekunde. Kurzbericht 05.12.: Bei Serien wurde alle 20 s
+ * nachgeprüft, eine ganze Folge lang immer mit demselben Ergebnis (Faktor 0,959, Versatz 10,8 s) – und gerade dort
+ * verwarf der Player 3493 Bilder. Steht die Lage, wird jetzt seltener nachgeprüft; jede Abweichung, ein Sprung im Film
+ * oder eine abschnittsweise Ausrichtung (gekürzte Fassung) bringt den 20-s-Takt zurück.
+ */
+object SpeechRecheck {
+    /** Ausgerichtet: so oft nachprüfen, solange die Lage nicht mehrmals in Folge bestätigt ist. */
+    const val CHECK_MS = 20_000L
+    /** Vor dem ersten Treffer so lange so oft wie möglich (jede neue Sekunde Ton) … */
+    const val EAGER_MS = 120_000L
+    /** … danach höchstens so oft (ohne Treffer wurde sonst eine ganze Folge lang alle 2 s gerechnet). */
+    const val SEARCH_GAP_MS = 10_000L
+    /** Darunter bestätigt eine Runde die Lage (wie beim Übernehmen: unter 250 ms wird nichts verstellt). */
+    const val SAME_MS = 250L
+    /** Nach so vielen Bestätigungen in Folge doppelt, nach doppelt so vielen dreimal so lang warten. */
+    private const val STABLE_STEP = 3
+
+    /** Mindestabstand (gespielte ms) bis zur nächsten Runde. [stable]: Runden in Folge, die die Lage bestätigten. */
+    fun gapMs(synced: Boolean, stable: Int, playedMs: Long): Long = when {
+        !synced -> if (playedMs < EAGER_MS) 0L else SEARCH_GAP_MS
+        stable < STABLE_STEP -> CHECK_MS
+        stable < 2 * STABLE_STEP -> 2 * CHECK_MS
+        else -> 3 * CHECK_MS
+    }
 }
