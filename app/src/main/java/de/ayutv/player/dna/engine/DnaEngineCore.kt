@@ -218,6 +218,18 @@ class DnaEngineCore(
     @Volatile private var keyJumps = 0
     @Volatile private var dropNonRef = 0
     @Volatile private var holdCount = 0
+    /** Zu späte Bilder kamen in so vielen Schüben (mehr als [LATE_BURST_GAP_NS] auseinander) … */
+    @Volatile private var lateBursts = 0
+    /** … und lagen höchstens so weit hinter der Uhr (ms). */
+    @Volatile private var worstLateMs = 0L
+    private var lastLateDropNs = 0L
+    /**
+     * So oft stand der Bild-Thread während der Wiedergabe mindestens [VIDEO_STALL_MS] (siehe [watchVideoThread]), und
+     * höchstens so lange (ms). Unterscheidet im Kurzbericht ein angehaltenes Gerät (Speicherbereinigung, Thread bekam
+     * keine Rechenzeit, Decoder-Aufruf hing) von einem Decoder, der Bilder zu spät liefert.
+     */
+    @Volatile private var videoStalls = 0
+    @Volatile private var worstVideoStallMs = 0L
     @Volatile var renderedFrames = 0
     /** Zuletzt gemessene Geschwindigkeit des Bild-Decoders in % der Echtzeit (100 = schafft den Strom). */
     @Volatile var decoderSpeedPercent = 100
@@ -313,6 +325,11 @@ class DnaEngineCore(
         keyJumps = 0
         dropNonRef = 0
         holdCount = 0
+        lateBursts = 0
+        worstLateMs = 0L
+        lastLateDropNs = 0L
+        videoStalls = 0
+        worstVideoStallMs = 0L
         clock.distrusts = 0
         start(startUs.coerceAtLeast(0), first = true)
     }
@@ -347,7 +364,12 @@ class DnaEngineCore(
         buffering = false
         setBuffering(true)
         VsyncSampler.add()
-        videoThread = HandlerThread("dna-video").apply { start() }
+        // Hohe Priorität wie der Wiedergabe-Thread von Media3 (THREAD_PRIORITY_AUDIO): Hier werden die Bilder zu ihrer Zeit
+        // freigegeben. Bisher normale Priorität – gleichrangig mit allem, was die App nebenbei rechnet (Untertitel am Ton
+        // ausrichten, Listen, Übersetzung). Kurzbericht 05.12.: 3493 Bilder „zu spät“ verworfen, fast alle bei Serien,
+        // deren Untertitel alle 20 s am Ton nachgeprüft wurden (Decoder 100 % Echtzeit). Die Arbeit hier ist klein (Proben
+        // übergeben, Bilder zur Zeit freigeben) und nimmt anderen kaum etwas weg.
+        videoThread = HandlerThread("dna-video", android.os.Process.THREAD_PRIORITY_AUDIO).apply { start() }
         videoHandler = Handler(videoThread!!.looper)
         // Vor dem Lesen zurücksetzen (der Lese-Thread startet gleich und prüft auf Wiederholungen).
         seenVideo.clear()
@@ -360,7 +382,12 @@ class DnaEngineCore(
         audioPhase = "startet"
         watchStuck(gen)
         val previous = previousAudioThread
-        audioThread = thread(name = "dna-audio", isDaemon = true) { safely("Ton") { audioLoop(gen, previous) } }
+        audioThread = thread(name = "dna-audio", isDaemon = true) {
+            // Ton ebenso hoch (wie Media3): Läuft die Tonausgabe leer, steht die Uhr, und Bilder kommen danach zu spät.
+            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO) }
+            safely("Ton") { audioLoop(gen, previous) }
+        }
+        watchVideoThread(gen)
         processorNextUs = Long.MIN_VALUE
     }
 
@@ -463,6 +490,38 @@ class DnaEngineCore(
         DnaLog.i(TAG, "Bild hat aufgeholt nach ${SystemClock.elapsedRealtime() - catchUpHoldSinceMs} ms ($reason)")
     }
 
+    /** Ein Bild wurde als „zu spät“ verworfen, [behindUs] hinter der Uhr (für [dropDetail]). */
+    private fun noteLateDrop(behindUs: Long) {
+        val now = System.nanoTime()
+        if (lastLateDropNs == 0L || now - lastLateDropNs > LATE_BURST_GAP_NS) lateBursts++
+        lastLateDropNs = now
+        val ms = behindUs / 1000
+        if (ms > worstLateMs) worstLateMs = ms
+    }
+
+    /**
+     * Steht der Bild-Thread? Alle [VIDEO_BEAT_MS] ein kurzer Takt auf ihm; kommt er [VIDEO_STALL_MS] oder später dran, war der
+     * Thread so lange blockiert oder ohne Rechenzeit (Speicherbereinigung, Aufruf an den Decoder hing, Gerät ausgelastet).
+     * Nur während der Wiedergabe (nicht beim Puffern: Da richtet der Thread den Decoder ein).
+     */
+    private fun watchVideoThread(gen: Int) {
+        val beat = object : Runnable {
+            var expectedMs = SystemClock.uptimeMillis() + VIDEO_BEAT_MS
+            override fun run() {
+                if (gen != generation || !running.get()) return
+                val now = SystemClock.uptimeMillis()
+                val lateMs = now - expectedMs
+                if (lateMs >= VIDEO_STALL_MS && !paused && !buffering && renderedFrames > 0) {
+                    videoStalls++
+                    if (lateMs > worstVideoStallMs) worstVideoStallMs = lateMs
+                }
+                expectedMs = now + VIDEO_BEAT_MS
+                videoHandler?.postDelayed(this, VIDEO_BEAT_MS)
+            }
+        }
+        videoHandler?.postDelayed(beat, VIDEO_BEAT_MS)
+    }
+
     /** Seit wann ununterbrochen gepuffert wird (0 = nicht). */
     @Volatile private var bufferingSinceMs = 0L
 
@@ -493,7 +552,7 @@ class DnaEngineCore(
     fun dropDetail(): String {
         if (droppedFrames == 0) return ""
         val parts = ArrayList<String>()
-        if (dropLate > 0) parts += "zu spät $dropLate"
+        if (dropLate > 0) parts += "zu spät $dropLate" + if (lateBursts > 0) " in $lateBursts Schüben, bis $worstLateMs ms zurück" else ""
         if (dropToKey > 0) parts += "bis Schlüsselbild $dropToKey" + if (keyJumps > 0) " ($keyJumps Sprünge)" else ""
         if (dropNonRef > 0) parts += "ohne Bezug $dropNonRef"
         if (holdCount > 0) parts += "Ton-Halte $holdCount"
@@ -502,6 +561,7 @@ class DnaEngineCore(
         val distrusts = clock.distrusts
         if (distrusts > 0) parts += "Uhr ohne Ton" + if (distrusts > 1) " ${distrusts}×" else ""
         if (passthrough) parts += "Ton durchgereicht"
+        if (videoStalls > 0) parts += "Bild-Thread stand ${videoStalls}× bis $worstVideoStallMs ms"
         parts += "Decoder $decoderSpeedPercent %"
         return parts.joinToString(", ")
     }
@@ -1376,6 +1436,7 @@ class DnaEngineCore(
                     decoder.drop()
                     droppedFrames++
                     dropLate++
+                    noteLateDrop(-earlyUs)
                     noteLate(1)
                     return
                 }
@@ -1522,6 +1583,7 @@ class DnaEngineCore(
             if (firstFrameShown && earlyUs < -LATE_US) {
                 droppedFrames++
                 dropLate++
+                noteLateDrop(-earlyUs)
                 lateAtDisplay.incrementAndGet()
                 return
             }
@@ -2111,6 +2173,7 @@ class DnaEngineCore(
                     droppedFrames++
                     dropLate++
                     droppedLate++
+                    noteLateDrop(-earlyUs)
                     codec.releaseOutputBuffer(index, false)
                 }
                 firstFrameShown && earlyUs > holdUs ->
@@ -3396,6 +3459,12 @@ class DnaEngineCore(
         private const val HURRY_RELAX_MS = 20_000L
         private const val HURRY_RELAX_MAX_MS = 160_000L
         private const val MIN_FRAME_GAP_NS = 100_000_000L
+        /** Zu späte Bilder mit mehr Abstand gelten als neuer Schub (für [dropDetail]). */
+        private const val LATE_BURST_GAP_NS = 1_000_000_000L
+        /** Takt auf dem Bild-Thread (siehe [watchVideoThread]) … */
+        private const val VIDEO_BEAT_MS = 100L
+        /** … kommt er so viel später dran, stand der Thread. */
+        private const val VIDEO_STALL_MS = 50L
         /** So weit hinter der Uhr: zum nächsten Schlüsselbild springen. */
         private const val CATCH_UP_US = 600_000L
         /** So lange (ns) ununterbrochen zu spät, dann hält der Ton zum Aufholen kurz an. */

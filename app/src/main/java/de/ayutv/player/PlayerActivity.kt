@@ -1187,6 +1187,8 @@ class PlayerActivity : ComponentActivity() {
         watchTicks = 0
         watchLastError = ""
         watchActiveMs = 0L
+        speechRounds = 0
+        speechCpuMs = 0L
         val net = de.ayutv.data.net.NetInfo.sample(this)
         watchNet = net.label
         watchWorstRssi = net.rssi
@@ -1272,7 +1274,8 @@ class PlayerActivity : ComponentActivity() {
             ).joinToString(" "),
             lastError = watchLastError,
             otherDrop = otherReason,
-            dropDetail = dna?.dropDetail().orEmpty(),
+            // Dazu, wie viel die Ausrichtung am Ton nebenbei rechnete (Kurzbericht 05.12.: verworfene Bilder fast nur dort).
+            dropDetail = listOf(dna?.dropDetail().orEmpty(), speechWorkDetail()).filter { it.isNotBlank() }.joinToString(", "),
             afr = run {
                 // Bildrate passt nicht zum Fernseher: Grund mitschreiben (Kurzbericht 29.11.: 29 min DAZN auf 59,9 Hz, ohne Grund).
                 val hz = stats.displayHz.takeIf { it > 0f } ?: frameRateMatcher.currentRefreshRate()
@@ -2783,7 +2786,7 @@ class PlayerActivity : ComponentActivity() {
                 // Schnell: Der Player liest 20–30 s voraus. Schon mit den ersten Einblendungen dort den Versatz bestimmen und
                 // sofort übernehmen, bevor die Zeilen zu sehen sind (nicht erst warten, bis sie gezeigt wurden).
                 if (references.size >= SubtitleSync.MIN_REFERENCES && references.size != lastCount && elasticTiming == null && !manualSync) {
-                    val fit = withContext(Dispatchers.Default) { SubtitleSync.estimate(references, starts) }
+                    val fit = withContext(SideWork.dispatcher) { SubtitleSync.estimate(references, starts) }
                     if (externalLanguage != language) break
                     if (fit != null) {
                         verdict = true
@@ -2794,7 +2797,7 @@ class PlayerActivity : ComponentActivity() {
                 }
                 if (references.size >= SubtitleAlign.MIN_REFERENCES && references.size != lastCount) {
                     lastCount = references.size
-                    val (global, result) = withContext(Dispatchers.Default) { alignTo(references, starts) }
+                    val (global, result) = withContext(SideWork.dispatcher) { alignTo(references, starts) }
                     if (externalLanguage != language) break
                     // Zeilen-Abgleich noch ohne Ergebnis (zu wenige sichere Zuordnungen): die Schnellprüfung gilt weiter.
                     result?.let { matchPercent = it.percent; verdict = true }
@@ -3229,13 +3232,16 @@ class PlayerActivity : ComponentActivity() {
     private fun startSpeechSync() {
         speechJob?.cancel()
         speechStateLogged = false
+        speechStable = 0
         if (vod == null) return
         speechJob = lifecycleScope.launch {
             var lastHeard = -1
             var playedMs = 0L
+            var lastRoundPlayedMs = Long.MIN_VALUE / 2
             while (isActive && externalLanguage != null) {
-                // Bis zum ersten Treffer alle 5 s prüfen (so früh wie möglich), danach alle 20 s nachprüfen.
-                val step = if (subtitleAutoSynced) SPEECH_CHECK_MS else SPEECH_FIRST_CHECK_MS
+                // Bis zum ersten Treffer alle 2 s prüfen (so früh wie möglich), danach alle 20 s nachprüfen – steht die Lage,
+                // seltener (siehe SpeechRecheck).
+                val step = if (subtitleAutoSynced) SpeechRecheck.CHECK_MS else SPEECH_FIRST_CHECK_MS
                 delay(step)
                 updateAudioAhead()
                 val p = player ?: continue
@@ -3275,7 +3281,11 @@ class PlayerActivity : ComponentActivity() {
                     continue
                 }
                 if (heard == lastHeard) continue
+                // Jede Runde rechnet mit 15 Minuten Ton: nicht öfter als nötig (nach einem Sprung im Film wie bisher).
+                if (seekRecheckFrom < 0 && playedMs - lastRoundPlayedMs < SpeechRecheck.gapMs(subtitleAutoSynced, speechStable, playedMs)) continue
+                lastRoundPlayedMs = playedMs
                 lastHeard = heard
+                speechRounds++
                 val position = p.currentPosition
                 val cues = externalCues.map { it.start to it.end }
                 // Nach einem großen Sprung: einmal nur mit dem Ton ab der neuen Stelle prüfen (gekürzte Fassungen haben
@@ -3283,7 +3293,7 @@ class PlayerActivity : ComponentActivity() {
                 val seekFrom = seekRecheckFrom
                 val afterSeek = seekFrom >= 0 && position - seekFrom >= SEEK_RECHECK_MS
                 if (seekFrom >= 0 && !afterSeek && manualSync) continue
-                val (estimated, window, signal) = withContext(Dispatchers.Default) {
+                val (estimated, window, signal) = speechWork {
                     // Bis 160 s voraus: Dort liegt der schon geladene, nebenbei dekodierte Ton.
                     val signal = speechSignal(if (afterSeek) seekFrom else position - SPEECH_WINDOW_MS, position + SPEECH_AHEAD_MS)
                     Triple(SpeechSync.estimate(signal, cues), signal.count { !it.isNaN() } / 10, signal)
@@ -3293,7 +3303,7 @@ class PlayerActivity : ComponentActivity() {
                 // +499 s, Faktor 0,959 und „passt 33 %“ übernommen. Die richtige Datei erreicht in SpeechSyncTest ≥ 60 %.
                 // Nicht messbare Übereinstimmung (Ton ohne Satzanfänge) bestätigt einen fraglichen Treffer nicht (Rundgang 02.12.).
                 val suspect = estimated?.takeIf { !externalExact && SpeechSync.suspect(it.timing) }
-                val suspectPercent = suspect?.let { candidate -> withContext(Dispatchers.Default) { SpeechSync.matchPercent(signal, cues, candidate.timing) } }
+                val suspectPercent = suspect?.let { candidate -> speechWork { SpeechSync.matchPercent(signal, cues, candidate.timing) } }
                 val rejected = suspect != null && !SpeechSync.confirmed(suspectPercent)
                 if (suspect != null && rejected) {
                     subLog("Am Ton fraglicher Takt verworfen: ${suspect.timing} (Güte ${suspect.votes / 10.0}, " +
@@ -3302,10 +3312,16 @@ class PlayerActivity : ComponentActivity() {
                 val fit = if (rejected) null else estimated
                 // Abschnittsweise am Ton (gekürzte Fassung, fehlende Szene, Werbepause): Sprach-Einsätze als Anker.
                 if (!afterSeek && !syncedByReference && !manualSync && (elasticTiming == null || elasticFromSpeech)) {
-                    if (alignBySpeechOnsets(signal, cues, fit)) continue
+                    if (alignBySpeechOnsets(signal, cues, fit)) {
+                        speechStable = 0
+                        continue
+                    }
                 }
                 if (externalLanguage == null || syncedByReference) continue
-                if (afterSeek) seekRecheckFrom = -1L
+                if (afterSeek) {
+                    seekRecheckFrom = -1L
+                    speechStable = 0
+                }
                 if (afterSeek && fit != null && fit.votes >= SEEK_RECHECK_VOTES) {
                     applyFit(fit.timing, bySpeech = true, toleranceMs = 250, afterSeek = true)
                     speechSyncInfo = "Nach dem Spulen am Ton nachgeprüft (${clock(position)})"
@@ -3313,9 +3329,15 @@ class PlayerActivity : ComponentActivity() {
                 }
                 if (fit != null) {
                     // „passt X %“ auch ohne eingebettete Untertitel: Satzanfänge im Ton mit passender Zeile.
-                    val percent = withContext(Dispatchers.Default) { SpeechSync.matchPercent(signal, cues, fit.timing) }
+                    val percent = speechWork { SpeechSync.matchPercent(signal, cues, fit.timing) }
                     if (percent != null && !syncedByReference) matchPercent = percent
-                    subLog("Am Ton ausgerichtet: ${fit.timing} (Güte ${fit.votes / 10.0}, ${window} s Ton, passt ${percent ?: "?"} %)")
+                    // Bestätigt die Runde die jetzige Lage (gleich wie beim Übernehmen gemessen)? Dann seltener nachprüfen.
+                    val here = subtitleTimeAt(position)
+                    speechStable = if (subtitleAutoSynced && syncedBySpeech && elasticTiming == null && !afterSeek &&
+                        abs(fit.timing.toVideo(here) - subtitleTiming.toVideo(here)) < SpeechRecheck.SAME_MS
+                    ) speechStable + 1 else 0
+                    subLog("Am Ton ausgerichtet: ${fit.timing} (Güte ${fit.votes / 10.0}, ${window} s Ton, passt ${percent ?: "?"} %" +
+                        (if (speechStable > 1) ", unverändert seit $speechStable Prüfungen, nächste in ${SpeechRecheck.gapMs(true, speechStable, playedMs) / 1000} s" else "") + ")")
                     applyFit(fit.timing, bySpeech = true, toleranceMs = 250)
                     val certainty = when {
                         fit.votes >= 100 -> "sehr sicher"
@@ -3324,6 +3346,7 @@ class PlayerActivity : ComponentActivity() {
                     }
                     speechSyncInfo = "Am Ton ausgerichtet ($certainty), zuletzt geprüft bei ${clock(position)}"
                 } else {
+                    speechStable = 0
                     speechSyncInfo = if (subtitleAutoSynced) {
                         "Ausgerichtet; an dieser Stelle (${clock(position)}) kein klarer Takt, prüft weiter"
                     } else {
@@ -3332,7 +3355,7 @@ class PlayerActivity : ComponentActivity() {
                     // Für den Kurzbericht: warum es (noch) nicht passt – sonst stand dort nur, dass nichts passiert.
                     if (!subtitleAutoSynced && playedMs - lastNoFitLogMs >= NO_FIT_LOG_MS) {
                         lastNoFitLogMs = playedMs
-                        val e = withContext(Dispatchers.Default) { SpeechSync.evaluate(signal, cues) }
+                        val e = speechWork { SpeechSync.evaluate(signal, cues) }
                         subLog("Am Ton noch kein Takt: $window s Ton, ${cues.size} Zeilen, " + (e?.let {
                             "beste Lage ${formatShift(it.timing.offsetMs)} Güte ${"%.1f".format(it.z)} (nötig 6,0), zweitbeste ${"%.1f".format(it.runnerUpZ)}"
                         } ?: "zu wenig Ton oder Zeilen") + ", Datei per Hash: $externalExact")
@@ -3375,10 +3398,10 @@ class PlayerActivity : ComponentActivity() {
      */
     private suspend fun alignBySpeechOnsets(signal: FloatArray, cues: List<Pair<Long, Long>>, fit: SubtitleSync.Fit?): Boolean {
         val starts = cues.map { it.first }
-        val result = withContext(Dispatchers.Default) {
+        val result = speechWork {
             val onsets = SpeechSync.onsets(signal)
-            if (onsets.size < SubtitleAlign.MIN_REFERENCES * 2) return@withContext null
-            val center = fit?.timing ?: SpeechSync.evaluate(signal, cues)?.takeIf { it.z >= SPEECH_ELASTIC_MIN_Z }?.timing ?: return@withContext null
+            if (onsets.size < SubtitleAlign.MIN_REFERENCES * 2) return@speechWork null
+            val center = fit?.timing ?: SpeechSync.evaluate(signal, cues)?.takeIf { it.z >= SPEECH_ELASTIC_MIN_Z }?.timing ?: return@speechWork null
             SubtitleAlign.align(onsets, starts, center.ratio, center.offsetMs)?.let { it to center }
         } ?: return false
         val (aligned, center) = result
@@ -3403,6 +3426,26 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private var speechStateLogged = false
+    /** Runden der Ausrichtung am Ton in Folge, die die Lage bestätigten (siehe [SpeechRecheck]). */
+    private var speechStable = 0
+    /** Für das Wiedergabe-Protokoll: Runden der Ausrichtung am Ton seit dem Start und ihre Rechenzeit (ms, Thread-CPU). */
+    private var speechRounds = 0
+    @Volatile private var speechCpuMs = 0L
+
+    /** Rechnung der Ausrichtung am Ton: auf dem Thread für Nebenarbeit, Rechenzeit fürs Wiedergabe-Protokoll mitzählen. */
+    private suspend fun <T> speechWork(block: () -> T): T = withContext(SideWork.dispatcher) {
+        val start = SystemClock.currentThreadTimeMillis()
+        try {
+            block()
+        } finally {
+            speechCpuMs += SystemClock.currentThreadTimeMillis() - start
+        }
+    }
+
+    /** Für das Wiedergabe-Protokoll (nur bei verworfenen Bildern zu sehen): Wie viel rechnete die Ausrichtung am Ton nebenbei? */
+    private fun speechWorkDetail(): String =
+        if (speechRounds == 0) "" else "Untertitel am Ton geprüft ${speechRounds}× (Ø ${speechCpuMs / speechRounds} ms Rechenzeit)"
+
     /** Gespielte Zeit beim letzten Eintrag „noch kein Takt“ (höchstens einmal je [NO_FIT_LOG_MS]). */
     private var lastNoFitLogMs = -NO_FIT_LOG_MS
 
@@ -3435,12 +3478,12 @@ class PlayerActivity : ComponentActivity() {
         val alternatives = comparedAlternatives
         if (alternatives.isEmpty() && !container.subtitles.hasAlternatives(request.key, language)) return false
         speechSyncInfo = "Kein Takt gefunden, vergleiche weitere Untertitel-Dateien am Ton …"
-        val signal = withContext(Dispatchers.Default) { speechSignal(position - SPEECH_WINDOW_MS, position + SPEECH_AHEAD_MS) }
+        val signal = withContext(SideWork.dispatcher) { speechSignal(position - SPEECH_WINDOW_MS, position + SPEECH_AHEAD_MS) }
         val currentCues = externalCues.map { it.start to it.end }
-        val current = withContext(Dispatchers.Default) { SpeechSync.evaluate(signal, currentCues) }
+        val current = withContext(SideWork.dispatcher) { SpeechSync.evaluate(signal, currentCues) }
         val evaluations = arrayListOf(current)
         // Schon geladene (aus der letzten Runde) mit dem jetzt längeren Ton neu bewerten.
-        for ((_, cues) in alternatives) evaluations += withContext(Dispatchers.Default) { SpeechSync.evaluate(signal, cues.map { it.start to it.end }) }
+        for ((_, cues) in alternatives) evaluations += withContext(SideWork.dispatcher) { SpeechSync.evaluate(signal, cues.map { it.start to it.end }) }
         val limit = (de.ayutv.data.repo.OpenSubtitlesQuota.candidatesPerFilm - 1).coerceAtLeast(1)
         // Noch keine klar vorn: alle fehlenden weiteren Treffer gleichzeitig laden und bewerten (früher nacheinander).
         if (alternatives.size < limit && SpeechSync.pickBest(evaluations) == null && externalLanguage == language && !subtitleAutoSynced) {
@@ -6115,6 +6158,7 @@ class PlayerActivity : ComponentActivity() {
                 // Großer Sprung mit geladenen Untertiteln: dort einmal still am Ton nachprüfen.
                 if (vod != null && externalLanguage != null && abs(newPosition.positionMs - oldPosition.positionMs) >= SEEK_RECHECK_JUMP_MS) {
                     seekRecheckFrom = newPosition.positionMs
+                    speechStable = 0
                 }
                 // Übersetzung mit DeepL: An der neuen Stelle sind die Zeilen noch nicht gelesen. Kurz anhalten, bis
                 // sie übersetzt sind, statt erst Englisch und dann Deutsch zu zeigen.
@@ -6785,7 +6829,6 @@ class PlayerActivity : ComponentActivity() {
         /** So viele Einblendungen des Films, bevor weitere Dateien verglichen werden (Downloads sind begrenzt). */
         private const val COMPARE_REFERENCES = 20
         private const val AV_SYNC_AUTO_KEY = "av_sync_auto_0_61_38"
-        private const val SPEECH_CHECK_MS = 20_000L
         private const val NO_FIT_LOG_MS = 60_000L
         private const val SPEECH_FIRST_CHECK_MS = 2_000L
         /** So weit lädt der Player voraus, solange geladene Untertitel am Ton ausgerichtet werden (µs). */

@@ -71,7 +71,7 @@ object WatchLog {
         "1", e.at, clean(e.channel), e.watchedS, e.height, e.fps, e.displayHz, clean(e.codec), e.avgKbps, e.lowKbps,
         e.minBufferS, e.stalls, e.stallS, e.drops.entries.joinToString(";") { "${clean(it.key).replace(";", ",").replace("=", "-")}=${it.value}" },
         e.droppedFrames, e.startMs, e.errors, clean(e.route), clean(e.net), e.worstRssi, clean(e.audio), clean(e.lastError).take(160), clean(e.otherDrop).take(120), clean(e.afr).take(120),
-        clean(e.dropDetail).take(160),
+        clean(e.dropDetail).take(240),
     ).joinToString("\t")
 
     fun decode(line: String): Entry? = runCatching {

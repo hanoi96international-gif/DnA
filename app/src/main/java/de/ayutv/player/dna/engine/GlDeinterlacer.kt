@@ -36,7 +36,8 @@ internal class GlDeinterlacer(
 ) : SurfaceTexture.OnFrameAvailableListener {
     /** HDR10 (PQ): beim Zeichnen auf SDR abbilden. */
     @Volatile var pq = false
-    private val thread = HandlerThread("dna-deinterlace").apply { start() }
+    // Hoch wie der Bild-Thread der Engine (Halbbilder zur Zeit zeichnen); bisher normale Priorität.
+    private val thread = HandlerThread("dna-deinterlace", android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY).apply { start() }
     private val handler = Handler(thread.looper)
 
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY

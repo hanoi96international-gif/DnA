@@ -72,43 +72,64 @@ object SubtitleAlign {
         val refs = references.sorted().toLongArray()
         val file = starts.sorted().toLongArray()
         val scaled = LongArray(file.size) { (file[it] * ratio).toLong() }
-        // Je Einblendung: Versätze zu allen Datei-Zeilen in Reichweite (einmal berechnet, von den Nachbarn genutzt).
+        // Fächer als Feld statt HashMap/HashSet eingepackter Zahlen: Die Ausrichtung am Ton ruft das alle 20 s auf, mit
+        // 15 Minuten Ton; früher entstanden dabei rund 35 MB Speichermüll je Aufruf (Kurzbericht 05.12.: Serien mit am Ton
+        // ausgerichteten Untertiteln, 3493 verworfene Bilder – die Speicherbereinigung hält alle Threads an).
+        // Alle Versätze liegen in center ± MAX_SHIFT_MS; ein Fach Rand links und rechts für score().
+        val minBin = Math.floorDiv(center - MAX_SHIFT_MS, BIN_MS) - 1
+        val binCount = (Math.floorDiv(center + MAX_SHIFT_MS, BIN_MS) + 1 - minBin + 1).toInt()
+        // Je Einblendung: Fächer der Versätze zu allen Datei-Zeilen in Reichweite (einmal berechnet, von den Nachbarn
+        // genutzt). Datei-Zeilen aufsteigend → Versätze absteigend: gleiche Fächer liegen hintereinander und zählen je
+        // Einblendung einmal (wie früher über die Menge).
         val candidates = Array(refs.size) { i ->
             val r = refs[i]
-            var j = lowerBound(scaled, r - center - MAX_SHIFT_MS)
-            val out = ArrayList<Long>()
-            while (j < scaled.size && scaled[j] <= r - center + MAX_SHIFT_MS) {
-                out += r - scaled[j]
-                j++
+            val start = lowerBound(scaled, r - center - MAX_SHIFT_MS)
+            var end = start
+            while (end < scaled.size && scaled[end] <= r - center + MAX_SHIFT_MS) end++
+            val out = IntArray(end - start)
+            var n = 0
+            var previous = Int.MIN_VALUE
+            for (j in start until end) {
+                val bin = (Math.floorDiv(r - scaled[j], BIN_MS) - minBin).toInt()
+                if (bin != previous) out[n++] = bin
+                previous = bin
             }
-            out
+            out.copyOf(n)
         }
         val anchors = ArrayList<Pair<Long, Long>>()
         var left = 0
         var right = 0
-        val bins = HashMap<Long, Int>()
-        val seen = HashSet<Long>()
+        val bins = IntArray(binCount)
         for (i in refs.indices) {
             val r = refs[i]
             while (refs[left] < r - WINDOW_MS) left++
             while (right < refs.size && refs[right] <= r + WINDOW_MS) right++
             if (right - left < MIN_VOTES) continue
-            bins.clear()
-            for (k in left until right) {
-                seen.clear()
-                for (d in candidates[k]) {
-                    val bin = Math.floorDiv(d, BIN_MS)
-                    if (seen.add(bin)) bins[bin] = (bins[bin] ?: 0) + 1
+            bins.fill(0)
+            for (k in left until right) for (bin in candidates[k]) bins[bin]++
+            // Drei Fächer zusammen (Einblendungen beginnen nie auf die Millisekunde gleich).
+            fun score(bin: Int) = bins[bin - 1] + bins[bin] + bins[bin + 1]
+            // Bester Versatz unter den belegten Fächern; bei gleicher Summe das Fach mit mehr eigenen Stimmen (dann das
+            // kleinere) – früher entschied die Reihenfolge der HashMap.
+            var top = -1
+            var best = 0
+            for (bin in 1 until binCount - 1) {
+                if (bins[bin] == 0) continue
+                val s = score(bin)
+                if (top < 0 || s > best || s == best && bins[bin] > bins[top]) {
+                    top = bin
+                    best = s
                 }
             }
-            // Drei Fächer zusammen (Einblendungen beginnen nie auf die Millisekunde gleich).
-            fun score(bin: Long) = (bins[bin - 1] ?: 0) + (bins[bin] ?: 0) + (bins[bin + 1] ?: 0)
-            val top = bins.keys.maxByOrNull(::score) ?: continue
-            val best = score(top)
-            val second = bins.keys.filter { abs(it - top) * BIN_MS > 1_000 }.maxOfOrNull(::score) ?: 0
+            if (top < 0) continue
+            var second = 0
+            for (bin in 1 until binCount - 1) {
+                if (bins[bin] == 0 || abs(bin - top).toLong() * BIN_MS <= 1_000) continue
+                second = maxOf(second, score(bin))
+            }
             // Örtlich eindeutig: genug Nachbarn stimmen zu, und klar mehr als für jeden anderen Versatz.
             if (best < maxOf(MIN_VOTES, (right - left) * 2 / 5) || best < second * 3 / 2) continue
-            val offset = top * BIN_MS + BIN_MS / 2
+            val offset = (top + minBin) * BIN_MS + BIN_MS / 2
             // Passende Datei-Zeile für genau diese Einblendung.
             val j = nearestIndex(scaled, r - offset)
             if (j >= 0 && abs(scaled[j] + offset - r) <= MATCH_MS) anchors += file[j] to r
