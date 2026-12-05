@@ -1,0 +1,24 @@
+--------- beginning of main
+--------- beginning of system
+--------- beginning of kernel
+12-05 20:43:24.319 I/DnaEngine( 4493): — Neuer Stream: 10.0.2.2 (.m3u8), live · Android 30, unknown Android SDK built for x86_64
+12-05 20:43:24.413 I/DnaEngine( 4493): Start: erstes Schlüsselbild empfangen nach 93 ms
+12-05 20:43:24.414 I/DnaEngine( 4493): Start: erste Bilddaten nach 94 ms
+12-05 20:43:24.418 I/DnaEngine( 4493): Datenrate Bild: 2.2 Mbit/s
+12-05 20:43:24.429 I/DnaEngine( 4493): Bild: video/avc 1280×720 8 Bit · Decoder-Reihenfolge: OMX.android.goldfish.h264.decoder, OMX.google.h264.decoder
+12-05 20:43:24.583 I/DnaEngine( 4493): Video: OMX.android.goldfish.h264.decoder video/avc 1280×720 8 Bit
+12-05 20:43:24.584 I/DnaEngine( 4493): OMX.android.goldfish.h264.decoder: erstes Schlüsselbild hinein (22 KB, synchron)
+12-05 20:43:24.663 I/DnaEngine( 4493): OMX.android.goldfish.h264.decoder: erste Ausgabe nach 80 ms (11 Proben hinein)
+12-05 20:43:24.664 I/DnaEngine( 4493): OMX.android.goldfish.h264.decoder: erstes Bild gezeigt (150 ms vor/nach der Uhr)
+12-05 20:43:24.664 I/DnaEngine( 4493): Start: erstes Bild gezeigt nach 344 ms
+12-05 20:43:24.786 I/DnaEnginePlayer( 4493): DNA Engine · OMX.android.goldfish.h264.decoder
+12-05 20:43:24.816 I/DnaEngine( 4493): Ton: AAC_ADTS 48000 Hz 1 Kanäle über c2.android.aac.decoder
+12-05 20:43:24.897 I/DnaEngine( 4493): Start: Ton läuft nach 577 ms
+12-05 20:43:24.920 I/DnaEngine( 4493): Bild: im Mittel -19 ms spät, gezeigt 1, verworfen 0, Decoder 100 % Echtzeit, Vorrat 85 Bilder, Display 60,0 Hz
+12-05 20:43:25.341 I/DnaEngine( 4493): Bildrate des Stroms: 24.67 → 25.0 fps
+12-05 20:43:26.818 I/DnaEngine( 4493): ⚠ Bild 1850 ms hinter dem Ton – Ton kurz angehalten, bis das Bild aufgeholt hat
+12-05 20:43:28.147 I/DnaEngine( 4493): Bild hat aufgeholt nach 1331 ms (eingeholt)
+12-05 20:43:28.361 I/DnaEngine( 4493): Bildrate 25.0 an die Bildfläche gemeldet
+12-05 20:43:28.529 I/DnaEngine( 4493): Ton-Uhr: nach dem Anhalten -61 ms Abstand zur Tonausgabe – Nachlauf jetzt -61 ms
+12-05 20:43:29.924 I/DnaEngine( 4493): Bild: im Mittel 96 ms spät, gezeigt 142, verworfen 0, Decoder 99 % Echtzeit, Vorrat 995 Bilder, Display 60,0 Hz
+12-05 20:43:34.929 I/DnaEngine( 4493): Bild: im Mittel -89 ms spät, gezeigt 267, verworfen 0, Decoder 100 % Echtzeit, Vorrat 1019 Bilder, Display 60,0 Hz
