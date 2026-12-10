@@ -1,0 +1,24 @@
+--------- beginning of main
+--------- beginning of system
+--------- beginning of kernel
+12-10 20:42:43.560 I/DnaEngine( 4383): — Neuer Stream: 10.0.2.2 (.m3u8), live · Android 30, unknown Android SDK built for x86_64
+12-10 20:42:43.798 I/DnaEngine( 4383): Start: erstes Schlüsselbild empfangen nach 238 ms
+12-10 20:42:43.821 I/DnaEngine( 4383): Start: erste Bilddaten nach 261 ms
+12-10 20:42:43.862 I/DnaEngine( 4383): Datenrate Bild: 2.2 Mbit/s
+12-10 20:42:44.004 I/DnaEngine( 4383): Bild: video/avc 1280×720 8 Bit · Decoder-Reihenfolge: OMX.android.goldfish.h264.decoder, OMX.google.h264.decoder
+12-10 20:42:44.029 I/DnaEngine( 4383): Video: OMX.android.goldfish.h264.decoder video/avc 1280×720 8 Bit (mit Arbeitstakt 60)
+12-10 20:42:44.029 I/DnaEnginePlayer( 4383): DNA Engine · OMX.android.goldfish.h264.decoder
+12-10 20:42:44.032 I/DnaEngine( 4383): OMX.android.goldfish.h264.decoder: erstes Schlüsselbild hinein (22 KB, synchron)
+12-10 20:42:44.114 I/DnaEngine( 4383): OMX.android.goldfish.h264.decoder: erste Ausgabe nach 81 ms (11 Proben hinein)
+12-10 20:42:44.114 I/DnaEngine( 4383): OMX.android.goldfish.h264.decoder: erstes Bild gezeigt (150 ms vor/nach der Uhr)
+12-10 20:42:44.114 I/DnaEngine( 4383): Start: erstes Bild gezeigt nach 554 ms
+12-10 20:42:44.294 I/DnaEngine( 4383): Ton: AAC_ADTS 48000 Hz 1 Kanäle über c2.android.aac.decoder
+12-10 20:42:44.381 I/DnaEngine( 4383): Start: Ton läuft nach 820 ms
+12-10 20:42:44.389 I/DnaEngine( 4383): Bild: im Mittel -181 ms spät, gezeigt 1, verworfen 0, Decoder 100 % Echtzeit, Vorrat 135 Bilder, Display 60,0 Hz
+12-10 20:42:44.809 I/DnaEngine( 4383): Bildrate des Stroms: 24.67 → 25.0 fps
+12-10 20:42:46.392 I/DnaEngine( 4383): ⚠ Bild 1937 ms hinter dem Ton – Ton kurz angehalten, bis das Bild aufgeholt hat
+12-10 20:42:48.402 I/DnaEngine( 4383): Bild hat aufgeholt nach 2043 ms (eingeholt)
+12-10 20:42:48.425 I/DnaEngine( 4383): Bildrate 25.0 an die Bildfläche gemeldet
+12-10 20:42:48.844 I/DnaEngine( 4383): Ton-Uhr: nach dem Anhalten -59 ms Abstand zur Tonausgabe – Nachlauf jetzt -59 ms
+12-10 20:42:49.394 I/DnaEngine( 4383): Bild: im Mittel 282 ms spät, Vorsprung Ø 14 ms, knappster -1937 ms, Decoder-Lücke bis 113 ms, gezeigt 124, verworfen 1 (zu spät 1, bis Schlüsselbild 0, am weitesten zurück 2001 ms), Decoder 101 % Echtzeit, Vorrat 1011 Bilder, Display 60,0 Hz, Ton an Bildwechsel +0,10 %
+12-10 20:42:54.402 I/DnaEngine( 4383): Bild: im Mittel -85 ms spät, Vorsprung Ø 93 ms, knappster 45 ms, Decoder-Lücke bis 91 ms, gezeigt 249, verworfen 1, Decoder 99 % Echtzeit, Vorrat 1036 Bilder, Display 60,0 Hz, Ton an Bildwechsel -0,08 %
