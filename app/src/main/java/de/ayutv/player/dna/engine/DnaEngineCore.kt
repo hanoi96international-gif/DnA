@@ -230,12 +230,28 @@ class DnaEngineCore(
      */
     @Volatile private var videoStalls = 0
     @Volatile private var worstVideoStallMs = 0L
+    /**
+     * Während ruhiger Wiedergabe kam so oft [OUTPUT_GAP_MS] oder länger kein Bild aus dem Decoder, höchstens so lange (ms) –
+     * und so oft sprang die Uhr gegen die echte Zeit um [CLOCK_JUMP_US] oder mehr vor, höchstens so weit (ms; siehe
+     * VideoDecoder.noteClockJump). Beides kostet Bilder „zu spät“, im Kurzbericht sah es gleich aus (10.12.: ~5 Bilder alle
+     * ~11 s, also ~200 ms Rückstand je Schub): Stockt der Decoder an einzelnen Bildern, oder springt die Uhr?
+     */
+    @Volatile private var outputGaps = 0
+    @Volatile private var worstOutputGapMs = 0L
+    @Volatile private var clockJumps = 0
+    @Volatile private var worstClockJumpMs = 0L
     @Volatile var renderedFrames = 0
     /** Zuletzt gemessene Geschwindigkeit des Bild-Decoders in % der Echtzeit (100 = schafft den Strom). */
     @Volatile var decoderSpeedPercent = 100
         private set
     /** Name des laufenden Bild-Decoders (Anzeige). */
     @Volatile var videoDecoderName: String? = null
+        private set
+    /**
+     * Wie der laufende Bild-Decoder eingerichtet ist („mit Arbeitstakt 60“, „schlicht“ …) – für den Kurzbericht: Ob ein
+     * Decoder ohne Echtzeit-Vorrang und Arbeitstakt lief, stand bisher nur im gekürzten Engine-Protokoll.
+     */
+    @Volatile var videoSetup: String = ""
         private set
     /** Ton wird durchgereicht (Receiver dekodiert). */
     @Volatile var passthrough = false
@@ -330,6 +346,10 @@ class DnaEngineCore(
         lastLateDropNs = 0L
         videoStalls = 0
         worstVideoStallMs = 0L
+        outputGaps = 0
+        worstOutputGapMs = 0L
+        clockJumps = 0
+        worstClockJumpMs = 0L
         clock.distrusts = 0
         start(startUs.coerceAtLeast(0), first = true)
     }
@@ -354,6 +374,7 @@ class DnaEngineCore(
         parameterSetsTrack = null
         // Anzeige: nicht den Decoder des vorigen Senders zeigen, solange für diesen noch keiner läuft.
         videoDecoderName = null
+        videoSetup = ""
         videoNoConfigLogged = 0
         inputEnded = false
         endedSent = false
@@ -562,7 +583,10 @@ class DnaEngineCore(
         if (distrusts > 0) parts += "Uhr ohne Ton" + if (distrusts > 1) " ${distrusts}×" else ""
         if (passthrough) parts += "Ton durchgereicht"
         if (videoStalls > 0) parts += "Bild-Thread stand ${videoStalls}× bis $worstVideoStallMs ms"
+        if (outputGaps > 0) parts += "Decoder stockte ${outputGaps}× bis $worstOutputGapMs ms"
+        if (clockJumps > 0) parts += "Uhr sprang ${clockJumps}× bis $worstClockJumpMs ms vor"
         parts += "Decoder $decoderSpeedPercent %"
+        videoSetup.takeIf { it.isNotEmpty() }?.let { parts += "eingerichtet $it" }
         return parts.joinToString(", ")
     }
 
@@ -760,6 +784,8 @@ class DnaEngineCore(
         private var appliedTrack: AudioTrack? = null
         /** Tonausgabe, die eine geänderte Abtastrate abgelehnt hat. */
         private var refusedTrack: AudioTrack? = null
+        /** Wie stark der Ton gerade angeglichen ist (%, + = schneller). */
+        val appliedPercent: Double get() = applied * 100
 
         fun onFrame(targetNs: Long) {
             val track = currentAudioTrack
@@ -1731,6 +1757,8 @@ class DnaEngineCore(
         private var plainFormat = false
         /** Einrichtung dieses Versuchs (siehe [VARIANT_TUNED] …). */
         private var variant = VARIANT_TUNED
+        /** Unter diesem Schlüssel wird die Einrichtung gemerkt, die ein Bild brachte (Decoder, Bittiefe, 4K). Vor init. */
+        private val rememberKey = variantKey(name, config)
 
         /**
          * Synchroner Betrieb: freie Eingänge holen, Proben hinein, fertige Bilder heraus – alle paar Millisekunden.
@@ -1778,7 +1806,7 @@ class DnaEngineCore(
              * brach bei 4K HDR10 mit der Media3-Einrichtung ab (auch mit ExoPlayer), VLC spielte. Bei 10 Bit daher erst
              * schlicht, beim zweiten Versuch wie Media3; bei 8 Bit umgekehrt.
              */
-            fun format(tuned: Boolean) = MediaFormat.createVideoFormat(config.mime, config.width, config.height).apply {
+            fun format(tuned: Boolean, rate: Float = 60f) = MediaFormat.createVideoFormat(config.mime, config.width, config.height).apply {
                 config.csd0?.let { setByteBuffer("csd-0", ByteBuffer.wrap(it)) }
                 config.csd1?.let { setByteBuffer("csd-1", ByteBuffer.wrap(it)) }
                 // Eingabepuffer genau wie Media3 (Pixel × 3/2 ÷ Mindest-Kompression: H.264 2, HEVC 4; H.264 auf Makroblöcke
@@ -1802,15 +1830,19 @@ class DnaEngineCore(
                     // 99–115 % Echtzeit bei 480 Bildern Vorrat, Bild dauerhaft ~180 ms hinter dem Ton (Lippen versetzt),
                     // jeder kleine Hänger kostete einen Ton-Halt zum Aufholen (Ruckler). Mit Spielraum holt er selbst auf.
                     // Früher nur bei 4K – oder erst, nachdem er als gedrosselt erkannt war (siehe checkThrottled).
-                    val boosted = synchronized(throttledDecoders) { name in throttledDecoders }
-                    setFloat(MediaFormat.KEY_OPERATING_RATE, if (boosted && config.width * config.height <= 1920 * 1088) 120f else 60f)
+                    setFloat(MediaFormat.KEY_OPERATING_RATE, rate)
                 }
             }
             // Versuche je Decoder: 8 Bit erst wie Media3, dann schlicht. 10 Bit erst schlicht, dann wie Media3, dann über
             // die GPU (Decoder → SurfaceTexture → Anzeige per OpenGL): Der MediaTek-Decoder des 11T bricht genau beim
             // Umstellen auf HDR-Ausgabe an die Anzeige ab – mit der GPU als Abnehmer bekommt er andere Puffer.
+            // Gemerkt wird je Decoder UND Art Bild (Bittiefe, 4K): Früher galt die Einrichtung, die bei einem 10-Bit-Sender
+            // (schlicht zuerst) ein Bild brachte, danach für alles auf diesem Decoder. Kurzbericht 10.12.: Serien in 1080p24
+            // HEVC 8 Bit liefen so „schlicht wie VLC“, ohne Echtzeit-Vorrang und Arbeitstakt – der Decoder kam knapp nicht
+            // mit, alle ~11 s fielen ~5 Bilder als „zu spät“ weg (1.150–1.520 je Folge), das Nachfordern des Arbeitstakts
+            // im laufenden Betrieb wirkte nicht.
             val variants = variantsFor(config)
-            val order = workingVariant[name]?.takeIf { it in variants }?.let { listOf(it) + (variants - it) } ?: variants
+            val order = workingVariant[rememberKey]?.takeIf { it in variants }?.let { listOf(it) + (variants - it) } ?: variants
             variant = order[videoFailures % order.size]
             val tunedNow = variant == VARIANT_TUNED
             plainFormat = !tunedNow
@@ -1824,9 +1856,22 @@ class DnaEngineCore(
                     .onFailure { DnaLog.w(TAG, "Deinterlacing aus: ${it.message}") }.getOrNull()
             } else null
             val target = deinterlacer?.inputSurface ?: surface
+            // Arbeitstakt 60; war der Decoder in dieser Sitzung schon gedrosselt (siehe checkThrottled), bis Full HD 120.
+            // Lehnt er 120 ab, erst 60, dann schlicht.
+            val boosted = synchronized(throttledDecoders) { name in throttledDecoders } && config.width * config.height <= 1920 * 1088
+            var how = when (variant) { VARIANT_GPU -> "über die GPU"; VARIANT_PLAIN -> "schlicht"; else -> "" }
             codec = try {
-                if (tunedNow) startCodec(name, format(tuned = true), target) ?: startCodec(name, format(tuned = false), target, last = true)!!
-                else startCodec(name, format(tuned = false), target, last = true)!!
+                if (tunedNow) {
+                    var started: MediaCodec? = null
+                    for (rate in if (boosted) listOf(120f, 60f) else listOf(60f)) {
+                        started = startCodec(name, format(tuned = true, rate = rate), target, what = "Arbeitstakt ${rate.toInt()}")
+                        if (started != null) {
+                            how = "mit Arbeitstakt ${rate.toInt()}"
+                            break
+                        }
+                    }
+                    started ?: startCodec(name, format(tuned = false), target, last = true)!!.also { how = "schlicht (Arbeitstakt abgelehnt)" }
+                } else startCodec(name, format(tuned = false), target, last = true)!!
             } catch (e: Exception) {
                 deinterlacer?.release()
                 if (tunneled) tunnelFailed("Decoder startet nicht")
@@ -1836,14 +1881,15 @@ class DnaEngineCore(
             // noch, war syncLoop nie gesetzt und der Aufruf beendete die App (Absturz in 0.60.1 auf dem Fire TV).
             if (syncMode) videoHandler?.post { if (!released && video === this@VideoDecoder) syncLoop.run() }
             videoDecoderName = name + if (deinterlacer != null) " · Halbbilder → 50 B/s" else ""
+            videoSetup = how
             DnaLog.i(TAG, "Video: $name ${config.mime} ${config.width}×${config.height} ${config.bitDepth} Bit" +
-                (when (variant) { VARIANT_GPU -> " (über die GPU)"; VARIANT_PLAIN -> " (schlicht wie VLC)"; else -> "" }) +
+                (when (variant) { VARIANT_GPU -> " (über die GPU)"; VARIANT_PLAIN -> " (schlicht wie VLC)"; else -> " ($how)" }) +
                 (if (config.interlaced) ", Halbbilder" + (if (deinterlacer != null) " (GPU-Deinterlacing)" else "") else ""))
             listener.onInfo("DNA Engine · $name")
         }
 
-        /** Decoder anlegen und starten; null bei Fehler (mit [last] = wirft den Fehler weiter). */
-        private fun startCodec(name: String, format: MediaFormat, surface: Surface, last: Boolean = false): MediaCodec? {
+        /** Decoder anlegen und starten; null bei Fehler (mit [last] = wirft den Fehler weiter). [what]: Einrichtung fürs Protokoll. */
+        private fun startCodec(name: String, format: MediaFormat, surface: Surface, last: Boolean = false, what: String = ""): MediaCodec? {
             val codec = MediaCodec.createByCodecName(name)
             try {
                 // Wie Media3: asynchron erst ab Android 12. Davor (alle Fire-OS-Versionen, ältere Handys) synchron im
@@ -1869,7 +1915,7 @@ class DnaEngineCore(
             } catch (e: Exception) {
                 runCatching { codec.release() }
                 if (last) throw e
-                DnaLog.w(TAG, "Video-Decoder $name mit Echtzeit-Angaben: ${e.javaClass.simpleName} – ohne")
+                DnaLog.w(TAG, "Video-Decoder $name lehnt ${what.ifEmpty { "die Einrichtung" }} ab (${e.javaClass.simpleName}) – nächster Versuch")
                 return null
             }
         }
@@ -2037,8 +2083,11 @@ class DnaEngineCore(
             }
         }
 
-        /** Ausgabe zum passenden Zeitpunkt zeigen (oder verwerfen, wenn zu spät bzw. vor der Spulstelle). */
-        private fun render(index: Int, ptsUs: Long) {
+        /**
+         * Ausgabe zum passenden Zeitpunkt zeigen (oder verwerfen, wenn zu spät bzw. vor der Spulstelle). [first]: Das Bild
+         * kommt gerade aus dem Decoder (nicht ein zurückgehaltenes, das erneut geprüft wird).
+         */
+        private fun render(index: Int, ptsUs: Long, first: Boolean = true) {
             if (released) return
             noteDecodeSpeed(ptsUs)
             if (ptsUs < seekTargetUs - 1_000) {
@@ -2050,23 +2099,28 @@ class DnaEngineCore(
             if (!clock.started) clock.startFromVideo(ptsUs, hasAudio = audioPlayable)
             if ((paused || buffering) && firstFrameShown) {
                 // Angehalten: Bild bis zum Weiterspielen zurückhalten (das erste wird trotzdem gezeigt).
-                videoHandler?.postDelayed({ if (!released) guarded { render(index, ptsUs) } }, 20)
+                videoHandler?.postDelayed({ if (!released) guarded { render(index, ptsUs, first = false) } }, 20)
                 return
             }
-            val earlyUs = ((ptsUs - clock.nowUs() - avSyncUs) / playSpeed).toLong()
+            val clockUs = clock.nowUs()
+            val earlyUs = ((ptsUs - clockUs - avSyncUs) / playSpeed).toLong()
             if (live && kotlin.math.abs(earlyUs) > JUMP_US) {
                 // Zeitsprung im Bild (Live): Uhr neu ab diesem Bild.
                 clock.reset()
                 clock.startFromVideo(ptsUs, hasAudio = audioPlayable)
                 skipLandedUs = Long.MIN_VALUE
-                videoHandler?.post { if (!released) guarded { render(index, ptsUs) } }
+                lastOutNs = 0L
+                offsetBaseUs = Long.MIN_VALUE
+                videoHandler?.post { if (!released) guarded { render(index, ptsUs, first = false) } }
                 return
             }
             // Ab dem Schlüsselbild des letzten Sprungs gilt wieder alles (auch ein neuer Sprung).
             if (ptsUs >= skipLandedUs) skipLandedUs = Long.MIN_VALUE
             lastEarlyUs = earlyUs
+            if (first && firstFrameShown && !catchUpHold) noteLead(earlyUs)
             if (firstFrameShown) noteLateness(earlyUs)
             val nowNs = System.nanoTime()
+            if (first) noteOutput(clockUs, nowNs)
             // Anhaltend zu spät (über LATE_US, länger als eine Sekunde) oder weit zurück: Ton kurz anhalten statt Bilder
             // zu verwerfen (siehe startCatchUpHold). Gilt nicht im Tunneling (dort gleicht das Gerät selbst ab).
             if (firstFrameShown && !tunneled) {
@@ -2177,7 +2231,7 @@ class DnaEngineCore(
                     codec.releaseOutputBuffer(index, false)
                 }
                 firstFrameShown && earlyUs > holdUs ->
-                    videoHandler?.postDelayed({ if (!released) guarded { render(index, ptsUs) } }, ((earlyUs - holdUs) / 1000).coerceIn(1, 500))
+                    videoHandler?.postDelayed({ if (!released) guarded { render(index, ptsUs, first = false) } }, ((earlyUs - holdUs) / 1000).coerceIn(1, 500))
                 else -> {
                     val wantedNs = nowNs + earlyUs.coerceIn(0, HOLD_US) * 1000
                     val deint = deinterlacer
@@ -2194,7 +2248,7 @@ class DnaEngineCore(
                         firstFrameShown = true
                         if (videoStartUs == Long.MIN_VALUE) videoStartUs = ptsUs
                         videoFailures = 0
-                        rememberVariant(name, variant)
+                        rememberVariant(rememberKey, variant)
                         rememberHardware(softwareKey(config, live), failed = false)
                         listener.onFirstFrame()
                         startMark("erstes Bild gezeigt")
@@ -2304,9 +2358,91 @@ class DnaEngineCore(
             }.isSuccess
             synchronized(throttledDecoders) { throttledDecoders += name }
             DnaLog.w(TAG, "$name liefert nur ${(decodeSpeed * 100).toInt()} % Echtzeit bei $queued Bildern Vorrat (Bild ${-lastEarlyUs / 1000} ms zurück) – " +
-                (if (ok) "Arbeitstakt ${rate.toInt()} Bilder/s angefordert" else "Arbeitstakt lässt sich nicht ändern"))
+                (if (ok) "Arbeitstakt ${rate.toInt()} Bilder/s angefordert" else "Arbeitstakt lässt sich nicht ändern") +
+                // Im laufenden Betrieb nachgefordert wirkt das nicht auf jedem Decoder (Kurzbericht 10.12.: MediaTek HEVC, schlicht
+                // eingerichtet, danach unverändert alle ~11 s Bilder zu spät) – wie er eingerichtet ist, gehört dazu.
+                videoSetup.takeIf { it.isNotEmpty() }?.let { " (eingerichtet $it)" }.orEmpty())
         }
         private var maxBehindUs = 0L
+        // Vorsprung des Decoders: wie früh ein Bild aus dem Decoder kommt – nur beim ersten Mal, nicht beim erneuten Prüfen
+        // eines zurückgehaltenen Bildes („im Mittel … spät“ zählt beides und liegt so meist nahe der Haltegrenze). Der
+        // knappste Wert zeigt, wie nah der Decoder am Verwerfen war, bevor ein Bild als „zu spät“ wegfällt.
+        private var leadSumUs = 0L
+        private var leadCount = 0
+        private var leadMinUs = Long.MAX_VALUE
+
+        private fun noteLead(earlyUs: Long) {
+            leadSumUs += earlyUs
+            leadCount++
+            if (earlyUs < leadMinUs) leadMinUs = earlyUs
+        }
+
+        // Zwischen zwei Bildern aus dem Decoder: wie lange es dauerte (siehe outputGaps). Normal ist ein Bildabstand (24 B/s:
+        // 42 ms) – der Decoder läuft vor, bis seine Ausgabepuffer belegt sind, und bekommt dann je Bildwechsel einen zurück.
+        private var lastOutNs = 0L
+        private var lastOutClockUs = 0L
+        private var windowGapMs = 0L
+        // Uhr gegen echte Zeit (siehe clockJumps): Abstand beider und ein träger Mittelwert davon. Die Uhr ist geglättet (1/16
+        // je Abfrage), ein Sprung der Tonausgabe verteilt sich so über einige Bilder – von Bild zu Bild gemessen bliebe jeder
+        // Schritt klein. Gegen den Mittelwert zählt er einmal; seine Größe erscheint etwas zu klein (der Mittelwert zieht
+        // währenddessen schon nach, nachgerechnet: 200 ms erscheinen als 120–150 ms).
+        private var offsetBaseUs = Long.MIN_VALUE
+        private var jumpArmed = true
+        private var windowJumpUs = 0L
+
+        private fun noteOutput(clockUs: Long, nowNs: Long) {
+            // Nicht beim Aufholen (Halt, Auslassen, Sprung zum Schlüsselbild): Dort sind Lücken und Uhr gewollt anders.
+            val steady = firstFrameShown && !catchUpHold && !hurryInput && !skipToKey && skipLandedUs == Long.MIN_VALUE
+            if (!steady) {
+                lastOutNs = 0L
+                offsetBaseUs = Long.MIN_VALUE
+                return
+            }
+            if (lastOutNs != 0L) {
+                val gapNs = nowNs - lastOutNs
+                // Lief die Uhr dazwischen kaum (angehalten, gepuffert), sagt die Lücke nichts über den Decoder.
+                if (clockUs - lastOutClockUs - (gapNs / 1000 * playSpeed).toLong() <= -CLOCK_JUMP_US) {
+                    offsetBaseUs = Long.MIN_VALUE
+                } else {
+                    val gapMs = gapNs / 1_000_000
+                    if (gapMs > windowGapMs) windowGapMs = gapMs
+                    if (gapMs >= OUTPUT_GAP_MS) {
+                        outputGaps++
+                        if (gapMs > worstOutputGapMs) worstOutputGapMs = gapMs
+                    }
+                }
+            }
+            lastOutNs = nowNs
+            lastOutClockUs = clockUs
+            noteClockJump(clockUs, nowNs)
+        }
+
+        private fun noteClockJump(clockUs: Long, nowNs: Long) {
+            if (playSpeed != 1f) {
+                offsetBaseUs = Long.MIN_VALUE
+                return
+            }
+            val offsetUs = clockUs - nowNs / 1000
+            val base = offsetBaseUs
+            if (base == Long.MIN_VALUE) {
+                offsetBaseUs = offsetUs
+                jumpArmed = true
+                return
+            }
+            val aheadUs = offsetUs - base
+            if (aheadUs > windowJumpUs) windowJumpUs = aheadUs
+            if (jumpArmed && aheadUs >= CLOCK_JUMP_US) {
+                jumpArmed = false
+                clockJumps++
+            }
+            if (!jumpArmed) {
+                if (aheadUs / 1000 > worstClockJumpMs) worstClockJumpMs = aheadUs / 1000
+                // Erst wieder zählen, wenn der Mittelwert nachgezogen hat.
+                if (aheadUs < CLOCK_JUMP_US / 2) jumpArmed = true
+            }
+            // Gleichmäßige Abweichung (Ton an die Bildwechsel angeglichen, ±0,3 %) zieht der Mittelwert mit: kein Sprung.
+            offsetBaseUs = base + (offsetUs - base) / CLOCK_BASE_STEPS
+        }
 
         private fun noteLateness(earlyUs: Long) {
             lateSumUs += -earlyUs
@@ -2317,12 +2453,26 @@ class DnaEngineCore(
                 // Vorrat und Bildwechselrate dazu: Damit lässt sich aus dem Kurzbericht unterscheiden, ob der Decoder zu
                 // langsam ist (Vorrat voll), der Strom zu spät kommt (Vorrat leer) oder das Display nicht passt.
                 val period = VsyncSampler.periodNs
-                DnaLog.routine(TAG, "Bild: im Mittel ${lateSumUs / lateCount / 1000} ms spät, gezeigt $renderedFrames, verworfen $droppedFrames" +
+                val resample = displaySync.appliedPercent
+                DnaLog.routine(TAG, "Bild: im Mittel ${lateSumUs / lateCount / 1000} ms spät" +
+                    (if (leadCount > 0) ", Vorsprung Ø ${leadSumUs / leadCount / 1000} ms, knappster ${leadMinUs / 1000} ms" else "") +
+                    // Längste Pause zwischen zwei Bildern aus dem Decoder, und ob die Uhr dabei vorsprang (siehe noteOutput).
+                    (if (windowGapMs > 0) ", Decoder-Lücke bis $windowGapMs ms" else "") +
+                    (if (windowJumpUs >= CLOCK_JUMP_US / 2) ", Uhr sprang +${windowJumpUs / 1000} ms" else "") +
+                    ", gezeigt $renderedFrames, verworfen $droppedFrames" +
                     (if (droppedLate + skippedToKey > 0) " (zu spät $droppedLate, bis Schlüsselbild $skippedToKey, am weitesten zurück ${maxBehindUs / 1000} ms)" else "") +
                     (if (droppedNonRef > 0) ", ohne Bezug ausgelassen $droppedNonRef" else "") +
                     ", Decoder ${(decodeSpeed * 100).toInt()} % Echtzeit, Vorrat ${synchronized(lock) { videoQueue.size }} Bilder" +
                     (if (period > 0) ", Display ${"%.1f".format(java.util.Locale.GERMANY, 1e9 / period)} Hz" else "") +
+                    // Ton an die Bildwechsel angeglichen (DisplaySync): Steht das dauerhaft an der Grenze (±0,30 %), laufen
+                    // Uhr und Display weiter auseinander, als der Ausgleich schafft.
+                    (if (kotlin.math.abs(resample) >= 0.005) ", Ton an Bildwechsel ${"%+.2f".format(java.util.Locale.GERMANY, resample)} %" else "") +
                     (if (playSpeed != 1f) ", Tempo ${(playSpeed * 100).toInt()} %" else ""))
+                leadSumUs = 0
+                leadCount = 0
+                leadMinUs = Long.MAX_VALUE
+                windowGapMs = 0
+                windowJumpUs = 0
                 droppedNonRef = 0
                 droppedLate = 0
                 skippedToKey = 0
@@ -3386,7 +3536,14 @@ class DnaEngineCore(
         private const val SILENT_DECODER_MS = 6_000L
         /** Hardware-Decoder: so lange ohne erstes Bild nach dem ersten Schlüsselbild. */
         private const val HARDWARE_SILENT_MS = 4_000L
-        /** Je Decoder: ob die schlichte Einrichtung (wie VLC) ein Bild brachte (true) oder die wie Media3 (false). */
+        /**
+         * Schlüssel für [workingVariant]: Decoder, Bittiefe und 4K oder nicht – die Reihenfolge der Einrichtungen hängt
+         * davon ab (siehe [variantsFor]), was bei 4K 10 Bit klappt, sagt nichts über 1080p 8 Bit.
+         */
+        internal fun variantKey(name: String, cfg: VideoConfig): String =
+            "$name/${if (cfg.bitDepth >= 10) 10 else 8}/${if (cfg.width >= 3000 || cfg.height >= 2000) "4k" else "hd"}"
+
+        /** Je Decoder und Art Bild ([variantKey]): welche Einrichtung zuletzt ein Bild brachte (siehe [VARIANT_TUNED] …). */
         private val workingVariant: MutableMap<String, Int> by lazy {
             java.util.concurrent.ConcurrentHashMap<String, Int>().also { map ->
                 runCatching { decoderPrefs()?.all?.forEach { (k, v) -> if (k.startsWith("v:") && v is Int) map[k.removePrefix("v:")] = v } }
@@ -3429,10 +3586,10 @@ class DnaEngineCore(
             ctx.getSharedPreferences("dna_decoders_$version", android.content.Context.MODE_PRIVATE)
         }
 
-        private fun rememberVariant(name: String, variant: Int) {
-            if (workingVariant[name] == variant) return
-            workingVariant[name] = variant
-            runCatching { decoderPrefs()?.edit()?.putInt("v:$name", variant)?.apply() }
+        private fun rememberVariant(key: String, variant: Int) {
+            if (workingVariant[key] == variant) return
+            workingVariant[key] = variant
+            runCatching { decoderPrefs()?.edit()?.putInt("v:$key", variant)?.apply() }
         }
 
         private fun rememberHardware(key: String, failed: Boolean) {
@@ -3449,6 +3606,12 @@ class DnaEngineCore(
         /** Später als das ist ein Bild verworfen. */
         /** Bis so spät wird ein Bild noch gezeigt; danach nur, wenn seit dem letzten gezeigten [MIN_FRAME_GAP_NS] vergangen ist. */
         private const val LATE_US = 120_000L
+        /** So lange (ms) ohne Bild aus dem Decoder gilt bei ruhiger Wiedergabe als Stocken (siehe outputGaps). */
+        private const val OUTPUT_GAP_MS = 150L
+        /** So weit (µs) darf die Uhr ihrem trägen Mittelwert gegen die echte Zeit vorauslaufen, bevor es als Sprung zählt. */
+        private const val CLOCK_JUMP_US = 60_000L
+        /** Träger Mittelwert für Uhrsprünge: zieht je Bild um 1/48 nach (~2 s bei 24 Bildern/s). */
+        private const val CLOCK_BASE_STEPS = 48
         /** Eigener Software-Decoder: so viele fertige Bilder Vorrat (Full HD, je ~3 MB) gegen schwere Einzelbilder. */
         private const val SOFT_QUEUE_FRAMES = 6
         /** Zu späte Bilder werden in diesem Fenster gezählt (ab 3 eine Sparstufe mehr). */
