@@ -230,6 +230,16 @@ class DnaEngineCore(
      */
     @Volatile private var videoStalls = 0
     @Volatile private var worstVideoStallMs = 0L
+    /**
+     * Während ruhiger Wiedergabe kam so oft [OUTPUT_GAP_MS] oder länger kein Bild aus dem Decoder, höchstens so lange (ms) –
+     * und so oft sprang die Uhr gegen die echte Zeit um [CLOCK_JUMP_US] oder mehr vor, höchstens so weit (ms; siehe
+     * VideoDecoder.noteClockJump). Beides kostet Bilder „zu spät“, im Kurzbericht sah es gleich aus (10.12.: ~5 Bilder alle
+     * ~11 s, also ~200 ms Rückstand je Schub): Stockt der Decoder an einzelnen Bildern, oder springt die Uhr?
+     */
+    @Volatile private var outputGaps = 0
+    @Volatile private var worstOutputGapMs = 0L
+    @Volatile private var clockJumps = 0
+    @Volatile private var worstClockJumpMs = 0L
     @Volatile var renderedFrames = 0
     /** Zuletzt gemessene Geschwindigkeit des Bild-Decoders in % der Echtzeit (100 = schafft den Strom). */
     @Volatile var decoderSpeedPercent = 100
@@ -336,6 +346,10 @@ class DnaEngineCore(
         lastLateDropNs = 0L
         videoStalls = 0
         worstVideoStallMs = 0L
+        outputGaps = 0
+        worstOutputGapMs = 0L
+        clockJumps = 0
+        worstClockJumpMs = 0L
         clock.distrusts = 0
         start(startUs.coerceAtLeast(0), first = true)
     }
@@ -569,6 +583,8 @@ class DnaEngineCore(
         if (distrusts > 0) parts += "Uhr ohne Ton" + if (distrusts > 1) " ${distrusts}×" else ""
         if (passthrough) parts += "Ton durchgereicht"
         if (videoStalls > 0) parts += "Bild-Thread stand ${videoStalls}× bis $worstVideoStallMs ms"
+        if (outputGaps > 0) parts += "Decoder stockte ${outputGaps}× bis $worstOutputGapMs ms"
+        if (clockJumps > 0) parts += "Uhr sprang ${clockJumps}× bis $worstClockJumpMs ms vor"
         parts += "Decoder $decoderSpeedPercent %"
         videoSetup.takeIf { it.isNotEmpty() }?.let { parts += "eingerichtet $it" }
         return parts.joinToString(", ")
@@ -2086,12 +2102,15 @@ class DnaEngineCore(
                 videoHandler?.postDelayed({ if (!released) guarded { render(index, ptsUs, first = false) } }, 20)
                 return
             }
-            val earlyUs = ((ptsUs - clock.nowUs() - avSyncUs) / playSpeed).toLong()
+            val clockUs = clock.nowUs()
+            val earlyUs = ((ptsUs - clockUs - avSyncUs) / playSpeed).toLong()
             if (live && kotlin.math.abs(earlyUs) > JUMP_US) {
                 // Zeitsprung im Bild (Live): Uhr neu ab diesem Bild.
                 clock.reset()
                 clock.startFromVideo(ptsUs, hasAudio = audioPlayable)
                 skipLandedUs = Long.MIN_VALUE
+                lastOutNs = 0L
+                offsetBaseUs = Long.MIN_VALUE
                 videoHandler?.post { if (!released) guarded { render(index, ptsUs, first = false) } }
                 return
             }
@@ -2101,6 +2120,7 @@ class DnaEngineCore(
             if (first && firstFrameShown && !catchUpHold) noteLead(earlyUs)
             if (firstFrameShown) noteLateness(earlyUs)
             val nowNs = System.nanoTime()
+            if (first) noteOutput(clockUs, nowNs)
             // Anhaltend zu spät (über LATE_US, länger als eine Sekunde) oder weit zurück: Ton kurz anhalten statt Bilder
             // zu verwerfen (siehe startCatchUpHold). Gilt nicht im Tunneling (dort gleicht das Gerät selbst ab).
             if (firstFrameShown && !tunneled) {
@@ -2357,6 +2377,73 @@ class DnaEngineCore(
             if (earlyUs < leadMinUs) leadMinUs = earlyUs
         }
 
+        // Zwischen zwei Bildern aus dem Decoder: wie lange es dauerte (siehe outputGaps). Normal ist ein Bildabstand (24 B/s:
+        // 42 ms) – der Decoder läuft vor, bis seine Ausgabepuffer belegt sind, und bekommt dann je Bildwechsel einen zurück.
+        private var lastOutNs = 0L
+        private var lastOutClockUs = 0L
+        private var windowGapMs = 0L
+        // Uhr gegen echte Zeit (siehe clockJumps): Abstand beider und ein träger Mittelwert davon. Die Uhr ist geglättet (1/16
+        // je Abfrage), ein Sprung der Tonausgabe verteilt sich so über einige Bilder – von Bild zu Bild gemessen bliebe jeder
+        // Schritt klein. Gegen den Mittelwert zählt er einmal; seine Größe erscheint etwas zu klein (der Mittelwert zieht
+        // währenddessen schon nach, nachgerechnet: 200 ms erscheinen als 120–150 ms).
+        private var offsetBaseUs = Long.MIN_VALUE
+        private var jumpArmed = true
+        private var windowJumpUs = 0L
+
+        private fun noteOutput(clockUs: Long, nowNs: Long) {
+            // Nicht beim Aufholen (Halt, Auslassen, Sprung zum Schlüsselbild): Dort sind Lücken und Uhr gewollt anders.
+            val steady = firstFrameShown && !catchUpHold && !hurryInput && !skipToKey && skipLandedUs == Long.MIN_VALUE
+            if (!steady) {
+                lastOutNs = 0L
+                offsetBaseUs = Long.MIN_VALUE
+                return
+            }
+            if (lastOutNs != 0L) {
+                val gapNs = nowNs - lastOutNs
+                // Lief die Uhr dazwischen kaum (angehalten, gepuffert), sagt die Lücke nichts über den Decoder.
+                if (clockUs - lastOutClockUs - (gapNs / 1000 * playSpeed).toLong() <= -CLOCK_JUMP_US) {
+                    offsetBaseUs = Long.MIN_VALUE
+                } else {
+                    val gapMs = gapNs / 1_000_000
+                    if (gapMs > windowGapMs) windowGapMs = gapMs
+                    if (gapMs >= OUTPUT_GAP_MS) {
+                        outputGaps++
+                        if (gapMs > worstOutputGapMs) worstOutputGapMs = gapMs
+                    }
+                }
+            }
+            lastOutNs = nowNs
+            lastOutClockUs = clockUs
+            noteClockJump(clockUs, nowNs)
+        }
+
+        private fun noteClockJump(clockUs: Long, nowNs: Long) {
+            if (playSpeed != 1f) {
+                offsetBaseUs = Long.MIN_VALUE
+                return
+            }
+            val offsetUs = clockUs - nowNs / 1000
+            val base = offsetBaseUs
+            if (base == Long.MIN_VALUE) {
+                offsetBaseUs = offsetUs
+                jumpArmed = true
+                return
+            }
+            val aheadUs = offsetUs - base
+            if (aheadUs > windowJumpUs) windowJumpUs = aheadUs
+            if (jumpArmed && aheadUs >= CLOCK_JUMP_US) {
+                jumpArmed = false
+                clockJumps++
+            }
+            if (!jumpArmed) {
+                if (aheadUs / 1000 > worstClockJumpMs) worstClockJumpMs = aheadUs / 1000
+                // Erst wieder zählen, wenn der Mittelwert nachgezogen hat.
+                if (aheadUs < CLOCK_JUMP_US / 2) jumpArmed = true
+            }
+            // Gleichmäßige Abweichung (Ton an die Bildwechsel angeglichen, ±0,3 %) zieht der Mittelwert mit: kein Sprung.
+            offsetBaseUs = base + (offsetUs - base) / CLOCK_BASE_STEPS
+        }
+
         private fun noteLateness(earlyUs: Long) {
             lateSumUs += -earlyUs
             lateCount++
@@ -2369,6 +2456,9 @@ class DnaEngineCore(
                 val resample = displaySync.appliedPercent
                 DnaLog.routine(TAG, "Bild: im Mittel ${lateSumUs / lateCount / 1000} ms spät" +
                     (if (leadCount > 0) ", Vorsprung Ø ${leadSumUs / leadCount / 1000} ms, knappster ${leadMinUs / 1000} ms" else "") +
+                    // Längste Pause zwischen zwei Bildern aus dem Decoder, und ob die Uhr dabei vorsprang (siehe noteOutput).
+                    (if (windowGapMs > 0) ", Decoder-Lücke bis $windowGapMs ms" else "") +
+                    (if (windowJumpUs >= CLOCK_JUMP_US / 2) ", Uhr sprang +${windowJumpUs / 1000} ms" else "") +
                     ", gezeigt $renderedFrames, verworfen $droppedFrames" +
                     (if (droppedLate + skippedToKey > 0) " (zu spät $droppedLate, bis Schlüsselbild $skippedToKey, am weitesten zurück ${maxBehindUs / 1000} ms)" else "") +
                     (if (droppedNonRef > 0) ", ohne Bezug ausgelassen $droppedNonRef" else "") +
@@ -2381,6 +2471,8 @@ class DnaEngineCore(
                 leadSumUs = 0
                 leadCount = 0
                 leadMinUs = Long.MAX_VALUE
+                windowGapMs = 0
+                windowJumpUs = 0
                 droppedNonRef = 0
                 droppedLate = 0
                 skippedToKey = 0
@@ -3514,6 +3606,12 @@ class DnaEngineCore(
         /** Später als das ist ein Bild verworfen. */
         /** Bis so spät wird ein Bild noch gezeigt; danach nur, wenn seit dem letzten gezeigten [MIN_FRAME_GAP_NS] vergangen ist. */
         private const val LATE_US = 120_000L
+        /** So lange (ms) ohne Bild aus dem Decoder gilt bei ruhiger Wiedergabe als Stocken (siehe outputGaps). */
+        private const val OUTPUT_GAP_MS = 150L
+        /** So weit (µs) darf die Uhr ihrem trägen Mittelwert gegen die echte Zeit vorauslaufen, bevor es als Sprung zählt. */
+        private const val CLOCK_JUMP_US = 60_000L
+        /** Träger Mittelwert für Uhrsprünge: zieht je Bild um 1/48 nach (~2 s bei 24 Bildern/s). */
+        private const val CLOCK_BASE_STEPS = 48
         /** Eigener Software-Decoder: so viele fertige Bilder Vorrat (Full HD, je ~3 MB) gegen schwere Einzelbilder. */
         private const val SOFT_QUEUE_FRAMES = 6
         /** Zu späte Bilder werden in diesem Fenster gezählt (ab 3 eine Sparstufe mehr). */
