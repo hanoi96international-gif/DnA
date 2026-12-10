@@ -756,7 +756,12 @@ class PlayerActivity : ComponentActivity() {
             }
             val active = p.playWhenReady && p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
             val waiting = active && p.playbackState == Player.STATE_BUFFERING
-            if (everReady && waiting && !liveWaiting) {
+            // Laden nach dem Spulen ist kein Ruckler: Kurzbericht 10.12. – Folgen mit 22–24 s Puffer standen mit „Ruckler 2–3“
+            // im Protokoll, gezählt war jedes Spulen am Anfang (Vorspann übersprungen, viermal ±30 s).
+            // Bleibt ein Player beim Spulen bereit (Ziel schon im Puffer), kommt kein Wechsel des Zustands: hier zurücksetzen.
+            if (p.playbackState == Player.STATE_READY) seekWaiting = false
+            val stalled = waiting && !seekWaiting
+            if (everReady && stalled && !liveWaiting) {
                 watchStalls++
                 if (isLive) {
                     liveStalls.addLast(SystemClock.elapsedRealtime())
@@ -765,8 +770,8 @@ class PlayerActivity : ComponentActivity() {
             }
             // Auch bei Filmen: Kurzbericht 29.11. 21:47 – 4K-Film puffert ständig, im Protokoll standen weder Ruckler
             // noch Puffer noch Datenrate (nur bei Sendern gezählt).
-            if (everReady) sampleWatch(p, waiting)
-            liveWaiting = waiting
+            if (everReady) sampleWatch(p, stalled)
+            liveWaiting = stalled
             val frozen = active && p.playbackState == Player.STATE_READY && p.currentPosition == lastPosition
             lastPosition = p.currentPosition
             stalledSeconds = if (waiting || frozen) stalledSeconds + 1 else 0
@@ -1160,6 +1165,8 @@ class PlayerActivity : ComponentActivity() {
     private var watchErrorsAtStart = 0
 
     // Für den Kurzbericht (WatchLog): je Sender Ruckler, knappster Puffer, Datenrate und Netz.
+    /** Gespult, Player noch nicht wieder bereit: Laden gilt nicht als Ruckler. */
+    private var seekWaiting = false
     private var watchStalls = 0
     private var watchStallSeconds = 0
     private var watchMinBufferMs = -1L
@@ -1178,6 +1185,7 @@ class PlayerActivity : ComponentActivity() {
         (SystemClock.elapsedRealtime() - watchStartedAt).coerceAtMost(watchActiveMs + 1_000).coerceAtLeast(0L)
 
     private fun resetWatchStats() {
+        seekWaiting = false
         watchStalls = 0
         watchStallSeconds = 0
         watchMinBufferMs = -1L
@@ -1201,7 +1209,11 @@ class PlayerActivity : ComponentActivity() {
         if (waiting) watchStallSeconds++
         // Erst nach dem Einschwingen (20 s): Davor ist der Puffer noch im Aufbau und die Datenrate geschätzt.
         if (SystemClock.elapsedRealtime() - watchStartedAt < 20_000) return
-        if (p.isPlaying) {
+        // Knappster Puffer nicht, wenn der Rest des Films schon geladen ist: Zum Ende hin läuft der Vorrat planmäßig auf 0
+        // (Kurzbericht 10.12.: „Puffer am knappsten 0 s“ bei einer Folge ohne einen einzigen Ruckler – es war ihr Ende).
+        val duration = p.duration
+        val loadedToEnd = !isLive && duration != C.TIME_UNSET && duration > 0 && p.bufferedPosition >= duration - END_LOADED_SLACK_MS
+        if (p.isPlaying && !loadedToEnd) {
             val buffered = p.totalBufferedDuration
             if (watchMinBufferMs < 0 || buffered < watchMinBufferMs) watchMinBufferMs = buffered
             val rate = stats.bandwidth
@@ -6097,6 +6109,7 @@ class PlayerActivity : ComponentActivity() {
     private val playerListener = object : Player.Listener {
         override fun onPlaybackStateChanged(state: Int) {
             buffering = state == Player.STATE_BUFFERING || state == Player.STATE_IDLE
+            if (state == Player.STATE_READY || state == Player.STATE_IDLE || state == Player.STATE_ENDED) seekWaiting = false
             if (state == Player.STATE_READY) {
                 retries = 0
                 slowRetries = 0
@@ -6153,6 +6166,8 @@ class PlayerActivity : ComponentActivity() {
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
             // Nach einem Sprung zeigt der Taktgeber eine schon laufende Zeile: deren Beginn ist unbekannt.
             if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                // Bis der Player wieder bereit ist, ist Laden die Folge des Spulens, kein Ruckler (siehe Wiedergabe-Protokoll).
+                seekWaiting = true
                 ignoreReferenceUntil = SystemClock.elapsedRealtime() + 1_500
                 referenceShowing = false
                 // Großer Sprung mit geladenen Untertiteln: dort einmal still am Ton nachprüfen.
@@ -6833,6 +6848,8 @@ class PlayerActivity : ComponentActivity() {
         private const val SPEECH_FIRST_CHECK_MS = 2_000L
         /** So weit lädt der Player voraus, solange geladene Untertitel am Ton ausgerichtet werden (µs). */
         private const val SUBTITLE_READ_AHEAD_US = 150_000_000L
+        /** Film bis auf so viel (ms) geladen: der Rest liegt im Puffer, ein kleiner Vorrat ist dann kein Engpass. */
+        private const val END_LOADED_SLACK_MS = 3_000L
         /**
          * So lange auf Ton aus der Auswertung nebenbei warten, bevor der Ton im Gerät dekodiert wird (Soundbar). Die
          * Auswertung liefert, wenn sie geht, schon nach wenigen Sekunden Ton (weites Vorausladen); kommt nach 15 s nichts,
