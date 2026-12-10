@@ -93,21 +93,30 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
             }
         })
         registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            /** Name der Seite für den Kurzbericht („Seitenwechsel: Player onPause“). */
+            fun page(activity: Activity) = when (activity) {
+                is MainActivity -> "Menü"
+                is de.ayutv.player.PlayerActivity -> "Player"
+                else -> activity.javaClass.simpleName
+            }
             override fun onActivityResumed(activity: Activity) {
+                de.ayutv.ui.UiPerformance.lifecycle(page(activity), "onResume")
                 container.foreground = java.lang.ref.WeakReference(activity)
                 de.ayutv.ui.UiPerformance.inPlayer = activity !is MainActivity
                 // Ruckeln der Menüs messen (für den Fehlerbericht); der Player zählt seine Bilder selbst.
                 if (activity is MainActivity) de.ayutv.ui.UiPerformance.watch(activity)
             }
             override fun onActivityPaused(activity: Activity) {
+                de.ayutv.ui.UiPerformance.lifecycle(page(activity), "onPause")
                 if (container.foreground?.get() === activity) container.foreground = null
                 de.ayutv.ui.UiPerformance.unwatch(activity)
             }
-            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
-            override fun onActivityStarted(activity: Activity) = Unit
-            override fun onActivityStopped(activity: Activity) = Unit
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) =
+                de.ayutv.ui.UiPerformance.lifecycle(page(activity), "onCreate")
+            override fun onActivityStarted(activity: Activity) = de.ayutv.ui.UiPerformance.lifecycle(page(activity), "onStart")
+            override fun onActivityStopped(activity: Activity) = de.ayutv.ui.UiPerformance.lifecycle(page(activity), "onStop")
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
-            override fun onActivityDestroyed(activity: Activity) = Unit
+            override fun onActivityDestroyed(activity: Activity) = de.ayutv.ui.UiPerformance.lifecycle(page(activity), "onDestroy")
         })
         // Kindersicherung: Nach jedem Start ist wieder alles gesperrt (vor allem anderen anwenden).
         container.scope.launch {
