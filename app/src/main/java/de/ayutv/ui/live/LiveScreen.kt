@@ -734,7 +734,17 @@ private fun ChannelDetails(focusedState: State<ChannelEntity?>, modifier: Modifi
 /** Laufende Mini-Vorschau: Player und Sender, für den er gerade läuft. */
 private class LivePreview {
     var player by mutableStateOf<de.ayutv.player.dna.engine.DnaEnginePlayer?>(null)
-    var key by mutableStateOf<String?>(null)
+    private var playingKey by mutableStateOf<String?>(null)
+    /**
+     * Sender, für den die Vorschau gerade läuft (null = keine). Die Ruckel-Messung zählt Bilder mit laufender Vorschau für
+     * sich: Jedes Videobild zeichnet das Menü neu (TextureView, bis zu 50 je Sekunde), das sagt nichts über die Bedienung.
+     */
+    var key: String?
+        get() = playingKey
+        set(value) {
+            playingKey = value
+            de.ayutv.ui.UiPerformance.previewPlaying = value != null
+        }
     @Volatile var agent: String? = null
 
     /** Sofort beenden und Verbindung schließen (vor dem Abspielen: viele Konten erlauben nur eine Verbindung). */

@@ -39,7 +39,12 @@ import kotlinx.coroutines.delay
 
 /** Letzte Bedienung (Fernbedienung) und ob der Ruhebildschirm gerade zu sehen ist. */
 class Idle {
-    var lastInput by mutableLongStateOf(System.currentTimeMillis())
+    /**
+     * Zeit der letzten Taste. Bewusst kein Compose-Zustand: Jede Taste (gedrückt, losgelassen, gehalten) setzte ihn neu, der
+     * Ruhebildschirm wurde neu aufgebaut und begann seine Wartezeit von vorn – bei jedem Fokuswechsel in den Menüs.
+     * Die Wartezeit liest ihn stattdessen, wenn sie abläuft.
+     */
+    @Volatile var lastInput = System.currentTimeMillis()
         private set
     var showing by mutableStateOf(false)
     /** Die Taste, die den Ruhebildschirm beendet hat, soll auch beim Loslassen nichts auslösen. */
@@ -67,9 +72,15 @@ fun AmbientScreen(idle: Idle) {
     val container = LocalContainer.current
     val settings by container.settings.settings.collectAsStateWithLifecycle(initialValue = null)
     val enabled = settings?.ambient == true
-    LaunchedEffect(enabled, idle.lastInput) {
+    LaunchedEffect(enabled, idle.showing) {
         if (!enabled) { idle.showing = false; return@LaunchedEffect }
-        delay(IDLE_MS)
+        if (idle.showing) return@LaunchedEffect
+        // Warten, bis [IDLE_MS] lang keine Taste kam; jede Taste dazwischen schiebt das Ende hinaus.
+        while (true) {
+            val left = idle.lastInput + IDLE_MS - System.currentTimeMillis()
+            if (left <= 0) break
+            delay(left)
+        }
         idle.showing = true
     }
     if (!idle.showing) return

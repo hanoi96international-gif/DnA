@@ -90,7 +90,14 @@ class MainActivity : ComponentActivity() {
             if (event.action == KeyEvent.ACTION_UP) (application as AyuApp).container.searchRequests.value = ""
             return true
         }
-        return super.dispatchKeyEvent(event)
+        // Wie lange der Hauptthread mit der Taste beschäftigt ist (Fokuswechsel, Klick): Android meldet das nirgends, im
+        // Kurzbericht stand es nur als „vorher belegt“ beim nächsten Bild.
+        val started = de.ayutv.ui.UiPerformance.keyStarted()
+        try {
+            return super.dispatchKeyEvent(event)
+        } finally {
+            de.ayutv.ui.UiPerformance.keyFinished(started, down = event.action == KeyEvent.ACTION_DOWN)
+        }
     }
 
     /**

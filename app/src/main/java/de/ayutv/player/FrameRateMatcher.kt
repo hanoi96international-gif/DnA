@@ -133,6 +133,13 @@ class FrameRateMatcher(private val activity: Activity) {
         fun applyKept(activity: Activity, enabled: Boolean) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
             val wanted = if (enabled) keptModeId else 0
+            // Läuft der Fernseher noch in einem anderen Modus (zurück aus einer Serie mit 23,976 Hz), schaltet er gleich um:
+            // Bild 1–3 s schwarz, das System hält Fenster und Grafik an. Die Ruckel-Messung der Menüs zählt das für sich.
+            @Suppress("DEPRECATION")
+            val current = runCatching { activity.windowManager.defaultDisplay.mode.modeId }.getOrDefault(0)
+            if (wanted != 0 && current != 0 && current != wanted) {
+                de.ayutv.ui.UiPerformance.displaySwitching(Timing.MAX_SWITCH_MS + Timing.SETTLE_MS)
+            }
             val attributes = activity.window.attributes
             if (attributes.preferredDisplayModeId == wanted) return
             attributes.preferredDisplayModeId = wanted
@@ -171,6 +178,7 @@ class FrameRateMatcher(private val activity: Activity) {
         finishSwitch()
         switching = true
         onSwitch(true)
+        de.ayutv.ui.UiPerformance.displaySwitching(Timing.MAX_SWITCH_MS + Timing.SETTLE_MS)
         val manager = activity.getSystemService(DisplayManager::class.java)
         val displayId = activity.windowManager.defaultDisplay.displayId
         val l = object : DisplayManager.DisplayListener {

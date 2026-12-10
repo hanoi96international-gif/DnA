@@ -3,9 +3,11 @@ package de.ayutv.ui
 import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.view.Display
 import android.view.FrameMetrics
 import android.view.Window
 import androidx.compose.runtime.getValue
@@ -63,6 +65,7 @@ object UiPerformance {
         }
         fun text(): String {
             val total = frames.get()
+            if (total == 0L) return "0 Bilder"
             fun share(n: Long) = String.format(java.util.Locale.GERMAN, "%.1f %%", n * 100.0 / total)
             return "$total Bilder, über ${SLOW_MS} ms: ${share(slow.get())}, über ${VERY_SLOW_MS} ms: ${share(verySlow.get())}, längstes ${worstMs.get()} ms"
         }
@@ -93,17 +96,90 @@ object UiPerformance {
     }
     private val calm = Counter()
     private val loading = Counter()
+    /**
+     * Bilder beim Seitenwechsel (Player öffnet oder schließt) und während der Fernseher die Bildwiederholrate umschaltet.
+     * Kurzbericht 10.12.: 31 % der Menü-Bilder langsam, auf „Start“ 88 %, längstes 1445 ms – nach Serien (23,976 Hz) ging
+     * der Fernseher beim Zurückkehren jedes Mal auf 50 Hz, das Bild war 1–3 s schwarz und das System hielt Grafik und
+     * Fensterverwaltung an. Davon sieht man nichts, es verdeckte aber, wie flüssig die Bedienung selbst läuft: Diese Bilder
+     * zählen deshalb für sich und nicht bei „ruhig“, den Bereichen und den Teilzeiten.
+     */
+    private val switching = Counter()
     /** Je Bereich (Start, Live TV, TV-Guide …) eigene Zählung: zeigt im Gerätecheck, wo es ruckelt. */
     private val bySection = java.util.concurrent.ConcurrentHashMap<String, Counter>()
     /** Bereich, der gerade zu sehen ist (von der Oberfläche gesetzt). */
     @Volatile var section: String = ""
     /** Vorne liegende Seite (Menüs oder Player): lange Aufgaben werden ihr zugeordnet. */
     @Volatile var inPlayer: Boolean = false
+    /** Läuft in Live TV die Mini-Vorschau? Dann zählen Bilder und Tasten dort als „Live TV mit Vorschau“. */
+    @Volatile var previewPlaying: Boolean = false
+    /** Bereich für die Zählung: mit laufender Vorschau eigens, weil dann jedes Videobild das Menü neu zeichnet. */
+    private fun area(): String = section.ifEmpty { "Menü" }.let { if (previewPlaying) "$it mit Vorschau" else it }
 
     /** Lädt gerade etwas im Hintergrund (Playlist, TV-Guide)? Von der App gesetzt. */
     @Volatile var busy: () -> Boolean = { false }
-    private var thread: HandlerThread? = null
+    private fun busyNow() = runCatching { busy() }.getOrDefault(false)
     private val listeners = HashMap<Window, Window.OnFrameMetricsAvailableListener>()
+    /** Eigener Thread für die Bildzeiten und die Meldungen der Anzeige (nicht der Hauptthread). */
+    private var statsHandler: Handler? = null
+    private fun statsHandler(): Handler =
+        statsHandler ?: Handler(HandlerThread("frame-stats").apply { start() }.looper).also { statsHandler = it }
+
+    // ------------------------------------------------------------------ Seitenwechsel und Umschalten der Anzeige
+
+    /** Zeitraum (System.nanoTime), in dem gerade etwas umschaltet; jeder neue Anlass verlängert ihn. */
+    private class Span {
+        @Volatile private var from = 0L
+        @Volatile private var until = 0L
+        @Synchronized fun hold(ms: Long) {
+            val now = System.nanoTime()
+            if (until == 0L || now > until) from = now
+            until = maxOf(until, now + ms * 1_000_000)
+        }
+        /** Überschneidet sich [startNs]…[endNs] mit dem Zeitraum? */
+        fun overlaps(startNs: Long, endNs: Long): Boolean = until != 0L && endNs >= from && startNs <= until
+    }
+    /** Seitenwechsel: kurz nach jedem Schritt im Lebenszyklus einer Seite (Menü, Player). */
+    private val pageSwitch = Span()
+    /** Der Fernseher schaltet die Bildwiederholrate um (angefordert oder gemeldet). */
+    private val displaySwitch = Span()
+    private var displayListener: DisplayManager.DisplayListener? = null
+    @Volatile private var displayModeId = 0
+    private val displayModeChanges = AtomicLong()
+
+    /**
+     * Schritt im Lebenszyklus einer Seite, von der App gemeldet ([page] z. B. „Player“, [step] „onPause“). Lange Aufgaben,
+     * in denen das passiert, heißen danach („Seitenwechsel: Player onPause“) – im Kurzbericht standen sie nur als
+     * „ActivityThread$H/null“. Die Bilder kurz danach zählen zum Seitenwechsel.
+     */
+    fun lifecycle(page: String, step: String) {
+        pageSwitch.hold(PAGE_SWITCH_MS)
+        if (taskStartNs != 0L && taskSteps.size < 8) taskSteps += page to step
+    }
+
+    /** Die App fordert einen anderen Anzeigemodus an: Bis er steht (höchstens [maxMs]), zählt alles zum Umschalten. */
+    fun displaySwitching(maxMs: Long) = displaySwitch.hold(maxMs)
+
+    /** Meldet der Fernseher einen neuen Modus, zählt das Umschalten mit (auch die Wechsel, die der Player auslöst). */
+    private fun watchDisplay(context: Context) {
+        if (displayListener != null) return
+        val manager = context.getSystemService(DisplayManager::class.java) ?: return
+        fun mode() = runCatching { manager.getDisplay(Display.DEFAULT_DISPLAY)?.mode?.modeId ?: 0 }.getOrDefault(0)
+        displayModeId = mode()
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId != Display.DEFAULT_DISPLAY) return
+                val now = mode()
+                if (now == 0 || now == displayModeId) return
+                displayModeId = now
+                displayModeChanges.incrementAndGet()
+                // Modus steht, HDMI synchronisiert aber noch neu (Bild schwarz).
+                displaySwitch.hold(DISPLAY_SETTLE_MS)
+            }
+        }
+        runCatching { manager.registerDisplayListener(listener, statsHandler()) }.onSuccess { displayListener = listener }
+    }
 
     // ------------------------------------------------------------------ Lange Aufgaben auf dem Hauptthread
 
@@ -115,6 +191,10 @@ object UiPerformance {
     @Volatile private var mainWatched = false
     @Volatile private var taskStartNs = 0L
     private var taskName: String? = null
+    /** Die laufende „Aufgabe“ ist ein Tastendruck (kein Eintrag der Nachrichten-Schleife). */
+    private var keyTask = false
+    /** Schritte im Lebenszyklus während der laufenden Aufgabe (nur Hauptthread), z. B. „Player“ to „onPause“. */
+    private val taskSteps = ArrayList<Pair<String, String>>(8)
     /** Stelle im eigenen Code, an der die laufende lange Aufgabe gerade steckte (vom Prüf-Thread gelesen). */
     @Volatile private var taskSample: String? = null
 
@@ -139,64 +219,208 @@ object UiPerformance {
                     counts.clear()
                 }
                 val stack = runCatching { main.stackTrace }.getOrNull() ?: continue
-                val own = stack.firstOrNull { it.className.startsWith("de.ayutv") && !it.className.startsWith("de.ayutv.ui.UiPerformance") }
-                // Wo der Hauptthread wirklich steckt (oft im System: Keystore, MediaCodec, Datei), dazu die eigene Stelle.
-                val top = stack.firstOrNull()?.takeIf { it !== own && !it.className.startsWith("de.ayutv") }
-                fun short(e: StackTraceElement) = "${e.className.substringAfterLast('.').substringBefore('$')}.${e.methodName}"
-                val label = (own?.let(::short) ?: "?") + (top?.let { " in ${short(it)}" } ?: "")
+                val label = stackLabel(stack)
                 counts[label] = (counts[label] ?: 0) + 1
                 // Gehört die Probe noch zu derselben Aufgabe?
                 if (taskStartNs == started) taskSample = counts.maxByOrNull { it.value }?.key
             }
-        }, "main-sampler").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }.start()
+        }, "main-sampler").apply {
+            isDaemon = true
+            // Normale Priorität: Mit der niedrigsten kam der Prüf-Thread auf dem ausgelasteten Gerät oft nicht dran
+            // (Kurzbericht 10.12.: „Start: ActivityThread$H 12× Ø 94 ms“ ohne eine einzige Probe). Er schläft fast immer und
+            // liest den Stapel nur, solange eine Aufgabe länger als [SAMPLE_AFTER_MS] läuft.
+            priority = Thread.NORM_PRIORITY
+        }.start()
+    }
+
+    /**
+     * Wo der Hauptthread gerade steckt: die Stelle in DnA-TV („?“ = keine, nur System) und, wenn er im System wartet,
+     * worauf. Wartet er auf einen anderen Prozess (Binder), steht dort der gefragte Dienst statt „BinderProxy.transactNative“,
+     * z. B. „Binder IActivityTaskManager.activityPaused“: Die Seite meldet sich ab, das System schaltet dabei die Anzeige um.
+     */
+    internal fun stackLabel(stack: Array<StackTraceElement>): String {
+        val own = stack.firstOrNull { it.className.startsWith("de.ayutv") && !it.className.startsWith("de.ayutv.ui.UiPerformance") }
+        // Wo der Hauptthread wirklich steckt (oft im System: Keystore, MediaCodec, Datei), dazu die eigene Stelle.
+        val top = stack.firstOrNull()?.takeIf { it !== own && !it.className.startsWith("de.ayutv") }
+        fun short(e: StackTraceElement) = "${e.className.substringAfterLast('.').substringBefore('$')}.${e.methodName}"
+        val where = top?.let { t ->
+            if (t.className != "android.os.BinderProxy") short(t)
+            else stack.firstOrNull { it.className.endsWith("\$Stub\$Proxy") }?.let { "Binder ${short(it)}" } ?: short(t)
+        }
+        return (own?.let(::short) ?: "?") + (where?.let { " in $it" } ?: "")
     }
 
     private fun watchMainThread() {
         if (mainWatched) return
         mainWatched = true
         startSampler()
-        android.os.Looper.getMainLooper().setMessageLogging { line ->
-            if (line.startsWith(">>>>> Dispatching")) {
-                taskSample = null
-                taskStartNs = System.nanoTime()
-                taskName = line
-            } else if (line.startsWith("<<<<< Finished") && taskStartNs != 0L) {
-                val ms = (System.nanoTime() - taskStartNs) / 1_000_000
-                taskStartNs = 0L
-                // Bilder selbst (Choreographer) zählen schon oben; hier nur, was dazwischen den Hauptthread belegt.
-                if (ms >= LONG_TASK_MS && "Choreographer" !in taskName.orEmpty() && !runCatching { busy() }.getOrDefault(false)) {
-                    // „>>>>> Dispatching to Handler (android.view.Choreographer$FrameHandler) {…} android.view.Choreographer$FrameDisplayEventReceiver@…: 0“
-                    val name = taskName.orEmpty().substringAfter("Handler (").let { h ->
-                        val handler = h.substringBefore(')').substringAfterLast('.')
-                        val callback = h.substringAfter("} ", "").substringBefore('@').substringBefore(':').substringAfterLast('.')
-                        "$handler/$callback" + (taskSample?.let { " @ $it" } ?: "")
-                    }.take(120).let { "${if (inPlayer) "Player" else section.ifEmpty { "Menü" }}: $it" }
-                    val entry = longTasks.getOrPut(name) { LongArray(2) }
-                    synchronized(entry) { entry[0]++; entry[1] += ms }
-                    if (longTasks.size > 60) longTasks.keys.firstOrNull()?.let { longTasks.remove(it) }
+        android.os.Looper.getMainLooper().setMessageLogging { line -> onLooperLine(line) }
+    }
+
+    /** Zeile der Nachrichten-Schleife des Hauptthreads (Beginn und Ende jeder Aufgabe). */
+    internal fun onLooperLine(line: String) {
+        if (line.startsWith(">>>>> Dispatching")) {
+            taskSample = null
+            taskSteps.clear()
+            keyTask = false
+            taskName = line
+            taskStartNs = System.nanoTime()
+        } else if (line.startsWith("<<<<< Finished") && taskStartNs != 0L && !keyTask) {
+            val started = taskStartNs
+            val ms = (System.nanoTime() - started) / 1_000_000
+            taskStartNs = 0L
+            // Bilder selbst (Choreographer) zählen schon oben; hier nur, was dazwischen den Hauptthread belegt.
+            if (ms >= LONG_TASK_MS && "Choreographer" !in taskName.orEmpty() && !busyNow()) {
+                // „>>>>> Dispatching to Handler (android.view.Choreographer$FrameHandler) {…} android.view.Choreographer$FrameDisplayEventReceiver@…: 0“
+                // bzw. ohne Runnable „… (android.app.ActivityThread$H) {…} null: 159“ (Nummer des Auftrags).
+                val h = taskName.orEmpty().substringAfter("Handler (")
+                val handler = h.substringBefore(')').substringAfterLast('.')
+                val callback = h.substringAfter("} ", "").substringBefore('@').substringBefore(':').substringAfterLast('.')
+                val job = when {
+                    taskSteps.isNotEmpty() -> stepsText()
+                    callback == "null" -> "$handler/" + systemJob(handler, h.substringAfter("} ", "").substringAfter(": ", "").trim())
+                    else -> "$handler/$callback"
                 }
+                noteLongTask(job, ms, started)
+            }
+            taskSteps.clear()
+        }
+    }
+
+    /** „Player onStop+onDestroy, Menü onStart“ aus den gemeldeten Schritten. */
+    private fun stepsText(): String {
+        val out = StringBuilder()
+        var page = ""
+        for ((p, step) in taskSteps) {
+            if (p == page) {
+                out.append('+').append(step)
+            } else {
+                if (out.isNotEmpty()) out.append(", ")
+                out.append(p).append(' ').append(step)
+                page = p
             }
         }
+        return out.toString()
+    }
+
+    /** Aufträge des Systems an die App (ActivityThread$H) beim Namen: Im Kurzbericht stand bisher nur „null“. */
+    private fun systemJob(handler: String, what: String): String =
+        if (handler != "ActivityThread\$H") "Nachricht $what"
+        else when (what) {
+            "159" -> "Lebenszyklus"
+            "160" -> "Seite neu aufbauen"
+            "113" -> "Broadcast"
+            "114" -> "Dienst erzeugen"
+            "115" -> "Dienst-Auftrag"
+            "116" -> "Dienst beenden"
+            "121" -> "Dienst binden"
+            "122" -> "Dienst lösen"
+            "118" -> "Konfiguration"
+            "124" -> "Speicher knapp"
+            "140" -> "Speicher abgeben"
+            "149" -> "Übergang fertig"
+            else -> "Auftrag $what"
+        }
+
+    private fun noteLongTask(job: String, ms: Long, startedNs: Long) {
+        val area = when {
+            taskSteps.isNotEmpty() -> "Seitenwechsel"
+            inPlayer -> "Player"
+            else -> section.ifEmpty { "Menü" }
+        }
+        // Schaltete der Fernseher dabei um, wartet der Hauptthread oft nur auf das System (Fenster, Grafik).
+        val display = if (displaySwitch.overlaps(startedNs, System.nanoTime())) " (Fernseher schaltete um)" else ""
+        val name = ("$area: $job" + (taskSample?.let { " @ $it" } ?: "")).take(140) + display
+        val entry = longTasks.getOrPut(name) { LongArray(2) }
+        synchronized(entry) { entry[0]++; entry[1] += ms }
+        if (longTasks.size > 60) longTasks.keys.firstOrNull()?.let { longTasks.remove(it) }
     }
 
     /** Die Aufgaben, die den Hauptthread am längsten belegt haben (Anzahl × Mittel). */
     private fun longTasksText(): String? {
-        val top = longTasks.entries.sortedByDescending { it.value[1] }.take(4)
+        val top = longTasks.entries.sortedByDescending { it.value[1] }.take(5)
         if (top.isEmpty()) return null
         return "Hauptthread lange belegt durch: " + top.joinToString(", ") { (name, v) -> "$name ${v[0]}× (Ø ${v[1] / maxOf(1, v[0])} ms)" }
     }
 
+    // ------------------------------------------------------------------ Tastendrücke
+
+    /**
+     * Tastendrücke je Bereich: Anzahl, Summe (µs), längster (µs), Anzahl über [KEY_SLOW_MS]. Android führt Tasten nicht
+     * über die Nachrichten-Schleife: Fokuswechsel (Suche nach der nächsten Kachel, Nachladen in Listen) tauchte bisher nur
+     * als „vorher belegt“ beim nächsten Bild auf (Kurzbericht 10.12.: 31 ms im Mittel), ohne zu zeigen, woher.
+     */
+    private val keys = java.util.concurrent.ConcurrentHashMap<String, LongArray>()
+
+    /** Vor dem Verteilen einer Taste (Hauptthread). Liefert den Startzeitpunkt für [keyFinished]. */
+    fun keyStarted(): Long {
+        val now = System.nanoTime()
+        // Für den Prüf-Thread wie eine Aufgabe: Dauert die Taste lange, zeigt der Kurzbericht, wo die Zeit blieb.
+        if (mainWatched && taskStartNs == 0L) {
+            taskSample = null
+            taskSteps.clear()
+            keyTask = true
+            taskStartNs = now
+        }
+        return now
+    }
+
+    /** Nach dem Verteilen einer Taste ([down]: gedrückt, sonst losgelassen). */
+    fun keyFinished(startedNs: Long, down: Boolean) {
+        val endNs = System.nanoTime()
+        val ours = keyTask && taskStartNs == startedNs
+        if (ours) {
+            taskStartNs = 0L
+            keyTask = false
+        }
+        if (busyNow() || pageSwitch.overlaps(startedNs, endNs) || displaySwitch.overlaps(startedNs, endNs)) return
+        val us = (endNs - startedNs) / 1000
+        if (down) {
+            val entry = keys.getOrPut(area()) { LongArray(4) }
+            synchronized(entry) {
+                entry[0]++
+                entry[1] += us
+                entry[2] = maxOf(entry[2], us)
+                if (us > KEY_SLOW_MS * 1000) entry[3]++
+            }
+        }
+        if (ours && us >= LONG_TASK_MS * 1000) noteLongTask(if (down) "Taste" else "Taste losgelassen", us / 1000, startedNs)
+    }
+
+    /** Bereiche, in denen eine Taste den Hauptthread am längsten belegt (mindestens 10 Tasten). */
+    private fun keysText(): String? {
+        val shown = keys.entries.map { (name, v) -> name to synchronized(v) { v.copyOf() } }
+            .filter { it.second[0] >= 10 }
+            .sortedByDescending { it.second[1] / it.second[0] }
+            .take(3)
+        if (shown.isEmpty()) return null
+        return "Tasten (Fokuswechsel im Hauptthread): " + shown.joinToString(", ") { (name, v) ->
+            String.format(java.util.Locale.GERMAN, "%s %d× Ø %.1f ms, längste %d ms", name, v[0], v[1] / 1000.0 / v[0], v[2] / 1000) +
+                (if (v[3] > 0) ", ${v[3]}× über $KEY_SLOW_MS ms" else "")
+        }
+    }
+
+    // ------------------------------------------------------------------ Bilder der Menüs
+
     /** Dauer jedes gezeichneten Bildes der Menüs mitzählen (kostet nichts, solange nichts gezeichnet wird). */
     fun watch(activity: Activity) {
         watchMainThread()
+        watchDisplay(activity.applicationContext)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
         val window = activity.window
         if (window in listeners) return
-        val handler = Handler((thread ?: HandlerThread("frame-stats").apply { start() }.also { thread = it }).looper)
         val listener = Window.OnFrameMetricsAvailableListener { _, metrics, _ ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && metrics.getMetric(FrameMetrics.FIRST_DRAW_FRAME) == 1L) return@OnFrameMetricsAvailableListener
-            val ms = metrics.getMetric(FrameMetrics.TOTAL_DURATION) / 1_000_000
-            val busyNow = runCatching { busy() }.getOrDefault(false)
+            val totalNs = metrics.getMetric(FrameMetrics.TOTAL_DURATION)
+            val ms = totalNs / 1_000_000
+            // Beim Seitenwechsel oder Umschalten des Fernsehers: für sich zählen (siehe [switching]).
+            val startNs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)
+                else System.nanoTime() - totalNs
+            if (pageSwitch.overlaps(startNs, startNs + totalNs) || displaySwitch.overlaps(startNs, startNs + totalNs)) {
+                switching.add(ms)
+                return@OnFrameMetricsAvailableListener
+            }
+            val busyNow = busyNow()
             (if (busyNow) loading else calm).add(ms)
             if (!busyNow && ms > SLOW_MS) {
                 fun part(id: Int) = runCatching { metrics.getMetric(id) / 1000 }.getOrDefault(0L)
@@ -209,9 +433,9 @@ object UiPerformance {
                 SlowParts.sync.addAndGet(part(FrameMetrics.SYNC_DURATION) + part(FrameMetrics.COMMAND_ISSUE_DURATION) + part(FrameMetrics.SWAP_BUFFERS_DURATION))
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) SlowParts.gpu.addAndGet(part(FrameMetrics.GPU_DURATION))
             }
-            if (!busyNow && section.isNotEmpty()) bySection.getOrPut(section) { Counter() }.add(ms)
+            if (!busyNow && section.isNotEmpty()) bySection.getOrPut(area()) { Counter() }.add(ms)
         }
-        runCatching { window.addOnFrameMetricsAvailableListener(listener, handler) }.onSuccess { listeners[window] = listener }
+        runCatching { window.addOnFrameMetricsAvailableListener(listener, statsHandler()) }.onSuccess { listeners[window] = listener }
     }
 
     fun unwatch(activity: Activity) {
@@ -222,20 +446,24 @@ object UiPerformance {
 
     /** Für den Fehlerbericht: Anteil ruckeliger Bilder seit dem Start. */
     fun summary(): String {
-        if (calm.frames.get() == 0L && loading.frames.get() == 0L) return "noch keine Messung"
+        if (calm.frames.get() == 0L && loading.frames.get() == 0L && switching.frames.get() == 0L) return "noch keine Messung"
         val parts = listOfNotNull(
-            calm.takeIf { it.frames.get() > 0 }?.let { "ruhig: ${it.text()}" },
+            "ruhig: ${calm.text()}",
             loading.takeIf { it.frames.get() > 0 }?.let { "während Playlist/TV-Guide laden: ${it.text()}" },
+            switching.takeIf { it.frames.get() > 0 }?.let { "beim Seitenwechsel oder Umschalten des Fernsehers (nicht bei „ruhig“): ${it.text()}" },
         )
         // Die Bereiche mit dem größten Anteil langsamer Bilder (mindestens 60 Bilder gemessen).
         val worst = bySection.entries.filter { it.value.frames.get() >= 60 }
             .sortedByDescending { it.value.slow.get().toDouble() / it.value.frames.get() }
             .take(3)
             .joinToString(" · ") { (name, c) ->
-                "$name " + String.format(java.util.Locale.GERMAN, "%.0f %%", c.slow.get() * 100.0 / c.frames.get()) + " über ${SLOW_MS} ms"
+                "$name " + String.format(java.util.Locale.GERMAN, "%.0f %%", c.slow.get() * 100.0 / c.frames.get()) +
+                    " über ${SLOW_MS} ms (${c.frames.get()} Bilder)"
             }
+        val modeChanges = displayModeChanges.get().takeIf { it > 0 }?.let { "Fernseher schaltete ${it}× die Bildwiederholrate um" }
         return parts.joinToString(" · ") + (if (worst.isNotEmpty()) " · am langsamsten: $worst" else "") +
             (if (reduced) " (weniger Bewegung aktiv)" else "") + (SlowParts.text()?.let { " · $it" } ?: "") +
+            (keysText()?.let { " · $it" } ?: "") + (modeChanges?.let { " · $it" } ?: "") +
             (longTasksText()?.let { " · $it" } ?: "")
     }
 
@@ -244,4 +472,10 @@ object UiPerformance {
     private const val SAMPLE_AFTER_MS = 35L
     private const val SAMPLE_EVERY_MS = 20L
     private const val VERY_SLOW_MS = 50L
+    /** Eine Taste, die den Hauptthread länger belegt als ein Bild bei 50 Hz, lässt das nächste Bild zu spät kommen. */
+    private const val KEY_SLOW_MS = 20L
+    /** So lange nach einem Schritt im Lebenszyklus zählen Bilder zum Seitenwechsel (erste Bilder, Bilder neu laden). */
+    private const val PAGE_SWITCH_MS = 1_500L
+    /** So lange nach einem neuen Anzeigemodus bleibt das Bild schwarz (HDMI synchronisiert neu). */
+    private const val DISPLAY_SETTLE_MS = 3_000L
 }
