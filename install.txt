@@ -1,0 +1,4 @@
+Performing Streamed Install
+Success
+    legacyNativeLibraryDir=/data/app/~~XnimSrLIeYGIBVHhx2nf0A==/de.ayutv-dMy2HHtzHkaj07dNkySBBg==/lib
+    primaryCpuAbi=armeabi-v7a

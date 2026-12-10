@@ -1,0 +1,8 @@
+
+de.ayutv.ArmSelfTest:.
+
+Time: 119.809
+
+OK (1 test)
+
+
