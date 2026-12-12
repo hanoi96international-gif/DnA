@@ -247,6 +247,9 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
         // Anbieter beendet kurz nach dem Verbinden: Wartezeit wächst (sonst Neuverbinden im Sekundentakt, siehe LiveTimeshift).
         var quickCloses = 0
         var connectedAt = 0L
+        /** Ablehnungen des Anbieters in Folge (siehe ProviderRefusal). */
+        var refusals = 0
+        var refusalCode = 0
         live = true
         sink.onPrepared(-1, false, true)
         while (sink.alive(gen)) {
@@ -260,8 +263,8 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 current.execute().use { response ->
                     if (!response.isSuccessful) {
                         val code = response.code
-                        // 509 / 429 / 5xx: kurzer Backoff, dann neu versuchen (Provider-Limits / temporäre Fehler)
-                        if (code in setOf(509, 429) || code in 500..599) {
+                        // 5xx: kurzer Backoff, dann neu versuchen (temporäre Fehler). Ablehnungen (Limit) warten unten länger.
+                        if (code in 500..599 && !ProviderRefusal.isRefusal(code)) {
                             DnaLog.w(TAG, "HTTP $code – warte kurz und verbinde neu")
                             Thread.sleep(if (code == 509) 1500L else if (code == 429) 2500L else 1200L)
                         }
@@ -271,6 +274,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                     val input = NetworkPrefetch(response.body.byteStream(), config.prefetchBytes,
                         countRate = NetRate.isNetwork(response.request.url.host))
                     attempt = 0
+                    refusals = 0
                     connectedAt = (System.nanoTime() / 1_000_000)
                     while (sink.alive(gen)) {
                         sink.awaitRoom(gen, if (live) config.liveBufferUs else config.vodBufferUs)
@@ -289,6 +293,8 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
             } catch (e: Exception) {
                 if (!sink.alive(gen)) return
                 attempt++
+                refusalCode = ProviderRefusal.codeOf(e.message) ?: 0
+                if (refusalCode != 0) refusals++ else refusals = 0
                 DnaLog.i(TAG, "Netz: ${e.message}")
                 if (attempt >= MAX_ATTEMPTS) {
                     sink.onError("Stream nicht erreichbar (${e.message})", fatal = true)
@@ -300,7 +306,12 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
             // sonst lückenlos neue Zeitbasis ab dem nächsten Schlüsselbild. Der Bild-Decoder bleibt in beiden Fällen.
             demuxer.reset()
             seam.reconnected()
-            runCatching { Thread.sleep(maxOf(minOf(500L * attempt, 3_000L), minOf(300L * quickCloses, 2_000L))) }
+            val waitMs = if (refusals > 0) ProviderRefusal.waitMs(refusals) else maxOf(minOf(500L * attempt, 3_000L), minOf(300L * quickCloses, 2_000L))
+            if (refusals > 0) {
+                DnaLog.w(TAG, ProviderRefusal.describe(refusalCode, waitMs))
+                sink.onInfo(ProviderRefusal.describe(refusalCode, waitMs))
+            }
+            runCatching { Thread.sleep(waitMs) }
         }
     }
 

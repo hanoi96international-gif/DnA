@@ -185,11 +185,15 @@ class SubtitleRepository(
         if (!settings.onlineSubtitlesEnabled || settings.openSubtitlesApiKey.isEmpty() || cached(key, language) != null) return
         val id = "$key|$language"
         if (pending[id]?.isActive == true) return
+        // Schon vorher gesucht (nächste Folge, in der letzten Minute der vorigen): nur noch per Datei-Hash nachsehen – ohne
+        // Treffer gilt die frühere Suche, und die Folge hat ihre Untertitel gleich beim Start statt nach einigen Sekunden.
+        val earlier = pending[id]?.takeIf { it.isCompleted }
         val search = prefetchScope.async {
             runCatching { loginToken(settings.openSubtitlesApiKey, settings) }
-            runCatching { searchCandidates(key, videoUrl, title, language, settings) }
+            val before = earlier?.let { runCatching { it.await() }.getOrNull() }?.takeIf { it.list.isNotEmpty() }
+            runCatching { searchCandidates(key, videoUrl, title, language, settings, hashOnly = before != null) }
                 .onFailure { Log.i(TAG, "Vorab-Suche fehlgeschlagen: ${it.message}") }
-                .getOrNull()
+                .getOrNull()?.takeIf { it.list.isNotEmpty() || before == null } ?: before
         }
         pending[id] = search
         // Nicht ewig aufheben: Wird der Film nicht gestartet, verfällt die Suche.
@@ -211,7 +215,7 @@ class SubtitleRepository(
     }
 
     /** Treffer suchen: erst per Datei-Hash, dann TMDB, Serienfolge, Titel. */
-    private fun searchCandidates(key: String, videoUrl: String, title: String, language: String?, settings: AppSettings): Candidates {
+    private fun searchCandidates(key: String, videoUrl: String, title: String, language: String?, settings: AppSettings, hashOnly: Boolean = false): Candidates {
         val apiKey = settings.openSubtitlesApiKey.ifEmpty { return Candidates(Source.TITLE, emptyList()) }
         // Kein Datei-Hash während der Wiedergabe: Er bräuchte zwei zusätzliche Verbindungen zum
         // IPTV-Anbieter. Bei Zugängen mit nur einer erlaubten Verbindung kann das den laufenden Film
@@ -238,6 +242,7 @@ class SubtitleRepository(
                 if (language != null) put("languages", language)
             }).filter { it.hashMatch && it.fileId !in bad }.let(OpenSubtitlesParsing::byQuality)
         }
+        if (candidates.isEmpty() && hashOnly) return Candidates(Source.HASH, emptyList())
         if (candidates.isEmpty()) {
             source = Source.TITLE
             // Genau dieser Film statt Titelsuche: TMDB-Kennung und Originaltitel vom Xtream-Anbieter.

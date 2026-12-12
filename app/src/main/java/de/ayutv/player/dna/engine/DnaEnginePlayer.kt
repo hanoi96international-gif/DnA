@@ -121,6 +121,8 @@ class DnaEnginePlayer(
 
     /** Verbindung zum Anbieter abgerissen (die Engine verbindet selbst neu) – für Stream-Info und Fehlerbericht. */
     var onDrop: ((reason: String) -> Unit)? = null
+    /** Hinweis der Engine für den Zuschauer (Text beginnt mit „⚠ “), etwa Dolby Vision, das dieses Gerät nicht zeigen kann. */
+    var onNotice: ((text: String) -> Unit)? = null
 
     /** Eingebettete Untertitel für die App (Übersetzung mit Vorlauf): Format der Spur, Zeit, Dauer, Einblendungen. */
     var textSink: ((format: Format, timeUs: Long, durationUs: Long, cues: List<Cue>) -> Unit)? = null
@@ -176,6 +178,7 @@ class DnaEnginePlayer(
             DnaLog.i("DnaEnginePlayer", text)
             lastInfo = text
             if (text.startsWith("Anbieter hat") || text.startsWith("Verbindung unterbrochen")) runCatching { onDrop?.invoke(text) }
+            if (text.startsWith("⚠ ")) runCatching { onNotice?.invoke(text.removePrefix("⚠ ")) }
         }
     }, config).also { it.pcmProcessors.addAll(processors) }
 
@@ -227,6 +230,10 @@ class DnaEnginePlayer(
     fun audioStats(): AudioStats? = core.audioStats()
     /** Laufender Bild-Decoder (Anzeige, Fehlerbericht). */
     val videoDecoderName: String? get() = core.videoDecoderName
+    /** Bildfläche, in die das Bild geht (für die Bild-Probe des Players); null bei TextureView oder fremder Fläche. */
+    val videoSurfaceView: SurfaceView? get() = videoOutput as? SurfaceView
+    /** Bild-Decoder im laufenden Strom frisch anlegen (ab dem nächsten Schlüsselbild). */
+    fun restartVideo(reason: String) = core.restartVideo(reason)
     /** Ton geht an Receiver/Soundbar (nicht im Gerät dekodiert). */
     val audioPassthrough: Boolean get() = core.passthrough
 

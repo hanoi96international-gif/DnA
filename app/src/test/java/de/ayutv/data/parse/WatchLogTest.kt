@@ -1,6 +1,7 @@
 package de.ayutv.data.parse
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -69,6 +70,28 @@ class WatchLogTest {
         assertEquals("", WatchLog.decode(withoutOther)!!.otherDrop)
         assertTrue(WatchLog.line(failed).contains(Hid.s("AgspQTEkN27jIT4bLUggLGN6ikYbOw9+BBNUE4VAASp7DQ4hfimgYSEAMl0xP3QypntkDCRGOzt6LuNiIQcvSHQSdi6mZ20=")))
         assertEquals(Hid.s("CgEiRXQ4fjmrfTdOJkgnNX87tn1kRiZILpWzMq99ZBkoXzB2djjjOnROMg0+MzcJpmcgCzMEelw="), WatchLog.summary(emptyList(), now))
+    }
+
+    @Test
+    fun firstErrorShowsWhereManyErrorsStarted() {
+        val now = 10_000_000L
+        val many = entry(now - 500).copy(
+            errors = 22,
+            firstError = "DECODING_FAILED: OMX.MTK.VIDEO.DECODER.AVC startet nicht (IllegalStateException)",
+            lastError = "DECODING_FORMAT_UNSUPPORTED: Bild-Decoder scheitern an video/avc 1920×1080",
+        )
+        assertEquals(many, WatchLog.decode(WatchLog.encode(many)))
+        assertTrue(WatchLog.line(many), WatchLog.line(many).contains(
+            "Fehler 22 (zuerst DECODING_FAILED: OMX.MTK.VIDEO.DECODER.AVC startet nicht (IllegalStateException); " +
+                "zuletzt DECODING_FORMAT_UNSUPPORTED: Bild-Decoder scheitern an video/avc 1920×1080)",
+        ))
+        // Ein Fehler (oder immer derselbe): nur „zuletzt“ wie bisher.
+        val one = many.copy(errors = 1, firstError = many.lastError)
+        assertTrue(WatchLog.line(one), WatchLog.line(one).contains("Fehler 1 (zuletzt DECODING_FORMAT_UNSUPPORTED"))
+        assertFalse(WatchLog.line(one), WatchLog.line(one).contains("zuerst"))
+        // Zeilen ohne das Feld (bis 0.61.55) bleiben lesbar.
+        val older = WatchLog.encode(many).split('\t').take(25).joinToString("\t")
+        assertEquals("", WatchLog.decode(older)!!.firstError)
     }
 
     @Test

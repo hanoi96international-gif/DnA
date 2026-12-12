@@ -17,6 +17,8 @@ data class VideoConfig(
     val bitDepth: Int = 8,
     /** Halbbilder (H.264 mit frame_mbs_only_flag = 0, etwa 1080i der HD-Sender): für das Deinterlacing. */
     val interlaced: Boolean = false,
+    /** Dolby-Vision-Profil aus dem RPU im Strom (siehe [DolbyVision]); null = kein Dolby Vision, 0 = Profil unbekannt. */
+    val dvProfile: Int? = null,
 ) {
     companion object {
         /**
@@ -158,7 +160,7 @@ data class VideoConfig(
     }
 
     override fun equals(other: Any?) = other is VideoConfig && mime == other.mime && width == other.width && height == other.height &&
-        csd0.contentEquals(other.csd0) && csd1.contentEquals(other.csd1)
+        csd0.contentEquals(other.csd0) && csd1.contentEquals(other.csd1) && dvProfile == other.dvProfile
 
     override fun hashCode() = (mime.hashCode() * 31 + width) * 31 + height
 }

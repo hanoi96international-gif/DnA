@@ -46,6 +46,11 @@ object WatchLog {
         val afr: String = "",
         /** Warum Bilder verworfen wurden, z. B. „zu spät 1200, bis Schlüsselbild 568 (12 Sprünge), Ton-Halte 3, Decoder 99 %“. */
         val dropDetail: String = "",
+        /**
+         * Erster Player-Fehler am Sender (leer = keiner). Kurzbericht 12.12.: „Fehler 22 (zuletzt … Bild-Decoder scheitern)“ –
+         * nach 22 Fehlern ist der letzte nur die Folge; womit es anfing, stand nirgends.
+         */
+        val firstError: String = "",
     ) {
         val dropCount: Int get() = drops.values.sum()
     }
@@ -71,7 +76,7 @@ object WatchLog {
         "1", e.at, clean(e.channel), e.watchedS, e.height, e.fps, e.displayHz, clean(e.codec), e.avgKbps, e.lowKbps,
         e.minBufferS, e.stalls, e.stallS, e.drops.entries.joinToString(";") { "${clean(it.key).replace(";", ",").replace("=", "-")}=${it.value}" },
         e.droppedFrames, e.startMs, e.errors, clean(e.route), clean(e.net), e.worstRssi, clean(e.audio), clean(e.lastError).take(160), clean(e.otherDrop).take(120), clean(e.afr).take(120),
-        clean(e.dropDetail).take(240),
+        clean(e.dropDetail).take(240), clean(e.firstError).take(160),
     ).joinToString("\t")
 
     fun decode(line: String): Entry? = runCatching {
@@ -88,6 +93,7 @@ object WatchLog {
             otherDrop = f.getOrNull(22).orEmpty(),
             afr = f.getOrNull(23).orEmpty(),
             dropDetail = f.getOrNull(24).orEmpty(),
+            firstError = f.getOrNull(25).orEmpty(),
         )
     }.getOrNull()
 
@@ -228,7 +234,14 @@ object WatchLog {
         if (e.minBufferS >= 0) append(" · Puffer min ${e.minBufferS} s")
         if (e.audio.isNotBlank()) append(" · Ton ${e.audio}")
         if (e.droppedFrames > 0) append(" · verworfen ${e.droppedFrames}" + if (e.dropDetail.isNotBlank()) " (${e.dropDetail})" else "")
-        if (e.errors > 0) append(" · Fehler ${e.errors}" + (if (e.lastError.isNotBlank()) " (zuletzt ${e.lastError})" else ""))
+        if (e.errors > 0) {
+            val first = e.firstError.takeIf { it.isNotBlank() && it != e.lastError && e.errors > 1 }
+            append(" · Fehler ${e.errors}" + when {
+                first != null && e.lastError.isNotBlank() -> " (zuerst $first; zuletzt ${e.lastError})"
+                e.lastError.isNotBlank() -> " (zuletzt ${e.lastError})"
+                else -> ""
+            })
+        }
         if (e.route.isNotBlank()) append(" · ${e.route}")
         if (e.worstRssi < 0) append(" · WLAN bis ${e.worstRssi} dBm")
     }
