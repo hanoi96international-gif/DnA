@@ -15,12 +15,22 @@ class TsDemuxer(private val output: Output) {
         fun onTracks(tracks: List<Track>)
         /** Eine Zugriffseinheit; [Sample.data] gehört dem Empfänger. */
         fun onSample(sample: Sample)
+        /** Name des Programms laut Strom (SDT), sobald bekannt oder geändert. */
+        fun onService(service: StreamService) {}
+        /** Laufende oder nächste Sendung laut Strom (EIT jetzt/danach), bei jeder Änderung. */
+        fun onEvent(event: StreamEvent) {}
     }
 
     private val carry = ByteArray(PACKET)
     private var carried = 0
     private var pmtPid = -1
     private var pmtVersion = -1
+    /** Programmnummer aus der PAT: Dienst-Kennung in SDT und EIT (-1 = noch unbekannt). */
+    private var programNumber = -1
+    // Zuletzt gemeldete Senderangaben: SDT und EIT wiederholen sich alle paar Sekunden, gemeldet wird nur eine Änderung.
+    private var lastService: StreamService? = null
+    private var lastPresent: StreamEvent? = null
+    private var lastFollowing: StreamEvent? = null
     private val sections = HashMap<Int, SectionBuffer>()
     private val streams = HashMap<Int, Stream>()
     /** Kaputte oder übersprungene Pakete (für die Anzeige). */
@@ -100,6 +110,7 @@ class TsDemuxer(private val output: Output) {
         when {
             pid == PAT_PID -> section(pid, b, payload, payloadEnd, pusi)
             pid == pmtPid -> section(pid, b, payload, payloadEnd, pusi)
+            (pid == DvbSi.SDT_PID || pid == DvbSi.EIT_PID) && pmtPid >= 0 && pid !in streams -> section(pid, b, payload, payloadEnd, pusi)
             else -> streams[pid]?.packet(b, payload, payloadEnd, pusi, b3 and 0x0F)
         }
     }
@@ -136,6 +147,7 @@ class TsDemuxer(private val output: Output) {
     }
 
     private fun tryParse(pid: Int, buffer: SectionBuffer) {
+        if (pid == DvbSi.SDT_PID || pid == DvbSi.EIT_PID) return trySi(pid, buffer)
         if (buffer.length < 3) return
         val d = buffer.data
         val sectionLength = ((d[1].toInt() and 0x0F) shl 8) or (d[2].toInt() and 0xFF)
@@ -150,6 +162,53 @@ class TsDemuxer(private val output: Output) {
         buffer.length = 0
     }
 
+    /**
+     * SDT/EIT: Auf diesen PIDs stehen oft mehrere Sektionen hintereinander in einem Paket (EIT jetzt/danach zwischen den
+     * Tabellen anderer Sender) – alle vollständigen werden gelesen, nur solche mit gültiger Prüfsumme.
+     */
+    private fun trySi(pid: Int, buffer: SectionBuffer) {
+        val d = buffer.data
+        var at = 0
+        while (buffer.length - at >= 3) {
+            val table = d[at].toInt() and 0xFF
+            if (table == 0xFF) { at = buffer.length; break } // Füllbytes: Rest des Pakets leer
+            val sectionLength = ((d[at + 1].toInt() and 0x0F) shl 8) or (d[at + 2].toInt() and 0xFF)
+            if (buffer.length - at < 3 + sectionLength) break
+            val wanted = (pid == DvbSi.SDT_PID && table == DvbSi.TABLE_SDT_ACTUAL) ||
+                (pid == DvbSi.EIT_PID && table == DvbSi.TABLE_EIT_PF_ACTUAL)
+            if (wanted && sectionLength >= 15 && DvbSi.crcOk(d, at, 3 + sectionLength)) {
+                val section = d.copyOfRange(at, at + 3 + sectionLength)
+                runCatching {
+                    if (table == DvbSi.TABLE_SDT_ACTUAL) parseSdt(section, sectionLength) else parseEit(section, sectionLength)
+                }
+            }
+            at += 3 + sectionLength
+        }
+        if (at >= buffer.length) buffer.length = 0
+        else if (at > 0) {
+            System.arraycopy(d, at, d, 0, buffer.length - at)
+            buffer.length -= at
+        }
+    }
+
+    private fun parseSdt(d: ByteArray, sectionLength: Int) {
+        val services = DvbSi.parseSdt(d, sectionLength)
+        // Der Dienst dieses Programms; ohne bekannte Programmnummer nur, wenn es genau einen gibt.
+        val service = services[programNumber] ?: services.values.singleOrNull() ?: return
+        if (service == lastService) return
+        lastService = service
+        runCatching { output.onService(service) }
+    }
+
+    private fun parseEit(d: ByteArray, sectionLength: Int) {
+        val (serviceId, event) = DvbSi.parseEit(d, sectionLength)
+        if (programNumber >= 0 && serviceId != programNumber) return
+        event ?: return
+        if (event == (if (event.present) lastPresent else lastFollowing)) return
+        if (event.present) lastPresent = event else lastFollowing = event
+        runCatching { output.onEvent(event) }
+    }
+
     private fun parsePat(d: ByteArray, sectionLength: Int) {
         var i = 8
         val end = 3 + sectionLength - 4 // ohne CRC
@@ -160,6 +219,12 @@ class TsDemuxer(private val output: Output) {
                 if (pid != pmtPid) {
                     pmtPid = pid
                     pmtVersion = -1
+                }
+                if (program != programNumber) {
+                    programNumber = program
+                    lastService = null
+                    lastPresent = null
+                    lastFollowing = null
                 }
                 return
             }

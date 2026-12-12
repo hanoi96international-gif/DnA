@@ -35,6 +35,10 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
         fun awaitRoom(gen: Int, limitUs: Long)
         /** Ende der bisher gelesenen Medienzeit. */
         val lastMediaUs: Long
+        /** Name des Programms laut Strom (DVB-SDT). */
+        fun onStreamService(service: StreamService) {}
+        /** Laufende oder nächste Sendung laut Strom (DVB-EIT). */
+        fun onStreamEvent(event: StreamEvent) {}
     }
 
     private enum class SourceKind { LIVE_TS, TS_FILE, CONTAINER, HLS }
@@ -241,6 +245,8 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
             override fun onSample(sample: Sample) {
                 seam.accept(sample)?.let { sink.onSample(it, gen) }
             }
+            override fun onService(service: StreamService) = sink.onStreamService(service)
+            override fun onEvent(event: StreamEvent) = sink.onStreamEvent(event)
         })
         val buffer = ByteArray(64 * 1024)
         var first = true
@@ -458,6 +464,8 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
             val tsDemuxer = TsDemuxer(object : TsDemuxer.Output {
                 override fun onTracks(tracks: List<Track>) = sink.onTracks(tracks)
                 override fun onSample(sample: Sample) = sink.onSample(rebase(sample), gen)
+                override fun onService(service: StreamService) = sink.onStreamService(service)
+                override fun onEvent(event: StreamEvent) = sink.onStreamEvent(event)
             })
             // Medienzeit = Stelle des Abschnitts in der Liste (Filme) bzw. lückenlos (Live).
             rebaseToUs = if (loader.live) sink.lastMediaUs.coerceAtLeast(0) else segment.startUs

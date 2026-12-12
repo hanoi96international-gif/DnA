@@ -90,6 +90,10 @@ class DnaEngineCore(
         fun onEnded()
         fun onError(message: String, fatal: Boolean)
         fun onInfo(text: String)
+        /** Name des Programms laut Strom (DVB-SDT, nur MPEG-TS). */
+        fun onStreamService(service: StreamService) {}
+        /** Laufende oder nächste Sendung laut Strom (DVB-EIT jetzt/danach). */
+        fun onStreamEvent(event: StreamEvent) {}
     }
 
     @Volatile private var surface: Surface? = null
@@ -121,6 +125,8 @@ class DnaEngineCore(
             override fun onEnded() = markEnded()
             override fun onError(message: String, fatal: Boolean) = listener.onError(message, fatal)
             override fun onInfo(text: String) = listener.onInfo(text)
+            override fun onStreamService(service: StreamService) = listener.onStreamService(service)
+            override fun onStreamEvent(event: StreamEvent) = listener.onStreamEvent(event)
             override fun onReconnect() = restartVideoDecoder()
             override fun awaitRoom(gen: Int, limitUs: Long) = waitForRoom(gen, limitUs)
             override val lastMediaUs: Long get() = this@DnaEngineCore.lastMediaUs
@@ -190,9 +196,12 @@ class DnaEngineCore(
             // Auch ein älterer Wert (bis 2 s) wird weitergerechnet statt die Tonausgabe abzufragen: Waren Bild- und Ton-Thread
             // kurz beschäftigt (über 250 ms ohne neuen Wert), fiel der Takt auf den Systemaufruf samt Sperre zurück – im
             // CI-Rundgang 29.11. belegte der Player-Takt den Hauptthread 64× mit Ø 41 ms. Nur ohne jeden Wert wird gefragt.
+            // Ganz ohne Wert (gerade gestartet, Ton fängt an, Zeitsprung): aus dem Anker der Uhr, ebenfalls ohne die Tonausgabe.
+            // Bisher fragte der Player-Takt dann selbst die Tonausgabe ab und wartete dabei auf den Ton-Thread – Kurzbericht
+            // 12.12.: Hauptthread 6× im Mittel 84 ms durch den Player-Takt belegt („DnaEngineCore.read“).
             android.os.Looper.myLooper() == android.os.Looper.getMainLooper() ->
                 (clock.recentUs(maxAgeMs = MAIN_CLOCK_MAX_AGE_MS, stopped = paused || buffering || catchUpHold)
-                    ?: clock.lastKnownUs() ?: clock.nowUs()).coerceAtLeast(0)
+                    ?: clock.lastKnownUs() ?: clock.withoutAudioUs()).coerceAtLeast(0)
             else -> clock.nowUs().coerceAtLeast(0)
         }
 
@@ -591,12 +600,18 @@ class DnaEngineCore(
     }
 
     /** Zustand für das Protokoll (Hänger, Tests). */
-    fun stateLine(): String = synchronized(lock) {
+    fun stateLine(): String {
+        // Uhr vor der Sperre: im Hauptthread (Lebenszeichen, Protokoll) ohne Abfrage der Tonausgabe, siehe [positionUs].
+        val clockUs = if (clock.started) positionUs else null
+        return stateLineLocked(clockUs)
+    }
+
+    private fun stateLineLocked(clockUs: Long?): String = synchronized(lock) {
         fun ms(us: Long?) = us?.takeIf { it != Long.MIN_VALUE && it != Long.MAX_VALUE }?.let { "${it / 1000}" } ?: "–"
         "Bild ${videoQueue.size} (${ms(videoQueue.firstOrNull()?.timeUs)}–${ms(videoQueue.lastOrNull()?.timeUs)} ms), " +
             "Ton ${audioQueue.size} (${ms(audioQueue.firstOrNull()?.timeUs)}–${ms(audioQueue.lastOrNull()?.timeUs)} ms), " +
             "${queuedBytes / 1024} KB, Ziel ${ms(seekTargetUs)} ms, erstes Bild ${ms(videoStartUs)} ms, " +
-            "Uhr ${if (clock.started) ms(clock.nowUs()) + " ms" else "steht"}, Ton: ${if (audioStarted) "läuft" else audioPhase}, " +
+            "Uhr ${if (clockUs != null) ms(clockUs) + " ms" else "steht"}, Ton: ${if (audioStarted) "läuft" else audioPhase}, " +
             "Bild-Decoder ${videoDecoderName ?: if (softVideo != null) "eigener" else "keiner"}, Ende ${inputEnded}, Start ok ${startBufferReachedLocked(forAudio = true)}" +
             (if (paused) ", angehalten" else "") + (if (buffering) ", puffert" else "")
     }
@@ -1090,7 +1105,10 @@ class DnaEngineCore(
             }
             if (video) {
                 videoSkipUntilUs = Long.MIN_VALUE
-                DnaLog.i(TAG, "Anbieter wiederholte ${(skipUntil - replayFromUs) / 1000} ms nach dem Neuverbinden – $replaySkipped Bilder übersprungen")
+                val text = "Anbieter wiederholte ${(skipUntil - replayFromUs) / 1000} ms nach dem Neuverbinden – $replaySkipped Bilder übersprungen"
+                // Lange Wiederholung: Die Quelle beim Anbieter steht (Kurzbericht 12.12.: 25,7 s schon Gesendetes, danach
+                // nichts Neues) – die App bietet dann eine andere Fassung an. Kurze Wiederholungen nur ins Protokoll.
+                if (skipUntil - replayFromUs >= LONG_REPLAY_US) runCatching { listener.onInfo(text) } else DnaLog.i(TAG, text)
             } else audioSkipUntilUs = Long.MIN_VALUE
         } else if (max != Long.MIN_VALUE && timeUs < max - (if (video) REPLAY_REORDER_US else REPLAY_AUDIO_US) &&
             max - timeUs < REPLAY_MAX_US && seen.containsKey(timeUs)
@@ -3499,10 +3517,16 @@ class DnaEngineCore(
         @Volatile private var lastRunning = false
         @Volatile private var lastSpeed = 1f
 
-        /** Aus dem letzten Wert weitergerechnet; null, wenn er älter als [maxAgeMs] ist. */
         /** Letzter berechneter Wert ohne Weiterrechnen (null = noch keiner). */
         fun lastKnownUs(): Long? = lastUs.takeIf { it != Long.MIN_VALUE }
 
+        /** Uhr aus dem Anker, ohne die Tonausgabe zu fragen (Hauptthread, solange noch kein Wert berechnet ist). */
+        @Synchronized fun withoutAudioUs(): Long {
+            val now = if (pausedAt > 0) pausedAt else realtimeUs()
+            return anchorUs + ((now - anchorRealtime) * speed).toLong()
+        }
+
+        /** Aus dem letzten Wert weitergerechnet; null, wenn er älter als [maxAgeMs] ist. */
         fun recentUs(maxAgeMs: Long = 250, stopped: Boolean = false): Long? {
             val us = lastUs
             if (us == Long.MIN_VALUE) return null
@@ -3815,6 +3839,8 @@ class DnaEngineCore(
         private const val PREVIOUS_AUDIO_WAIT_MS = 1_500L
         private const val PHASE_OPENING = "öffnet die Tonausgabe"
         private const val STUCK_LOG_MS = 6_000L
+        /** Ab so langer Wiederholung nach dem Neuverbinden gilt die Quelle beim Anbieter als stehend (an die App gemeldet). */
+        const val LONG_REPLAY_US = 10_000_000L
         /** Wiederholung nach dem Neuverbinden: Bilder dürfen in Dekodier-Reihenfolge so weit zurückliegen (B-Bilder). */
         private const val REPLAY_REORDER_US = 1_000_000L
         private const val REPLAY_AUDIO_US = 100_000L

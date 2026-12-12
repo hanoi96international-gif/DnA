@@ -42,6 +42,12 @@ class EpgMatcher(private val country: String = Hid.s("IAs=")) {
 
     val isEmpty: Boolean get() = exact.isEmpty()
 
+    /** Die Kennung [id], wie dieses EPG sie schreibt, wenn es sie gibt (Groß/klein egal). */
+    fun known(id: String?): String? {
+        val key = id?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return exact[key] ?: lower[key.lowercase()]
+    }
+
     /** Kennung des EPG-Senders für einen Sender der Playlist, oder null. */
     fun match(epgId: String?, name: String): String? {
         var id = epgId?.trim().orEmpty()
@@ -91,6 +97,16 @@ class EpgMatcher(private val country: String = Hid.s("IAs=")) {
         val id = epgId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
         val hit = exact[id] ?: lower[id.lowercase()] ?: return false
         return conflicts(hit, name)
+    }
+
+    /**
+     * Kennung des Anbieters, die im EPG nicht vorkommt und eine andere Sendernummer trägt als der Name (alle Sender
+     * einer Reihe mit „Sendername“, „Sendername“ 2 mit der von 1)? Dann taugt sie nicht als Ablage für sein Programm.
+     */
+    fun idNumberDiffers(epgId: String?, name: String): Boolean {
+        val id = epgId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        if (exact[id] != null || lower[id.lowercase()] != null) return false
+        return numberConflict(analyse(id, isId = true).strong, coreOf(name))
     }
 
     /**
