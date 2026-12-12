@@ -100,6 +100,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Wartende Vorbereitung der Übersetzer (siehe [onResume]); endet, sobald die Menüs verlassen werden. */
+    private var prepareJob: kotlinx.coroutines.Job? = null
+
     /**
      * Zurück im Menü (kein Film läuft, genug Speicher frei): Übersetzer vorbereiten, die während
      * eines Films keinen Platz hatten. Beim nächsten Film passen sie dann neben die Wiedergabe.
@@ -116,11 +119,33 @@ class MainActivity : ComponentActivity() {
         (application as AyuApp).container.let { c -> c.scope.launch { c.updates.check() } }
         if (!de.ayutv.data.translate.OnDeviceTranslator.hasPendingPreparation(filesDir)) return
         val container = (application as AyuApp).container
-        container.scope.launch {
-            runCatching { de.ayutv.data.repo.Translators.remote.preparePending() }
-                .onSuccess { android.util.Log.i("DnAPrepare", "Vorbereitet: $it") }
-            de.ayutv.data.repo.Translators.remote.release()
+        prepareJob?.cancel()
+        prepareJob = lifecycleScope.launch {
+            // Nicht gleich beim Zurückkommen aus dem Player: Das Laden der Modelle (gut 200 MB, alle Kerne) fiel genau in
+            // die ersten Bilder der Startseite (Kurzbericht 12.12.: 92 % der Bilder auf „Start“ über 25 ms). Erst, wenn
+            // eine Weile keine Taste gedrückt wurde; wer vorher einen Film startet, schiebt es aufs nächste Mal.
+            while (true) {
+                val quietMs = System.currentTimeMillis() - idle.lastInput
+                if (quietMs >= PREPARE_QUIET_MS) break
+                kotlinx.coroutines.delay(PREPARE_QUIET_MS - quietMs)
+            }
+            container.scope.launch {
+                runCatching { de.ayutv.data.repo.Translators.remote.preparePending() }
+                    .onSuccess { android.util.Log.i("DnAPrepare", "Vorbereitet: $it") }
+                de.ayutv.data.repo.Translators.remote.release()
+            }
         }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        prepareJob?.cancel()
+        prepareJob = null
+    }
+
+    private companion object {
+        /** So lange ohne Taste in den Menüs, bevor die Übersetzer vorbereitet werden. */
+        const val PREPARE_QUIET_MS = 30_000L
     }
 }
 

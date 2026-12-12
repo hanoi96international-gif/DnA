@@ -17,6 +17,7 @@ import de.ayutv.data.db.HistoryKind
 import de.ayutv.player.PlayerActivity
 import de.ayutv.player.VodRequest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 
@@ -34,21 +35,42 @@ object FireTvHome {
 
     fun supported(context: Context): Boolean = context.packageManager.hasSystemFeature("amazon.hardware.fire_tv")
 
-    private data class Item(val key: String, val title: String, val text: String, val image: String?, val intent: Intent)
+    private data class Item(val key: String, val title: String, val text: String, val image: String?, val intent: Intent) {
+        /** Was die Fire-TV-Startseite davon zeigt: Gleich geblieben, muss nichts neu geschickt werden. */
+        val shown get() = listOf(key, title, text, image.orEmpty()).joinToString("\u0000")
+    }
 
-    suspend fun update(context: Context, container: AppContainer) {
-        if (!supported(context)) return
-        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+    /**
+     * Zuletzt geschickte Einträge je Platz (seit dem Start der App). Bisher ging nach jedem Verlassen des Players alles
+     * neu hinaus: bis zu sechs Bilder laden, verkleinern und als Benachrichtigung an das System – genau dann, wenn die
+     * Startseite der App wieder erschien (Kurzbericht 12.12.: 92 % der Bilder auf „Start“ über 25 ms). Jetzt nur, was sich
+     * geändert hat (meist „noch … min“ beim zuletzt geschauten Film, sonst nichts).
+     */
+    private var posted: List<String> = emptyList()
+    private var postedAt = 0L
+    /** Spätestens dann doch alles neu schicken (falls das System Einträge verworfen hat). */
+    private const val REPOST_MS = 6 * 60 * 60_000L
+    private val updating = kotlinx.coroutines.sync.Mutex()
+
+    suspend fun update(context: Context, container: AppContainer): Unit = updating.withLock {
+        if (!supported(context)) return@withLock
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return@withLock
         if (!container.settings.current().fireTvHome) {
             clear(manager)
-            return
+            posted = emptyList()
+            return@withLock
         }
         val items = runCatching { items(context, container) }.onFailure { Log.w(TAG, "Empfehlungen", it) }.getOrDefault(emptyList())
+        val shown = items.map { it.shown }
+        val recent = System.currentTimeMillis() - postedAt < REPOST_MS
+        if (recent && shown == posted) return@withLock
+        val before = if (recent) posted else emptyList()
         withContext(Dispatchers.IO) {
             if (Build.VERSION.SDK_INT >= 26) {
                 manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, "Fire-TV-Startseite", NotificationManager.IMPORTANCE_LOW))
             }
             items.forEachIndexed { rank, item ->
+                if (before.getOrNull(rank) == shown[rank]) return@forEachIndexed
                 val image = item.image?.let { load(container, it) } ?: banner(context)
                 val pending = PendingIntent.getActivity(
                     context, FIRST_ID + rank, item.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -77,6 +99,8 @@ object FireTvHome {
             }
             for (id in FIRST_ID + items.size until FIRST_ID + MAX_ITEMS) manager.cancel(id)
         }
+        posted = shown
+        postedAt = System.currentTimeMillis()
     }
 
     private fun clear(manager: NotificationManager) {

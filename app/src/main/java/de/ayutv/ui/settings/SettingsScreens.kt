@@ -584,6 +584,15 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                             }
                         }
                     }
+                    if (settings.liveTimeshift) item {
+                        SettingRow(
+                            "Zwischenspeichern",
+                            if (settings.timeshiftOnPause) "Erst beim Anhalten" else "Immer",
+                            "Immer: Zurückspulen geht jederzeit, der Sender wird dafür ständig auf dem Gerät gespeichert. Erst beim " +
+                                "Anhalten: Live läuft direkt, gespeichert wird erst ab der Pause – schont Speicher und Gerät, Zurückspulen " +
+                                "geht dann nur bis zur Pause (beim Anhalten springt das Bild ein paar Sekunden vor).",
+                        ) { update { it.copy(timeshiftOnPause = !it.timeshiftOnPause) } }
+                    }
                     item {
                         SettingRow(
                             "Hoch/Runter schaltet um",

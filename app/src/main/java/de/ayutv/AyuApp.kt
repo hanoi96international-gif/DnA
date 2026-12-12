@@ -151,13 +151,18 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
      * Handy im Hintergrund erreichbar, soll dem Fire TV dabei aber keinen Platz wegnehmen. Bilder kommen beim
      * nächsten Öffnen schnell aus dem Speicher auf der Platte zurück.
      */
+    @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        @Suppress("DEPRECATION")
-        val hidden = level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
-            level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
-            level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
-        if (hidden) runCatching { SingletonImageLoader.get(this).memoryCache?.clear() }
+        val cache = runCatching { SingletonImageLoader.get(this).memoryCache }.getOrNull() ?: return
+        when {
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+                level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> runCatching { cache.clear() }
+            // Knapp, aber die App ist vorn (meist läuft gerade ein Film): nur die ältere Hälfte abgeben. Vorher war der
+            // Cache danach ganz leer, und beim Zurückkommen musste die Startseite jedes Poster und Logo neu entschlüsseln,
+            // während sie schon gezeichnet wurde (Kurzbericht 12.12.: 92 % der Bilder auf „Start“ über 25 ms).
+            level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> runCatching { cache.trimToSize(cache.maxSize / 2) }
+        }
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader = ImageLoader.Builder(context)
