@@ -19,6 +19,7 @@ import de.ayutv.data.db.VodEntity
 import de.ayutv.data.parse.EpgMatcher
 import de.ayutv.data.parse.KeyRescue
 import de.ayutv.data.parse.EpgSources
+import de.ayutv.data.parse.SparseSync
 import de.ayutv.data.parse.M3uParser
 import de.ayutv.data.parse.XmltvParser
 import kotlinx.coroutines.Dispatchers
@@ -184,6 +185,8 @@ class PlaylistRepository(
                 db.hiddenGroups().deleteForPlaylist(id)
                 db.playlists().delete(id)
             })
+            // Gedächtnis des Abgleichs: Eine neue Playlist mit derselben Nummer beginnt ohne.
+            runCatching { File(statusDir, "sync-$id.txt").delete() }
         }
     }
 
@@ -217,9 +220,10 @@ class PlaylistRepository(
             if (!playlist.enabled) continue
             // Nach neuen Sendern immer auch den TV-Guide neu zuordnen: Beim Neuladen der Senderliste gehen
             // Kennungen verloren, die erst über den Namen gefunden wurden.
-            if (force || now - playlist.lastSync > CONTENT_MAX_AGE) sync(playlist.id, withEpg = true)
+            // Regelmäßiger Abgleich (nicht von Hand): Unveränderte Listen bleiben, wie sie sind (siehe SparseSync).
+            if (force || now - playlist.lastSync > CONTENT_MAX_AGE) sync(playlist.id, withEpg = true, periodic = !force && !rematch)
             val fresh = db.playlists().byId(playlist.id) ?: continue
-            if (rematch || now - fresh.lastEpgSync > EPG_MAX_AGE) syncEpg(fresh.id)
+            if (rematch || now - fresh.lastEpgSync > EPG_MAX_AGE) syncEpg(fresh.id, periodic = !force && !rematch, rematch = rematch)
         }
         if (rematch) runCatching { statusDir.mkdirs(); versionFile.writeText(EPG_MATCH_VERSION) }
         // Programm ausgeschalteter Playlists entfernen (ältere Versionen ließen es liegen: doppelte Sendungen).
@@ -228,39 +232,52 @@ class PlaylistRepository(
         db.programmes().deleteEndedBefore(now - maxOf(6 * HOUR, archiveDays * 24 * HOUR))
     }
 
-    /** Nach einem erfolgreichen Import (z. B. kurzer Sender-Check). */
+    /** Was der letzte Abgleich dieser Playlist eingetragen hat (siehe [SparseSync]). */
+    private fun memory(playlistId: Long) = SparseSync.Memory(File(statusDir, "sync-$playlistId.txt"))
+
+    /** Nach einem erfolgreichen Import mit neu eingetragenen Sendern (z. B. kurzer Sender-Check). */
     @Volatile var onImported: (() -> Unit)? = null
+
+    /**
+     * Hat der laufende Import die Sender neu eingetragen? Nur dann den kurzen Sender-Check (bis zu 40 Sender, 5 Minuten
+     * unsichtbar angespielt) und die eigenen Sendernummern – bei unveränderter Liste ist beides schon erledigt.
+     */
+    @Volatile private var channelsRewritten = false
 
     /** Playlists, die gerade geladen werden: ein zweiter Klick auf „Aktualisieren“ startet keinen zweiten Import. */
     private val syncing = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
 
-    suspend fun sync(playlistId: Long, withEpg: Boolean = true) {
+    suspend fun sync(playlistId: Long, withEpg: Boolean = true, periodic: Boolean = false) {
         if (!syncing.add(playlistId)) return
         try {
-            syncNow(playlistId, withEpg)
+            syncNow(playlistId, withEpg, periodic)
         } finally {
             syncing.remove(playlistId)
         }
     }
 
-    private suspend fun syncNow(playlistId: Long, withEpg: Boolean) {
+    private suspend fun syncNow(playlistId: Long, withEpg: Boolean, periodic: Boolean) {
+        // Noch unter der Sperre lesen: Danach kann schon der nächste Import laufen.
+        var rewritten = false
         val ok = mutex.withLock {
             // Erst hier lesen: Während auf die Sperre gewartet wurde, kann die Playlist gelöscht worden sein.
             val playlist = db.playlists().byId(playlistId) ?: return
             importing = playlistId
             importJob = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+            channelsRewritten = false
             prepareImportClient()
             _state.value = SyncState.Running("${playlist.name}: Sender werden geladen …")
             try {
                 val updated = withContext(importDispatcher) {
                     when (playlist.type) {
-                        PlaylistType.M3U -> importM3u(playlist)
-                        PlaylistType.XTREAM -> importXtream(playlist)
+                        PlaylistType.M3U -> importM3u(playlist, periodic)
+                        PlaylistType.XTREAM -> importXtream(playlist, periodic)
                     }
                 }
                 // Während des Imports umgeschaltet oder umbenannt? Den aktuellen Stand behalten.
                 val now = db.playlists().byId(playlistId)
                 db.playlists().update(updated.copy(enabled = now?.enabled ?: updated.enabled, name = now?.name ?: updated.name))
+                rewritten = channelsRewritten
                 _state.value = SyncState.Idle
                 true
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -277,8 +294,8 @@ class PlaylistRepository(
                 importJob = null
             }
         }
-        if (ok) onImported?.invoke()
-        if (ok && withEpg) syncEpg(playlistId)
+        if (ok && rewritten) onImported?.invoke()
+        if (ok && withEpg) syncEpg(playlistId, periodic = periodic)
     }
 
     /**
@@ -297,10 +314,18 @@ class PlaylistRepository(
         if (moves.isNotEmpty()) Log.i(TAG, "${moves.size} Einträge in Favoriten/eigenen Gruppen neuen Sendern zugeordnet")
     }
 
-    private fun importM3u(playlist: PlaylistEntity): PlaylistEntity {
+    private fun importM3u(playlist: PlaylistEntity, periodic: Boolean = false): PlaylistEntity {
         var detectedEpg: String? = null
         val source = fetch(playlist.url, "playlist-${playlist.id}.m3u")
-        try { db.runInTransaction(Runnable {
+        val memory = memory(playlist.id)
+        try {
+            fun entries() = db.channels().countFor(playlist.id) + db.vod().countFor(playlist.id)
+            val digest = SparseSync.digest(source)
+            if (periodic && SparseSync.unchanged(memory["m3u"], digest, entries())) {
+                Log.i(TAG, "${playlist.name}: Playlist unverändert – nicht neu eingetragen")
+                return playlist.copy(lastSync = System.currentTimeMillis())
+            }
+            db.runInTransaction(Runnable {
             val referenced = db.channels().referenced(playlist.id)
             db.channels().deleteForPlaylist(playlist.id)
             db.vod().deleteForPlaylist(playlist.id)
@@ -346,15 +371,18 @@ class PlaylistRepository(
             db.channels().insertAll(channels)
             db.vod().insertAll(vod)
             rescueKeys(referenced, playlist.id)
-        }) } finally { discard(source) }
+            })
+            channelsRewritten = true
+            memory["m3u"] = SparseSync.stored(digest, entries())
+            memory.save()
+        } finally { discard(source) }
         return playlist.copy(lastSync = System.currentTimeMillis(), epgUrl = playlist.epgUrl ?: detectedEpg)
     }
 
-    private fun importXtream(playlist: PlaylistEntity): PlaylistEntity {
+    private fun importXtream(playlist: PlaylistEntity, periodic: Boolean = false): PlaylistEntity {
         val client = XtreamClient.of(importHttp, playlist)
+        val memory = memory(playlist.id)
         val liveCategories = client.liveCategories()
-        val vodCategories = runCatching { client.vodCategories() }.getOrDefault(emptyMap())
-        val seriesCategories = runCatching { client.seriesCategories() }.getOrDefault(emptyMap())
 
         // Sender zuerst und sofort eintragen, dann Filme, dann Serien – jeweils für sich. Früher wurde alles erst
         // heruntergeladen und dann gemeinsam eingetragen: Die Serienliste ist bei vielen Anbietern riesig, über einen
@@ -362,7 +390,14 @@ class PlaylistRepository(
         // hatte bis dahin gar keine Sender (Fire TV am Beamer, 17.11.). Scheitern Filme oder Serien, bleiben die
         // bisherigen erhalten.
         val liveFile = fetch(client.apiUrl("get_live_streams"), "xtream-${playlist.id}-live.json", "${playlist.name}: Sender werden geladen")
-        try { db.runInTransaction(Runnable {
+        // Gruppen und Zugangsdaten zählen mit: Ändert sich nur der Name einer Gruppe oder das Passwort, neu eintragen.
+        val liveDigest = runCatching {
+            SparseSync.digest(liveFile, liveCategories.entries.sortedBy { it.key }.joinToString("\u0001") { "${it.key}=${it.value}" } + "\u0002" + client.liveUrl("0", LiveFormat.TS))
+        }.getOrNull()
+        if (periodic && liveDigest != null && SparseSync.unchanged(memory["live"], liveDigest, db.channels().countFor(playlist.id))) {
+            Log.i(TAG, "${playlist.name}: Senderliste unverändert – nicht neu eingetragen")
+            discard(liveFile)
+        } else try { db.runInTransaction(Runnable {
             val referenced = db.channels().referenced(playlist.id)
             db.channels().deleteForPlaylist(playlist.id)
 
@@ -385,13 +420,47 @@ class PlaylistRepository(
             } }
             db.channels().insertAll(channels)
             rescueKeys(referenced, playlist.id)
-        }) } finally { discard(liveFile) }
+        })
+            channelsRewritten = true
+            memory["live"] = liveDigest?.let { SparseSync.stored(it, db.channels().countFor(playlist.id)) }
+            memory.save()
+        } finally { discard(liveFile) }
 
+        // Filme und Serien ändern sich seltener als Sender, die Listen sind aber oft riesig: im regelmäßigen Abgleich
+        // höchstens einmal am Tag laden, und nur neu eintragen, was sich geändert hat. Von Hand: immer.
+        val libraryAt = memory["library_at"]?.toLongOrNull() ?: 0L
+        val libraryDue = !periodic || System.currentTimeMillis() - libraryAt !in 0 until SparseSync.LIBRARY_MAX_AGE_MS
+        if (libraryDue) importLibrary(playlist, client, memory, periodic)
+        else Log.i(TAG, "${playlist.name}: Filme und Serien vor ${(System.currentTimeMillis() - libraryAt) / 3_600_000} h geladen – diesmal nicht")
+        // Zeitzone des Servers merken: Archiv-Adressen werden in Serverzeit angegeben.
+        val account = runCatching { client.account() }.getOrNull()
+        val timezone = account?.timezone ?: playlist.timezone
+        // Verbindungslimit merken: Davor warnt die App, bevor eine Aufnahme die einzige Verbindung belegt.
+        account?.maxConnections?.let { limits?.set(playlist.id, it) }
+        return playlist.copy(lastSync = System.currentTimeMillis(), timezone = timezone)
+    }
+
+    /** Filme und Serien eines Xtream-Kontos laden und eintragen (unverändert im regelmäßigen Abgleich: nicht neu). */
+    private fun importLibrary(
+        playlist: PlaylistEntity,
+        client: XtreamClient,
+        memory: SparseSync.Memory,
+        periodic: Boolean,
+    ) {
+        val vodCategories = runCatching { client.vodCategories() }.getOrDefault(emptyMap())
+        val seriesCategories = runCatching { client.seriesCategories() }.getOrDefault(emptyMap())
+        fun categories(map: Map<String, String>) = map.entries.sortedBy { it.key }.joinToString("\u0001") { "${it.key}=${it.value}" }
+        val vodExtra = categories(vodCategories) + "\u0002" + client.vodUrl("0", "mp4")
+        val seriesExtra = categories(seriesCategories)
         _state.value = SyncState.Running("${playlist.name}: Filme werden geladen …")
         val vodFile = runCatching {
             fetch(client.apiUrl("get_vod_streams"), "xtream-${playlist.id}-vod.json", "${playlist.name}: Filme werden geladen", attempts = 2, limitMinutes = LIBRARY_LIMIT_MIN)
         }.onFailure { Log.w(TAG, "Filme konnten nicht geladen werden", it) }.getOrNull()
-        if (vodFile != null) try { db.runInTransaction(Runnable {
+        val vodDigest = vodFile?.let { f -> runCatching { SparseSync.digest(f, vodExtra) }.getOrNull() }
+        if (vodFile != null && periodic && vodDigest != null && SparseSync.unchanged(memory["vod"], vodDigest, db.vod().countFor(playlist.id))) {
+            Log.i(TAG, "${playlist.name}: Filme unverändert – nicht neu eingetragen")
+            discard(vodFile)
+        } else if (vodFile != null) try { db.runInTransaction(Runnable {
                 db.vod().deleteForPlaylist(playlist.id)
                 val vod = ArrayList<VodEntity>(BATCH)
                 openFile(vodFile).use { input -> XtreamParsing.vodStreams(input) { item ->
@@ -408,13 +477,19 @@ class PlaylistRepository(
                     if (vod.size >= BATCH) db.vod().insertAll(vod.drain())
                 } }
                 db.vod().insertAll(vod)
-        }) } finally { discard(vodFile) }
+        })
+            memory["vod"] = vodDigest?.let { SparseSync.stored(it, db.vod().countFor(playlist.id)) }
+        } finally { discard(vodFile) }
 
         _state.value = SyncState.Running("${playlist.name}: Serien werden geladen …")
         val seriesFile = runCatching {
             fetch(client.apiUrl("get_series"), "xtream-${playlist.id}-series.json", "${playlist.name}: Serien werden geladen", attempts = 2, limitMinutes = LIBRARY_LIMIT_MIN)
         }.onFailure { Log.w(TAG, "Serien konnten nicht geladen werden", it) }.getOrNull()
-        if (seriesFile != null) try { db.runInTransaction(Runnable {
+        val seriesDigest = seriesFile?.let { f -> runCatching { SparseSync.digest(f, seriesExtra) }.getOrNull() }
+        if (seriesFile != null && periodic && seriesDigest != null && SparseSync.unchanged(memory["series"], seriesDigest, db.series().countFor(playlist.id))) {
+            Log.i(TAG, "${playlist.name}: Serien unverändert – nicht neu eingetragen")
+            discard(seriesFile)
+        } else if (seriesFile != null) try { db.runInTransaction(Runnable {
                 db.series().deleteForPlaylist(playlist.id)
                 val series = ArrayList<SeriesEntity>(BATCH)
                 openFile(seriesFile).use { input -> XtreamParsing.series(input) { item ->
@@ -432,16 +507,20 @@ class PlaylistRepository(
                     if (series.size >= BATCH) db.series().insertAll(series.drain())
                 } }
                 db.series().insertAll(series)
-        }) } finally { discard(seriesFile) }
-        // Zeitzone des Servers merken: Archiv-Adressen werden in Serverzeit angegeben.
-        val account = runCatching { client.account() }.getOrNull()
-        val timezone = account?.timezone ?: playlist.timezone
-        // Verbindungslimit merken: Davor warnt die App, bevor eine Aufnahme die einzige Verbindung belegt.
-        account?.maxConnections?.let { limits?.set(playlist.id, it) }
-        return playlist.copy(lastSync = System.currentTimeMillis(), timezone = timezone)
+        })
+            memory["series"] = seriesDigest?.let { SparseSync.stored(it, db.series().countFor(playlist.id)) }
+        } finally { discard(seriesFile) }
+        // Erst wenn beide Listen kamen, gilt die Bibliothek als geladen (sonst beim nächsten Abgleich wieder versuchen).
+        if (vodFile != null && seriesFile != null) memory["library_at"] = System.currentTimeMillis().toString()
+        memory.save()
     }
 
-    suspend fun syncEpg(playlistId: Long) {
+    /**
+     * TV-Guide einlesen. [periodic]: regelmäßiger Abgleich – sind die Quellen, die Senderliste, die Zuordnungen von Hand und
+     * die Einstellungen unverändert, bleibt der gespeicherte TV-Guide (siehe [SparseSync]). [rematch]: neue Zuordnungsregeln,
+     * auch pausierte Quellen wieder versuchen.
+     */
+    suspend fun syncEpg(playlistId: Long, periodic: Boolean = false, rematch: Boolean = false) {
         mutex.withLock {
             // Erst hier lesen: Während auf die Sperre gewartet wurde, kann die Playlist geändert oder gelöscht worden sein.
             val playlist = db.playlists().byId(playlistId) ?: return
@@ -454,22 +533,39 @@ class PlaylistRepository(
             }
             val extra = if (current.ownGuideOnly || current.internetGuide) EpgSources.PUBLIC.filter { it !in own } else emptyList()
             if (own.isEmpty() && extra.isEmpty()) return
+            val memory = memory(playlist.id)
+            // Von Hand zugeordnete Sender: Ihre Kennung gilt, egal was der Anbieter liefert.
+            val chosen = overrides?.all().orEmpty()
+            val forced = HashMap<Long, String>()
+            if (chosen.isNotEmpty()) for (k in db.channels().keysFor(playlist.id)) chosen[k.key]?.let { forced[k.id] = it }
+            val channels = db.channels().forEpg(playlist.id).map { c -> forced[c.id]?.let { c.copy(epgId = it) } ?: c }
+            val preferExtra = current.ownGuideOnly || current.internetGuide && current.preferInternetGuide
+            val settingsKey = listOf(EPG_MATCH_VERSION, current.epgShiftHours, preferExtra, own, extra).joinToString("|")
+            // Nichts Neues: Die freien Quellen kommen höchstens alle 20 Stunden neu, eingelesen wurde bisher etwa zweimal am
+            // Tag – jedes zweite Mal dieselben Dateien, mit Zehntausenden Sendungen gelöscht und neu geschrieben.
+            if (periodic && db.programmes().countFor(playlist.id) > 0 &&
+                SparseSync.guideUnchanged(memory["epg_inputs"], memory["epg_at"], guideInputs(memory, own, channels, forced, settingsKey), System.currentTimeMillis())
+            ) {
+                Log.i(TAG, "${playlist.name}: TV-Guide unverändert – nicht neu eingelesen")
+                db.playlists().setLastEpgSync(playlist.id, System.currentTimeMillis())
+                return
+            }
             prepareImportClient()
             _state.value = SyncState.Running("${playlist.name}: TV-Guide wird geladen …")
             importing = playlistId
             importJob = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
             try {
-                // Von Hand zugeordnete Sender: Ihre Kennung gilt, egal was der Anbieter liefert.
-                val chosen = overrides?.all().orEmpty()
-                val forced = HashMap<Long, String>()
-                if (chosen.isNotEmpty()) for (k in db.channels().keysFor(playlist.id)) chosen[k.key]?.let { forced[k.id] = it }
-                val channels = db.channels().forEpg(playlist.id).map { c -> forced[c.id]?.let { c.copy(epgId = it) } ?: c }
                 val visible = db.channels().visibleIds(playlist.id).toHashSet()
                 val shift = current.epgShiftHours * HOUR
-                withContext(importDispatcher) {
+                val run = withContext(importDispatcher) {
                     for ((id, guideId) in forced) db.channels().setEpgId(id, guideId)
-                    importEpg(playlist, own, extra, channels, visible, shift, current.ownGuideOnly || current.internetGuide && current.preferInternetGuide, forced.keys)
+                    importEpg(playlist, own, extra, channels, visible, shift, preferExtra, forced.keys, memory, ignorePauses = rematch)
                 }
+                memory["epg_used"] = run.used.joinToString(USED_SEPARATOR)
+                memory["epg_at"] = System.currentTimeMillis().toString()
+                // Fiel eine Quelle aus, beim nächsten Abgleich auf jeden Fall wieder versuchen.
+                memory["epg_inputs"] = if (run.complete) guideInputs(memory, own, channels, forced, settingsKey) else null
+                memory.save()
                 db.playlists().setLastEpgSync(playlist.id, System.currentTimeMillis())
                 _state.value = SyncState.Idle
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -484,6 +580,29 @@ class PlaylistRepository(
                 importJob = null
             }
         }
+    }
+
+    /**
+     * Was das Einlesen des TV-Guides bestimmt, ohne etwas zu laden: die zuletzt genutzten freien Quellen (Datei, Größe,
+     * Stand), Einstellungen, Zuordnungen von Hand, pausierte Quellen und die Senderliste (mit Nummern der Datenbank: Wurden
+     * die Sender neu eingetragen, fehlen ihre Zuordnungen, dann immer neu einlesen). null = nicht ohne Laden zu prüfen.
+     */
+    private fun guideInputs(memory: SparseSync.Memory, own: List<String>, channels: List<EpgChannel>, forced: Map<Long, String>, settingsKey: String): String? {
+        // TV-Guide des Anbieters: Ob er neu ist, zeigt erst das Laden.
+        if (own.isNotEmpty()) return null
+        val used = memory["epg_used"]?.split(USED_SEPARATOR)?.filter { it.isNotEmpty() } ?: return null
+        val now = System.currentTimeMillis()
+        val parts = ArrayList<String>()
+        for (url in used) {
+            val file = File(publicDir, EpgSources.cacheName(url))
+            if (file.length() <= 0 || now - file.lastModified() !in 0 until PUBLIC_MAX_AGE) return null
+            parts += "$url\t${file.length()}\t${file.lastModified()}"
+        }
+        parts += settingsKey
+        parts += forced.entries.sortedBy { it.key }.joinToString(",") { "${it.key}=${it.value}" }
+        parts += memory.keys("pause:").sorted().joinToString(",")
+        channels.sortedBy { it.id }.mapTo(parts) { "${it.id}\t${it.groupTitle}\t${it.name}" }
+        return SparseSync.digest(parts)
     }
 
     /** Wie gut der TV-Guide einer Playlist zu ihren Sendern passt (nach dem letzten Laden). */
@@ -530,8 +649,17 @@ class PlaylistRepository(
         shift: Long,
         preferExtra: Boolean = false,
         forced: Set<Long> = emptySet(),
-    ) {
+        memory: SparseSync.Memory? = null,
+        ignorePauses: Boolean = false,
+    ): GuideRun {
         val covered = HashSet<Long>()
+        // Quellen, die diesmal eingelesen wurden (für den nächsten Abgleich: Haben sie sich seitdem geändert?).
+        val used = ArrayList<String>()
+        // Freie Quellen ohne einen einzigen Treffer (Kurzbericht 12.12.: 6 von 11, jeden Tag geladen und eingelesen):
+        // 7 Tage Pause, solange die Senderliste gleich bleibt. Fällt eine Quelle davor aus, kommen sie gleich wieder dran.
+        val names = SparseSync.namesKey(channels.map { it.groupTitle to it.name })
+        val now = System.currentTimeMillis()
+        var degraded = false
         // Alle EPG-Sender aller Quellen, für die Auswahl „Programm zuordnen“.
         val guideIndex = ArrayList<String>()
         val taken = HashSet<String>()
@@ -551,11 +679,16 @@ class PlaylistRepository(
                 if (isPublic) channels.filter { it.id in suspects }.map { it.copy(epgId = null) } else emptyList()
             if (open.isEmpty()) break
             if (isPublic && !EpgSources.relevant(url, open.asSequence().filter { it.id in visible }.map { it.name }.asIterable())) continue
+            if (isPublic && memory != null && !ignorePauses && !degraded && SparseSync.paused(memory["pause:$url"], names, now)) {
+                counts += "${EpgSources.label(url)} (pausiert, zuletzt ohne Treffer)" to 0
+                continue
+            }
             val source = try {
                 if (isPublic) fetchCached(url, PUBLIC_MAX_AGE) else fetch(url, "epg-${playlist.id}-$index.xml")
             } catch (e: IOException) {
                 Log.w(TAG, "EPG-Quelle ${index + 1} nicht erreichbar", e)
                 if (!isPublic) firstError = firstError ?: e
+                degraded = true
                 continue
             }
             try {
@@ -578,8 +711,18 @@ class PlaylistRepository(
                 }
                 counts += EpgSources.label(url) to found.count { it in visible }
                 Log.i(TAG, "EPG-Quelle ${index + 1} (${EpgSources.label(url)}): ${found.size} von ${open.size} Sendern")
+                if (isPublic && found.isEmpty() && memory != null) {
+                    memory["pause:$url"] = SparseSync.pause(now, names)
+                    // Datei nicht aufheben: Sie würde nur Platz belegen, bis die Pause vorbei ist.
+                    runCatching { File(publicDir, EpgSources.cacheName(url)).delete() }
+                    Log.i(TAG, "EPG-Quelle ${EpgSources.label(url)} ohne Treffer – 7 Tage Pause")
+                } else {
+                    memory?.set("pause:$url", null)
+                    used += url
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "EPG-Quelle ${index + 1} nicht lesbar", e)
+                degraded = true
                 if (!isPublic) firstError = firstError ?: e
             } finally {
                 discard(source)
@@ -587,7 +730,7 @@ class PlaylistRepository(
         }
         if (!cleared) {
             // Nichts zu tun (keine Live-Sender, keine eigene Quelle, keine passende freie): kein Fehler.
-            if (firstError == null) return
+            if (firstError == null) return GuideRun(used, complete = !degraded)
             throw firstError ?: IOException("Kein TV-Guide geladen")
         }
         // Event-Sender (PPV): das Spiel aus dem Sendernamen als Programm, damit es im TV-Guide und im Sport erscheint.
@@ -601,7 +744,11 @@ class PlaylistRepository(
         runCatching { covered += unifyVariants(playlist.id, forced) }.onFailure { Log.w(TAG, "TV-Guide der Fassungen angleichen", it) }
         writeStatus(playlist.id, channels, visible, covered, counts, idle - covered)
         runCatching { File(statusDir, "epg-guide-${playlist.id}.tsv").writeText(guideIndex.joinToString("\n")) }
+        return GuideRun(used, complete = !degraded)
     }
+
+    /** Ergebnis eines Einlesens: genutzte Quellen; [complete] = keine Quelle fiel aus (sonst beim nächsten Mal sicher neu). */
+    private class GuideRun(val used: List<String>, val complete: Boolean)
 
     /** Sport-Sender aus [found], deren Programm (nächste 12 Stunden) nicht glaubwürdig ist (siehe [GuidePlausibility]). */
     private fun implausibleGuides(playlistId: Long, found: Set<Long>, forced: Set<Long>): Set<Long> {
@@ -1018,5 +1165,7 @@ class PlaylistRepository(
         private fun String.clean() = replace('\t', ' ').replace('\n', ' ')
         /** Erhöhen, wenn sich die Senderzuordnung verbessert: Dann wird nach dem Update neu zugeordnet. */
         private const val EPG_MATCH_VERSION = "10"
+        /** Trennt die Adressen der zuletzt genutzten TV-Guide-Quellen im Gedächtnis des Abgleichs. */
+        private const val USED_SEPARATOR = "\u001f"
     }
 }

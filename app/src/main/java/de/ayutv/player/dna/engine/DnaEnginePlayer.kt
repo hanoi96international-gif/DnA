@@ -418,9 +418,13 @@ class DnaEnginePlayer(
         main.postDelayed(firstFrameTimeout, firstFrameTimeoutMs)
     }
 
-    /** Zeitversatz: ab einer anderen Stelle des Ringspeichers lesen (gleicher Sender, gleiche Spuren). */
-    fun openUrl(url: String) {
+    /**
+     * Zeitversatz: ab einer anderen Stelle des Ringspeichers lesen (gleicher Sender, gleiche Spuren). [liveAddress]: neue
+     * Adresse fürs Neuverbinden und für Live (Aufzeichnung beginnt oder endet), sonst bleibt die bisherige.
+     */
+    fun openUrl(url: String, liveAddress: String? = null) {
         if (item == null || released) return
+        if (liveAddress != null) liveUrl = liveAddress
         start(url, 0)
         invalidateState()
     }

@@ -33,6 +33,11 @@ class LiveTimeshift(
     private val capacity: Long,
     /** Höchstens so weit zurück (ms). */
     private val maxBackMs: Long,
+    /**
+     * Erst nach so vielen ms beim Anbieter abrufen: Übernimmt die Aufzeichnung eine laufende direkte Verbindung (Zeitversatz
+     * „erst beim Anhalten“), ist die alte dann schon zu – Konten mit nur einer Verbindung lehnten sonst ab.
+     */
+    private val startDelayMs: Long = 0,
 ) : Closeable {
     // Live liefert ständig Daten: Kommt [SILENT_SECONDS] lang nichts, hängt die Verbindung – neu verbinden. Mit 20 s war
     // der Vorrat der Engine längst leer, bevor die Aufzeichnung es merkte (Bild stand).
@@ -95,6 +100,7 @@ class LiveTimeshift(
     private var lastDataAt = 0L
 
     private fun record() {
+        if (startDelayMs > 0) runCatching { Thread.sleep(startDelayMs) }
         var failures = 0
         val buffer = ByteArray(64 * 1024)
         /** Zeitpunkt des letzten Abrisses (für die Dauer bis wieder Daten kommen), 0 = verbunden. */

@@ -113,6 +113,11 @@ class PlayerActivity : ComponentActivity() {
 
     /** DNA Engine, Live: Zeitversatz-Speicher auf dem Gerät (Aufzeichnung beim Anbieter, Engine liest über 127.0.0.1). */
     private var dnaTimeshift: de.ayutv.player.dna.engine.LiveTimeshift? = null
+    /**
+     * Zeitversatz „erst beim Anhalten“: Adresse und Abruf des laufenden Senders (direkt vom Anbieter), solange er läuft. Mit
+     * der Pause übernimmt die Aufzeichnung (siehe [dnaStartShiftOnPause]), zurück bei Live liest die Engine wieder direkt.
+     */
+    private var dnaPendingShift: Pair<String, okhttp3.OkHttpClient>? = null
     /** Empfangszeit (elapsedRealtime) der Stelle, ab der die DNA Engine zuletzt im Zeitversatz-Speicher liest. */
     private var dnaShiftOpenedAt = 0L
 
@@ -584,20 +589,62 @@ class PlayerActivity : ComponentActivity() {
     private fun dnaSource(item: MediaItem, client: okhttp3.OkHttpClient): Pair<String, String>? {
         val uri = item.localConfiguration?.uri?.toString() ?: return null
         closeDnaTimeshift()
+        dnaPendingShift = null
         timeshifted = false
         val hls = uri.substringBefore('?').lowercase().let { it.endsWith(".m3u8") || it.endsWith(".m3u") }
         if (!isLive || hls || !settings.liveTimeshift || !(uri.startsWith("http://") || uri.startsWith("https://"))) return uri to uri
+        // Erst beim Anhalten: Bis dahin schreibt nichts auf den Speicher des Geräts (Fire TV: Flash und Prozessor geschont).
+        if (settings.timeshiftOnPause) {
+            dnaPendingShift = uri to client
+            return uri to uri
+        }
+        val shift = openDnaTimeshift(uri, client) ?: return uri to uri
+        dnaTimeshift = shift
+        dnaShiftOpenedAt = SystemClock.elapsedRealtime()
+        return shift.liveUrl to shift.liveUrl
+    }
+
+    private fun openDnaTimeshift(uri: String, client: okhttp3.OkHttpClient, startDelayMs: Long = 0): de.ayutv.player.dna.engine.LiveTimeshift? {
         val shift = runCatching {
             val dir = File(cacheDir, "timeshift").apply { mkdirs() }
             val capacity = de.ayutv.player.dna.engine.LiveTimeshift.capacityFor(dir)
             if (capacity > 0) {
-                de.ayutv.player.dna.engine.LiveTimeshift(uri, client, headers?.userAgent ?: settings.userAgent, dir, capacity, settings.timeshiftMinutes * 60_000L)
+                de.ayutv.player.dna.engine.LiveTimeshift(
+                    uri, client, headers?.userAgent ?: settings.userAgent, dir, capacity, settings.timeshiftMinutes * 60_000L, startDelayMs,
+                )
             } else null
-        }.onFailure { Log.w(TAG, "Zeitversatz der DNA Engine nicht gestartet", it) }.getOrNull() ?: return uri to uri
+        }.onFailure { Log.w(TAG, "Zeitversatz der DNA Engine nicht gestartet", it) }.getOrNull() ?: return null
         shift.onDrop = { reason -> handler.post { liveDrops.add(reason) } }
+        return shift
+    }
+
+    /**
+     * Zeitversatz „erst beim Anhalten“: Die Aufzeichnung übernimmt die Verbindung zum Anbieter (die direkte schließt sofort,
+     * die Aufzeichnung ruft kurz danach ab – weiterhin nur eine Verbindung), die Engine liest ab jetzt aus dem Speicher und
+     * zeigt das erste Bild davon angehalten. false = nicht möglich (kein Platz …), dann nur anhalten.
+     */
+    private fun dnaStartShiftOnPause(p: de.ayutv.player.dna.engine.DnaEnginePlayer): Boolean {
+        val (uri, client) = dnaPendingShift ?: return false
+        p.playWhenReady = false
+        val shift = openDnaTimeshift(uri, client, startDelayMs = SHIFT_HANDOVER_MS) ?: return false
         dnaTimeshift = shift
-        dnaShiftOpenedAt = SystemClock.elapsedRealtime()
-        return shift.liveUrl to shift.liveUrl
+        dnaShiftOpenedAt = SystemClock.elapsedRealtime() + SHIFT_HANDOVER_MS
+        p.openUrl(shift.urlAt(0), liveAddress = shift.liveUrl)
+        timeshifted = true
+        statusHistory += "${java.text.SimpleDateFormat("HH:mm:ss", Locale.GERMANY).format(java.util.Date())} Zeitversatz: Aufzeichnung ab der Pause"
+        updateTimeshiftState(p)
+        return true
+    }
+
+    /** Zeitversatz „erst beim Anhalten“ wieder bei Live: Aufzeichnung beenden, die Engine liest wieder direkt beim Anbieter. */
+    private fun dnaEndShiftAtLive(p: de.ayutv.player.dna.engine.DnaEnginePlayer): Boolean {
+        val (uri, _) = dnaPendingShift ?: return false
+        closeDnaTimeshift()
+        p.openUrl(uri, liveAddress = uri)
+        p.playWhenReady = true
+        timeshifted = false
+        updateTimeshiftState(p)
+        return true
     }
 
     private fun closeDnaTimeshift() {
@@ -623,6 +670,8 @@ class PlayerActivity : ComponentActivity() {
             KeyEvent.KEYCODE_MEDIA_PAUSE -> false
             else -> !p.playWhenReady
         }
+        // Erst beim Anhalten: Ab jetzt aufzeichnen, Weiterschauen geht genau hier weiter.
+        if (ts == null && !play && p.playWhenReady && dnaStartShiftOnPause(p)) return
         if (ts == null || !ts.hasData) {
             // Ohne Speicher: anhalten; weiter geht es wieder live.
             if (play) {
@@ -642,7 +691,11 @@ class PlayerActivity : ComponentActivity() {
     private fun dnaShiftLive(p: de.ayutv.player.dna.engine.DnaEnginePlayer, deltaMs: Long) {
         val ts = dnaTimeshift
         if (ts == null || !ts.hasData) {
-            message = if (ts == null) "Zurückspulen ist aus (Einstellungen → Wiedergabe → Zeitversatz)" else "Zeitversatz startet gerade …"
+            message = when {
+                ts != null -> "Zeitversatz startet gerade …"
+                dnaPendingShift != null -> "Zurückspulen erst nach dem Anhalten (Einstellungen → Zwischenspeichern)"
+                else -> "Zurückspulen ist aus (Einstellungen → Wiedergabe → Zeitversatz)"
+            }
             handler.postDelayed({ message = null }, 3_000)
             return
         }
@@ -662,6 +715,8 @@ class PlayerActivity : ComponentActivity() {
 
     private fun dnaGoLive(p: de.ayutv.player.dna.engine.DnaEnginePlayer) {
         val ts = dnaTimeshift
+        // Erst beim Anhalten: zurück bei Live wird nicht weiter aufgezeichnet.
+        if (ts != null && dnaEndShiftAtLive(p)) return
         if (ts == null) {
             if (!p.playWhenReady) {
                 p.seekToDefaultPosition()
@@ -7442,6 +7497,8 @@ class PlayerActivity : ComponentActivity() {
         private const val TV_OFF_GRACE_MS = 20_000L
         /** Näher als das am Live-Bild gilt als live. */
         private const val LIVE_EDGE_MS = 4_000L
+        /** Zeitversatz „erst beim Anhalten“: so lange nach dem Schließen der direkten Verbindung beginnt die Aufzeichnung. */
+        private const val SHIFT_HANDOVER_MS = 300L
         /** Mindestens so viel freier Speicher, sonst kein Zeitversatz. */
         private const val EXTRA_CHANNEL_KEY = "channel_key"
         private const val EXTRA_GROUP = "group"

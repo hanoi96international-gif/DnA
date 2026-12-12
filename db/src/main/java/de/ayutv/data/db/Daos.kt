@@ -54,6 +54,10 @@ interface ChannelDao {
     @Query("DELETE FROM channels WHERE playlistId = :playlistId")
     fun deleteForPlaylist(playlistId: Long)
 
+    /** Einträge einer Playlist (Abgleich: Ist der gespeicherte Stand noch da?). */
+    @Query("SELECT COUNT(*) FROM channels WHERE playlistId = :playlistId")
+    fun countFor(playlistId: Long): Int
+
     @Query("SELECT groupTitle AS name, COUNT(*) AS count FROM visible_channels GROUP BY groupTitle ORDER BY MIN(id)")
     fun observeGroups(): Flow<List<GroupCount>>
 
@@ -198,6 +202,10 @@ interface ProgrammeDao {
     @Query("DELETE FROM programmes WHERE playlistId = :playlistId")
     fun deleteForPlaylist(playlistId: Long)
 
+    /** Einträge einer Playlist (Abgleich: Ist der gespeicherte Stand noch da?). */
+    @Query("SELECT COUNT(*) FROM programmes WHERE playlistId = :playlistId")
+    fun countFor(playlistId: Long): Int
+
     /** Sendungen je Kennung im Zeitraum (für die Wahl des besten TV-Guides unter den Fassungen eines Senders). */
     @Query(
         """SELECT channelEpgId AS name, COUNT(*) AS count FROM programmes
@@ -270,6 +278,10 @@ interface VodDao {
     @Query("DELETE FROM vod WHERE playlistId = :playlistId")
     fun deleteForPlaylist(playlistId: Long)
 
+    /** Einträge einer Playlist (Abgleich: Ist der gespeicherte Stand noch da?). */
+    @Query("SELECT COUNT(*) FROM vod WHERE playlistId = :playlistId")
+    fun countFor(playlistId: Long): Int
+
     @Query("SELECT category AS name, COUNT(*) AS count FROM visible_vod GROUP BY category ORDER BY MIN(id)")
     fun observeCategories(): Flow<List<GroupCount>>
 
@@ -300,6 +312,10 @@ interface SeriesDao {
 
     @Query("DELETE FROM series WHERE playlistId = :playlistId")
     fun deleteForPlaylist(playlistId: Long)
+
+    /** Einträge einer Playlist (Abgleich: Ist der gespeicherte Stand noch da?). */
+    @Query("SELECT COUNT(*) FROM series WHERE playlistId = :playlistId")
+    fun countFor(playlistId: Long): Int
 
     @Query("SELECT category AS name, COUNT(*) AS count FROM visible_series GROUP BY category ORDER BY MIN(id)")
     fun observeCategories(): Flow<List<GroupCount>>

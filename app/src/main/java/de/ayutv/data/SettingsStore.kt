@@ -208,6 +208,11 @@ data class AppSettings(
     val liveTimeshift: Boolean = true,
     /** So viele Minuten Live-TV bleiben zum Zurückspulen gespeichert. */
     val timeshiftMinutes: Int = 30,
+    /**
+     * Zeitversatz erst beim Anhalten: Live läuft direkt vom Anbieter, zwischengespeichert wird erst ab der Pause (schont
+     * Speicher und Gerät; Zurückspulen geht dann nur bis zur Pause). Aus = immer zwischenspeichern.
+     */
+    val timeshiftOnPause: Boolean = false,
     /** Serien: nach einer Folge startet die nächste nach einem kurzen Countdown. */
     val autoNextEpisode: Boolean = true,
     /** Handy mit mobilen Daten: kleinere Fassung der Sender, adaptive Streams höchstens 720p. */
@@ -359,6 +364,7 @@ class SettingsStore(private val context: Context) {
         val osPassword = stringPreferencesKey("opensubtitles_password")
         val timeshift = booleanPreferencesKey("live_timeshift")
         val timeshiftMinutes = intPreferencesKey("timeshift_minutes")
+        val timeshiftOnPause = booleanPreferencesKey("timeshift_on_pause")
         val autoNext = booleanPreferencesKey("auto_next_episode")
         val dataSaver = booleanPreferencesKey("data_saver")
         val alertKeywords = stringSetPreferencesKey("alert_keywords")
@@ -523,6 +529,7 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.osPassword] = Credentials.protect(next.openSubtitlesPassword).orEmpty()
             prefs[Keys.timeshift] = next.liveTimeshift
             prefs[Keys.timeshiftMinutes] = next.timeshiftMinutes
+            prefs[Keys.timeshiftOnPause] = next.timeshiftOnPause
             prefs[Keys.autoNext] = next.autoNextEpisode
             prefs[Keys.dataSaver] = next.dataSaver
             prefs[Keys.alertKeywords] = next.alertKeywords
@@ -610,6 +617,7 @@ class SettingsStore(private val context: Context) {
         openSubtitlesPassword = Credentials.reveal(this[Keys.osPassword]).orEmpty(),
         liveTimeshift = this[Keys.timeshift] ?: true,
         timeshiftMinutes = this[Keys.timeshiftMinutes]?.takeIf { it in TIMESHIFT_MINUTES } ?: 30,
+        timeshiftOnPause = this[Keys.timeshiftOnPause] ?: false,
         autoNextEpisode = this[Keys.autoNext] ?: true,
         dataSaver = this[Keys.dataSaver] ?: true,
         alertKeywords = this[Keys.alertKeywords] ?: emptySet(),
