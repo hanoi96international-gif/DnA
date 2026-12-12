@@ -26,8 +26,9 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * Spielstände der Bundesliga, 2. und 3. Liga von OpenLigaDB (frei, ohne Konto). Für die Sport-Übersicht
- * (Stand und Spielminute bei laufenden Spielen) und für Tor-Hinweise im Bild. Ohne Netz oder bei Fehlern: nichts.
+ * Spielpläne der Bundesliga, 2. und 3. Liga von OpenLigaDB (frei, ohne Konto) und weiterer Ligen: Welche Partie läuft
+ * hinter „Live: 2. BL“, Anstoßzeit, Wappen, schon gespielte Spiele (Wiederholungen). Spielstände zeigt die App nicht
+ * mehr – deshalb wird höchstens stündlich geladen. Ohne Netz oder bei Fehlern: nichts.
  */
 class LiveScores(
     private val http: OkHttpClient,
@@ -91,7 +92,7 @@ class LiveScores(
     @Volatile private var cached: List<Match> = emptyList()
     @Volatile private var cachedAt = 0L
 
-    /** Aktuelle Spieltage aller Ligen, höchstens einmal pro Minute neu geladen. */
+    /** Aktuelle Spieltage aller Ligen, höchstens einmal pro Stunde neu geladen. */
     suspend fun current(now: Long = System.currentTimeMillis()): List<Match> = lock.withLock {
         if (now - cachedAt < CACHE_MS) return@withLock cached + foreign
         val fresh = withContext(Dispatchers.IO) {
@@ -103,10 +104,10 @@ class LiveScores(
                 }.getOrDefault(emptyList())
             }
         }
-        // Fehlschlag (kein Netz): die alten Stände behalten, aber nicht sofort wieder fragen.
+        // Fehlschlag (kein Netz): die alten Spielpläne behalten und in 10 Minuten wieder fragen (nicht erst in einer Stunde).
         if (fresh.isNotEmpty() || cached.isEmpty()) cached = fresh
-        cachedAt = now
-        // NHL, NBA, NFL, Europapokal, Premier League … (Dienst): seltener, alle 5 Minuten.
+        cachedAt = if (fresh.isEmpty()) now - CACHE_MS + RETRY_MS else now
+        // NHL, NBA, NFL, Europapokal, Premier League … (Dienst): ebenso höchstens stündlich, nur die gebrauchten Ligen.
         if (now - foreignAt >= FOREIGN_CACHE_MS && wanted.isNotEmpty()) {
             // Alle Abfragen gleichzeitig (12 Ligen × 3 Tage): nacheinander hielte das die Sport-Übersicht Sekunden auf.
             val more = withContext(Dispatchers.IO) {
@@ -130,14 +131,26 @@ class LiveScores(
     }
     @Volatile private var foreign: List<Match> = emptyList()
     @Volatile private var foreignAt = 0L
-    /** Dienst, die im TV-Guide gerade vorkommen ([want]): nur die werden geladen (spart Netz und Rechenzeit). */
-    @Volatile private var wanted: Set<String> = emptySet()
+    /** Ligen (Dienst), die im TV-Guide gerade vorkommen ([want]), mit Zeit der letzten Nennung: nur die werden geladen. */
+    @Volatile private var wantedAt: Map<String, Long> = emptyMap()
+    private val wanted: Set<String>
+        get() {
+            val now = System.currentTimeMillis()
+            return wantedAt.filterValues { now - it < WANTED_KEEP_MS }.keys
+        }
 
-    /** Diese Ligen kommen im TV-Guide vor (aus den Titeln der Sport-Sendungen): beim nächsten Laden mit abfragen. */
+    /**
+     * Diese Ligen kommen im TV-Guide vor (aus den Titeln der Sport-Sendungen): beim nächsten Laden mit abfragen. Ligen,
+     * die einen halben Tag nicht mehr genannt wurden, fallen heraus (vorher wuchs die Liste nur – jede je gesehene Liga
+     * wurde weiter geladen).
+     */
     fun want(leagues: Collection<String?>) {
-        val more = leagues.filterNotNull().filter { it in IntlScores.LEAGUES }.toSet() - wanted
-        if (more.isEmpty()) return
-        wanted = wanted + more
+        val now = System.currentTimeMillis()
+        val named = leagues.filterNotNull().filter { it in IntlScores.LEAGUES }.toSet()
+        if (named.isEmpty()) return
+        val before = wanted
+        wantedAt = wantedAt.filterValues { now - it < WANTED_KEEP_MS } + named.associateWith { now }
+        if ((named - before).isEmpty()) return
         foreignAt = 0L
         cachedAt = 0L
     }
@@ -265,8 +278,13 @@ class LiveScores(
             Regex(Hid.s("bFEoBAg0JQbtVTdEaU84KnUvrW0hHS1EMzc+BqE=")) to Hid.s("JgJz"),
             Regex(Hid.s("bFEoBAg0PzivdSYbL0kxJXszpGhtMiM=")) to Hid.s("JgJw"),
         )
-        private const val CACHE_MS = 60_000L
-        private const val FOREIGN_CACHE_MS = 5 * 60_000L
+        /** Spielpläne ändern sich selten (Anstoßzeiten, verlegte Spiele): stündlich genügt. */
+        private const val CACHE_MS = 60 * 60_000L
+        private const val FOREIGN_CACHE_MS = 60 * 60_000L
+        /** Nach einem Fehlschlag: so bald neu versuchen. */
+        private const val RETRY_MS = 10 * 60_000L
+        /** So lange bleibt eine Liga gefragt, nachdem sie zuletzt im TV-Guide vorkam. */
+        private const val WANTED_KEEP_MS = 12 * 60 * 60_000L
         private const val HOUR = 3_600_000L
         private const val MAX_DURATION_MS = 150 * 60_000L
         private val JSON = Json { ignoreUnknownKeys = true; isLenient = true }

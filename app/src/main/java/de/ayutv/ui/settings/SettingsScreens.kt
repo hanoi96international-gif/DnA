@@ -862,31 +862,8 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                             SettingRow(
                                 "Ruhebildschirm",
                                 onOff(settings.ambient),
-                                "Nach 3 Minuten ohne Bedienung im Menü: große Uhr, laufende Spiele mit Stand und Poster. Eine Taste beendet ihn.",
+                                "Nach 3 Minuten ohne Bedienung im Menü: große Uhr und Poster. Eine Taste beendet ihn.",
                             ) { update { it.copy(ambient = !it.ambient) } }
-                        }
-                    }
-                    item(key = "group-sport") {
-                        SettingRow(
-                            if (openGroup == "sport") "Sport  ▾" else "Sport  ›",
-                            onOff(settings.liveScores),
-                            "Spielstände in der Sport-Übersicht und Tor-Hinweis im Bild.",
-                        ) { openGroup = if (openGroup == "sport") null else "sport" }
-                    }
-                    if (openGroup == "sport") {
-                        item {
-                            SettingRow(
-                                "Spielstände in der Sport-Übersicht",
-                                onOff(settings.liveScores),
-                                "Deutsche Profiligen: Stand und Spielminute laufender Spiele, Endstand danach (OpenLigaDB, ohne Konto).",
-                            ) { update { it.copy(liveScores = !it.liveScores) } }
-                        }
-                        item {
-                            SettingRow(
-                                "Tor-Hinweis im Bild",
-                                onOff(settings.goalAlerts),
-                                "Trifft ein Verein, dem du folgst, erscheint beim Schauen kurz der neue Stand (nicht für das Spiel, das gerade läuft).",
-                            ) { update { it.copy(goalAlerts = !it.goalAlerts) } }
                         }
                     }
                     item(key = "group-parental") {

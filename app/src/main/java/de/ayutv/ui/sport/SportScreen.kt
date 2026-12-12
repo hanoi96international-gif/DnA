@@ -133,10 +133,10 @@ fun SportScreen() {
             delay(SPORT_REFRESH_MS)
         }
     }
-    // Spielpläne und Stände (OpenLigaDB), jede Minute: für die Paarung, wenn das EPG nur „Live: 2. BL“ nennt, und
-    // (wenn eingeschaltet) für Stand und Spielminute.
+    // Spielpläne (OpenLigaDB …), nur für die Paarung, wenn das EPG nur „Live: 2. BL“ nennt – Spielstände zeigt die App
+    // nicht. Beim Öffnen und mit der Liste neu; geladen wird höchstens stündlich (siehe LiveScores.current).
     var scores by remember { mutableStateOf<List<de.ayutv.data.sport.LiveScores.Match>>(emptyList()) }
-    LaunchedEffect(minute) {
+    LaunchedEffect(minute / SPORT_REFRESH_MS) {
         scores = runCatching { container.liveScores.current() }.getOrDefault(emptyList())
         de.ayutv.data.sport.MatchHints.update(scores)
     }
@@ -174,8 +174,6 @@ fun SportScreen() {
     }
     val matches = info.matches
     fun matchOf(e: SportEvent): de.ayutv.data.sport.LiveScores.Match? = matches[e]
-    /** Stand nur, wenn Live-Ergebnisse eingeschaltet sind. */
-    fun scoreOf(e: SportEvent) = matchOf(e)?.takeIf { settings?.liveScores == true }
     /** Paarung aus dem EPG, sonst aus dem Spielplan. */
     fun pairingOf(e: SportEvent): String? = e.programme.pairing() ?: matchOf(e)?.pairing
     LaunchedEffect(notice) {
@@ -206,8 +204,9 @@ fun SportScreen() {
             .sortedWith(compareBy({ it.key != de.ayutv.data.parse.SportKinds.Kind.FOOTBALL }, { it.key == de.ayutv.data.parse.SportKinds.Kind.OTHER }, { -it.value }))
             .map { it.key }
     }
-    val filters: List<SportFilter> = listOf<SportFilter>(SportFilter.All) + kindsPresent.map { SportFilter.Of(it) } + SportFilter.Teams +
-        de.ayutv.data.sport.LeagueTable.LEAGUES.map { (league, name) -> SportFilter.Table(league, name) }
+    val filters: List<SportFilter> = listOf<SportFilter>(SportFilter.All) + kindsPresent.map { SportFilter.Of(it) } + SportFilter.Teams
+    // Tabellen in eigener Zeile (vorher als letzte Filter hinter allen Sportarten – kaum zu finden).
+    val tables: List<SportFilter.Table> = de.ayutv.data.sport.LeagueTable.LEAGUES.map { (league, name) -> SportFilter.Table(league, name) }
     var table by remember { mutableStateOf<List<de.ayutv.data.sport.LeagueTable.Row>?>(null) }
     LaunchedEffect(filter, minute / SPORT_REFRESH_MS) {
         val f = filter as? SportFilter.Table ?: return@LaunchedEffect
@@ -243,9 +242,33 @@ fun SportScreen() {
                 items(filters, key = { it.label }) { f -> Pill(f.label, selected = f == filter) { if (f != filter) table = null; filter = f } }
                 items(teams.sorted()) { team -> Pill("★ $team  ✕", selected = false) { unfollow(team) } }
             }
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "📊  Tabellen",
+                    color = AyuColors.Accent, fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    modifier = Modifier.padding(end = 14.dp),
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.focusRestorer()) {
+                    items(tables, key = { it.league }) { f ->
+                        Pill(f.name, selected = f == filter, outlined = true) {
+                            if (f != filter) table = null
+                            // Erneut gewählt: zurück zu den Spielen.
+                            filter = if (f == filter) SportFilter.All else f
+                        }
+                    }
+                }
+            }
             Spacer(Modifier.height(12.dp))
             when {
-                filter is SportFilter.Table -> TableView(table, teams)
+                filter is SportFilter.Table -> {
+                    Text(
+                        (filter as SportFilter.Table).name + " – Tabelle",
+                        style = MaterialTheme.typography.titleMedium, color = AyuColors.Accent,
+                        modifier = Modifier.padding(bottom = 6.dp),
+                    )
+                    TableView(table, teams)
+                }
                 events == null -> Text("Spiele werden gesucht …", color = AyuColors.TextSecondary, fontSize = 16.sp, modifier = Modifier.padding(top = 12.dp))
                 shown.isEmpty() -> EmptyHint(
                     if (filter == SportFilter.Teams && teams.isEmpty()) "Noch keinem Verein gefolgt" else "Gerade keine Spiele im TV-Guide",
@@ -264,7 +287,7 @@ fun SportScreen() {
                         }
                         items(list, key = { "${it.programme.id}-${it.channel.key}" }) { e ->
                             EventRow(
-                                e, now, scoreOf(e), matchOf(e), headlineOf(e.programme, pairingOf(e)), pairingOf(e),
+                                e, now, matchOf(e), headlineOf(e.programme, pairingOf(e)), pairingOf(e),
                                 onClick = { watch(e.channel, e) },
                                 onLongClick = { choosing = e },
                             )
@@ -319,7 +342,6 @@ private fun headlineOf(p: de.ayutv.data.db.ProgrammeEntity, pairing: String?): S
 private fun EventRow(
     e: SportEvent,
     now: Long,
-    score: de.ayutv.data.sport.LiveScores.Match?,
     match: de.ayutv.data.sport.LiveScores.Match?,
     headline: String,
     pairing: String?,
@@ -340,26 +362,15 @@ private fun EventRow(
     ) {
         Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.width(110.dp)) {
-                val live = score?.live(now) == true
-                val final = score?.finished == true
                 Text(
-                    when {
-                        live -> "● ${score!!.score}"
-                        final -> "Ende ${score!!.score}"
-                        running -> "● LIVE"
-                        else -> formatTime(p.start)
-                    },
-                    color = if (running || live) AyuColors.Live else AyuColors.TextPrimary,
-                    fontSize = if (live || final) 18.sp else 16.sp,
-                    fontWeight = if (live || final) androidx.compose.ui.text.font.FontWeight.Bold else null,
+                    if (running) "● LIVE" else formatTime(p.start),
+                    color = if (running) AyuColors.Live else AyuColors.TextPrimary,
+                    fontSize = 16.sp,
                 )
-                Text(
-                    if (live) score!!.minute(now) ?: "" else "bis ${formatTime(p.stop)}",
-                    color = AyuColors.TextSecondary, fontSize = 12.sp,
-                )
+                Text("bis ${formatTime(p.stop)}", color = AyuColors.TextSecondary, fontSize = 12.sp)
             }
             Column(Modifier.weight(1f)) {
-                // Fußball mit bekannter Partie: Anzeigetafel (Verein – Wappen – Stand/Anstoß – Wappen – Verein).
+                // Fußball mit bekannter Partie: Anzeigetafel (Verein – Wappen – Anstoß – Wappen – Verein).
                 // Nur aus einer echten Paarung (EPG oder Spielplan), nie aus dem Titel: „BL: Multiview – 9. Spieltag“ ist kein Spiel.
                 val sides = if (match != null) listOf(match.team1, match.team2)
                     else pairing?.let { Teams.ofPairing(it) }?.takeIf { it.size == 2 }?.map { ProgrammeText.niceCase(it) }.orEmpty()
@@ -373,12 +384,11 @@ private fun EventRow(
                         Spacer(Modifier.width(10.dp))
                         Crest(rememberCrest(match?.icon1, sides[0]), sides[0], 40)
                         Box(Modifier.width(92.dp), contentAlignment = Alignment.Center) {
-                            val shownScore = score?.takeIf { it.live(now) || it.finished }
                             Text(
                                 // Anstoß laut Spielplan (15:30), nicht Beginn der Übertragung (15:15).
-                                shownScore?.score ?: formatTime(match?.kickoff ?: p.start),
-                                color = if (score?.live(now) == true) AyuColors.Live else AyuColors.TextPrimary,
-                                fontSize = if (shownScore != null) 24.sp else 18.sp,
+                                formatTime(match?.kickoff ?: p.start),
+                                color = AyuColors.TextPrimary,
+                                fontSize = 18.sp,
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                             )
                         }
@@ -396,9 +406,6 @@ private fun EventRow(
                     }
                 }
                 if (focused) {
-                    score?.takeIf { it.goalCount > 0 }?.lastGoal?.let {
-                        Text("⚽ zuletzt: $it", color = AyuColors.Accent, fontSize = 13.sp, maxLines = 1)
-                    }
                     ProgrammeText.description(p.description)?.let {
                         Text(it, color = AyuColors.TextSecondary, fontSize = 13.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
@@ -511,7 +518,7 @@ private fun TableCell(text: String, width: Int, color: Color = AyuColors.TextSec
 }
 
 @Composable
-private fun Pill(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun Pill(label: String, selected: Boolean, modifier: Modifier = Modifier, outlined: Boolean = false, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         modifier = modifier,
@@ -520,6 +527,10 @@ private fun Pill(label: String, selected: Boolean, modifier: Modifier = Modifier
             containerColor = if (selected) AyuColors.AccentSoft else AyuColors.Surface,
             focusedContainerColor = AyuColors.Accent,
         ),
+        // Hervorgehoben (Tabellen): Rahmen in der Akzentfarbe, damit sie neben den Filtern auffallen.
+        border = if (outlined) ClickableSurfaceDefaults.border(
+            border = androidx.tv.material3.Border(androidx.compose.foundation.BorderStroke(1.5.dp, AyuColors.Accent)),
+        ) else ClickableSurfaceDefaults.border(),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
     ) {
         Text(label, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = Color.White, fontSize = 15.sp, maxLines = 1)

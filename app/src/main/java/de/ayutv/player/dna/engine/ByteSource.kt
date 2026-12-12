@@ -124,9 +124,34 @@ class HttpByteSource(
         }
     }
 
-    /** Erste Anfrage (Länge, Erreichbarkeit). */
+    /**
+     * Erste Anfrage (Länge, Erreichbarkeit). Geduldig wie das Lesen: Lehnt der Anbieter ab, weil die vorige Verbindung
+     * (eben geschauter Sender, voriger Film) bei ihm noch offen ist, oder hakt der Weg kurz, wird gewartet und neu gefragt.
+     * Vorher scheiterte schon diese eine Anfrage endgültig – der Film brach ab, erst der zweite Start lief.
+     * Nicht wiederholt: Was es nicht gibt (404 …).
+     */
     fun connect() {
-        if (input == null) open(position)
+        var failures = 0
+        var refusals = 0
+        while (input == null) {
+            try {
+                open(position)
+            } catch (e: IOException) {
+                if (closed) throw e
+                closeInput()
+                val code = HTTP_STATUS.find(e.message.orEmpty())?.groupValues?.get(1)?.toIntOrNull()
+                val refusal = ProviderRefusal.codeOf(e.message)
+                // Endgültig: Adresse gibt es nicht bzw. Anfrage falsch (4xx ohne Limit-Ablehnung).
+                if (code != null && code in 400..499 && refusal == null) throw e
+                if (Thread.currentThread().isInterrupted || ++failures > CONNECT_RETRIES) throw e
+                if (refusal != null) refusals++ else refusals = 0
+                val waitMs = if (refusals > 0) ProviderRefusal.waitMs(refusals) else minOf(500L * failures, 2_000L)
+                DnaLog.w(TAG, (if (refusal != null) ProviderRefusal.describe(refusal, waitMs) else "Film: Start-Anfrage gescheitert (${e.message}) – neuer Versuch in $waitMs ms") +
+                    " ($failures/$CONNECT_RETRIES)")
+                Thread.sleep(waitMs)
+            }
+        }
+        if (failures > 0) DnaLog.i(TAG, "Film: Verbindung steht nach $failures Fehlversuch(en)")
     }
 
     override fun read(buffer: ByteArray, offset: Int, len: Int): Int {
@@ -192,6 +217,9 @@ class HttpByteSource(
 
     companion object {
         private const val TAG = "DnaHttp"
+        /** Erste Anfrage eines Films: so oft neu (Ablehnungen: 1,5 + 3 + 5 + 8 s, sonst kürzer). */
+        private const val CONNECT_RETRIES = 4
+        private val HTTP_STATUS = Regex("""HTTP (\d{3})""")
         /** Bis so weit nach vorn wird überlesen statt neu angefragt. */
         private const val SKIP_FORWARD = 512L * 1024
     }

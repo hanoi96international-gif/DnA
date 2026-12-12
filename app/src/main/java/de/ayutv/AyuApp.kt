@@ -43,16 +43,16 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
         container = AppContainer(this)
         de.ayutv.ui.UiPerformance.busy = { container.playlists.state.value is de.ayutv.data.repo.SyncState.Running }
         // Spielplan (OpenLigaDB) für die Partie im TV-Guide und in der Vorschau, wenn der TV-Guide nur „Live: 2. BL“ nennt.
-        // Nur solange DnA-TV zu sehen ist, alle 10 Minuten (Einstellung „Spielstände“).
+        // Nur solange DnA-TV zu sehen ist und Sport läuft oder bald kommt; geladen wird höchstens stündlich.
         de.ayutv.data.sport.MatchHints.install(container.liveScores)
         container.scope.launch {
             // Nicht gleich beim Start (da lädt die Oberfläche), und die Sport-Sendungen nur alle 10 Minuten durchsuchen:
-            // ohne Netz läuft die Schleife jede Minute, das Durchsuchen kostet auf dem Stick aber spürbar Rechenzeit.
+            // Das Durchsuchen kostet auf dem Stick spürbar Rechenzeit.
             kotlinx.coroutines.delay(20_000)
             var shows = emptyList<de.ayutv.data.sport.LiveScores.Show>()
             var showsAt = 0L
             while (true) {
-                if (visible && runCatching { container.settings.current().liveScores }.getOrDefault(false)) {
+                if (visible) {
                     // Laufende Sport-Sendungen (3 Stunden): welche Ligen gebraucht werden, dann Spielpläne laden und alle
                     // gemeinsam zuordnen (per Ausschluss über alle Sender) – auch ohne Besuch im Sport-Bereich steht bei
                     // „Live: BL“ die Partie.
@@ -64,11 +64,14 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
                         }.getOrDefault(emptyList())
                         showsAt = System.currentTimeMillis()
                     }
-                    container.liveScores.want(shows.map { de.ayutv.data.sport.LiveScores.leagueOf(it.title + " " + it.subtitle.orEmpty()) })
-                    runCatching { de.ayutv.data.sport.MatchHints.update(container.liveScores.current()) }
-                    runCatching { de.ayutv.data.sport.MatchHints.learn(shows) }
+                    // Ohne Sport in den nächsten 3 Stunden: nichts laden (vorher jede Minute, auch nachts).
+                    if (shows.isNotEmpty()) {
+                        container.liveScores.want(shows.map { de.ayutv.data.sport.LiveScores.leagueOf(it.title + " " + it.subtitle.orEmpty()) })
+                        runCatching { de.ayutv.data.sport.MatchHints.update(container.liveScores.current()) }
+                        runCatching { de.ayutv.data.sport.MatchHints.learn(shows) }
+                    }
                 }
-                kotlinx.coroutines.delay(if (de.ayutv.data.sport.MatchHints.matches.isEmpty()) 60_000L else 10 * 60_000L)
+                kotlinx.coroutines.delay(10 * 60_000L)
             }
         }
         // Einstellung „Flüssige Bedienung“ (weniger Bewegung) laufend übernehmen.

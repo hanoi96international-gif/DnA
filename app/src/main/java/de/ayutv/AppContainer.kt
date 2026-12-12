@@ -61,7 +61,7 @@ class AppContainer(val context: Context) {
         }
     }
     val content = ContentRepository(db, http)
-    /** Spielstände für Sport-Übersicht und Tor-Hinweise. */
+    /** Spielpläne (keine Spielstände): Paarung hinter „Live: BL“ im Sport-Bereich und im TV-Guide. */
     val liveScores = de.ayutv.data.sport.LiveScores(http)
     /** Vereinswappen für die Anzeigetafel im Sport-Bereich (gemerkt in crests.tsv). */
     // „crests2“: Mit Dienst als erster Quelle neu sammeln (in „crests.tsv“ standen teils veraltete Wappen, etwa Wolfsburg).

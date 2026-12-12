@@ -1333,7 +1333,7 @@ class DeviceTourTest {
             assertTrue("HLS-Datenrate unplausibel: $kbps", kbps != null && kbps in 50..30_000)
             assertTrue("Leitungs-Check bei HLS misst die Leitung statt der Datenrate: ${lineRate.kbps}", lineRate.kbps in 50..30_000)
         }
-        // Spielstände (OpenLigaDB, echtes Netz): nur protokollieren, das Ergebnis hängt vom Spieltag ab
+        // Spielpläne (OpenLigaDB, echtes Netz): nur protokollieren, das Ergebnis hängt vom Spieltag ab
         section("live_scores") {
             val matches = runBlocking { container.liveScores.current() }
             log("live_scores: matches=${matches.size} first=${matches.firstOrNull()?.let { "${it.pairing} ${it.score} finished=${it.finished}" }}")
