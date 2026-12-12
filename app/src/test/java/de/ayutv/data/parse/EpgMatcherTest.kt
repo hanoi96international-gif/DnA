@@ -330,4 +330,20 @@ class EpgMatcherTest {
         m.addGuideChannel(Hid.s("CzwHHwN4di4="), listOf(Hid.s("CzwHHwM=")))
         assertEquals(Hid.s("CzwHHwN4di4="), m.match(null, Hid.s("BTp7DRsEUWiUKQwq")))
     }
+
+    /**
+     * Kurzbericht 12.12.2026: Der Anbieter gibt allen Sendern einer Reihe dieselbe Kennung, die im TV-Guide nicht vorkommt.
+     * Sie taugt nicht als Ablage (sonst zeigten alle das Programm des ersten), zugeordnet wird nach dem Namen.
+     */
+    @Test
+    fun sharedProviderIdWithOtherNumber() {
+        val shared = Hid.s("FwU4byE4cz+wZS0JIAMwMw==")
+        assertTrue(real.idNumberDiffers(shared, Hid.s("ACt7DQcdTnqBXAoqBH4YH1Ab4ztkJgUNfAVWDuo=")))
+        assertTrue(real.idNumberDiffers(shared, Hid.s("ACt7DQcdTnqBXAoqBH4YH1Ab4zpkOwlp")))
+        assertEquals(Hid.s("FwU4AwcmeCi3JwYbL0kxJXszpGhqXW9JMQ=="), real.match(shared, Hid.s("ACt7DQcdTnqBXAoqBH4YH1Ab4zpkOwlp")))
+        // Ohne Nummer im Namen passt die Kennung; Kennungen aus dem TV-Guide entscheidet weiter [EpgMatcher.idConflicts].
+        assertFalse(real.idNumberDiffers(shared, Hid.s("ACt7DQcdTnqBXAoqBH4YH1Ab40EA")))
+        assertFalse(real.idNumberDiffers(Hid.s("FwU4AwcmeCi3JwYbL0kxJXszpGhqCiQ="), Hid.s("ACt7DQcdTnqBXAoqBH4YH1Ab4zhkJgU=")))
+        assertFalse(real.idNumberDiffers(null, Hid.s("ACt7DQcdTnqBXAoqBH4YH1Ab4zhkJgU=")))
+    }
 }

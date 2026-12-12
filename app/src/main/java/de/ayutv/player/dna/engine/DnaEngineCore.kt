@@ -90,6 +90,10 @@ class DnaEngineCore(
         fun onEnded()
         fun onError(message: String, fatal: Boolean)
         fun onInfo(text: String)
+        /** Name des Programms laut Strom (DVB-SDT, nur MPEG-TS). */
+        fun onStreamService(service: StreamService) {}
+        /** Laufende oder nächste Sendung laut Strom (DVB-EIT jetzt/danach). */
+        fun onStreamEvent(event: StreamEvent) {}
     }
 
     @Volatile private var surface: Surface? = null
@@ -121,6 +125,8 @@ class DnaEngineCore(
             override fun onEnded() = markEnded()
             override fun onError(message: String, fatal: Boolean) = listener.onError(message, fatal)
             override fun onInfo(text: String) = listener.onInfo(text)
+            override fun onStreamService(service: StreamService) = listener.onStreamService(service)
+            override fun onStreamEvent(event: StreamEvent) = listener.onStreamEvent(event)
             override fun onReconnect() = restartVideoDecoder()
             override fun awaitRoom(gen: Int, limitUs: Long) = waitForRoom(gen, limitUs)
             override val lastMediaUs: Long get() = this@DnaEngineCore.lastMediaUs
@@ -1099,7 +1105,10 @@ class DnaEngineCore(
             }
             if (video) {
                 videoSkipUntilUs = Long.MIN_VALUE
-                DnaLog.i(TAG, "Anbieter wiederholte ${(skipUntil - replayFromUs) / 1000} ms nach dem Neuverbinden – $replaySkipped Bilder übersprungen")
+                val text = "Anbieter wiederholte ${(skipUntil - replayFromUs) / 1000} ms nach dem Neuverbinden – $replaySkipped Bilder übersprungen"
+                // Lange Wiederholung: Die Quelle beim Anbieter steht (Kurzbericht 12.12.: 25,7 s schon Gesendetes, danach
+                // nichts Neues) – die App bietet dann eine andere Fassung an. Kurze Wiederholungen nur ins Protokoll.
+                if (skipUntil - replayFromUs >= LONG_REPLAY_US) runCatching { listener.onInfo(text) } else DnaLog.i(TAG, text)
             } else audioSkipUntilUs = Long.MIN_VALUE
         } else if (max != Long.MIN_VALUE && timeUs < max - (if (video) REPLAY_REORDER_US else REPLAY_AUDIO_US) &&
             max - timeUs < REPLAY_MAX_US && seen.containsKey(timeUs)
@@ -3830,6 +3839,8 @@ class DnaEngineCore(
         private const val PREVIOUS_AUDIO_WAIT_MS = 1_500L
         private const val PHASE_OPENING = "öffnet die Tonausgabe"
         private const val STUCK_LOG_MS = 6_000L
+        /** Ab so langer Wiederholung nach dem Neuverbinden gilt die Quelle beim Anbieter als stehend (an die App gemeldet). */
+        const val LONG_REPLAY_US = 10_000_000L
         /** Wiederholung nach dem Neuverbinden: Bilder dürfen in Dekodier-Reihenfolge so weit zurückliegen (B-Bilder). */
         private const val REPLAY_REORDER_US = 1_000_000L
         private const val REPLAY_AUDIO_US = 100_000L

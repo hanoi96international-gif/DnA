@@ -58,7 +58,8 @@ class DnaEnginePlayer(
     private var playbackState = Player.STATE_IDLE
     private var error: PlaybackException? = null
     private var item: MediaItem? = null
-    private var itemUid = 0
+    /** Zählt die Einträge: Senderangaben aus dem Strom des vorigen Senders (noch unterwegs) fallen damit weg. */
+    @Volatile private var itemUid = 0
     private var startPositionMs = 0L
     private var live = true
     private var durationUs = -1L
@@ -123,6 +124,12 @@ class DnaEnginePlayer(
     var onDrop: ((reason: String) -> Unit)? = null
     /** Hinweis der Engine für den Zuschauer (Text beginnt mit „⚠ “), etwa Dolby Vision, das dieses Gerät nicht zeigen kann. */
     var onNotice: ((text: String) -> Unit)? = null
+    /** Der Anbieter schickte nach dem Neuverbinden lange nur schon Gesendetes (Quelle steht beim Anbieter). */
+    var onReplay: ((text: String) -> Unit)? = null
+    /** Senderangaben im Strom (DVB-SDT): Programmname, wie der Anbieter ihn mitschickt. */
+    var onStreamService: ((service: StreamService) -> Unit)? = null
+    /** Sendung laut Strom (DVB-EIT jetzt/danach) – zum Abgleich mit dem TV-Guide. */
+    var onStreamEvent: ((event: StreamEvent) -> Unit)? = null
 
     /** Eingebettete Untertitel für die App (Übersetzung mit Vorlauf): Format der Spur, Zeit, Dauer, Einblendungen. */
     var textSink: ((format: Format, timeUs: Long, durationUs: Long, cues: List<Cue>) -> Unit)? = null
@@ -179,6 +186,17 @@ class DnaEnginePlayer(
             lastInfo = text
             if (text.startsWith("Anbieter hat") || text.startsWith("Verbindung unterbrochen")) runCatching { onDrop?.invoke(text) }
             if (text.startsWith("⚠ ")) runCatching { onNotice?.invoke(text.removePrefix("⚠ ")) }
+            if (text.startsWith("Anbieter wiederholte")) runCatching { onReplay?.invoke(text) }
+        }
+
+        override fun onStreamService(service: StreamService) {
+            val uid = itemUid
+            onMain { if (uid == itemUid) runCatching { onStreamService?.invoke(service) } }
+        }
+
+        override fun onStreamEvent(event: StreamEvent) {
+            val uid = itemUid
+            onMain { if (uid == itemUid) runCatching { onStreamEvent?.invoke(event) } }
         }
     }, config).also { it.pcmProcessors.addAll(processors) }
 

@@ -203,6 +203,26 @@ fun PlayerScreen(activity: PlayerActivity) {
             }
         }
 
+        // Quelle beim Anbieter stockt: andere Fassung anbieten (OK/Tippen schaltet um, Zurück blendet aus).
+        if (activity.dueReminder == null && !activity.inPip) activity.variantOffer?.let { offer ->
+            Column(
+                Modifier.align(Alignment.TopEnd).padding(top = 32.dp, end = 32.dp).width(460.dp)
+                    .background(Color.Black.copy(alpha = 0.85f), RoundedCornerShape(12.dp))
+                    .border(2.dp, AyuColors.Accent, RoundedCornerShape(12.dp))
+                    .clickable { activity.acceptVariantOffer() }
+                    .padding(16.dp),
+            ) {
+                Text("${offer.from.name} ${offer.reason}", color = AyuColors.Accent, fontSize = 15.sp, maxLines = 2)
+                Text("Andere Fassung: ${offer.to.name}", color = Color.White, fontSize = 18.sp, maxLines = 2, modifier = Modifier.padding(top = 4.dp))
+                Text(
+                    if (isTouchDevice) "Tippen zum Umschalten" else "OK umschalten  ·  Zurück ausblenden",
+                    color = AyuColors.TextSecondary,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+        }
+
         activity.goalNotice?.let { notice ->
             Text(
                 notice,
@@ -530,7 +550,10 @@ private fun LiveInfoBar(activity: PlayerActivity) {
                 }
             }
         } else {
-            Text("Keine Programminformationen", color = AyuColors.TextSecondary)
+            // Ohne TV-Guide: was der Sender selbst im Strom nennt (SAT-Sender schicken laufende und nächste Sendung mit).
+            val fromStream = activity.streamShowFor(channel.key)
+            if (fromStream != null) StreamShow(fromStream.first, fromStream.second)
+            else Text("Keine Programminformationen", color = AyuColors.TextSecondary)
         }
         if (activity.timeshifted || activity.rewindableMs > 0) {
             Spacer(Modifier.height(12.dp))
@@ -538,7 +561,7 @@ private fun LiveInfoBar(activity: PlayerActivity) {
         }
         if (activity.showTech) {
             Spacer(Modifier.height(12.dp))
-            TechLine(activity.stats, activity.bufferedMs, activity.cushionActive, activity.dropInfo, activity.routeLabel(), activity.bufferLabel(), activity.engineLabel)
+            TechLine(activity.stats, activity.bufferedMs, activity.cushionActive, activity.dropInfo, activity.routeLabel(), activity.bufferLabel(), activity.engineLabel, activity.streamSiLabel())
         }
         activity.syncBadge?.let { badge ->
             Spacer(Modifier.height(8.dp))
@@ -753,7 +776,7 @@ private fun VodControls(activity: PlayerActivity) {
         }
         if (activity.showTech) {
             Spacer(Modifier.height(12.dp))
-            TechLine(activity.stats, activity.bufferedMs, activity.cushionActive, activity.dropInfo, activity.routeLabel(), activity.bufferLabel(), activity.engineLabel)
+            TechLine(activity.stats, activity.bufferedMs, activity.cushionActive, activity.dropInfo, activity.routeLabel(), activity.bufferLabel(), activity.engineLabel, activity.streamSiLabel())
         }
         activity.syncBadge?.let { badge ->
             Spacer(Modifier.height(8.dp))
@@ -768,8 +791,36 @@ private fun VodControls(activity: PlayerActivity) {
     }
 }
 
+/** Laufende und nächste Sendung laut Strom (DVB-EIT), wenn der TV-Guide für den Sender nichts hat. */
 @Composable
-private fun TechLine(stats: StreamStats, bufferedMs: Long, cushion: Boolean, drops: String, route: String, buffer: String = "", engine: String = "") {
+private fun StreamShow(now: de.ayutv.player.dna.engine.StreamEvent, next: de.ayutv.player.dna.engine.StreamEvent?) {
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("JETZT", color = AyuColors.Live, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(10.dp))
+            val span = if (now.startMs > 0 && now.durationMs > 0) "${formatTime(now.startMs)} – ${formatTime(now.startMs + now.durationMs)}  ·  " else ""
+            Text("${span}laut Sender", color = AyuColors.TextSecondary, fontSize = 14.sp)
+        }
+        Text(now.title, color = Color.White, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (now.startMs > 0 && now.durationMs > 0) {
+            Spacer(Modifier.height(6.dp))
+            val progress = ((System.currentTimeMillis() - now.startMs).toFloat() / now.durationMs).coerceIn(0f, 1f)
+            ProgressLine(progress)
+        }
+        if (next != null) {
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("DANACH", color = AyuColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.width(10.dp))
+                val at = if (next.startMs > 0) "${formatTime(next.startMs)}  " else ""
+                Text("$at${next.title}", color = AyuColors.TextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TechLine(stats: StreamStats, bufferedMs: Long, cushion: Boolean, drops: String, route: String, buffer: String = "", engine: String = "", stream: String = "") {
     val parts = buildList {
         if (engine.isNotEmpty()) add(engine)
         add("Puffer %.1f s".format(bufferedMs / 1000f) + if (cushion) " (wird aufgefüllt)" else "")
@@ -791,6 +842,8 @@ private fun TechLine(stats: StreamStats, bufferedMs: Long, cushion: Boolean, dro
         Text(parts.joinToString("  ·  "), color = AyuColors.Accent, fontSize = 13.sp)
         // Weg in eigener Zeile: bei Proxys jedes Glied der Reihe nach (Proxy 1 → Proxy 2 → Anbieter).
         Text(route, color = AyuColors.Accent, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 2.dp))
+        // Was der Sender selbst im Strom nennt (Name, laufende Sendung) und ob der TV-Guide dazu passt.
+        if (stream.isNotEmpty()) Text(stream, color = AyuColors.Accent, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
     }
 }
 

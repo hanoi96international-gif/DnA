@@ -156,6 +156,14 @@ class PlayerActivity : ComponentActivity() {
     var bufferedMs by mutableLongStateOf(0L); private set
     /** Abbrüche der Verbindung zum Anbieter beim laufenden Sender, für die Technik-Anzeige. */
     var dropInfo by mutableStateOf(""); private set
+    /** Senderangaben im Strom (DVB-SDT/EIT): Programmname, laufende und nächste Sendung – für Infoleiste, Stream-Info und Bericht. */
+    var streamService by mutableStateOf<de.ayutv.player.dna.engine.StreamService?>(null); private set
+    var streamNow by mutableStateOf<de.ayutv.player.dna.engine.StreamEvent?>(null); private set
+    var streamNext by mutableStateOf<de.ayutv.player.dna.engine.StreamEvent?>(null); private set
+    /** Abgleich TV-Guide ↔ Strom: einmal je Sendung ([guideCheckedTitle]); Ergebnis für den Bericht. */
+    private var guideCheckJob: Job? = null
+    private var guideCheckedTitle: String? = null
+    private var guideCheckNote = ""
     private var seenDrops = 0
     private var dropWarnedAt = 0L
     /** Live: Wiedergabe läuft gerade minimal langsamer, um wieder Vorrat aufzubauen. */
@@ -548,6 +556,13 @@ class PlayerActivity : ComponentActivity() {
         )
         dna.textSink = { format, timeUs, durationUs, cues -> store.add(format, timeUs, durationUs, cues) }
         dna.onDrop = { reason -> liveDrops.add(reason) }
+        dna.onStreamService = ::onStreamService
+        dna.onReplay = { text ->
+            providerReplays.addLast(SystemClock.elapsedRealtime())
+            offerSisterIfSourceStalls("liefert nach dem Neuverbinden nur schon Gesendetes")
+            statusHistory += "${java.text.SimpleDateFormat("HH:mm:ss", Locale.GERMANY).format(java.util.Date())} $text"
+        }
+        dna.onStreamEvent = ::onStreamEvent
         // Hinweise der Engine (etwa Dolby Vision, das dieses Gerät nicht in richtigen Farben zeigen kann): sichtbar machen.
         dna.onNotice = { text ->
             statusHistory += text
@@ -945,6 +960,7 @@ class PlayerActivity : ComponentActivity() {
         val silent = recent.count { "Zeitüberschreitung" in it.reason }
         dropInfo = "Trennungen ${recent.size}× in 10 Min. (vom Anbieter beendet: $closed, keine Daten: $silent, andere: ${recent.size - closed - silent}; zuletzt: ${last.reason})"
         Log.i(TAG, "Verbindung zum Anbieter abgerissen: ${last.reason} (${recent.size}× in 10 Min.)")
+        if (silent > 0) offerSisterIfSourceStalls("schickt immer wieder keine Daten")
         val now = SystemClock.elapsedRealtime()
         // Unsichtbar überbrückt (der Puffer lief weiter): kein Hinweis, nur in der Stream-Info und im Fehlerbericht.
         while (liveStalls.isNotEmpty() && now - liveStalls.first() > DROP_WINDOW_MS) liveStalls.removeFirst()
@@ -1309,6 +1325,57 @@ class PlayerActivity : ComponentActivity() {
         return true
     }
 
+    /** Angebot im Bild: andere Fassung desselben Senders, weil die Quelle beim Anbieter stockt (OK schaltet um). */
+    data class VariantOffer(val from: ChannelEntity, val to: ChannelEntity, val reason: String)
+    var variantOffer by mutableStateOf<VariantOffer?>(null); private set
+    /** Sender, für die in dieser Sitzung schon eine andere Fassung angeboten wurde (einmal je Sender). */
+    private val variantOffered = HashSet<String>()
+    /** Lange Wiederholungen des Anbieters nach dem Neuverbinden (Zeitpunkte) beim jetzigen Sender. */
+    private val providerReplays = ArrayDeque<Long>()
+
+    /**
+     * Die Quelle beim Anbieter steht (Kurzbericht 12.12.: „Sendername“ 1 HD lieferte nach jedem Neuverbinden nur schon
+     * Gesendetes, die UHD-Fassung lief sauber): Das Bild stockte wiederholt, und der Anbieter schickte mehrmals keine Daten
+     * oder nur Wiederholungen. Dann die beste andere Fassung anbieten – nicht selbst wechseln (HD/UHD wählt der Zuschauer).
+     */
+    private fun offerSisterIfSourceStalls(reason: String) {
+        val channel = playing ?: return
+        if (!isLive || timeshifted || castingRemote || vod != null || channel.key in variantOffered || variantOffer != null) return
+        val now = SystemClock.elapsedRealtime()
+        while (providerReplays.isNotEmpty() && now - providerReplays.first() > DROP_WINDOW_MS) providerReplays.removeFirst()
+        val silent = liveDrops.recent(DROP_WINDOW_MS).count { "keine Daten" in it.reason }
+        val stalls = liveStalls.count { now - it < DROP_WINDOW_MS }
+        if (stalls < 2 || silent + providerReplays.size < 3) return
+        variantOffered += channel.key
+        val generation = streamGeneration
+        lifecycleScope.launch {
+            val sister = container.content.variantsOf(channel).firstOrNull { it.key != channel.key && it.key !in failedVariants } ?: return@launch
+            if (generation != streamGeneration || playing?.key != channel.key) return@launch
+            val offer = VariantOffer(channel, sister, reason)
+            variantOffer = offer
+            statusHistory += "${channel.name} $reason (Stocken $stalls×, keine Daten $silent×, Wiederholungen ${providerReplays.size}× in 10 Min.) – angeboten: ${sister.name}"
+            handler.postDelayed({ if (variantOffer == offer) variantOffer = null }, VARIANT_OFFER_VISIBLE_MS)
+        }
+    }
+
+    /** Angebot angenommen (OK oder Tippen): auf die andere Fassung, die stockende ans Ende der Reihe. */
+    fun acceptVariantOffer() {
+        val offer = variantOffer ?: return
+        variantOffer = null
+        if (playing?.key != offer.from.key) return
+        de.ayutv.data.parse.ChannelQuality.recordFailure(offer.from.key)
+        failedVariants += offer.from.key
+        statusHistory += "${offer.from.name} → ${offer.to.name} (angenommen)"
+        switchingVariant = true
+        try { playChannel(offer.to) } finally { switchingVariant = false }
+        message = "Läuft jetzt über ${offer.to.name}"
+        handler.postDelayed({ if (message == "Läuft jetzt über ${offer.to.name}") message = null }, 4_000)
+    }
+
+    fun dismissVariantOffer() {
+        variantOffer = null
+    }
+
     /** Seit wann der jetzige Sender läuft und wie viele Wiedergabefehler es da schon gab (für die Stabilitätswertung). */
     private var watchStartedAt = 0L
     private var watchErrorsAtStart = 0
@@ -1582,6 +1649,7 @@ class PlayerActivity : ComponentActivity() {
         liveDrops.clear()
         seenDrops = 0
         dropInfo = ""
+        clearStreamInfo()
         stopLiveTranslation()
         embedded?.clear()
         if (!remote) {
@@ -2274,6 +2342,145 @@ class PlayerActivity : ComponentActivity() {
         container.scope.launch {
             container.playlists.syncEpg(channel.playlistId)
             container.content.channel(channel.key)?.let { fresh -> withContext(Dispatchers.Main) { if (current?.key == fresh.key) loadChannelInfo(fresh) } }
+        }
+    }
+
+    // ------------------------------------------------ Senderangaben im Strom (DVB) und Abgleich mit dem TV-Guide
+
+    private fun clearStreamInfo() {
+        variantOffer = null
+        providerReplays.clear()
+        // Hänger des vorigen Senders zählen nicht für diesen (Angebot einer anderen Fassung, Hinweise zu Trennungen).
+        liveStalls.clear()
+        streamService = null
+        streamNow = null
+        streamNext = null
+        guideCheckJob?.cancel()
+        guideCheckJob = null
+        guideCheckedTitle = null
+        guideCheckNote = ""
+    }
+
+    /** Sendung laut Strom für die Infoleiste – nur für den Sender, der gerade wirklich läuft (nicht beim Vorblättern). */
+    fun streamShowFor(channelKey: String): Pair<de.ayutv.player.dna.engine.StreamEvent, de.ayutv.player.dna.engine.StreamEvent?>? {
+        if (!isLive || playing?.key != channelKey || timeshifted) return null
+        val now = streamNow ?: return null
+        // Abgelaufen (der Sender hat nichts Neues geschickt): lieber nichts als eine alte Sendung.
+        if (now.durationMs > 0 && now.startMs > 0 && now.startMs + now.durationMs < System.currentTimeMillis() - 60_000L) return null
+        return now to streamNext
+    }
+
+    /** Für die Stream-Info: was der Sender selbst im Strom nennt. */
+    fun streamSiLabel(): String {
+        val service = streamService
+        val now = streamNow
+        if (service == null && now == null) return ""
+        return "Im Strom: ${service?.name ?: "–"}" + (now?.let { " · läuft: ${it.title}" } ?: "") +
+            guideCheckNote.takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
+    }
+
+    private fun onStreamService(service: de.ayutv.player.dna.engine.StreamService) {
+        if (!isLive || playing == null) return
+        // Platzhalter mancher Umverpacker („Service01“, „FFmpeg“): sagt nichts über den Sender.
+        if (PLACEHOLDER_SERVICE.matches(service.name.trim())) return
+        if (streamService == service) return
+        streamService = service
+        de.ayutv.player.dna.engine.DnaLog.i(TAG, "Sender im Strom: ${service.name}" + service.provider.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty())
+    }
+
+    private fun onStreamEvent(event: de.ayutv.player.dna.engine.StreamEvent) {
+        if (!isLive || playing == null) return
+        if (!event.present) {
+            streamNext = event
+            return
+        }
+        streamNow = event
+        val clock = java.text.SimpleDateFormat("HH:mm", Locale.GERMANY)
+        val span = if (event.startMs > 0) " (${clock.format(java.util.Date(event.startMs))}–${clock.format(java.util.Date(event.startMs + event.durationMs))})" else ""
+        de.ayutv.player.dna.engine.DnaLog.i(TAG, "Läuft laut Sender: ${event.title}$span")
+        scheduleGuideCheck()
+    }
+
+    /**
+     * TV-Guide gegen die Sendung im Strom prüfen (kurz nach dem Umschalten, einmal je Sendung). Passt er nicht, zeigt aber
+     * genau ein anderer Eintrag derselben Senderfamilie diese Sendung ([de.ayutv.data.parse.StreamGuideCheck]): dorthin
+     * umziehen – sofort für diesen Sender und seine Fassungen mit demselben falschen Programm, und als Zuordnung für die
+     * nächsten Ladevorgänge. Von Hand zugeordnete Sender bleiben, wie sie sind.
+     */
+    private fun scheduleGuideCheck() {
+        val channel = playing ?: return
+        val event = streamNow ?: return
+        if (timeshifted || guideCheckedTitle == event.title) return
+        guideCheckedTitle = event.title
+        guideCheckJob?.cancel()
+        guideCheckJob = lifecycleScope.launch {
+            // Erst wenn der Sender eine Weile läuft: beim schnellen Durchzappen nichts tun.
+            delay(GUIDE_CHECK_DELAY_MS)
+            if (playing?.key != channel.key || streamNow?.title != event.title || timeshifted) return@launch
+            val fresh = runCatching { checkGuide(channel, event) }
+                .onFailure { Log.w(TAG, "TV-Guide-Abgleich", it) }.getOrNull() ?: return@launch
+            if (current?.key == fresh.key) current = fresh
+            if (playing?.key == fresh.key) playing = fresh
+            loadChannelInfo(fresh)
+            val text = "TV-Guide angepasst – laut Sender läuft „${event.title}“"
+            presenceNote(text)
+            message = text
+            handler.postDelayed({ if (message == text) message = null }, 6_000)
+        }
+    }
+
+    /** Liefert den Sender mit neuer Zuordnung, wenn umgezogen wurde; sonst null (Ergebnis in [guideCheckNote]). */
+    private suspend fun checkGuide(channel: ChannelEntity, event: de.ayutv.player.dna.engine.StreamEvent): ChannelEntity? {
+        val ownStorage = container.content.guideEpgId(channel)
+        return withContext(Dispatchers.IO) {
+            val db = container.db
+            val now = System.currentTimeMillis()
+            // Großzügiges Fenster für den eigenen Eintrag: Sender wechseln nicht auf die Sekunde mit dem TV-Guide.
+            val from = minOf(now, event.startMs.takeIf { it > 0 } ?: now) - 10 * 60_000L
+            val own = ownStorage?.let { id -> db.programmes().inRange(listOf(id), maxOf(from, now - 3 * 3_600_000L), now + 10 * 60_000L) }.orEmpty()
+                .filter { it.playlistId == channel.playlistId }
+            val airing = db.programmes().airingAt(now).filter { it.playlistId == channel.playlistId }
+            val members = db.channels().forEpgNow(channel.playlistId)
+            val guide = container.playlists.guideChannels(channel.playlistId)
+            val names = HashMap<String, MutableList<String>>()
+            members.forEach { m -> m.epgId?.takeIf { it.isNotBlank() }?.let { names.getOrPut(it) { ArrayList(1) } += m.name } }
+            guide.forEach { g -> names.getOrPut(g.id) { ArrayList(1) } += g.name }
+            fun entry(p: ProgrammeEntity) = de.ayutv.data.parse.StreamGuideCheck.Entry(p.channelEpgId, p.title, p.subtitle)
+            val guideTitle = own.firstOrNull { it.start <= now && it.stop > now }?.title
+            val result = de.ayutv.data.parse.StreamGuideCheck.check(
+                channel.name, event.title, own.map(::entry), airing.map(::entry), ownStorage,
+            ) { names[it].orEmpty() }
+            val log = "TV-Guide-Abgleich ${channel.name}: Strom „${event.title}“, TV-Guide „${guideTitle ?: "–"}“ (${ownStorage ?: "ohne"})"
+            when (result) {
+                de.ayutv.data.parse.StreamGuideCheck.Fits -> {
+                    guideCheckNote = "TV-Guide passt"
+                    de.ayutv.player.dna.engine.DnaLog.i(TAG, "$log – passt")
+                    null
+                }
+                de.ayutv.data.parse.StreamGuideCheck.Unclear -> {
+                    guideCheckNote = if (guideTitle == null) "TV-Guide ohne Sendung" else "TV-Guide: „$guideTitle“"
+                    de.ayutv.player.dna.engine.DnaLog.i(TAG, "$log – keine sichere Zuordnung")
+                    null
+                }
+                is de.ayutv.data.parse.StreamGuideCheck.Move -> {
+                    if (container.epgOverrides.get(channel.key) != null) {
+                        guideCheckNote = "TV-Guide von Hand zugeordnet, laut Sender wäre es ${result.storage}"
+                        de.ayutv.player.dna.engine.DnaLog.i(TAG, "$log – passt zu ${result.storage}, aber von Hand zugeordnet: bleibt")
+                        return@withContext null
+                    }
+                    // Dieser Sender und seine Fassungen mit demselben (falschen) Programm.
+                    val variant = de.ayutv.data.parse.ChannelVariants.key(channel.name)
+                    val targets = members.filter {
+                        it.id == channel.id || (variant != null && it.epgId == channel.epgId && de.ayutv.data.parse.ChannelVariants.key(it.name) == variant)
+                    }
+                    db.runInTransaction(Runnable { targets.forEach { db.channels().setEpgId(it.id, result.storage) } })
+                    // Für die nächsten Ladevorgänge merken – nur eine Kennung des TV-Guides selbst taugt als Zuordnung.
+                    if (guide.any { it.id == result.storage }) container.epgOverrides.set(channel.key, result.storage)
+                    guideCheckNote = "TV-Guide angepasst"
+                    de.ayutv.player.dna.engine.DnaLog.i(TAG, "$log – umgezogen auf ${result.storage} (${targets.size} Fassung(en))")
+                    container.content.channel(channel.key)
+                }
+            }
         }
     }
 
@@ -6730,6 +6937,14 @@ class PlayerActivity : ComponentActivity() {
             if (event.action == KeyEvent.ACTION_UP) handleReminderKey(code)
             return true
         }
+        if (variantOffer != null && dueReminder == null && overlay != Overlay.CHANNELS && overlay != Overlay.TRACKS &&
+            (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_BACK)
+        ) {
+            if (event.action == KeyEvent.ACTION_UP) {
+                if (code == KeyEvent.KEYCODE_BACK) dismissVariantOffer() else acceptVariantOffer()
+            }
+            return true
+        }
         if (quickZap != null && handleQuickKey(event)) return true
         // OK hat gerade die Senderliste geöffnet: das Loslassen derselben Taste gehört noch dazu. Sonst landete es schon
         // in der Liste und „drückte“ den markierten Sender – die Liste ging sofort wieder zu oder es lief ein anderer Sender.
@@ -6936,6 +7151,7 @@ class PlayerActivity : ComponentActivity() {
         }
         val playbackHz = stats.displayHz.takeIf { it > 0f } ?: frameRateMatcher.currentRefreshRate()
         val sessionLines = statusHistory.toList() + listOf("Engine: $engineLabel" + ((player as? de.ayutv.player.dna.engine.DnaEnginePlayer)?.lastInfo?.takeIf { it.isNotEmpty() }?.let { " (zuletzt: $it)" } ?: ""), "Technik: $reportStats", "Abbrüche: ${dropInfo.ifEmpty { "keine" }}") +
+                listOfNotNull(streamSiLabel().takeIf { it.isNotEmpty() && isLive }) +
                 // Decoder, Zähler und Zustand ausdrücklich: Im Protokoll darunter stehen sie nur am Anfang der Wiedergabe.
                 listOfNotNull((player as? de.ayutv.player.dna.engine.DnaEnginePlayer)?.let {
                     "Bild: Decoder ${it.videoDecoderName ?: "?"}, gezeigt ${it.renderedFrames}, verworfen ${it.droppedFrames}, Decoder ${it.decoderSpeedPercent} % Echtzeit, " +
@@ -7040,6 +7256,12 @@ class PlayerActivity : ComponentActivity() {
         /** Ablehnung durch den Anbieter (Konto, Verbindungen): langes Warten hilft nicht. */
         private val NO_SLOW_RETRY = setOf(PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS)
         private const val ZAP_BURST_MS = 600L
+        /** So lange läuft ein Sender, bevor sein TV-Guide mit der Sendung im Strom verglichen wird. */
+        private const val GUIDE_CHECK_DELAY_MS = 12_000L
+        /** So lange steht das Angebot einer anderen Fassung im Bild. */
+        private const val VARIANT_OFFER_VISIBLE_MS = 30_000L
+        /** Dienstnamen, die Umverpacker statt des Sendernamens eintragen. */
+        private val PLACEHOLDER_SERVICE = Regex("""(?i)(service\s*0*\d+|ffmpeg|mpeg ?ts|unknown|no ?name|-+)""")
         private const val ZAP_COMMIT_MS = 400L
         private const val TAG = "AyuPlayer"
         private const val REMINDER_VISIBLE_MS = 40_000L
