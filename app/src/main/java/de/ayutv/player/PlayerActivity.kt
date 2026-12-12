@@ -547,6 +547,12 @@ class PlayerActivity : ComponentActivity() {
         )
         dna.textSink = { format, timeUs, durationUs, cues -> store.add(format, timeUs, durationUs, cues) }
         dna.onDrop = { reason -> liveDrops.add(reason) }
+        // Hinweise der Engine (etwa Dolby Vision, das dieses Gerät nicht in richtigen Farben zeigen kann): sichtbar machen.
+        dna.onNotice = { text ->
+            statusHistory += text
+            message = text
+            handler.postDelayed({ if (message == text) message = null }, 12_000)
+        }
         // Ton nebenbei auswerten (Untertitel-Ausrichtung, wenn der Ton an Soundbar/Receiver geht).
         dna.audioSink = { format, timeUs, data -> if (audioAhead.wants(format, timeUs)) audioAhead.offer(format, timeUs, data) }
         dna.addListener(playerListener)
@@ -1182,6 +1188,37 @@ class PlayerActivity : ComponentActivity() {
         val tunnels = de.ayutv.data.net.AppProxy.chainTunnels()?.takeIf { live && proxied }
             ?.let { " · Kette: $it ${if (it == 1) "Verbindung" else "Verbindungen"} offen" }.orEmpty()
         return de.ayutv.data.net.ProxyCheck.routeText(host) + tunnels
+    }
+
+    /** Zeiten (elapsedRealtime) der letzten Bild-Decoder-Fehler nach dem ersten Bild, für [decoderStorm]. */
+    private val decoderErrorTimes = ArrayDeque<Long>()
+
+    /**
+     * Scheitert der Bild-Decoder nach dem ersten Bild immer wieder (dritter Fehler in 2 Minuten): Pause von 5, 10, dann 20 s
+     * vor dem nächsten Versuch, statt ihn im Sekundentakt neu anzulegen. Kurzbericht Fire TV 12.12.: DAZN 1 – 22 Fehler
+     * in 9 Minuten („Bild-Decoder scheitern an video/avc“), jeder Neustart legte zwei Decoder je zweimal an; der Stick
+     * stürzte mehrfach ab und zeigte danach grüne/lila Flächen. true = Pause eingeplant, nichts weiter tun.
+     */
+    private fun decoderStorm(error: PlaybackException): Boolean {
+        if (!everReady || displaySwitching() || !(error.isVideoDecoderError() || error.isUnsupportedFormat())) return false
+        val now = SystemClock.elapsedRealtime()
+        decoderErrorTimes.addLast(now)
+        while (decoderErrorTimes.isNotEmpty() && decoderErrorTimes.first() < now - DECODER_STORM_WINDOW_MS) decoderErrorTimes.removeFirst()
+        val count = decoderErrorTimes.size
+        if (count < 3) return false
+        val waitS = minOf(5 shl minOf(count - 3, 2), 20)
+        val text = "Bild-Decoder scheiterte ${count}× in 2 Minuten – $waitS s Pause, damit er sich erholt"
+        statusHistory += text
+        de.ayutv.player.dna.engine.DnaLog.w(TAG, text)
+        val notice = "Bild-Decoder erholt sich – neuer Versuch in $waitS s"
+        message = notice
+        val generation = streamGeneration
+        handler.postDelayed({
+            if (generation != streamGeneration || isFinishing) return@postDelayed
+            if (message == notice) message = null
+            restartStream()
+        }, waitS * 1000L)
+        return true
     }
 
     private fun retryLater() {
@@ -1820,7 +1857,10 @@ class PlayerActivity : ComponentActivity() {
             while (isActive) {
                 if (pendingSeekMs == C.TIME_UNSET) positionMs = p.currentPosition
                 durationMs = p.duration.takeIf { it != C.TIME_UNSET } ?: 0L
-                if (request.kind == HistoryKind.EPISODE) episodes.update(request)
+                if (request.kind == HistoryKind.EPISODE) {
+                    episodes.update(request)
+                    prefetchNextSubtitles()
+                }
                 if (++tick % 15 == 0) saveProgress()
                 delay(1_000)
             }
@@ -1828,6 +1868,30 @@ class PlayerActivity : ComponentActivity() {
     }
 
     // ---------------------------------------------------------------- Serien
+
+    /** Folge, für die die Untertitel-Suche schon läuft (siehe [prefetchNextSubtitles]). */
+    private var nextSubtitlesPrefetched: String? = null
+
+    /**
+     * In den letzten [NEXT_SUBTITLE_PREFETCH_MS] einer Folge die Untertitel der nächsten schon bei OpenSubtitles suchen
+     * (nur Abfragen, kein Download, keine Verbindung zum Film). Beim Start der nächsten Folge steht die Trefferliste dann
+     * schon fest – Rückmeldung 12.12.: Untertitel bei Serien sollen schneller da sein. Gleiche Sprache wie beim Start.
+     */
+    private fun prefetchNextSubtitles() {
+        val next = episodes.nextEpisode ?: return
+        val nextKey = Episodes.key(next.series.key, next.episode.id)
+        if (nextSubtitlesPrefetched == nextKey || castingRemote) return
+        val duration = durationMs
+        val position = positionMs
+        if (duration <= 0 || position < duration / 2 || duration - position > NEXT_SUBTITLE_PREFETCH_MS) return
+        if (!settings.onlineSubtitlesEnabled) return
+        val remembered = memoryKey()?.let { container.playerMemory.get(it) }
+        if (remembered?.textOff == true || !settings.subtitlesAutoOn && remembered?.load == null) return
+        val language = remembered?.load ?: settings.subtitleLanguage
+        nextSubtitlesPrefetched = nextKey
+        container.subtitles.prefetch(nextKey, next.url, Episodes.title(next.series.name, next.episode), language, settings)
+        subLog("Nächste Folge: Untertitel ($language) schon gesucht")
+    }
 
     /**
      * Geladene Untertitel, die noch am Ton ausgerichtet werden: den Ton nebenbei selbst dekodieren, so wie der Player
@@ -6392,6 +6456,7 @@ class PlayerActivity : ComponentActivity() {
                 }
                 return
             }
+            if (decoderStorm(error)) return
             when {
                 // Fehler während des HDMI-Moduswechsels: einfach weiterspielen, nichts umbauen.
                 displaySwitching() && displaySwitchErrors < 3 -> {
@@ -6926,6 +6991,9 @@ class PlayerActivity : ComponentActivity() {
             PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
         )
         private const val MAX_RETRIES = 3
+        private const val DECODER_STORM_WINDOW_MS = 120_000L
+        /** So lange vor dem Ende einer Folge die Untertitel der nächsten suchen. */
+        private const val NEXT_SUBTITLE_PREFETCH_MS = 150_000L
         /** Nach den schnellen Versuchen: Live-Sender noch so oft in diesen Abständen neu versuchen (zusammen gut 1,5 Minuten). */
         private val SLOW_RETRY_SECONDS = intArrayOf(10, 20, 30, 45)
         /** Ablehnung durch den Anbieter (Konto, Verbindungen): langes Warten hilft nicht. */

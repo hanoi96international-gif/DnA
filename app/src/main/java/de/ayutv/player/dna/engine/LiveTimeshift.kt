@@ -100,6 +100,9 @@ class LiveTimeshift(
         /** Zeitpunkt des letzten Abrisses (für die Dauer bis wieder Daten kommen), 0 = verbunden. */
         var droppedAt = 0L
         var reconnects = 0
+        /** Ablehnungen des Anbieters in Folge (siehe ProviderRefusal); 0 = zuletzt keine. */
+        var refusals = 0
+        var refusalCode = 0
         while (!closed) {
             try {
                 val current = http.newCall(Request.Builder().url(source).apply { userAgent?.let { header("User-Agent", it) } }.build())
@@ -123,6 +126,7 @@ class LiveTimeshift(
                             break
                         }
                         if (n == 0) continue
+                        refusals = 0
                         if (droppedAt != 0L) {
                             reconnects++
                             DnaLog.i(TAG, "Anbieter: wieder Daten nach ${SystemClock.elapsedRealtime() - droppedAt} ms ($reconnects. Neuverbindung, ${failures} Fehlversuche)")
@@ -142,6 +146,8 @@ class LiveTimeshift(
                 lastError = e.message ?: e.javaClass.simpleName
                 if (droppedAt == 0L) droppedAt = SystemClock.elapsedRealtime()
                 failures++
+                refusalCode = ProviderRefusal.codeOf(e.message) ?: 0
+                if (refusalCode != 0) refusals++ else refusals = 0
                 // Für den Kurzbericht: Lief die Verbindung (wie lange, wie viel), bevor sie verstummte? Regelmäßig wenige
                 // Sekunden Daten und dann Stille deutet auf Proxy oder Anbieter, nicht auf das WLAN.
                 if (connectionBytes > 0) {
@@ -155,7 +161,11 @@ class LiveTimeshift(
             }
             // Erster neuer Versuch sofort, danach kurz steigend: Anbieter mit nur einer Verbindung geben die alte oft
             // erst nach 1–2 s frei (bis dahin HTTP 509/403) – lange Pausen kosten hier nur Vorrat.
-            if (!closed) Thread.sleep(minOf(300L * failures, 2_000L))
+            // Lehnt der Anbieter ab (Verbindungslimit, HTTP 460/407/509 …), länger warten: Die vorige Verbindung muss bei ihm
+            // erst zugehen – jeder Versuch davor hält das Limit nur weiter belegt.
+            val waitMs = if (refusals > 0) ProviderRefusal.waitMs(refusals) else minOf(300L * failures, 2_000L)
+            if (refusals > 0) DnaLog.w(TAG, ProviderRefusal.describe(refusalCode, waitMs) + " ($refusals. Ablehnung in Folge)")
+            if (!closed) Thread.sleep(waitMs)
         }
     }
 

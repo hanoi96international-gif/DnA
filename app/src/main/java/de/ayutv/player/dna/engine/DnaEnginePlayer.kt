@@ -121,6 +121,8 @@ class DnaEnginePlayer(
 
     /** Verbindung zum Anbieter abgerissen (die Engine verbindet selbst neu) – für Stream-Info und Fehlerbericht. */
     var onDrop: ((reason: String) -> Unit)? = null
+    /** Hinweis der Engine für den Zuschauer (Text beginnt mit „⚠ “), etwa Dolby Vision, das dieses Gerät nicht zeigen kann. */
+    var onNotice: ((text: String) -> Unit)? = null
 
     /** Eingebettete Untertitel für die App (Übersetzung mit Vorlauf): Format der Spur, Zeit, Dauer, Einblendungen. */
     var textSink: ((format: Format, timeUs: Long, durationUs: Long, cues: List<Cue>) -> Unit)? = null
@@ -176,6 +178,7 @@ class DnaEnginePlayer(
             DnaLog.i("DnaEnginePlayer", text)
             lastInfo = text
             if (text.startsWith("Anbieter hat") || text.startsWith("Verbindung unterbrochen")) runCatching { onDrop?.invoke(text) }
+            if (text.startsWith("⚠ ")) runCatching { onNotice?.invoke(text.removePrefix("⚠ ")) }
         }
     }, config).also { it.pcmProcessors.addAll(processors) }
 

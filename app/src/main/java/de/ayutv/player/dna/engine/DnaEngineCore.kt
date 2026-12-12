@@ -718,10 +718,17 @@ class DnaEngineCore(
     private var fpsCount = 0
     private var fpsMinUs = Long.MAX_VALUE
     private var fpsMaxUs = Long.MIN_VALUE
+    /**
+     * Schon gezählte Zeitstempel: Jeder zählt nur einmal. Kurzbericht 12.12.: „2 Fast 2 Furious“ (4K, 24 Bilder/s) wurde
+     * als 48 fps gemessen – Bilder kamen doppelt (Neuverbinden mit Wiederholung, zweite Ebene) –, der Fernseher blieb auf
+     * 50 Hz statt 24 Hz, das Bild ruckelte im 2:3-Takt.
+     */
+    private val fpsTimes = HashSet<Long>()
 
     private fun resetStreamFps() {
         streamFrameRate = 0f
         fpsCount = 0
+        fpsTimes.clear()
         fpsMinUs = Long.MAX_VALUE
         fpsMaxUs = Long.MIN_VALUE
     }
@@ -730,6 +737,7 @@ class DnaEngineCore(
         if (streamFrameRate > 0f) return
         // Sprung (Neuverbindung, Spulen): neu zählen.
         if (fpsCount > 0 && (timeUs < fpsMinUs - 2_000_000 || timeUs > fpsMaxUs + 2_000_000)) resetStreamFps()
+        if (!fpsTimes.add(timeUs) || fpsTimes.size > 4_000) return
         fpsCount++
         fpsMinUs = minOf(fpsMinUs, timeUs)
         fpsMaxUs = maxOf(fpsMaxUs, timeUs)
@@ -743,6 +751,7 @@ class DnaEngineCore(
         val rounded = candidates.minBy { kotlin.math.abs(it - fps) }
         if (kotlin.math.abs(rounded - fps) / rounded < (if (live) 0.06f else 0.03f)) {
             streamFrameRate = rounded
+            fpsTimes.clear()
             DnaLog.i(TAG, "Bildrate des Stroms: ${"%.2f".format(fps)} → $rounded fps")
         } else resetStreamFps()
     }
@@ -1235,7 +1244,7 @@ class DnaEngineCore(
             val prerollSeek = !live && first.timeUs < seekTargetUs - 1_000
             if (!prerollSeek && !startBufferReached()) return
             // Schlüsselbild ohne eigene Parametersätze: mit den zuletzt gesehenen (der Decoder bekommt sie als csd).
-            val cfg = VideoConfig.forTrack(first.track, first.data)
+            val baseCfg = VideoConfig.forTrack(first.track, first.data)
                 ?: parameterSets?.takeIf { parameterSetsTrack == first.track }?.let { VideoConfig.forTrack(first.track, it + first.data) }
                 ?: run {
                     synchronized(lock) { videoQueue.removeFirstOrNull()?.let { queuedBytes -= it.data.size; noteParameterSets(it) } }
@@ -1243,9 +1252,23 @@ class DnaEngineCore(
                     videoHandler?.post { feedVideo() }
                     return
                 }
+            // Dolby Vision (RPU im Bild): Profil 5 nur mit dem Dolby-Vision-Decoder richtig, sonst grün/lila (siehe DolbyVision).
+            val cfg = if (baseCfg.mime == Codec.HEVC.mime) {
+                runCatching { DolbyVision.profileOf(first.data) }.getOrNull()?.let { baseCfg.copy(dvProfile = it) } ?: baseCfg
+            } else baseCfg
             if (cfg != videoConfig) {
                 videoConfig = cfg
-                videoCandidates = decoderCandidates(cfg)
+                dvDecoderNames = cfg.dvProfile?.takeIf { DolbyVision.needsDvDecoder(it) }?.let { dolbyVisionDecoders(it).toSet() }.orEmpty()
+                dvNoticeShown = false
+                cfg.dvProfile?.let { profile ->
+                    val which = if (profile > 0) "Profil $profile" else "Profil unbekannt"
+                    DnaLog.i(TAG, "Bild: Dolby Vision $which – " + when {
+                        dvDecoderNames.isNotEmpty() -> "Dolby-Vision-Decoder ${dvDecoderNames.joinToString()} zuerst"
+                        DolbyVision.needsDvDecoder(profile) -> "kein Dolby-Vision-Decoder auf diesem Gerät"
+                        else -> "Grundbild (HDR10/SDR) über den HEVC-Decoder, Dolby-Vision-Daten bleiben draußen"
+                    })
+                }
+                videoCandidates = (dvDecoderNames.toList() + decoderCandidates(cfg)).distinct()
                 videoCandidateIndex = 0
                 videoFailures = 0
                 // Scheiterten die Decoder des Geräts an genau dieser Art Bild schon einmal (etwa 4K HDR10 auf MediaTek):
@@ -1284,6 +1307,11 @@ class DnaEngineCore(
         }
         decoder.guarded { decoder.pump() }
     }
+
+    /** Dolby-Vision-Decoder für den laufenden Strom (nur bei Profil 5, siehe [DolbyVision.needsDvDecoder]). */
+    @Volatile private var dvDecoderNames: Set<String> = emptySet()
+    /** Hinweis „Dolby Vision, Farben falsch“ für diesen Strom schon gegeben? */
+    private var dvNoticeShown = false
 
     /** Nötige Größe des Eingabepuffers, wenn ein Bild größer war als vorgesehen (bleibt für die Sitzung). */
     @Volatile private var inputSizeHint = 0
@@ -1666,6 +1694,19 @@ class DnaEngineCore(
         private val freeInputs = ArrayDeque<Int>()
         private val syncMode = android.os.Build.VERSION.SDK_INT < 31
         private var dropRasl = config.mime == Codec.HEVC.mime
+        /** Als Dolby-Vision-Decoder eingerichtet (bekommt RPU und Bild unverändert). */
+        private val dvMode = name in dvDecoderNames
+        /** Dolby-Vision-Strom an einem normalen HEVC-Decoder: RPU und Erweiterungsebene vorher entfernen. */
+        private val stripDv = config.dvProfile != null && !dvMode
+        /**
+         * Einstieg (Start, Sprung zum Schlüsselbild): Ausgaben mit früherer Zeit als dieses Schlüsselbild sind Vorlauf-Bilder,
+         * die sich auf Bilder vor dem Einstieg beziehen (offene Bildgruppe, I-Bild ohne IDR). Der Decoder kennt diese nicht –
+         * er zeigt sie mit grünen/grauen Blöcken. Verworfen, bis das Schlüsselbild selbst herauskommt.
+         */
+        private var leadingBeforeUs = Long.MIN_VALUE
+        private var leadingDropped = 0
+        /** Seit dem letzten Einstieg verworfene Vorlauf-Bilder; höchstens [MAX_LEADING_FRAMES] (Zeitsprung im Strom). */
+        private var leadingRun = 0
         /** Weit hinter der Uhr: Eingaben bis zum Schlüsselbild [skipTargetUs] auslassen (Decoder holt auf). */
         private var skipToKey = false
         /** Ziel des Sprungs (siehe [keyframeTarget]). */
@@ -1820,7 +1861,9 @@ class DnaEngineCore(
              * brach bei 4K HDR10 mit der Media3-Einrichtung ab (auch mit ExoPlayer), VLC spielte. Bei 10 Bit daher erst
              * schlicht, beim zweiten Versuch wie Media3; bei 8 Bit umgekehrt.
              */
-            fun format(tuned: Boolean, rate: Float = 60f) = MediaFormat.createVideoFormat(config.mime, config.width, config.height).apply {
+            fun format(tuned: Boolean, rate: Float = 60f) = MediaFormat.createVideoFormat(if (dvMode) DolbyVision.MIME else config.mime, config.width, config.height).apply {
+                // Wie Media3: Dolby Vision mit seinem Profil (der Decoder wählt danach die Verarbeitung).
+                if (dvMode) DolbyVision.codecProfile(config.dvProfile ?: 0).takeIf { it > 0 }?.let { setInteger(MediaFormat.KEY_PROFILE, it) }
                 config.csd0?.let { setByteBuffer("csd-0", ByteBuffer.wrap(it)) }
                 config.csd1?.let { setByteBuffer("csd-1", ByteBuffer.wrap(it)) }
                 // Eingabepuffer genau wie Media3 (Pixel × 3/2 ÷ Mindest-Kompression: H.264 2, HEVC 4; H.264 auf Makroblöcke
@@ -1896,6 +1939,13 @@ class DnaEngineCore(
             if (syncMode) videoHandler?.post { if (!released && video === this@VideoDecoder) syncLoop.run() }
             videoDecoderName = name + if (deinterlacer != null) " · Halbbilder → 50 B/s" else ""
             videoSetup = how
+            // Dolby Vision Profil 5 ohne Dolby-Vision-Decoder: Das Bild kommt, aber grün/lila – einmal je Strom sagen.
+            if (config.dvProfile?.let(DolbyVision::needsDvDecoder) == true && !dvMode && !dvNoticeShown) {
+                dvNoticeShown = true
+                DnaLog.w(TAG, "Dolby Vision Profil 5 über $name (ohne Dolby-Vision-Decoder): Farben werden falsch (grün/lila)")
+                listener.onInfo("⚠ Dieser Film ist in Dolby Vision (Profil 5) – das kann dieses Gerät nicht in richtigen Farben " +
+                    "zeigen (grün/lila). Bitte eine andere Fassung wählen (ohne 4K/DV).")
+            }
             DnaLog.i(TAG, "Video: $name ${config.mime} ${config.width}×${config.height} ${config.bitDepth} Bit" +
                 (when (variant) { VARIANT_GPU -> " (über die GPU)"; VARIANT_PLAIN -> " (schlicht wie VLC)"; else -> " ($how)" }) +
                 (if (config.interlaced) ", Halbbilder" + (if (deinterlacer != null) " (GPU-Deinterlacing)" else "") else ""))
@@ -2044,6 +2094,8 @@ class DnaEngineCore(
                     }
                     skipToKey = false
                     skipLandedUs = sample.timeUs
+                    leadingBeforeUs = sample.timeUs
+                    leadingRun = 0
                 }
                 // Nur so viele, wie nötig (siehe HurryPacer): jedes Bild zählt, nur Bilder ohne Bezug fallen weg.
                 if (hurryInput && h264 && pacer.next() && !sample.keyframe && h264Disposable(sample.data)) {
@@ -2060,14 +2112,15 @@ class DnaEngineCore(
                         in 0..31 -> if (!sample.keyframe) dropRasl = false
                     }
                 }
+                val data = if (stripDv) DolbyVision.strip(sample.data) else sample.data
                 val index = freeInputs.removeFirst()
                 val buffer = codec.getInputBuffer(index) ?: continue
-                if (sample.data.size > buffer.capacity()) {
-                    if (sample.data.size <= MAX_INPUT_BYTES && sample.data.size > inputSizeHint) {
+                if (data.size > buffer.capacity()) {
+                    if (data.size <= MAX_INPUT_BYTES && data.size > inputSizeHint) {
                         // Bild größer als der Eingabepuffer (4K mit sehr hoher Datenrate): Decoder mit größerem Puffer neu,
                         // ab diesem Bild – statt es (oft ein Schlüsselbild) zu verwerfen und Bildfehler zu haben.
-                        DnaLog.i(TAG, "$name: Bild mit ${sample.data.size / 1024} KB größer als der Eingabepuffer – größerer Puffer")
-                        inputSizeHint = sample.data.size + 256 * 1024
+                        DnaLog.i(TAG, "$name: Bild mit ${data.size / 1024} KB größer als der Eingabepuffer – größerer Puffer")
+                        inputSizeHint = data.size + 256 * 1024
                         freeInputs.addFirst(index)
                         synchronized(lock) {
                             videoQueue.addFirst(sample)
@@ -2083,9 +2136,13 @@ class DnaEngineCore(
                     continue
                 }
                 buffer.clear()
-                buffer.put(sample.data)
-                codec.queueInputBuffer(index, 0, sample.data.size, sample.timeUs, if (sample.keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                buffer.put(data)
+                codec.queueInputBuffer(index, 0, data.size, sample.timeUs, if (sample.keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
                 inputsQueued++
+                if (sample.keyframe && !fedKeyframe) {
+                    leadingBeforeUs = sample.timeUs
+                    leadingRun = 0
+                }
                 if (sample.keyframe && !fedKeyframe) {
                     // Tunneling: Das Bild erscheint erst, wenn der Ton läuft – der Ton darf ab diesem Schlüsselbild beginnen.
                     if (tunneled && videoStartUs == Long.MIN_VALUE) videoStartUs = maxOf(sample.timeUs, seekTargetUs)
@@ -2108,6 +2165,21 @@ class DnaEngineCore(
                 // Vor der Spulstelle: dekodiert, aber nicht gezeigt.
                 codec.releaseOutputBuffer(index, false)
                 return
+            }
+            if (first && leadingBeforeUs != Long.MIN_VALUE) {
+                // Mehr als ein paar Vorlauf-Bilder gibt es nicht: Kommen weiter frühere Zeiten, sprang die Zeit im Strom.
+                if (ptsUs < leadingBeforeUs && ++leadingRun <= MAX_LEADING_FRAMES) {
+                    // Vorlauf-Bild vor dem Einstiegs-Schlüsselbild (siehe leadingBeforeUs): ohne Bezug, Blöcke – nicht zeigen.
+                    // Bei Sprüngen liegen hier auch Bilder von vor dem Sprung: die sind ohnehin zu spät.
+                    if (leadingDropped++ == 0) DnaLog.i(TAG, "$name: Vorlauf-Bilder vor dem Schlüsselbild verworfen (Einstieg ohne IDR – sonst grüne/graue Blöcke)")
+                    if (firstFrameShown) {
+                        droppedFrames++
+                        dropToKey++
+                    }
+                    codec.releaseOutputBuffer(index, false)
+                    return
+                }
+                leadingBeforeUs = Long.MIN_VALUE
             }
             val audioPlayable = audioTrack?.let { canPlayAudio(it.codec) } == true
             if (!clock.started) clock.startFromVideo(ptsUs, hasAudio = audioPlayable)
@@ -3619,6 +3691,8 @@ class DnaEngineCore(
         private const val HARDWARE_RETRY_MS = 12L * 3_600_000
         /** Später als das ist ein Bild verworfen. */
         /** Bis so spät wird ein Bild noch gezeigt; danach nur, wenn seit dem letzten gezeigten [MIN_FRAME_GAP_NS] vergangen ist. */
+        /** Höchstens so viele Vorlauf-Bilder vor dem Einstiegs-Schlüsselbild verwerfen (offene Bildgruppe: meist 2–3). */
+        private const val MAX_LEADING_FRAMES = 8
         private const val LATE_US = 120_000L
         /** So lange (ms) ohne Bild aus dem Decoder gilt bei ruhiger Wiedergabe als Stocken (siehe outputGaps). */
         private const val OUTPUT_GAP_MS = 150L
@@ -3901,6 +3975,20 @@ class DnaEngineCore(
                 software.filter { !tenBit || canMain10(it) }
             // Zweitnamen desselben Decoders (OMX.MTK… = c2.mtk… auf Android 10+) nur einmal: sonst scheitert er doppelt.
             return ordered.distinctBy { if (android.os.Build.VERSION.SDK_INT >= 29) it.canonicalName else it.name }.map { it.name }
+        }
+
+        /** Dolby-Vision-Decoder des Geräts für [profile] (Hardware zuerst); leer, wenn keiner. */
+        fun dolbyVisionDecoders(profile: Int): List<String> {
+            val wanted = DolbyVision.codecProfile(profile)
+            return codecList.filter { info -> info.supportedTypes.any { it.equals(DolbyVision.MIME, true) } }
+                .filter { info ->
+                    runCatching {
+                        val levels = info.getCapabilitiesForType(DolbyVision.MIME).profileLevels
+                        wanted == 0 || levels.isEmpty() || levels.any { it.profile == wanted }
+                    }.getOrDefault(false)
+                }
+                .sortedBy { if (isHardware(it)) 0 else 1 }
+                .map { it.name }
         }
 
         /** Ton-Decoder: Hardware bevorzugt, notfalls einer ohne passende Angaben (die sind dort oft unvollständig). */
