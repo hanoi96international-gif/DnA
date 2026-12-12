@@ -761,6 +761,7 @@ class PlayerActivity : ComponentActivity() {
                 continue
             }
             probeFrame(p)
+            beacon(p)
             val active = p.playWhenReady && p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
             val waiting = active && p.playbackState == Player.STATE_BUFFERING
             // Laden nach dem Spulen ist kein Ruckler: Kurzbericht 10.12. – Folgen mit 22–24 s Puffer standen mit „Ruckler 2–3“
@@ -837,6 +838,27 @@ class PlayerActivity : ComponentActivity() {
     private var probeStuckLogged = false
     /** Letztes Ergebnis mit Uhrzeit, für den Fehlerbericht (Zeile „Bild:“). */
     private var probeSummary = ""
+
+    private var beaconTick = 0
+
+    /**
+     * Alle [BEACON_EVERY_S] s ein Lebenszeichen der Wiedergabe (siehe [de.ayutv.data.PlaybackBeacon]): Stürzt der Stick ab,
+     * steht beim nächsten Start im Bericht, was lief und was die Engine zuletzt meldete.
+     */
+    private fun beacon(p: Player) {
+        if (++beaconTick % BEACON_EVERY_S != 0 || !p.isPlaying) return
+        if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) return
+        val title = (if (isLive) playing?.name.orEmpty() else vodTitle) + " · " + engineLabel
+        val picture = dna?.let {
+            "Bild: Decoder ${it.videoDecoderName ?: "?"}, gezeigt ${it.renderedFrames}, verworfen ${it.droppedFrames}, " +
+                "Decoder ${it.decoderSpeedPercent} % Echtzeit, Display ${frameRateMatcher.currentRefreshRate()} Hz" +
+                (if (probeSummary.isNotEmpty()) " · Bild-Probe: $probeSummary" else "")
+        }
+        val lines = listOfNotNull(picture) + de.ayutv.player.dna.engine.DnaEngineCore.journal().takeLast(BEACON_LINES)
+        val appContext = applicationContext
+        val who: Any = this
+        container.scope.launch(Dispatchers.IO) { de.ayutv.data.PlaybackBeacon.beat(appContext, who, title, lines) }
+    }
 
     private fun probeFrame(p: Player) {
         if (++probeTick % PROBE_EVERY_S != 0) return
@@ -6860,6 +6882,7 @@ class PlayerActivity : ComponentActivity() {
         // Fürs Engine-Protokoll: wann der Player vorn war bzw. verlassen wurde (Kurzbericht 12.12.: Endete die Wiedergabe
         // durch Zurück, durch das System oder weil das Gerät schlafen ging? Das Protokoll hörte einfach auf).
         de.ayutv.player.dna.engine.DnaLog.i(TAG, "Player im Vordergrund")
+        de.ayutv.data.PlaybackBeacon.start(this)
         watchPresence()
         // Läuft es auf dem Fernseher, bleibt das Handy die Fernbedienung (kein Neustart hier).
         if (castingRemote) return
@@ -6876,6 +6899,9 @@ class PlayerActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         de.ayutv.player.dna.engine.DnaLog.i(TAG, "Player nicht mehr sichtbar (verlassen, Startseite oder Gerät schläft)")
+        val stopped: Any = this
+        val stopContext = applicationContext
+        container.scope.launch(Dispatchers.IO) { de.ayutv.data.PlaybackBeacon.stop(stopContext, stopped) }
         unwatchPresence()
         // Fire-TV-Startseite: Weiterschauen mit dem neuen Stand.
         container.scope.launch {
@@ -6992,6 +7018,9 @@ class PlayerActivity : ComponentActivity() {
         )
         private const val MAX_RETRIES = 3
         private const val DECODER_STORM_WINDOW_MS = 120_000L
+        /** Lebenszeichen der Wiedergabe: so oft (s) und so viele Zeilen der Engine. */
+        private const val BEACON_EVERY_S = 10
+        private const val BEACON_LINES = 14
         /** So lange vor dem Ende einer Folge die Untertitel der nächsten suchen. */
         private const val NEXT_SUBTITLE_PREFETCH_MS = 150_000L
         /** Nach den schnellen Versuchen: Live-Sender noch so oft in diesen Abständen neu versuchen (zusammen gut 1,5 Minuten). */

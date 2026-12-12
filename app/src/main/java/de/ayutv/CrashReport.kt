@@ -35,7 +35,9 @@ object CrashReport {
     fun takePending(context: Context): String? {
         val file = File(context.filesDir, FILE)
         val trace = file.takeIf { it.isFile }?.let { f -> runCatching { f.readText() }.getOrNull().also { f.delete() } }
-        return listOfNotNull(exitReason(context), trace?.let(::summarize)).joinToString("\n\n").ifEmpty { null }
+        // Endete die letzte Wiedergabe nicht geordnet (Gerät neu gestartet, App beendet): was lief und was die Engine zuletzt sah.
+        val beacon = de.ayutv.data.PlaybackBeacon.takePending(context)
+        return listOfNotNull(exitReason(context), trace?.let(::summarize), beacon).joinToString("\n\n").ifEmpty { null }
     }
 
     /** Erste Zeile und die eigenen Stellen im Code: genug, um den Fehler zu finden. */
@@ -56,7 +58,11 @@ object CrashReport {
         prefs.edit().putLong(SEEN, exits.maxOfOrNull { it.timestamp } ?: maxOf(seen, 0L)).apply()
         // Erster Start mit dieser Funktion: alte Vorfälle nicht melden.
         if (seen < 0) return null
-        val bad = exits.filter { it.timestamp > seen && it.reason in BAD }.maxByOrNull { it.timestamp } ?: return null
+        // Speichermangel im Hintergrund ist Aufräumen, kein Absturz: Android beendet ungenutzte Prozesse (etwa den Übersetzer,
+        // wenn der Film zu Ende ist). Kurzbericht 12.12.: „Letzter Absturz – Übersetzer um 00:59: zu wenig Speicher“ eine
+        // Minute nach dem Film; der eigentliche Absturz des Sticks stand nirgends. Gemeldet wird er nur, wenn er sichtbar lief.
+        val bad = exits.filter { it.timestamp > seen && it.reason in BAD && !(it.reason == ApplicationExitInfo.REASON_LOW_MEMORY && it.importance >= ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED) }
+            .maxByOrNull { it.timestamp } ?: return null
         val what = when (bad.reason) {
             ApplicationExitInfo.REASON_CRASH -> "Programmfehler"
             ApplicationExitInfo.REASON_CRASH_NATIVE -> "Absturz im nativen Code (Decoder oder Modell)"
