@@ -164,7 +164,8 @@ object Diagnostics {
                 ", Weg ${s.proxyRoute.label}" +
                 (if (s.proxyRoute != de.ayutv.data.net.ProxyRoute.FIRST) ", Proxy 2 ${s.proxy2Type}, Anmeldung ${s.proxy2User.isNotBlank()}" else "") +
                 (s.proxyConfig.missing?.let { ", unvollständig ($it)" } ?: "") +
-                (de.ayutv.data.net.AppProxy.lastFailure?.let { ", zuletzt: ${it.message}" } ?: "") + "\n")
+                // Mit Uhrzeit: Ein Fehler von vor Stunden las sich sonst wie ein gerade aktueller (Kurzbericht 12.12.).
+                (de.ayutv.data.net.AppProxy.lastFailure?.let { ", zuletzt ${SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY).format(Date(it.at))}: ${it.message}" } ?: "") + "\n")
         }
 
         section("Playlists")

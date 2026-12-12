@@ -364,6 +364,7 @@ class PlayerActivity : ComponentActivity() {
             lifecycleScope.launch { runCatching { de.ayutv.data.net.ProxyCheck.run(container.http, de.ayutv.data.net.AppProxy.current) } }
         }
         frameRateMatcher = FrameRateMatcher(this)
+        FrameRateMatcher.prefetchModes(this)
         // Gleich die Bildwiederholrate der Menüs (des zuletzt geschauten Senders) übernehmen: Ohne Vorgabe schaltete der
         // Fernseher beim Öffnen des Players auf den Standard (60 Hz) und dann wieder auf 50 Hz – jedes Mal schwarz.
         FrameRateMatcher.applyKept(this, enabled = true)
@@ -962,11 +963,11 @@ class PlayerActivity : ComponentActivity() {
                     "Der Anbieter beendet die Verbindung immer wieder (${recent.size}× in 10 Min.). Das liegt am Anbieter oder an " +
                         "zu vielen Geräten mit demselben Zugang. DnA-TV verbindet jedes Mal neu."
                 streamViaProxy() ->
-                    "Vom Anbieter kamen mehrmals 8 Sekunden lang keine Daten an (${recent.size}× in 10 Min.). Der Sender läuft über " +
+                    "Vom Anbieter kamen mehrmals einige Sekunden lang keine Daten an (${recent.size}× in 10 Min.). Der Sender läuft über " +
                         "${de.ayutv.data.net.AppProxy.current.label}: Meist hakt es auf diesem Weg oder beim Anbieter, nicht im WLAN. " +
                         "DnA-TV verbindet jedes Mal neu."
                 else ->
-                    "Vom Anbieter kamen mehrmals 8 Sekunden lang keine Daten an (${recent.size}× in 10 Min.). Meist liegt das am WLAN: " +
+                    "Vom Anbieter kamen mehrmals einige Sekunden lang keine Daten an (${recent.size}× in 10 Min.). Meist liegt das am WLAN: " +
                         "LAN-Kabel oder Router näher hilft. DnA-TV verbindet jedes Mal neu."
             }
             message = text
@@ -3399,7 +3400,13 @@ class PlayerActivity : ComponentActivity() {
         if (!subtitleAutoSynced) subtitleDelayMs = 0L
         val here = subtitleTimeAt(player?.currentPosition ?: 0L)
         val jump = abs(timing.toVideo(here) - subtitleTiming.toVideo(here))
-        if (jump < toleranceMs && subtitleAutoSynced) return
+        if (jump < toleranceMs && subtitleAutoSynced) {
+            // Der Ton bestätigt die gespeicherte Ausrichtung: Ab jetzt gilt sie als am Ton ausgerichtet. Vorher blieb
+            // syncedBySpeech dabei aus, die Prüfung zählte nie als Bestätigung und lief die ganze Folge im 20-s-Takt weiter
+            // (Kurzbericht 12.12., Shameless S11 E12 zum zweiten Mal: 30 Runden mit demselben Versatz von 10,4 s).
+            if (bySpeech && !syncedBySpeech && elasticTiming == null && !manualSync) syncedBySpeech = true
+            return
+        }
         val first = !subtitleAutoSynced || syncedBySpeech != bySpeech
         if (!subtitleAutoSynced && subtitleSearchStartedAt > 0) {
             subLog("Erste Ausrichtung ${if (bySpeech) "am Ton" else "an der Spur des Films"} nach ${(SystemClock.elapsedRealtime() - subtitleSearchStartedAt) / 1000} s ab Suche")
@@ -6130,6 +6137,11 @@ class PlayerActivity : ComponentActivity() {
         if (plugged) {
             tvOffJob?.cancel()
             tvOffJob = null
+            // Vielleicht ein anderer Fernseher: dessen Modi im Hintergrund neu holen (nicht beim nächsten Sender im Hauptthread).
+            if (before == false) {
+                FrameRateMatcher.forgetModes()
+                FrameRateMatcher.prefetchModes(this)
+            }
             if (before == false) tvOn("HDMI wieder da")
             return
         }

@@ -58,8 +58,8 @@ class FrameRateMatcher(private val activity: Activity) {
         if (ignoredModeId != 0) {
             if (display.mode.modeId == ignoredModeId || SystemClock.elapsedRealtime() - ignoredAtMs > IGNORE_MS) ignoredModeId = 0
         }
-        val modes = display.supportedModes.map { DisplayModeInfo(it.modeId, it.physicalWidth, it.physicalHeight, it.refreshRate) }
         val current = display.mode
+        val modes = supportedModes(display, current.modeId)
         val best = pickMode(modes, DisplayModeInfo(current.modeId, current.physicalWidth, current.physicalHeight, current.refreshRate), frameRate)
             ?: run {
                 lastEvent = "kein passender Modus für $frameRate fps (Fernseher bietet ${modes.map { "%.2f".format(java.util.Locale.GERMANY, it.refreshRate) }.distinct().joinToString("/")} Hz)"
@@ -112,6 +112,59 @@ class FrameRateMatcher(private val activity: Activity) {
     fun currentRefreshRate(): Float = runCatching { activity.windowManager.defaultDisplay.refreshRate }.getOrDefault(0f)
 
     companion object {
+        /**
+         * Vom Fernseher angebotene Modi. Fire OS fragt dafür jedes Mal den HDMI-Dienst (IAmazonHdmiServiceManager) – im
+         * Hauptthread einmal 580 ms (Kurzbericht 12.12.: „FrameRateMatcher.match in Binder getSupportedModes“). Die Liste
+         * ändert sich nur mit dem Fernseher (HDMI neu verbunden): einmal im Hintergrund holen, dann aus dem Speicher und
+         * nebenbei auffrischen. Fehlt der laufende Modus in der Liste (anderer Fernseher), wird sofort neu gefragt.
+         */
+        @Volatile private var modesCache: List<DisplayModeInfo>? = null
+        @Volatile private var modesAtMs = 0L
+        private val modesLoading = java.util.concurrent.atomic.AtomicBoolean(false)
+        private const val MODES_REFRESH_MS = 5 * 60_000L
+
+        private fun loadModes(display: android.view.Display): List<DisplayModeInfo> {
+            val modes = display.supportedModes.map { DisplayModeInfo(it.modeId, it.physicalWidth, it.physicalHeight, it.refreshRate) }
+            modesCache = modes
+            modesAtMs = SystemClock.elapsedRealtime()
+            return modes
+        }
+
+        private fun refreshModesInBackground(display: android.view.Display) {
+            if (!modesLoading.compareAndSet(false, true)) return
+            kotlin.concurrent.thread(name = "ayu-display-modes", isDaemon = true) {
+                try {
+                    runCatching { loadModes(display) }
+                } finally {
+                    modesLoading.set(false)
+                }
+            }
+        }
+
+        /** Modi aus dem Speicher (nebenbei aufgefrischt); nur ohne passende Liste wird hier gefragt. */
+        private fun supportedModes(display: android.view.Display, currentModeId: Int): List<DisplayModeInfo> {
+            val cached = modesCache
+            if (cached != null && cached.any { it.id == currentModeId }) {
+                if (SystemClock.elapsedRealtime() - modesAtMs > MODES_REFRESH_MS) refreshModesInBackground(display)
+                return cached
+            }
+            return loadModes(display)
+        }
+
+        /** Beim Öffnen des Players: die Modi schon im Hintergrund holen, bevor die Bildrate des ersten Senders feststeht. */
+        @Suppress("DEPRECATION")
+        fun prefetchModes(activity: Activity) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+            if (modesCache != null && SystemClock.elapsedRealtime() - modesAtMs <= MODES_REFRESH_MS) return
+            val display = runCatching { activity.windowManager.defaultDisplay }.getOrNull() ?: return
+            refreshModesInBackground(display)
+        }
+
+        /** Fernseher neu verbunden (HDMI): Liste beim nächsten Mal neu holen. */
+        fun forgetModes() {
+            modesCache = null
+        }
+
         /**
          * Zuletzt für Sender und Filme gewählter 50/60-Hz-Modus. Die Menüs bleiben dabei, statt beim Verlassen des
          * Players auf den Standard zurückzuschalten: Sonst wird das Bild beim nächsten Sender wieder schwarz.
