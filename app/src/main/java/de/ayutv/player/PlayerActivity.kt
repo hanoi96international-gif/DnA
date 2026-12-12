@@ -1033,7 +1033,7 @@ class PlayerActivity : ComponentActivity() {
             // Bildwiederholrate nach dem Wechsel neu lesen: Sie wurde nur beim Messen der Bildrate gesetzt – vor dem
             // Umschalten. Im Wiedergabe-Protokoll stand dann „50 fps auf 59,9 Hz“, obwohl der Fernseher längst 50 Hz hatte.
             frameRateMatcher.currentRefreshRate().takeIf { it > 0f }?.let { stats = stats.copy(displayHz = it) }
-            if (p != null && (resumeAfterSwitch || isLive && !timeshifted) && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            if (p != null && !isFinishing && (resumeAfterSwitch || isLive && !timeshifted) && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                 if (p.playbackState == Player.STATE_IDLE) p.prepare()
                 p.playWhenReady = true
             }
@@ -7121,6 +7121,22 @@ class PlayerActivity : ComponentActivity() {
                 p.playWhenReady = true
             }
         }
+    }
+
+    /**
+     * Mit Zurück verlassen: Ton und Bild sofort anhalten, nicht erst, wenn die Startseite schon zu sehen ist. Bisher lief
+     * die Wiedergabe bis onStop weiter – über den ganzen Seitenwechsel, für den das System im Mittel 387 ms brauchte
+     * (Kurzbericht 12.12.: „Player onPause … activityPaused“). Der Ton lief nach, und Bild, Ton-Entschlüsselung und Empfang
+     * belegten die Kerne, die der Wechsel und die ersten Bilder der Startseite gebraucht hätten. Beenden (Live) bzw.
+     * Position merken (Filme) weiter in onStop, der Bericht sieht den Zustand der Engine wie bisher.
+     */
+    override fun onPause() {
+        super.onPause()
+        if (!isFinishing || inPip || castingRemote) return
+        val p = player ?: return
+        if (!p.playWhenReady) return
+        de.ayutv.player.dna.engine.DnaLog.i(TAG, "Player wird verlassen – Wiedergabe sofort angehalten")
+        p.playWhenReady = false
     }
 
     override fun onStop() {
