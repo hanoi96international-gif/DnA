@@ -227,6 +227,10 @@ class DnaEnginePlayer(
     fun audioStats(): AudioStats? = core.audioStats()
     /** Laufender Bild-Decoder (Anzeige, Fehlerbericht). */
     val videoDecoderName: String? get() = core.videoDecoderName
+    /** Bildfläche, in die das Bild geht (für die Bild-Probe des Players); null bei TextureView oder fremder Fläche. */
+    val videoSurfaceView: SurfaceView? get() = videoOutput as? SurfaceView
+    /** Bild-Decoder im laufenden Strom frisch anlegen (ab dem nächsten Schlüsselbild). */
+    fun restartVideo(reason: String) = core.restartVideo(reason)
     /** Ton geht an Receiver/Soundbar (nicht im Gerät dekodiert). */
     val audioPassthrough: Boolean get() = core.passthrough
 

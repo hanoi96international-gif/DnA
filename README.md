@@ -52,6 +52,7 @@ DnA-TV ist ein reiner Player. Sender, Filme und Serien kommen aus deinem eigenen
 - **Playlist umbenennen:** *Einstellungen → Playlists → Umbenennen* (Windows: Menü der Playlist). Der Name bleibt beim Aktualisieren erhalten.
 - **Speicher aufräumen:** Der Knopf leert jetzt wirklich: Bilder-Zwischenspeicher, installierte Updates, Zeitversatz-Reste, unbenutzte Übersetzungsmodelle (7 Tage) und verdichtet die Datenbank.
 - **Bild-Check:** Hinweis, wenn der Fire TV dauerhaft HDR ausgibt, der Sender aber normales Bild (SDR) sendet (blasses Bild), oder wenn ein HLG-Sender auf einem Fernseher ohne HLG läuft.
+- **Bild-Probe:** Alle 5 Sekunden sieht der Player winzig nach, was der Decoder wirklich in die Bildfläche schreibt. Ist es nur eine lila oder grüne Fläche, während der Decoder weiter Bilder liefert, legt er ihn einmal neu an. Im Kurzbericht steht, ob das Bild im Gerät in Ordnung war – zeigt der Fernseher trotzdem nur eine Farbfläche, liegt es zwischen Fire TV und Fernseher (HDMI, Farbformat). HDMI-Trennungen und Moduswechsel, die nicht von der App kommen, stehen ebenfalls im Protokoll.
 - **Mini-Vorschau:** In Live TV läuft der ausgewählte Sender nach kurzer Zeit stumm in der Detailspalte (abschaltbar unter *Einstellungen → Anzeige*)
 
 ### Eigene Wiedergabe-Engine (DNA Engine)

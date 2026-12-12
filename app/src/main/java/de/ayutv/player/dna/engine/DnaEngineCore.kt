@@ -1186,6 +1186,20 @@ class DnaEngineCore(
         videoHandler?.post { releaseVideo() }
     }
 
+    /**
+     * Bild-Decoder frisch anlegen, im selben Strom ab dem nächsten Schlüsselbild (wie beim Wechsel der Bildfläche) –
+     * etwa wenn die Bild-Probe des Players nur noch eine lila oder grüne Fläche in der Bildfläche findet, während der
+     * Decoder weiter „Bilder“ liefert (Kurzbericht 12.12.).
+     */
+    fun restartVideo(reason: String) {
+        videoHandler?.post {
+            if (video == null && softVideo == null) return@post
+            DnaLog.w(TAG, "Bild-Decoder neu: $reason")
+            releaseVideo()
+            feedVideo()
+        }
+    }
+
     /** Auf dem Video-Thread: Proben an den Decoder geben, ihn bei Bedarf anlegen. Wirft nie. */
     private fun feedVideo() {
         try {
