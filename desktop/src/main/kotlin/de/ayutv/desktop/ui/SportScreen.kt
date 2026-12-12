@@ -30,7 +30,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
-/** Sport aus dem TV-Guide: was jetzt läuft (mit Spielstand), heute und morgen. Klick startet den besten Sender. */
+/** Sport aus dem TV-Guide: was jetzt läuft, heute und morgen. Klick startet den besten Sender. */
 @Composable
 fun SportScreen(app: AppState) {
     val store = app.store
@@ -41,6 +41,7 @@ fun SportScreen(app: AppState) {
     var matches by remember { mutableStateOf<List<LiveScores.Match>>(emptyList()) }
     val scores = app.liveScores
 
+    // Spielpläne nur für die Paarung (keine Spielstände); geladen wird höchstens stündlich (siehe LiveScores.current).
     LaunchedEffect(Unit) {
         while (true) {
             now = System.currentTimeMillis()
@@ -144,7 +145,6 @@ private fun MatchRow(app: AppState, e: SportEvent, match: LiveScores.Match?, now
     val pairing = e.pairing ?: match?.pairing
     val sides = if (match != null) listOf(match.team1, match.team2)
         else pairing?.let { de.ayutv.data.parse.Teams.ofPairing(it) }?.takeIf { it.size == 2 }?.map { de.ayutv.data.parse.ProgrammeText.niceCase(it) }.orEmpty()
-    val liveScore = match?.takeIf { it.live(now) }
     Selectable(onClick, Modifier.fillMaxWidth().background(Palette.surface.copy(alpha = 0.85f), androidx.compose.foundation.shape.RoundedCornerShape(12.dp)), onMenu = onMenu, shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) {
         androidx.compose.foundation.layout.Column(Modifier.width(96.dp)) {
             if (running) {
@@ -152,7 +152,6 @@ private fun MatchRow(app: AppState, e: SportEvent, match: LiveScores.Match?, now
                     "● LIVE", Type.small.copy(color = androidx.compose.ui.graphics.Color.White, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
                     Modifier.background(Palette.live, androidx.compose.foundation.shape.RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 2.dp),
                 )
-                liveScore?.minute(now)?.let { Label(it, Type.small.copy(color = Palette.live)) }
             } else {
                 Label(clock(p.start), Type.heading)
             }
@@ -167,20 +166,16 @@ private fun MatchRow(app: AppState, e: SportEvent, match: LiveScores.Match?, now
                     androidx.compose.foundation.layout.Spacer(Modifier.width(10.dp))
                     Crest(app, match?.icon1, sides[0])
                     androidx.compose.foundation.layout.Box(Modifier.width(96.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
-                        val shown = match?.takeIf { it.live(now) || it.finished }
+                        // Anstoß laut Spielplan, nicht Beginn der Übertragung.
                         Label(
-                            shown?.score ?: clock(match?.kickoff ?: p.start),
-                            Type.title.copy(
-                                color = if (liveScore != null) Palette.live else Palette.text,
-                                fontSize = if (shown != null) androidx.compose.ui.unit.TextUnit(28f, androidx.compose.ui.unit.TextUnitType.Sp) else androidx.compose.ui.unit.TextUnit(20f, androidx.compose.ui.unit.TextUnitType.Sp),
-                            ),
+                            clock(match?.kickoff ?: p.start),
+                            Type.title.copy(color = Palette.text, fontSize = androidx.compose.ui.unit.TextUnit(20f, androidx.compose.ui.unit.TextUnitType.Sp)),
                         )
                     }
                     Crest(app, match?.icon2, sides[1])
                     androidx.compose.foundation.layout.Spacer(Modifier.width(10.dp))
                     Label(sides[1], Type.heading, Modifier.weight(1f), maxLines = 2)
                 }
-                match?.takeIf { it.goalCount > 0 && it.live(now) }?.lastGoal?.let { Label("⚽ zuletzt: $it", Type.small) }
             } else {
                 Label(de.ayutv.data.parse.ProgrammeText.channelLabel(e.channel.name) + also, Type.small.copy(color = Palette.accent))
                 Label(e.headline, Type.heading, maxLines = 2)

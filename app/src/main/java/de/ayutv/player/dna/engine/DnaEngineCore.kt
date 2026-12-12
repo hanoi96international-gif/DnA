@@ -166,6 +166,10 @@ class DnaEngineCore(
     /** Auf dem Video-Thread: Decoder-Kandidaten und wie oft sie ohne ein Bild scheiterten. */
     private var videoCandidates: List<String> = emptyList()
     private var videoCandidateIndex = 0
+    /** Anlegen des Gerätedecoders schon einmal nach kurzer Pause wiederholt (je Bild-Konfiguration). */
+    private var createRetried = false
+    /** Frühester Zeitpunkt für den zweiten Versuch (elapsedRealtime). */
+    private var createRetryAt = 0L
     private var videoFailures = 0
     private var videoConfig: VideoConfig? = null
 
@@ -902,11 +906,19 @@ class DnaEngineCore(
         audioThread = null
         val vt = videoThread
         val vh = videoHandler
-        vh?.post {
-            releaseVideo()
-            vt?.quitSafely()
-        }
-        if (vh == null) vt?.quitSafely()
+        // Freigabe läuft auf dem alten Video-Thread weiter: zählen, damit der nächste Decoder darauf warten kann.
+        if (vh != null) {
+            decoderReleasesPending.incrementAndGet()
+            val posted = vh.post {
+                try {
+                    releaseVideo()
+                } finally {
+                    decoderReleaseDone()
+                    vt?.quitSafely()
+                }
+            }
+            if (!posted) decoderReleaseDone()
+        } else vt?.quitSafely()
         videoThread = null
         videoHandler = null
     }
@@ -1288,6 +1300,8 @@ class DnaEngineCore(
                 }
                 videoCandidates = (dvDecoderNames.toList() + decoderCandidates(cfg)).distinct()
                 videoCandidateIndex = 0
+                createRetried = false
+                createRetryAt = 0L
                 videoFailures = 0
                 // Scheiterten die Decoder des Geräts an genau dieser Art Bild schon einmal (etwa 4K HDR10 auf MediaTek):
                 // gleich der eigene – sonst kostet jeder Senderwechsel wieder mehrere Sekunden Fehlversuche.
@@ -1312,10 +1326,26 @@ class DnaEngineCore(
                 } else listener.onError("Bild-Decoder scheitern an ${cfg.mime} ${cfg.width}×${cfg.height}", fatal = true)
                 return
             }
+            // Zweiter Versuch nach einem belegten Decoder: erst nach der Wartezeit (Proben rufen feedVideo laufend auf).
+            if (SystemClock.elapsedRealtime() < createRetryAt) return
+            // Der vorige Stream oder Player gibt seinen Decoder noch frei – der 4K-Decoder des Fire TV ist nur einmal da.
+            // Kurz darauf warten, statt mit „zu hohe Anforderungen“ zu scheitern: Sonst brach der erste Start eines
+            // 4K-Films ab und erst der zweite lief.
+            val waited = awaitDecoderReleases(DECODER_RELEASE_WAIT_MS)
+            if (waited > 0) DnaLog.i(TAG, "Bild: auf die Freigabe des vorigen Decoders gewartet ($waited ms)")
             decoder = try {
                 VideoDecoder(cfg, target, name, generation)
             } catch (e: Exception) {
                 DnaLog.w(TAG, "Video-Decoder $name: ${e.message}")
+                // Gerätedecoder beim Anlegen belegt: einmal kurz warten und denselben noch einmal – erst danach der nächste
+                // Kandidat (der eigene Software-Decoder schafft 4K auf dem Stick nicht).
+                if (!createRetried && isHardwareName(name)) {
+                    createRetried = true
+                    createRetryAt = SystemClock.elapsedRealtime() + DECODER_RETRY_MS
+                    DnaLog.i(TAG, "Bild: $name gerade belegt – neuer Versuch in $DECODER_RETRY_MS ms")
+                    videoHandler?.postDelayed({ feedVideo() }, DECODER_RETRY_MS)
+                    return
+                }
                 nextCandidate("$name startet nicht (${e.javaClass.simpleName})")
                 videoHandler?.post { feedVideo() }
                 return
@@ -3598,6 +3628,32 @@ class DnaEngineCore(
     }
 
     companion object {
+        /** Bild-Decoder, deren Freigabe noch läuft (voriger Stream, eben geschlossener Player) – über alle Engines. */
+        private val decoderReleasesPending = java.util.concurrent.atomic.AtomicInteger()
+        private val decoderReleaseLock = Object()
+        /** So lange höchstens auf die Freigabe warten, ehe der neue Decoder trotzdem angelegt wird. */
+        private const val DECODER_RELEASE_WAIT_MS = 1_500L
+        /** Pause vor dem zweiten Versuch, wenn der Gerätedecoder belegt war. */
+        private const val DECODER_RETRY_MS = 600L
+
+        private fun decoderReleaseDone() {
+            if (decoderReleasesPending.decrementAndGet() <= 0) synchronized(decoderReleaseLock) { decoderReleaseLock.notifyAll() }
+        }
+
+        /** Warten, bis laufende Freigaben fertig sind (höchstens [maxMs]); gewartete Zeit in ms, 0 = nichts lief. */
+        private fun awaitDecoderReleases(maxMs: Long): Long {
+            if (decoderReleasesPending.get() <= 0) return 0
+            val start = SystemClock.elapsedRealtime()
+            synchronized(decoderReleaseLock) {
+                while (decoderReleasesPending.get() > 0) {
+                    val left = maxMs - (SystemClock.elapsedRealtime() - start)
+                    if (left <= 0) break
+                    try { decoderReleaseLock.wait(left) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
+                }
+            }
+            return (SystemClock.elapsedRealtime() - start).coerceAtLeast(1)
+        }
+
         /** Hauptthread: so alt darf der zuletzt berechnete Uhrwert sein, um ohne Abfrage der Tonausgabe weiterzurechnen. */
         private const val MAIN_CLOCK_MAX_AGE_MS = 2_000L
 

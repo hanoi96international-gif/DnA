@@ -181,10 +181,36 @@ fun AppsScreen() {
             icons = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { found.mapValues { (_, pkg) -> pkg?.let { AppLauncher.icon(context, it) } } }
         }
     }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(5_000)
-            refresh++
+    // Neu prüfen beim Zurückkommen (z. B. nach einer Installation im Store) und wenn das System eine App meldet – nicht
+    // mehr alle 5 Sekunden (jede Abfrage beim System kostet auf dem Stick spürbar Zeit).
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.DisposableEffect(lifecycle) {
+        var resumedOnce = false
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                // Das erste ON_RESUME kommt gleich beim Anmelden: Da läuft die Prüfung ohnehin.
+                if (resumedOnce) refresh++
+                resumedOnce = true
+            }
+        }
+        lifecycle.addObserver(observer)
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, intent: Intent) {
+                refresh++
+            }
+        }
+        val filter = android.content.IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
+            addDataScheme("package")
+        }
+        val registered = runCatching {
+            androidx.core.content.ContextCompat.registerReceiver(context, receiver, filter, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+        }.isSuccess
+        onDispose {
+            lifecycle.removeObserver(observer)
+            if (registered) runCatching { context.unregisterReceiver(receiver) }
         }
     }
     var menu by remember { mutableStateOf<StreamingApps.App?>(null) }

@@ -223,20 +223,6 @@ fun PlayerScreen(activity: PlayerActivity) {
             }
         }
 
-        activity.goalNotice?.let { notice ->
-            Text(
-                notice,
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = 28.dp)
-                    .background(Color.Black.copy(alpha = 0.85f), RoundedCornerShape(12.dp))
-                    .border(2.dp, AyuColors.Live, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 22.dp, vertical = 12.dp),
-                color = Color.White,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-            )
-        }
-
         // Bild-in-Bild: nur das Bild, keine Leisten und Hinweise.
         if (!activity.inPip) {
 

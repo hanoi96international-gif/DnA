@@ -28,10 +28,12 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
 
     companion object {
         fun schedule(context: Context) {
-            val request = PeriodicWorkRequestBuilder<SyncWorker>(6, TimeUnit.HOURS)
+            // Alle 8 Stunden (vorher 6): Fällig wird der TV-Guide nach 8, Sender und Filme nach 12 Stunden – öfter weckte
+            // nur die App im Hintergrund, ohne dass etwas zu tun war. UPDATE übernimmt den neuen Abstand für bestehende Geräte.
+            val request = PeriodicWorkRequestBuilder<SyncWorker>(8, TimeUnit.HOURS)
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .build()
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork("sync", ExistingPeriodicWorkPolicy.KEEP, request)
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork("sync", ExistingPeriodicWorkPolicy.UPDATE, request)
         }
     }
 }

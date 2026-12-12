@@ -31,7 +31,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Text
-import de.ayutv.data.sport.LiveScores
 import de.ayutv.ui.LocalContainer
 import de.ayutv.ui.components.formatTime
 import de.ayutv.ui.theme.AyuColors
@@ -63,8 +62,8 @@ class Idle {
 private const val IDLE_MS = 3 * 60_000L
 
 /**
- * Ruhebildschirm im Menü: große Uhr mit Datum, die laufenden Spiele mit Stand und dahinter langsam wechselnd Poster
- * aus „Neue Filme“. Uhr und Spiele wandern jede Minute ein Stück (kein Einbrennen). Nur im Menü – der Player hält
+ * Ruhebildschirm im Menü: große Uhr mit Datum und dahinter langsam wechselnd Poster aus „Neue Filme“. Die Uhr wandert
+ * jede Minute ein Stück (kein Einbrennen). Nur im Menü – der Player hält
  * den Bildschirm selbst an. Eine Taste beendet ihn.
  */
 @Composable
@@ -88,14 +87,10 @@ fun AmbientScreen(idle: Idle) {
     val movies by container.content.recentMovies.collectAsStateWithLifecycle(emptyList())
     val posters = remember(movies) { movies.mapNotNull { it.poster?.takeIf(String::isNotBlank) }.take(12) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var matches by remember { mutableStateOf<List<LiveScores.Match>>(emptyList()) }
+    // Nur die Uhr: keine Abfragen im Netz, auch wenn der Ruhebildschirm stundenlang steht.
     LaunchedEffect(Unit) {
         while (true) {
             now = System.currentTimeMillis()
-            if (settings?.liveScores != false) {
-                matches = runCatching { container.liveScores.current(now) }.getOrDefault(emptyList())
-                    .filter { it.live(now) }.sortedBy { it.kickoff }.take(6)
-            }
             delay(30_000)
         }
     }
@@ -128,42 +123,11 @@ fun AmbientScreen(idle: Idle) {
                 java.text.SimpleDateFormat("EEEE, d. MMMM", java.util.Locale.GERMAN).format(java.util.Date(now)),
                 color = Color.White.copy(alpha = 0.7f), fontSize = 26.sp,
             )
-            if (matches.isNotEmpty()) {
-                Spacer(Modifier.height(36.dp))
-                Text("● LIVE", color = AyuColors.Live, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.5.sp)
-                Spacer(Modifier.height(10.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    matches.forEach { m -> AmbientMatch(m) }
-                }
-            }
         }
         Text(
             "Beliebige Taste: zurück",
             color = Color.White.copy(alpha = 0.35f), fontSize = 14.sp,
             modifier = Modifier.align(Alignment.BottomStart).padding(start = 120.dp, bottom = 40.dp),
         )
-    }
-}
-
-@Composable
-private fun AmbientMatch(m: LiveScores.Match) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Crest(m.icon1)
-        Text(m.short1.ifEmpty { m.team1 }, color = Color.White, fontSize = 22.sp, modifier = Modifier.padding(horizontal = 10.dp))
-        Box(
-            Modifier.clip(RoundedCornerShape(8.dp)).background(Color.White.copy(alpha = 0.12f)).padding(horizontal = 12.dp, vertical = 4.dp),
-        ) {
-            Text(m.score, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        }
-        Text(m.short2.ifEmpty { m.team2 }, color = Color.White, fontSize = 22.sp, modifier = Modifier.padding(horizontal = 10.dp))
-        Crest(m.icon2)
-        m.statusText?.let { Text(it, color = Color.White.copy(alpha = 0.55f), fontSize = 16.sp, modifier = Modifier.padding(start = 12.dp)) }
-    }
-}
-
-@Composable
-private fun Crest(url: String?) {
-    Box(Modifier.size(30.dp), contentAlignment = Alignment.Center) {
-        url?.let { coil3.compose.AsyncImage(model = it, contentDescription = null, modifier = Modifier.size(30.dp)) }
     }
 }

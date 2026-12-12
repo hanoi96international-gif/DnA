@@ -193,8 +193,14 @@ class PlayerActivity : ComponentActivity() {
         }
     /** Wiedergabefehler dieser Sitzung (Neustarts des Players), für Diagnose und Tests. */
     var playerErrors = 0; private set
-    /** Alle Statusmeldungen dieser Sitzung (für Diagnose und Tests). */
-    val statusHistory = mutableListOf<String>()
+    /** Statusmeldungen dieser Sitzung, die letzten [STATUS_HISTORY_MAX] (für Diagnose und Tests). */
+    val statusHistory: MutableList<String> = object : ArrayList<String>() {
+        // Begrenzt: Ein wackliger Sender trägt bei jeder Neuverbindung ein – über Stunden wuchs die Liste sonst ohne Ende.
+        override fun add(element: String): Boolean {
+            if (size >= STATUS_HISTORY_MAX) removeAt(0)
+            return super.add(element)
+        }
+    }
     val onlineSubtitlesAvailable: Boolean get() = !isLive && ::settings.isInitialized && settings.onlineSubtitlesEnabled
 
     private var vod: VodRequest? = null
@@ -428,7 +434,6 @@ class PlayerActivity : ComponentActivity() {
             textDisabled = vod != null && !settings.subtitlesAutoOn
             installPlayer(settings.asyncDecoding || phoneAsyncDefault(), settings.audioOutput == AudioOutput.PCM)
             startWatchdog()
-            startGoalWatch()
             // Lief gerade etwas auf dem Fernseher (anderer Sender aus der Senderliste der App gewählt): dort weiter.
             if (hasTouchscreen()) activeTv?.let { tv ->
                 castTarget = tv
@@ -900,6 +905,8 @@ class PlayerActivity : ComponentActivity() {
      */
     private var frameProbe: FrameProbe? = null
     private var probeTick = 0
+    /** Beginn des Streams für die Bild-Probe (elapsedRealtime): danach seltener prüfen. */
+    private var probeStreamSince = 0L
     private var probeGeneration = -1
     private var probeLast: FrameLook.Kind? = null
     private var probeFaultSinceMs = 0L
@@ -932,12 +939,17 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun probeFrame(p: Player) {
-        if (++probeTick % PROBE_EVERY_S != 0) return
+        // In der ersten Minute je Stream alle [PROBE_EVERY_S] s, danach seltener, solange das Bild Inhalt zeigt: Jede Probe
+        // kopiert die Bildfläche über die Grafik. Auffälliges Bild (schwarz, lila, grün …): wieder im schnellen Takt.
+        val calm = probeGeneration == streamGeneration && SystemClock.elapsedRealtime() - probeStreamSince >= PROBE_FAST_MS &&
+            probeFaultSinceMs == 0L && probeLast == FrameLook.Kind.CONTENT
+        if (++probeTick % (if (calm) PROBE_CALM_EVERY_S else PROBE_EVERY_S) != 0) return
         val engine = dna ?: return
         // Nur das Bild hier im Fenster, ohne Menü darüber (die Kopie läuft auf dem Grafik-Thread der Oberfläche).
         if (inPip || mirrorDisplay != null || castingRemote || overlay != Overlay.NONE || !p.isPlaying) return
         if (probeGeneration != streamGeneration) {
             probeGeneration = streamGeneration
+            probeStreamSince = SystemClock.elapsedRealtime()
             probeLast = null
             probeFaultSinceMs = 0L
             probeRestarted = false
@@ -6161,41 +6173,6 @@ class PlayerActivity : ComponentActivity() {
 
     var loudnessLevel by mutableStateOf(false); private set
 
-    /**
-     * Tor-Hinweis: Trifft ein gefolgter Verein in einem anderen Spiel als dem, das gerade läuft, kurz den neuen
-     * Stand einblenden. Fragt jede Minute (OpenLigaDB); das erste Abfragen merkt nur die Stände.
-     */
-    private fun startGoalWatch() {
-        if (!settings.goalAlerts || !settings.liveScores || settings.followedTeams.isEmpty()) return
-        lifecycleScope.launch {
-            val known = HashMap<Long, Pair<Int, Int>>()
-            while (isActive) {
-                val now = System.currentTimeMillis()
-                val matches = runCatching { container.liveScores.current(now) }.getOrDefault(emptyList())
-                val teams = settings.followedTeams
-                val watching = playing?.let { nowPlayingMap[it.key] }?.pairing()
-                for (m in matches) {
-                    if (!m.football || (!m.live(now) && !m.finished)) continue
-                    val team = teams.firstOrNull { de.ayutv.data.parse.Teams.plays(it, m.pairing) } ?: continue
-                    val before = known.put(m.id, m.goals1 to m.goals2) ?: continue
-                    if (before == (m.goals1 to m.goals2) || m.goals1 + m.goals2 <= before.first + before.second) continue
-                    if (watching != null && m.matches(watching)) continue
-                    val scorer = if (m.goals1 > before.first) m.short1.ifEmpty { m.team1 } else m.short2.ifEmpty { m.team2 }
-                    val text = "⚽ Tor für $scorer!  ${m.short1.ifEmpty { m.team1 }} ${m.score} ${m.short2.ifEmpty { m.team2 }}" +
-                        (m.lastGoal?.let { " · $it" } ?: "")
-                    Log.i(TAG, "Tor-Hinweis ($team): $text")
-                    goalNotice = text
-                    delay(GOAL_NOTICE_MS)
-                    if (goalNotice == text) goalNotice = null
-                }
-                delay(60_000)
-            }
-        }
-    }
-
-    /** Eingeblendeter Tor-Hinweis (oben im Bild), sonst null. */
-    var goalNotice by mutableStateOf<String?>(null); private set
-
     /** Lautstärke angleichen an/aus (gilt für alle Sender und Filme). */
     fun toggleLoudness() {
         val on = !enhance.leveling
@@ -7447,7 +7424,6 @@ class PlayerActivity : ComponentActivity() {
             return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
         }
         private const val SPEECH_WINDOW_MS = 15 * 60_000L
-        private const val GOAL_NOTICE_MS = 8_000L
         /** Liegt die vorherige Zeile höchstens so weit zurück, gehört sie zum Gespräch (Zusammenhang). */
         private const val CONTEXT_GAP_MS = 3_000L
         /** Ab diesem Sprung wird an der neuen Stelle nachgeprüft … */
@@ -7473,6 +7449,11 @@ class PlayerActivity : ComponentActivity() {
         private const val VIDEO_FREEZE_SECONDS = 6
         /** Bild-Probe: so oft (s) die Bildfläche ansehen (siehe [probeFrame]). */
         private const val PROBE_EVERY_S = 5
+        /** Höchstens so viele Einträge im Verlauf für den Fehlerbericht (die ältesten fallen weg). */
+        private const val STATUS_HISTORY_MAX = 300
+        /** Bild-Probe, wenn das Bild seit [PROBE_FAST_MS] in Ordnung ist: alle so viele Sekunden. */
+        private const val PROBE_CALM_EVERY_S = 30
+        private const val PROBE_FAST_MS = 60_000L
         /** So lange (ms) einfarbig lila/grün bei laufendem Decoder, dann wird er frisch angelegt. */
         private const val PROBE_FAULT_MS = 9_000L
         /** … und mindestens so viele Bilder hat der Decoder in der Zeit geliefert (sonst steht er, das fängt der Watchdog). */
