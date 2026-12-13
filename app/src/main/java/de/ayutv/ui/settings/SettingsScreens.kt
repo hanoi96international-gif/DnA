@@ -323,7 +323,9 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                 else -> "An"
                             },
                             "Empfohlen: An. Deutsches TV läuft mit 50 Hz, Filme mit 23,976 Hz – der Fire TV gibt sonst 60 Hz aus, das ruckelt bei " +
-                                "Schwenks. Beim Umschalten ist das Bild 1–2 s schwarz (nur wenn sich die Rate ändert). Die Rate jedes Senders und " +
+                                "Schwenks. Beim Umschalten ist das Bild 1–2 s schwarz (nur wenn sich die Rate ändert). Beim Zappen schaltet der " +
+                                "Fernseher erst um, wenn man auf dem Sender bleibt; nach vielen Wechseln in kurzer Zeit pausiert die Anpassung " +
+                                "eine Weile – das schont den Fernseher. Die Rate jedes Senders und " +
                                 "Films wird gemerkt: Beim nächsten Mal schaltet der Fernseher schon während des Ladens um, die Menüs bleiben dabei. " +
                                 "Fire TV: zusätzlich unter Einstellungen → Display & Audio → Display „Originalbildrate anpassen“ einschalten. " +
                                 "„Nur Filme und Serien“: für Beamer, die bei jedem Wechsel lange schwarz werden – Live-TV bleibt dann bei der Rate der Menüs.",

@@ -16,6 +16,7 @@ import kotlin.math.abs
  * - pro Ziel-Modus nur einmal anfordern, nie erneut, solange der Fernseher noch umschaltet
  * - 25/30 fps auf 50/60 Hz statt 25/30 Hz (das können alle Fernseher ruckelfrei, 25 Hz flimmert)
  * - [onSwitch] meldet Beginn und Ende des Wechsels, damit der Player so lange pausiert
+ * - beim Zappen und nach vielen Wechseln bremst [guard] (Fernseher schonen, siehe [SwitchGuard])
  */
 class FrameRateMatcher(private val activity: Activity) {
     private var requestedModeId = 0
@@ -33,11 +34,25 @@ class FrameRateMatcher(private val activity: Activity) {
     /** Das System hat den Wechsel nicht ausgeführt (Fire TV: „Originalbildrate anpassen“ aus). Einmal pro App-Start. */
     var onIgnored: () -> Unit = {}
 
+    /** Die Bremse greift (zu viele Wechsel in kurzer Zeit); [until] = Uhrzeit, ab der wieder umgeschaltet wird. Je Phase einmal. */
+    var onBrake: (until: String) -> Unit = {}
+
+    /** Ist der Player vorne? Ein aufgeschobener Wechsel entfällt, wenn nicht (beim Zurückkommen wird neu gemessen). */
+    var active: () -> Boolean = { true }
+
     var switching = false
         private set
 
     /** Während eines Wechsels gewünschte Bildrate (z. B. geschätzt umgeschaltet, dann gemeldet): danach nachholen. */
     private var pending = 0f
+
+    /** Beim Zappen aufgeschobener Wechsel (eigener Handler: [finishSwitch] leert [handler] ganz). */
+    private val deferHandler = Handler(Looper.getMainLooper())
+    private var deferred: Runnable? = null
+
+    init {
+        if (!phone) watchModes(activity)
+    }
 
     /** Liefert true, wenn ein Wechsel angefordert wurde. */
     @Suppress("DEPRECATION")
@@ -65,12 +80,14 @@ class FrameRateMatcher(private val activity: Activity) {
                 lastEvent = "kein passender Modus für $frameRate fps (Fernseher bietet ${modes.map { "%.2f".format(java.util.Locale.GERMANY, it.refreshRate) }.distinct().joinToString("/")} Hz)"
                 return false
             }
-        // Für die Menüs merken (nur 50/60 Hz, bei 24 Hz liefe die Oberfläche ruckelig).
-        modes.firstOrNull { it.id == best }?.takeIf { it.refreshRate >= 47f }?.let { keptModeId = best }
         // Läuft der Fernseher schon im passenden Modus (aus den Menüs übernommen): ihn für dieses Fenster festhalten.
         // Früher blieb die Vorgabe des Player-Fensters dann leer – sobald es vorne war, schaltete das System auf den
         // Standard (59,94/60 Hz) zurück und kurz darauf wieder auf 50 Hz: bei jedem Sender zweimal schwarz.
         if (best == current.modeId) {
+            keep(modes, best)
+            // Weitergezappt auf einen Sender mit der Rate, die schon läuft: Ein aufgeschobener Wechsel entfällt.
+            cancelDeferred()
+            guard.satisfied()
             if (activity.window.attributes.preferredDisplayModeId != best) {
                 val attributes = activity.window.attributes
                 attributes.preferredDisplayModeId = best
@@ -83,6 +100,35 @@ class FrameRateMatcher(private val activity: Activity) {
             lastEvent = "Modus gesperrt (zweimal nicht ausgeführt), nächster Versuch nach 10 min"
             return false
         }
+        val now = SystemClock.elapsedRealtime()
+        // Der Wechsel auf genau diesen Modus läuft schon (z. B. beim Öffnen aus den Menüs übernommen): nicht noch einmal.
+        if (activity.window.attributes.preferredDisplayModeId == best && guard.underway(best, now)) return false
+        val target = modes.firstOrNull { it.id == best }?.let { "%.2f Hz".format(java.util.Locale.GERMANY, it.refreshRate) } ?: "Modus $best"
+        // Fernseher schonen: beim Zappen erst umschalten, wenn man auf dem Sender bleibt; nach vielen Wechseln eine Weile gar nicht.
+        when (val decision = guard.decide(best, now)) {
+            is SwitchGuard.Decision.Later -> {
+                if (decision.first) de.ayutv.player.dna.engine.DnaLog.i(TAG, "Anzeige: Wechsel auf $target (für $frameRate fps) aufgeschoben – " +
+                    "kurz zuvor schon umgeschaltet; in ${(decision.inMs + 999) / 1000} s, wenn der Sender bleibt")
+                lastEvent = "beim Zappen aufgeschoben (Fernseher schonen)"
+                defer(frameRate, decision.inMs)
+                return false
+            }
+            is SwitchGuard.Decision.Braked -> {
+                val until = clockIn(decision.inMs)
+                if (decision.first) {
+                    de.ayutv.player.dna.engine.DnaLog.w(TAG, "Anzeige: schon ${decision.count} Wechsel in ${decision.windowMinutes} min – " +
+                        "Fernseher schonen, bis $until bleibt es bei ${"%.2f".format(java.util.Locale.GERMANY, current.refreshRate)} Hz (wollte $target)")
+                    onBrake(until)
+                }
+                lastEvent = "Schutz: ${decision.count} Wechsel in ${decision.windowMinutes} min, nächster frühestens $until"
+                defer(frameRate, decision.inMs)
+                return false
+            }
+            SwitchGuard.Decision.Now -> cancelDeferred()
+        }
+        // Für die Menüs merken (nur 50/60 Hz, bei 24 Hz liefe die Oberfläche ruckelig). Erst jetzt, wo wirklich umgeschaltet
+        // wird: Ein nur aufgeschobener Wechsel darf die Menüs beim Verlassen des Players nicht umschalten lassen.
+        keep(modes, best)
         // Schon angefordert, der Fernseher läuft aber nicht (mehr) darin: neu anfordern. Vorher blieb requestedModeId nach
         // einem Wechsel gesetzt; schaltete das Gerät danach selbst zurück (HDMI neu verhandelt, System), verlangte die App den
         // Modus nie wieder – Kurzbericht 29.11.: DAZN 1080p50 29 min auf 59,9 Hz, 4K 50 fps 71 min auf 59,9 Hz. Die
@@ -99,12 +145,38 @@ class FrameRateMatcher(private val activity: Activity) {
                 "${"%.2f".format(java.util.Locale.GERMANY, to.refreshRate)} Hz (für $frameRate fps)")
         }
         requestedModeId = best
+        guard.requested(now, best)
         startSwitch(best)
         val attributes = activity.window.attributes
         attributes.preferredDisplayModeId = best
         activity.window.attributes = attributes
         return true
     }
+
+    /** Für die Menüs merken (nur 50/60 Hz, bei 24 Hz liefe die Oberfläche ruckelig). */
+    private fun keep(modes: List<DisplayModeInfo>, modeId: Int) {
+        modes.firstOrNull { it.id == modeId }?.takeIf { it.refreshRate >= 47f }?.let { keptModeId = modeId }
+    }
+
+    /** Wechsel später noch einmal versuchen (nur, solange der Player vorne ist). Ein neuer Wunsch ersetzt den alten. */
+    private fun defer(frameRate: Float, inMs: Long) {
+        cancelDeferred()
+        val retry = Runnable {
+            deferred = null
+            if (!activity.isFinishing && !activity.isDestroyed && runCatching { active() }.getOrDefault(false)) match(frameRate)
+        }
+        deferred = retry
+        deferHandler.postDelayed(retry, inMs.coerceAtLeast(MIN_DEFER_MS))
+    }
+
+    private fun cancelDeferred() {
+        deferred?.let { deferHandler.removeCallbacks(it) }
+        deferred = null
+    }
+
+    /** Uhrzeit in [inMs] (für Hinweis und Bericht). */
+    private fun clockIn(inMs: Long): String =
+        java.text.SimpleDateFormat("HH:mm", java.util.Locale.GERMANY).format(java.util.Date(System.currentTimeMillis() + inMs))
 
     data class DisplayModeInfo(val id: Int, val width: Int, val height: Int, val refreshRate: Float)
 
@@ -181,10 +253,57 @@ class FrameRateMatcher(private val activity: Activity) {
         @Volatile private var misses = 0
         private const val IGNORE_MS = 10 * 60_000L
         private const val TAG = "AyuDisplay"
+        /** Kürzeste Wartezeit eines aufgeschobenen Wechsels (kein Dauerkreisen bei fast abgelaufener Frist). */
+        private const val MIN_DEFER_MS = 250L
+
+        /** Alle Wechsel der Anzeige seit dem App-Start, für alle Player gemeinsam: Fernseher schonen, Kurzbericht. */
+        val guard = SwitchGuard()
+        private var modeWatch: DisplayManager.DisplayListener? = null
+        @Volatile private var watchedModeId = 0
+
+        /**
+         * Jeden neuen Anzeigemodus an [guard] melden, auch die, die nicht von der App kommen (System, Fernseher, Startseite
+         * des Fire TV). Einmal je App-Start, im Hauptthread.
+         */
+        private fun watchModes(activity: Activity) {
+            if (modeWatch != null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+            val manager = activity.applicationContext.getSystemService(DisplayManager::class.java) ?: return
+            fun modeId() = runCatching { manager.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.mode?.modeId ?: 0 }.getOrDefault(0)
+            watchedModeId = modeId()
+            val listener = object : DisplayManager.DisplayListener {
+                override fun onDisplayAdded(displayId: Int) = Unit
+                override fun onDisplayRemoved(displayId: Int) = Unit
+                override fun onDisplayChanged(displayId: Int) {
+                    if (displayId != android.view.Display.DEFAULT_DISPLAY) return
+                    val now = modeId()
+                    if (now == 0 || now == watchedModeId) return
+                    watchedModeId = now
+                    guard.observed(SystemClock.elapsedRealtime())
+                }
+            }
+            runCatching { manager.registerDisplayListener(listener, Handler(Looper.getMainLooper())) }.onSuccess { modeWatch = listener }
+        }
+
+        /**
+         * Fernseher: Player ohne Fensteranimation öffnen und schließen. Solange ein Fenster animiert, lässt Android seine
+         * gewünschte Bildwiederholrate außer Acht (RefreshRatePolicy: „the animation should run in default refresh rate“,
+         * Android 11/Fire OS 8): Der Fernseher schaltete bei jedem Öffnen und Schließen des Players auf den Standard
+         * (59,94 Hz) und nach der Animation gleich wieder auf 50 Hz – zwei HDMI-Wechsel in einer Sekunde (Kurzbericht 13.12.:
+         * 66 Wechsel in gut zwei Stunden, immer wieder kurz Streifen im Bild). Welche Animation ein Wechsel bekommt, bestimmt
+         * das oberste Fenster, beim Öffnen wie beim Schließen also der Player. Vor dem ersten Zeichnen aufrufen.
+         */
+        fun withoutTransitionAnimation(activity: Activity) {
+            if (de.ayutv.data.DeviceInfo.isPhone(activity)) return
+            activity.window.setWindowAnimations(de.ayutv.R.style.AyuActivityAnimationNone)
+        }
+
+        /** Für den Kurzbericht: wie oft umgeschaltet, beim Zappen aufgeschoben und gebremst wurde (null = noch nichts). */
+        fun reportLine(): String? = guard.summary(SystemClock.elapsedRealtime())
 
         /** In [activity] (Menüs) den gemerkten Modus anfordern, oder mit [enabled] = false wieder den Standard. */
         fun applyKept(activity: Activity, enabled: Boolean) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+            if (modeWatch == null && !de.ayutv.data.DeviceInfo.isPhone(activity)) watchModes(activity)
             val wanted = if (enabled) keptModeId else 0
             // Läuft der Fernseher noch in einem anderen Modus (zurück aus einer Serie mit 23,976 Hz), schaltet er gleich um:
             // Bild 1–3 s schwarz, das System hält Fenster und Grafik an. Die Ruckel-Messung der Menüs zählt das für sich.
@@ -192,6 +311,9 @@ class FrameRateMatcher(private val activity: Activity) {
             val current = runCatching { activity.windowManager.defaultDisplay.mode.modeId }.getOrDefault(0)
             if (wanted != 0 && current != 0 && current != wanted) {
                 de.ayutv.ui.UiPerformance.displaySwitching(Timing.MAX_SWITCH_MS + Timing.SETTLE_MS)
+                // Auch dieser Wechsel zählt für den Schutz (nur einmal, solange er läuft).
+                val now = SystemClock.elapsedRealtime()
+                if (!guard.underway(wanted, now)) guard.requested(now, wanted)
             }
             val attributes = activity.window.attributes
             if (attributes.preferredDisplayModeId == wanted) return
@@ -218,6 +340,8 @@ class FrameRateMatcher(private val activity: Activity) {
 
     fun reset() {
         pending = 0f
+        cancelDeferred()
+        guard.satisfied()
         finishSwitch()
         if (requestedModeId == 0 || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
         val attributes = activity.window.attributes
@@ -252,6 +376,7 @@ class FrameRateMatcher(private val activity: Activity) {
         // Manche Geräte melden den Wechsel nicht (oder lehnen ihn ab): spätestens dann weiterspielen.
         val t = Runnable {
             if (activity.windowManager.defaultDisplay.mode.modeId != modeId) {
+                guard.unanswered()
                 misses++
                 de.ayutv.player.dna.engine.DnaLog.w(TAG, "Anzeige: Wechsel nach ${Timing.MAX_SWITCH_MS / 1000} s nicht ausgeführt ($misses. Mal)")
                 lastEvent = "Fernseher hat den Wechsel nicht ausgeführt ($misses. Mal)" + if (misses >= 2) ", 10 min gesperrt" else ""
