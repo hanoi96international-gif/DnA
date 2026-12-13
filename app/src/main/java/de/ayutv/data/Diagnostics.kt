@@ -117,6 +117,9 @@ object Diagnostics {
             out.append("Anzeige: Oberfläche ${metrics.widthPixels}×${metrics.heightPixels} (${metrics.densityDpi} dpi)" +
                 (mode?.let { ", Fernseher $it" } ?: "") + "\n")
         }
+        // Wer die Bildwiederholrate umgeschaltet hat (App oder System) und wie oft der Schutz eingriff (Zappen, zu viele
+        // Wechsel): Viele Wechsel kurz hintereinander ließen einen Fernseher hängen (Kurzbericht 13.12.).
+        de.ayutv.player.FrameRateMatcher.reportLine()?.let { out.append("Bildwiederholrate umgeschaltet: $it\n") }
         // Baseline-Profil (vorkompilierte Menüs): Wirkt erst, wenn das System die App damit übersetzt hat – bei
         // installierten APKs außerhalb eines Stores meist erst nachts im Ruhezustand. Steht hier „noch nicht“, laufen
         // die Menüs bis dahin im langsameren Interpreter/JIT.

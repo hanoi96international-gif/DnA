@@ -372,6 +372,9 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Fernseher: ohne Fensteranimation öffnen und schließen – während einer Animation schaltete der Fernseher jedes Mal
+        // auf den Standard (59,94 Hz) und gleich wieder zurück (zwei HDMI-Wechsel, siehe FrameRateMatcher).
+        FrameRateMatcher.withoutTransitionAnimation(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // Verhindert Screenshots und Screen-Recording (auch Fire-TV-eigene Funktion und die meisten Mirror-Apps).
         // Die Menüs und der Stream erscheinen in Aufnahmen schwarz.
@@ -392,6 +395,11 @@ class PlayerActivity : ComponentActivity() {
             subtitleStatus = "Der Fire TV hat nicht auf die Bildrate des Senders umgeschaltet. Fire-TV-Einstellungen → Display & Audio → " +
                 "Display → „Originalbildrate anpassen“ einschalten"
         }
+        frameRateMatcher.onBrake = { until ->
+            subtitleStatus = "Der Fernseher hat gerade oft die Bildwiederholrate gewechselt. Zum Schonen bleibt sie bis $until, wie sie ist."
+        }
+        // Aufgeschobener Wechsel (Zappen) nur, solange der Player zu sehen ist.
+        frameRateMatcher.active = { lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) }
         vod = intent.getVodRequest()
         isLive = vod == null
 
