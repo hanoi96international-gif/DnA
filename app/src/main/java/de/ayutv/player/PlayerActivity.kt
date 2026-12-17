@@ -384,13 +384,14 @@ class PlayerActivity : ComponentActivity() {
         }
         frameRateMatcher = FrameRateMatcher(this)
         FrameRateMatcher.prefetchModes(this)
-        // Gleich die Bildwiederholrate der Menüs (des zuletzt geschauten Senders) übernehmen: Ohne Vorgabe schaltete der
-        // Fernseher beim Öffnen des Players auf den Standard (60 Hz) und dann wieder auf 50 Hz – jedes Mal schwarz.
-        FrameRateMatcher.applyKept(this, enabled = true)
+        // Beim Öffnen genau den Modus verlangen, in dem der Fernseher gerade läuft: Ohne Vorgabe schaltete er auf den
+        // Standard (60 Hz) und dann wieder auf 50 Hz – jedes Mal schwarz. Ob umgeschaltet wird, entscheiden die Regeln.
+        FrameRateMatcher.holdCurrent(this)
+        frameRateMatcher.liveHome = container.playerMemory.liveHome
         frameRateMatcher.onSwitch = ::onDisplaySwitch
         frameRateMatcher.onIgnored = {
-            subtitleStatus = "Der Fire TV hat nicht auf die Bildrate des Senders umgeschaltet. Fire-TV-Einstellungen → Display & Audio → " +
-                "Display → „Originalbildrate anpassen“ einschalten"
+            subtitleStatus = "Der Fire TV hat nicht auf die Bildrate umgeschaltet – DnA-TV versucht es bis zum Neustart nicht mehr. " +
+                "Fire-TV-Einstellungen → Display & Audio → Display → „Originalbildrate anpassen“ einschalten"
         }
         vod = intent.getVodRequest()
         isLive = vod == null
@@ -1153,7 +1154,7 @@ class PlayerActivity : ComponentActivity() {
             stats = stats.copy(frameRate = fromStream, frameRateMeasured = true, displayHz = frameRateMatcher.currentRefreshRate())
             memoryKey()?.let { container.playerMemory.rememberFrameRate(it, fromStream, isLive) }
             suggestFrameRateMatching()
-            if (afrActive) frameRateMatcher.match(fromStream)
+            if (afrActive) frameRateMatcher.match(fromStream, isLive)
             return
         }
         val frames = (p as? de.ayutv.player.dna.engine.DnaEnginePlayer)?.let { (it.renderedFrames + it.droppedFrames).toLong() } ?: return
@@ -1177,7 +1178,7 @@ class PlayerActivity : ComponentActivity() {
         stats = stats.copy(frameRate = snapped, frameRateMeasured = true, displayHz = frameRateMatcher.currentRefreshRate())
         memoryKey()?.let { container.playerMemory.rememberFrameRate(it, snapped, isLive) }
         suggestFrameRateMatching()
-        if (afrActive) frameRateMatcher.match(snapped)
+        if (afrActive) frameRateMatcher.match(snapped, isLive)
     }
 
     /** Mehrfaches Nachladen in kurzer Zeit: größeren Puffer empfehlen (einmal pro Sitzung). */
@@ -1510,12 +1511,13 @@ class PlayerActivity : ComponentActivity() {
             }
         }
         // Bildrate nachprüfen (nach 30 s, dann alle 5 min): Nach Neuverbindungen lief 4K mit 50 fps eine Stunde lang auf
-        // 59,94 Hz (Kurzbericht 28.11., 15:40), weil nur beim ersten Messen umgeschaltet wurde. Selten genug, dass ein
-        // Fernseher, der den Modus nicht annimmt, nicht ständig schwarz wird (der Matcher sperrt ihn dann ohnehin 10 min).
+        // 59,94 Hz (Kurzbericht 28.11., 15:40), weil nur beim ersten Messen umgeschaltet wurde. Ob tatsächlich umgeschaltet
+        // wird, entscheiden die schonenden Regeln (FrameRatePolicy): Ist der Fernseher von selbst zurückgesprungen, gibt
+        // es höchstens einen weiteren Versuch, frühestens nach 5 min; einen nicht angenommenen Modus gar keinen.
         if (afrActive && (watchTicks == 30 || watchTicks % 300 == 0) && p.isPlaying && !displaySwitching()) {
             val fps = stats.frameRate
             val pal = fps in 24.5f..25.5f || fps in 49.5f..50.5f
-            if (pal && frameRateMatcher.currentRefreshRate() in 59f..61f) frameRateMatcher.match(fps)
+            if (pal && frameRateMatcher.currentRefreshRate() in 59f..61f) frameRateMatcher.match(fps, isLive)
         }
         if (watchTicks % 60 == 0) {
             val net = de.ayutv.data.net.NetInfo.sample(this)
@@ -1705,7 +1707,9 @@ class PlayerActivity : ComponentActivity() {
         }
         headers?.userAgent = channel.userAgent ?: settings.userAgent
         // Bildwiederholrate NICHT zurücksetzen: Sonst schaltet der Fernseher bei jedem Zappen zweimal
-        // um (zurück auf Standard, dann wieder auf 50 Hz) und wird jedes Mal kurz schwarz.
+        // um (zurück auf Standard, dann wieder auf 50 Hz) und wird jedes Mal kurz schwarz. Ein für den vorigen Sender
+        // geplanter Wechsel fällt weg; der neue Sender muss erst eine Weile laufen.
+        frameRateMatcher.onContentStart(live = true)
 
         loadSourceAvSync()
         val url = adaptLiveUrl(channel.url)
@@ -1965,16 +1969,15 @@ class PlayerActivity : ComponentActivity() {
     }
 
     /**
-     * Bildwiederholrate schon beim Start umschalten, solange der Stream noch lädt: mit der gemerkten Bildrate dieses
-     * Senders oder Films (bei einem neuen Sender die des zuletzt geschauten). Sonst schaltet der Fernseher erst um,
-     * wenn das Bild schon läuft (bei Sendern ohne Angabe nach einigen Sekunden Messung), und wird dann schwarz.
-     * Stimmt die Schätzung nicht, korrigiert die Messung wie bisher.
+     * Gemerkte Bildrate dieses Senders oder Films: Filme schalten damit schon beim Start um, solange der Stream noch
+     * lädt. Bei Sendern planen die Regeln den Wechsel erst, wenn der Sender eine Weile läuft (nie beim Durchzappen).
+     * Keine Schätzung mehr für unbekannte Sender (früher: Rate des zuletzt geschauten): Stimmte sie nicht, schaltete der
+     * Fernseher zweimal um. Die Messung kommt rechtzeitig.
      */
     private fun matchKnownFrameRate(key: String, live: Boolean) {
         if (!settings.matchFrameRate || (live && settings.frameRateFilmsOnly)) return
-        val memory = container.playerMemory
-        val fps = memory.frameRate(key).takeIf { it > 0f } ?: if (live) memory.lastLiveFrameRate else 0f
-        if (fps > 0f) frameRateMatcher.match(fps)
+        val fps = container.playerMemory.frameRate(key)
+        if (fps > 0f) frameRateMatcher.match(fps, live)
     }
 
     // ---------------------------------------------------------------- VOD
@@ -2005,6 +2008,7 @@ class PlayerActivity : ComponentActivity() {
         p.setMediaItem(vodItem(request), resumeMs.coerceAtLeast(0))
         p.prepare()
         p.playWhenReady = true
+        frameRateMatcher.onContentStart(live = false)
         matchKnownFrameRate(Episodes.seriesKeyOf(request.key) ?: request.key, live = false)
         showOverlay(Overlay.CONTROLS)
         if (request.kind == HistoryKind.EPISODE) episodes.prepare(request)
@@ -6365,6 +6369,9 @@ class PlayerActivity : ComponentActivity() {
     private fun onHdmiPlug(plugged: Boolean, detail: String = "") {
         val before = hdmiPlugged
         hdmiPlugged = plugged
+        // Ausgangswert „verbunden“ auch an die Bildraten-Regeln: Kam das „wieder da“ nach einer Trennung nicht mehr an
+        // (Player war schon zu), gilt die Trennung damit als beendet.
+        if (before == null && plugged) FrameRateMatcher.onHdmi(plugged = true, switching = false)
         // Ins Engine-Protokoll: jede beobachtete Änderung (nicht der Ausgangswert). Kurzbericht 12.12.: Bild und Ton standen
         // gleichzeitig (Decoder 1 s ohne Bild, Tonausgabe nahm nichts mehr an), der Fernseher zeigte nur Lila – ob HDMI
         // dabei neu verhandelt hatte, stand nirgends.
@@ -6372,6 +6379,12 @@ class PlayerActivity : ComponentActivity() {
             val during = if (displaySwitching()) " – während eines Moduswechsels" else ""
             de.ayutv.player.dna.engine.DnaLog.w(TAG, if (plugged) "HDMI: Fernseher wieder verbunden$detail$during"
                 else "HDMI: getrennt (Fernseher aus, Eingang gewechselt oder HDMI verhandelt neu)$during")
+            // Schutz des Fernsehers: War er kurz nach einem Wechsel der Bildwiederholrate lange weg (Absturz, Neustart),
+            // schaltet die App bis zu ihrem Neustart nicht mehr um. Nach jeder Unterbrechung erst einmal Ruhe.
+            FrameRateMatcher.onHdmi(plugged, frameRateMatcher.switching)?.let {
+                subtitleStatus = "Der Fernseher war nach dem Umschalten der Bildrate nicht erreichbar. Zum Schutz schaltet DnA-TV " +
+                    "bis zum nächsten Start nicht mehr um."
+            }
         }
         if (plugged) {
             tvOffJob?.cancel()
@@ -6903,7 +6916,7 @@ class PlayerActivity : ComponentActivity() {
             },
         )
         video?.frameRate?.takeIf { it > 1f }?.let { fps -> memoryKey()?.let { container.playerMemory.rememberFrameRate(it, fps, isLive) } }
-        if (afrActive) video?.frameRate?.let(frameRateMatcher::match)
+        if (afrActive) video?.frameRate?.let { frameRateMatcher.match(it, isLive) }
         suggestFrameRateMatching()
         checkDynamicRange(video)
     }

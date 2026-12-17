@@ -73,12 +73,30 @@ class PlayerMemory(context: Context) {
      */
     fun frameRate(key: String): Float = rates.getFloat(key, 0f)
 
-    /** Zuletzt bei einem Sender gesehene Bildrate: gute Schätzung für einen noch unbekannten Sender. */
+    /** Zuletzt bei einem Sender gesehene Bildrate (nur noch fürs Protokoll; geschätzt wird damit nicht mehr). */
     val lastLiveFrameRate: Float get() = rates.getFloat(LAST_LIVE, 0f)
 
+    /**
+     * Live-Rate des Fernsehers: die Familie (50 oder 60 Hz), zu der die meisten bisher geschauten Sender gehören. Live-TV
+     * bleibt fest dabei, statt bei jedem Sender zwischen 50 und 60 Hz umzuschalten. Ohne Mehrheit für 60: 50 Hz.
+     */
+    val liveHome: de.ayutv.player.FrameRatePolicy.Family
+        get() = if (rates.getFloat(VOTES_NTSC, 0f) > rates.getFloat(VOTES_PAL, 0f)) de.ayutv.player.FrameRatePolicy.Family.NTSC
+            else de.ayutv.player.FrameRatePolicy.Family.PAL
+
     fun rememberFrameRate(key: String, fps: Float, live: Boolean) {
-        if (fps <= 0f || (rates.getFloat(key, 0f) == fps && (!live || lastLiveFrameRate == fps))) return
-        rates.edit().putFloat(key, fps).apply { if (live) putFloat(LAST_LIVE, fps) }.apply()
+        val before = rates.getFloat(key, 0f)
+        if (fps <= 0f || (before == fps && (!live || lastLiveFrameRate == fps))) return
+        rates.edit().putFloat(key, fps).apply {
+            if (!live) return@apply
+            putFloat(LAST_LIVE, fps)
+            // Jeder Sender zählt einmal für seine Familie (beim ersten Mal).
+            if (before == 0f) when (de.ayutv.player.FrameRatePolicy.familyOf(fps)) {
+                de.ayutv.player.FrameRatePolicy.Family.PAL -> putFloat(VOTES_PAL, rates.getFloat(VOTES_PAL, 0f) + 1f)
+                de.ayutv.player.FrameRatePolicy.Family.NTSC -> putFloat(VOTES_NTSC, rates.getFloat(VOTES_NTSC, 0f) + 1f)
+                else -> Unit
+            }
+        }.apply()
     }
 
     companion object {
@@ -87,6 +105,8 @@ class PlayerMemory(context: Context) {
         const val SOURCE_TRANSLATE = "tr"
         fun autoKey(key: String) = "auto:$key"
         private const val LAST_LIVE = "~live"
+        private const val VOTES_PAL = "~votes50"
+        private const val VOTES_NTSC = "~votes60"
 
         fun encode(c: Choice): String = listOf(c.audio.orEmpty(), c.text.orEmpty(), c.aspect?.name.orEmpty(), c.load.orEmpty()).joinToString("|")
 
