@@ -76,10 +76,23 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
         }
         // Einstellung „Flüssige Bedienung“ (weniger Bewegung) laufend übernehmen.
         container.scope.launch { container.settings.settings.collect { de.ayutv.ui.UiPerformance.setSmooth(it.smoothUi) } }
+        // Bildwiederholrate: „Fest 50 Hz“ laufend übernehmen (die Menüs stellen den Fernseher dann einmal auf 50 Hz).
+        container.scope.launch {
+            container.settings.settings.collect { s ->
+                de.ayutv.player.FrameRateMatcher.configure(fixed = s.matchFrameRate && s.frameRateFixed50 && !s.frameRateFilmsOnly)
+            }
+        }
+        // Schutz des Fernsehers: War er kurz nach einem Wechsel der Bildwiederholrate nicht erreichbar (Absturz), bleibt
+        // die Anpassung aus – auch nach einem Neustart der App, bis sie von Hand wieder eingeschaltet wird.
+        de.ayutv.player.FrameRateMatcher.onProtect = {
+            container.scope.launch { runCatching { container.settings.update { s -> s.copy(matchFrameRate = false) } } }
+        }
         // Veraltete Playlists/EPG im Hintergrund auffrischen, ohne den Start zu blockieren.
         // Kindersicherung: Verlässt man die App (Home-Taste, anderes Programm), ist wieder alles gesperrt.
         // So ist die Sperre auch beim nächsten Start sofort aktiv.
         ProcessLifecycleOwner.get().lifecycle.addObserver(LifecycleEventObserver { _, event ->
+            // Bildwiederholrate: Ohne die App vorn bestimmt das System den Modus (kein „Rückfall“ des Fernsehers).
+            if (event == Lifecycle.Event.ON_STOP) de.ayutv.player.FrameRateMatcher.onAppBackground()
             if (event == Lifecycle.Event.ON_STOP && container.parental.unlocked.value) {
                 container.scope.launch { container.parental.lock() }
             }

@@ -320,19 +320,20 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                             when {
                                 !settings.matchFrameRate -> "Aus"
                                 settings.frameRateFilmsOnly -> "Nur Filme und Serien"
+                                settings.frameRateFixed50 -> "Fest 50 Hz"
                                 else -> "An (schonend)"
                             },
-                            "Deutsches TV läuft mit 50 Hz, Filme mit 23,976 Hz – der Fire TV gibt sonst 60 Hz aus, das ruckelt bei Schwenks. " +
-                                "Schonend für den Fernseher: Live-TV schaltet höchstens einmal auf 50 Hz und bleibt dann dabei (kein Umschalten " +
-                                "beim Zappen, erst wenn ein Sender 8 s läuft), Filme einmal beim Start. Nie zwei Wechsel innerhalb einer Minute, " +
-                                "höchstens 4 in 30 Minuten. Nimmt der Fernseher eine Rate nicht an oder ist er nach einem Wechsel nicht " +
-                                "erreichbar, schaltet DnA-TV bis zum nächsten Start nicht mehr um. Beim Umschalten ist das Bild 1–3 s schwarz. " +
-                                "Fire TV: zusätzlich unter Einstellungen → Display & Audio → Display „Originalbildrate anpassen“ einschalten. " +
-                                "„Nur Filme und Serien“: Live-TV schaltet nie um.",
+                            "Empfohlen: Fest 50 Hz. Deutsches TV läuft mit 50 Bildern/s, der Fire TV gibt sonst 60 Hz aus – das ruckelt bei Schwenks. " +
+                                "Fest 50 Hz: Der Fernseher schaltet nur einmal beim Öffnen der App auf 50 Hz, danach nie mehr, egal ob Sender oder " +
+                                "Film (Filme mit 24 Bildern/s laufen dann minimal ungleichmäßig). Noch schonender: am Fire TV unter Einstellungen → " +
+                                "Display & Audio → Display → Videoauflösung eine Auflösung mit 50 Hz wählen – dann schaltet gar nichts mehr um. " +
+                                "An (schonend): Live-TV einmal auf 50 Hz, Filme einmal beim Start auf ihre Rate; nie zwei Wechsel in einer Minute. " +
+                                "Nur Filme und Serien: Live-TV schaltet nie um. Ist der Fernseher nach einem Wechsel nicht erreichbar, schaltet " +
+                                "DnA-TV die Anpassung zum Schutz aus. Fire TV: „Originalbildrate anpassen“ muss dafür an sein.",
                         ) {
                             // Von Hand umgestellt: neu versuchen dürfen (Sperren und Schutz aufheben).
                             de.ayutv.player.FrameRateMatcher.resetProtection()
-                            // An → Nur Filme → Aus → An
+                            // Fest 50 Hz → An (schonend) → Nur Filme → Aus → Fest 50 Hz
                             if (settings.matchFrameRate && settings.frameRateFilmsOnly) {
                                 // Ausschalten: Menüs zurück auf den Standard des Fire TV.
                                 de.ayutv.player.FrameRateMatcher.keptModeId = 0
@@ -340,9 +341,10 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                             }
                             update {
                                 when {
-                                    !it.matchFrameRate -> it.copy(matchFrameRate = true, frameRateFilmsOnly = false)
-                                    !it.frameRateFilmsOnly -> it.copy(frameRateFilmsOnly = true)
-                                    else -> it.copy(matchFrameRate = false, frameRateFilmsOnly = false)
+                                    !it.matchFrameRate -> it.copy(matchFrameRate = true, frameRateFilmsOnly = false, frameRateFixed50 = true)
+                                    it.frameRateFilmsOnly -> it.copy(matchFrameRate = false, frameRateFilmsOnly = false)
+                                    it.frameRateFixed50 -> it.copy(frameRateFixed50 = false)
+                                    else -> it.copy(frameRateFilmsOnly = true)
                                 }
                             }
                         }

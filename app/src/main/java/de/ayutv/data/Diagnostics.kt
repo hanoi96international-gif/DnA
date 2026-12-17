@@ -151,8 +151,12 @@ object Diagnostics {
             val s = container.settings.current()
             out.append("Puffer ${s.bufferProfile}${if (s.filmDiskBuffer) " + Film-Vorrat" else ""}, Live ${s.liveFormat}, Player DNA Engine, Bildrate ${s.matchFrameRate}${if (s.frameRateFilmsOnly) " (nur Filme)" else ""}, Halbbilder ${if (s.deinterlace) "An" else "Aus"}, Ton ${s.audioOutput}\n")
             // Wie oft der Fernseher umgeschaltet wurde und ob der Schutz greift (Rückmeldung 17.12.: Fernseher abgestürzt).
-            if (s.matchFrameRate) out.append("Bildwiederholrate (schonend): ${de.ayutv.player.FrameRateMatcher.summary()}, " +
-                "Live-Rate ${if (container.playerMemory.liveHome == de.ayutv.player.FrameRatePolicy.Family.NTSC) "60" else "50"} Hz\n")
+            out.append("Bildwiederholrate: " + when {
+                !s.matchFrameRate -> "aus"
+                s.frameRateFilmsOnly -> "nur Filme und Serien"
+                s.frameRateFixed50 -> "fest 50 Hz"
+                else -> "schonend, Live-Rate ${if (container.playerMemory.liveHome == de.ayutv.player.FrameRatePolicy.Family.NTSC) "60" else "50"} Hz"
+            } + ", ${de.ayutv.player.FrameRateMatcher.summary()}\n")
             out.append("Bildrand ${s.screenMargin.label}, Ton-Bild-Abgleich ${de.ayutv.data.avSyncLabel(s.avSyncMs)}${container.playerMemory.avSyncCount.takeIf { it > 0 }?.let { " (eigener bei $it Sendern/Filmen)" }.orEmpty()}, HDR-Ausgabe ${s.hdrVariant.ifEmpty { "SDR" }}\n")
             out.append("Untertitel ${s.subtitleLanguage}, bei Sendern ${s.liveSubtitleLanguage.ifEmpty { "wie Filme" }}, automatisch ${s.subtitlesAutoOn}, OpenSubtitles ${s.onlineSubtitles}" +
                 " (eigener Schlüssel ${s.openSubtitlesKey.isNotBlank()}, Konto ${s.openSubtitlesUser.isNotBlank()})\n")

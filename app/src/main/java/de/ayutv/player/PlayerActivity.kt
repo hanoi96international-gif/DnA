@@ -417,6 +417,9 @@ class PlayerActivity : ComponentActivity() {
 
         lifecycleScope.launch {
             settings = container.settings.current()
+            // „Fest 50 Hz“: Meist stehen die Menüs schon auf 50 Hz, dann passiert nichts. Kam der Player direkt (ohne
+            // Menüs, etwa aus den Fire-TV-Empfehlungen), jetzt einmal umstellen – noch bevor das Bild läuft.
+            if (afrFixed) frameRateMatcher.matchFixed(FrameRateMatcher.FIXED_FPS)
             initialChannelKey = intent.getStringExtra(EXTRA_CHANNEL_KEY)
             val castOnStart = intent.getBooleanExtra(EXTRA_CAST_ON_START, false)
             // Einmaliges Laden eines Sprachmodells für die Übersetzung auf dem Gerät anzeigen.
@@ -1582,7 +1585,8 @@ class PlayerActivity : ComponentActivity() {
                 val hz = stats.displayHz.takeIf { it > 0f } ?: frameRateMatcher.currentRefreshRate()
                 val fps = stats.frameRate
                 val pal = fps in 24.5f..25.5f || fps in 49.5f..50.5f
-                if (!pal || hz !in 59f..61f) "" else if (!afrActive) "in den Einstellungen aus" else frameRateMatcher.lastEvent.ifEmpty { "nicht versucht" }
+                if (!pal || hz !in 59f..61f) "" else if (afrFixed) "fest 50 Hz: ${frameRateMatcher.lastEvent.ifEmpty { "nicht versucht" }}"
+                else if (!afrActive) "in den Einstellungen aus" else frameRateMatcher.lastEvent.ifEmpty { "nicht versucht" }
             },
         )
         val file = java.io.File(filesDir, de.ayutv.data.Diagnostics.WATCH_FILE)
@@ -1975,7 +1979,7 @@ class PlayerActivity : ComponentActivity() {
      * Fernseher zweimal um. Die Messung kommt rechtzeitig.
      */
     private fun matchKnownFrameRate(key: String, live: Boolean) {
-        if (!settings.matchFrameRate || (live && settings.frameRateFilmsOnly)) return
+        if (!settings.matchFrameRate || afrFixed || (live && settings.frameRateFilmsOnly)) return
         val fps = container.playerMemory.frameRate(key)
         if (fps > 0f) frameRateMatcher.match(fps, live)
     }
@@ -6186,7 +6190,11 @@ class PlayerActivity : ComponentActivity() {
     }
 
     /** Bildrate anpassen – bei „nur Filme“ nicht im Live-TV (Beamer: kein Schwarzbild beim Umschalten). */
-    private val afrActive: Boolean get() = settings.matchFrameRate && !(isLive && settings.frameRateFilmsOnly)
+    /** „Fest 50 Hz“: Der Fernseher bleibt immer bei 50 Hz, die Bildrate von Sender oder Film spielt keine Rolle. */
+    private val afrFixed: Boolean get() = settings.matchFrameRate && settings.frameRateFixed50 && !settings.frameRateFilmsOnly
+
+    /** Bildwiederholrate richtet sich nach dem laufenden Sender/Film (schonend, siehe FrameRatePolicy). */
+    private val afrActive: Boolean get() = settings.matchFrameRate && !afrFixed && !(isLive && settings.frameRateFilmsOnly)
 
     /** Ton-Bild-Abgleich für das Gerät in ms (positiv: Ton später), aus den Einstellungen – gilt für alle Sender. */
     var avSyncMs by mutableStateOf(0); private set
@@ -6380,10 +6388,10 @@ class PlayerActivity : ComponentActivity() {
             de.ayutv.player.dna.engine.DnaLog.w(TAG, if (plugged) "HDMI: Fernseher wieder verbunden$detail$during"
                 else "HDMI: getrennt (Fernseher aus, Eingang gewechselt oder HDMI verhandelt neu)$during")
             // Schutz des Fernsehers: War er kurz nach einem Wechsel der Bildwiederholrate lange weg (Absturz, Neustart),
-            // schaltet die App bis zu ihrem Neustart nicht mehr um. Nach jeder Unterbrechung erst einmal Ruhe.
+            // geht die Anpassung dauerhaft aus (Einstellung „Aus“, wieder an nur von Hand). Nach jeder Unterbrechung Ruhe.
             FrameRateMatcher.onHdmi(plugged, frameRateMatcher.switching)?.let {
-                subtitleStatus = "Der Fernseher war nach dem Umschalten der Bildrate nicht erreichbar. Zum Schutz schaltet DnA-TV " +
-                    "bis zum nächsten Start nicht mehr um."
+                subtitleStatus = FrameRateMatcher.PROTECT_HINT
+                if (::settings.isInitialized) settings = settings.copy(matchFrameRate = false)
             }
         }
         if (plugged) {

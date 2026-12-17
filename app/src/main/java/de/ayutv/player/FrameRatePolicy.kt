@@ -141,7 +141,12 @@ class FrameRatePolicy {
      */
     fun decideMenu(current: Mode, wanted: Int, now: Long, returnedAt: Long): Decision {
         if (protection.isNotEmpty()) return Decision.Stay("Schutz aktiv – Menüs bleiben bei ${fmt(current.refreshRate)} Hz")
+        refused.remove(current.id)
         if (wanted != 0 && wanted in refused) return Decision.Stay("Modus der Menüs nicht angenommen")
+        // Fernseher ist von selbst aus dem Modus gesprungen, während die App vorne war: höchstens ein weiterer Versuch.
+        val fallback = wanted != 0 && wanted == reachedModeId && lastModeId == reachedModeId
+        if (fallback && fallbackRetried) return Decision.Stay("Fernseher ist von selbst auf ${fmt(current.refreshRate)} Hz zurück – kein weiterer Versuch")
+        if (fallback && fallbackSeenAt == 0L) fallbackSeenAt = now
         var at = now
         var why = ""
         fun notBefore(time: Long, reason: String) {
@@ -152,6 +157,7 @@ class FrameRatePolicy {
         }
         // Nach einem Film (Rate unter 47 Hz): eine Weile dabei bleiben.
         if (current.refreshRate < 47f) notBefore(returnedAt + MENU_HOLD_MS, "Menüs bleiben kurz bei der Rate des Films")
+        if (fallback) notBefore(fallbackSeenAt + FALLBACK_WAIT_MS, "Fernseher ist von selbst zurückgeschaltet – ein Versuch später")
         notBefore(lastSwitchAt + MIN_GAP_MS, "Abstand zum letzten Wechsel")
         notBefore(quietUntil, "Fernseher war kurz getrennt – Ruhepause")
         if (hdmiDown(now)) notBefore(now + HDMI_RETRY_MS, "HDMI getrennt")
@@ -173,6 +179,14 @@ class FrameRatePolicy {
         }
         lastModeId = modeId
         if (player) contentSwitches++
+    }
+
+    /**
+     * Die App ist im Hintergrund: Ab jetzt bestimmt das System den Modus (Fire-TV-Startseite meist 60 Hz). Kommt die App
+     * zurück, ist das kein Rückfall des Fernsehers, sondern ein gewöhnlicher Wechsel.
+     */
+    fun noteBackground() {
+        lastModeId = 0
     }
 
     /** Der Fernseher läuft im verlangten Modus. */

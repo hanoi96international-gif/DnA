@@ -270,6 +270,55 @@ class FrameRatePolicyTest {
     // ---------------------------------------------------------------- Menüs
 
     @Test
+    fun fixed50SwitchesOnceAtStartThenNeverForContent() {
+        val policy = FrameRatePolicy()
+        // App öffnet (Fire-TV-Startseite lief mit 60 Hz): Menüs einmal auf 50 Hz.
+        val open = start
+        assertTrue(policy.decideMenu(hz60, hz50.id, open, open) is Decision.Switch)
+        policy.noteSwitch(hz50.id, open, player = false)
+        policy.noteReached(hz50.id)
+        // Player mit fester Rate: Fernseher steht schon auf 50 Hz.
+        policy.onContentStart(live = false, now = open + 120_000)
+        assertTrue(policy.decide(FrameRatePolicy.homeFps(Family.PAL), live = false, current = hz50, modes = modes, home = Family.PAL, now = open + 120_000) is Decision.Stay)
+        assertEquals(1, policy.switchCount)
+    }
+
+    @Test
+    fun returningFromHomeScreenIsNoFallback() {
+        val policy = FrameRatePolicy()
+        policy.noteSwitch(hz50.id, start, player = false)
+        policy.noteReached(hz50.id)
+        // App im Hintergrund, Startseite des Fire TV wieder mit 60 Hz; zurück in der App: gewöhnlicher Wechsel, kein Warten.
+        policy.noteBackground()
+        val back = start + 10 * 60_000L
+        assertTrue(policy.decideMenu(hz60, hz50.id, back, back) is Decision.Switch)
+    }
+
+    @Test
+    fun menusFallbackGetsOneLateRetryOnly() {
+        val policy = FrameRatePolicy()
+        policy.noteSwitch(hz50.id, start, player = false)
+        policy.noteReached(hz50.id)
+        // Fernseher springt von selbst auf 60 Hz, während die App vorne ist.
+        val seen = start + 10 * 60_000L
+        val first = policy.decideMenu(hz60, hz50.id, seen, seen)
+        assertEquals(seen + FrameRatePolicy.FALLBACK_WAIT_MS, (first as Decision.Later).atMs)
+        val retryAt = seen + FrameRatePolicy.FALLBACK_WAIT_MS
+        assertTrue(policy.decideMenu(hz60, hz50.id, retryAt, seen) is Decision.Switch)
+        policy.noteSwitch(hz50.id, retryAt, player = false)
+        policy.noteReached(hz50.id)
+        assertTrue(policy.decideMenu(hz60, hz50.id, retryAt + 60 * 60_000L, seen) is Decision.Stay)
+    }
+
+    @Test
+    fun refusedMenuModeIsNotRequestedAgain() {
+        val policy = FrameRatePolicy()
+        policy.noteSwitch(hz50.id, start, player = false)
+        policy.noteRefused(hz50.id)
+        assertTrue(policy.decideMenu(hz60, hz50.id, start + 60 * 60_000L, start + 60 * 60_000L) is Decision.Stay)
+    }
+
+    @Test
     fun menusStayAtFilmRateForAWhile() {
         val policy = FrameRatePolicy()
         policy.noteSwitch(hz23976.id, start, player = true)

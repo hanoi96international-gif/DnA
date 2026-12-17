@@ -100,6 +100,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Abmeldung der HDMI-Beobachtung der Menüs (siehe [onResume]). */
+    private var stopHdmiWatch: (() -> Unit)? = null
+
     /** Wartende Vorbereitung der Übersetzer (siehe [onResume]); endet, sobald die Menüs verlassen werden. */
     private var prepareJob: kotlinx.coroutines.Job? = null
 
@@ -112,9 +115,15 @@ class MainActivity : ComponentActivity() {
         // Zurück aus dem Player: Ruhebildschirm aus, die Zeit läuft neu.
         idle.touch()
         idle.showing = false
-        // Menüs in der Bildwiederholrate des zuletzt geschauten Senders lassen: Kein Umschalten (schwarzes Bild)
-        // beim Verlassen des Players und keins beim nächsten Sender mit derselben Rate.
+        // Menüs in der Bildwiederholrate des zuletzt geschauten Senders lassen (bei „Fest 50 Hz“: 50 Hz): Kein Umschalten
+        // (schwarzes Bild) beim Verlassen des Players und keins beim nächsten Sender mit derselben Rate.
         de.ayutv.player.FrameRateMatcher.applyKept(this, enabled = true)
+        // HDMI auch in den Menüs beobachten: Hier schaltet die App bei „Fest 50 Hz“ um. Ist der Fernseher danach nicht
+        // erreichbar, bleibt die Anpassung aus (Schutz).
+        stopHdmiWatch?.invoke()
+        stopHdmiWatch = de.ayutv.player.FrameRateMatcher.watchHdmi(this) {
+            android.widget.Toast.makeText(this, de.ayutv.player.FrameRateMatcher.PROTECT_HINT, android.widget.Toast.LENGTH_LONG).show()
+        }
         // Neue Version bei GitHub? (höchstens alle 6 Stunden nachfragen)
         (application as AyuApp).container.let { c -> c.scope.launch { c.updates.check() } }
         if (!de.ayutv.data.translate.OnDeviceTranslator.hasPendingPreparation(filesDir)) return
@@ -141,6 +150,8 @@ class MainActivity : ComponentActivity() {
         super.onPause()
         prepareJob?.cancel()
         prepareJob = null
+        stopHdmiWatch?.invoke()
+        stopHdmiWatch = null
     }
 
     private companion object {
