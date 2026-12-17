@@ -141,6 +141,12 @@ data class AppSettings(
      * Wechsel der Bildfrequenz oft mehrere Sekunden Schwarzbild.
      */
     val frameRateFilmsOnly: Boolean = false,
+    /**
+     * Fest 50 Hz (Standard seit 0.72.0): Die App stellt den Fernseher beim Öffnen einmal auf 50 Hz und spielt dann alles
+     * damit ab – kein weiterer Wechsel, weder bei Sendern noch bei Filmen. Rückmeldung 17.12.: Fernseher ist durch
+     * häufiges Umschalten mehrfach abgestürzt. Gilt nur mit [matchFrameRate] und ohne [frameRateFilmsOnly].
+     */
+    val frameRateFixed50: Boolean = true,
     val liveFormat: LiveFormat = LiveFormat.TS,
     val userAgent: String = DEFAULT_USER_AGENT,
     val zapWithUpDown: Boolean = true,
@@ -322,6 +328,7 @@ class SettingsStore(private val context: Context) {
         val liveCatchUp = booleanPreferencesKey("live_catch_up")
         val afr = booleanPreferencesKey("match_frame_rate_v2")
         val afrFilmsOnly = booleanPreferencesKey("match_frame_rate_films_only")
+        val afrFixed50 = booleanPreferencesKey("match_frame_rate_fixed_50")
         val liveFormat = stringPreferencesKey("live_format")
         val userAgent = stringPreferencesKey("user_agent")
         val zap = booleanPreferencesKey("zap_up_down")
@@ -485,6 +492,7 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.liveCatchUp] = next.liveCatchUp
             prefs[Keys.afr] = next.matchFrameRate
             prefs[Keys.afrFilmsOnly] = next.frameRateFilmsOnly
+            prefs[Keys.afrFixed50] = next.frameRateFixed50
             prefs[Keys.liveFormat] = next.liveFormat.name
             prefs[Keys.userAgent] = next.userAgent
             prefs[Keys.zap] = next.zapWithUpDown
@@ -571,6 +579,7 @@ class SettingsStore(private val context: Context) {
         liveCatchUp = true,
         matchFrameRate = this[Keys.afr] ?: true,
         frameRateFilmsOnly = this[Keys.afrFilmsOnly] ?: false,
+        frameRateFixed50 = this[Keys.afrFixed50] ?: true,
         liveFormat = enumOrDefault(this[Keys.liveFormat], LiveFormat.TS),
         userAgent = this[Keys.userAgent]?.takeIf { it.isNotBlank() } ?: AppSettings.DEFAULT_USER_AGENT,
         zapWithUpDown = this[Keys.zap] ?: true,

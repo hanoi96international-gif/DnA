@@ -1,0 +1,330 @@
+package de.ayutv.player
+
+import de.ayutv.player.FrameRatePolicy.Companion.LIVE_STAY_MS
+import de.ayutv.player.FrameRatePolicy.Companion.MIN_GAP_MS
+import de.ayutv.player.FrameRatePolicy.Companion.pickMode
+import de.ayutv.player.FrameRatePolicy.Decision
+import de.ayutv.player.FrameRatePolicy.Family
+import de.ayutv.player.FrameRatePolicy.Mode
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Schonende Anpassung der Bildwiederholrate: typische Modi eines 4K-Fernsehers am Fire TV Stick 4K. */
+class FrameRatePolicyTest {
+    private val hz60 = Mode(1, 3840, 2160, 60f)
+    private val hz5994 = Mode(2, 3840, 2160, 59.94f)
+    private val hz50 = Mode(3, 3840, 2160, 50f)
+    private val hz24 = Mode(4, 3840, 2160, 24f)
+    private val hz23976 = Mode(5, 3840, 2160, 23.976f)
+    private val hz25 = Mode(6, 3840, 2160, 25f)
+    private val fullHd50 = Mode(7, 1920, 1080, 50f)
+    private val modes = listOf(hz60, hz5994, hz50, hz24, hz23976, hz25, fullHd50)
+
+    private val start = 1_000_000L
+
+    // ---------------------------------------------------------------- Modus wählen
+
+    @Test
+    fun germanTv25fpsUses50Hz() = assertEquals(hz50, pickMode(modes, hz60, 25f))
+
+    @Test
+    fun germanTv50fpsUses50Hz() = assertEquals(hz50, pickMode(modes, hz60, 50f))
+
+    @Test
+    fun filmUsesExact23976() = assertEquals(hz23976, pickMode(modes, hz60, 23.976f))
+
+    @Test
+    fun film24UsesExact24() = assertEquals(hz24, pickMode(modes, hz60, 24f))
+
+    @Test
+    fun ntsc2997Uses5994() = assertEquals(hz5994, pickMode(modes, hz50, 29.97f))
+
+    @Test
+    fun nearlyEqualModeWhenExactIsMissing() = assertEquals(hz60, pickMode(listOf(hz60, hz50), hz50, 59.94f))
+
+    @Test
+    fun neverChangesResolution() = assertNull(pickMode(listOf(hz60, hz5994, hz24, fullHd50), hz60, 50f))
+
+    @Test
+    fun unknownFrameRate() = assertNull(pickMode(modes, hz60, 0f))
+
+    @Test
+    fun closeEnoughCounts() {
+        assertTrue(FrameRatePolicy.fits(60f, 59.94f))
+        assertTrue(FrameRatePolicy.fits(24f, 23.976f))
+        assertTrue(FrameRatePolicy.fits(50f, 25f))
+        assertFalse(FrameRatePolicy.fits(60f, 50f))
+        assertFalse(FrameRatePolicy.fits(60f, 24f))
+        assertFalse(FrameRatePolicy.fits(50f, 23.976f))
+        assertEquals(Family.PAL, FrameRatePolicy.familyOf(25f))
+        assertEquals(Family.NTSC, FrameRatePolicy.familyOf(59.94f))
+        assertEquals(Family.FILM, FrameRatePolicy.familyOf(23.976f))
+        assertNull(FrameRatePolicy.familyOf(0f))
+    }
+
+    // ---------------------------------------------------------------- Live
+
+    @Test
+    fun liveWaitsUntilTheChannelRuns() {
+        val policy = FrameRatePolicy()
+        policy.onContentStart(live = true, now = start)
+        val early = policy.decide(50f, live = true, current = hz60, modes = modes, home = Family.PAL, now = start + 1_000)
+        assertTrue(early is Decision.Later)
+        assertEquals(start + LIVE_STAY_MS, (early as Decision.Later).atMs)
+        val later = policy.decide(50f, live = true, current = hz60, modes = modes, home = Family.PAL, now = start + LIVE_STAY_MS)
+        assertEquals(hz50.id, (later as Decision.Switch).modeId)
+    }
+
+    @Test
+    fun zappingThroughChannelsNeverSwitches() {
+        val policy = FrameRatePolicy()
+        var now = start
+        // Alle 2 s ein anderer Sender: Bis die Verweilzeit um ist, kommt schon der nächste.
+        repeat(20) { i ->
+            policy.onContentStart(live = true, now = now)
+            val fps = if (i % 2 == 0) 50f else 59.94f
+            val decision = policy.decide(fps, live = true, current = hz60, modes = modes, home = Family.PAL, now = now + 1_500)
+            assertFalse(decision is Decision.Switch)
+            now += 2_000
+        }
+        assertEquals(0, policy.switchCount)
+    }
+
+    @Test
+    fun liveStaysAt50HzFor60HzChannels() {
+        val policy = FrameRatePolicy()
+        policy.onContentStart(live = true, now = start)
+        val decision = policy.decide(59.94f, live = true, current = hz50, modes = modes, home = Family.PAL, now = start + 60_000)
+        assertTrue(decision is Decision.Stay)
+    }
+
+    @Test
+    fun liveStaysAt60HzForNtscChannelWhenTvIsThere() {
+        val policy = FrameRatePolicy()
+        policy.onContentStart(live = true, now = start)
+        assertTrue(policy.decide(59.94f, live = true, current = hz60, modes = modes, home = Family.PAL, now = start + 60_000) is Decision.Stay)
+    }
+
+    @Test
+    fun liveFromFilmModeGoesToLiveRate() {
+        val policy = FrameRatePolicy()
+        policy.onContentStart(live = true, now = start)
+        // Fernseher steht noch auf 24 Hz (nach einem Film), Sender mit 59,94: auf die Live-Rate (50 Hz), nicht auf 60.
+        val decision = policy.decide(59.94f, live = true, current = hz24, modes = modes, home = Family.PAL, now = start + 60_000)
+        assertEquals(hz50.id, (decision as Decision.Switch).modeId)
+    }
+
+    @Test
+    fun ntscHomeSwitchesTo5994() {
+        val policy = FrameRatePolicy()
+        policy.onContentStart(live = true, now = start)
+        val decision = policy.decide(29.97f, live = true, current = hz50, modes = modes, home = Family.NTSC, now = start + 60_000)
+        assertEquals(hz5994.id, (decision as Decision.Switch).modeId)
+    }
+
+    // ---------------------------------------------------------------- Filme
+
+    @Test
+    fun filmSwitchesRightAway() {
+        val policy = FrameRatePolicy()
+        policy.onContentStart(live = false, now = start)
+        val decision = policy.decide(23.976f, live = false, current = hz50, modes = modes, home = Family.PAL, now = start)
+        assertEquals(hz23976.id, (decision as Decision.Switch).modeId)
+    }
+
+    @Test
+    fun nearlyMatchingRateDoesNotSwitch() {
+        val policy = FrameRatePolicy()
+        policy.onContentStart(live = false, now = start)
+        assertTrue(policy.decide(23.976f, live = false, current = hz24, modes = modes, home = Family.PAL, now = start) is Decision.Stay)
+        assertTrue(policy.decide(25f, live = false, current = hz50, modes = modes, home = Family.PAL, now = start) is Decision.Stay)
+    }
+
+    @Test
+    fun atMostTwoSwitchesPerFilm() {
+        val policy = FrameRatePolicy()
+        policy.onContentStart(live = false, now = start)
+        policy.noteSwitch(hz23976.id, start, player = true)
+        policy.noteSwitch(hz50.id, start + 2 * MIN_GAP_MS, player = true)
+        val decision = policy.decide(23.976f, live = false, current = hz50, modes = modes, home = Family.PAL, now = start + 10 * MIN_GAP_MS)
+        assertTrue(decision is Decision.Stay)
+    }
+
+    // ---------------------------------------------------------------- nie schnell hintereinander
+
+    @Test
+    fun minimumGapBetweenSwitches() {
+        val policy = FrameRatePolicy()
+        policy.noteSwitch(hz50.id, start, player = false)
+        policy.onContentStart(live = false, now = start + 5_000)
+        val decision = policy.decide(23.976f, live = false, current = hz50, modes = modes, home = Family.PAL, now = start + 5_000)
+        assertEquals(start + MIN_GAP_MS, (decision as Decision.Later).atMs)
+    }
+
+    @Test
+    fun budgetLimitsSwitches() {
+        val policy = FrameRatePolicy()
+        var now = start
+        repeat(FrameRatePolicy.MAX_SWITCHES) {
+            policy.noteSwitch(if (it % 2 == 0) hz23976.id else hz50.id, now, player = false)
+            now += MIN_GAP_MS
+        }
+        policy.onContentStart(live = false, now = now)
+        val decision = policy.decide(23.976f, live = false, current = hz50, modes = modes, home = Family.PAL, now = now)
+        assertEquals(start + FrameRatePolicy.WINDOW_MS, (decision as Decision.Later).atMs)
+    }
+
+    // ---------------------------------------------------------------- der Fernseher hat das letzte Wort
+
+    @Test
+    fun refusedModeIsNotRequestedAgain() {
+        val policy = FrameRatePolicy()
+        assertTrue(policy.noteRefused(hz50.id))
+        assertFalse(policy.noteRefused(hz50.id))
+        policy.onContentStart(live = true, now = start)
+        assertTrue(policy.decide(50f, live = true, current = hz60, modes = modes, home = Family.PAL, now = start + 10 * MIN_GAP_MS) is Decision.Stay)
+        // Läuft der Fernseher später doch darin, gilt der Modus wieder.
+        policy.decide(50f, live = true, current = hz50, modes = modes, home = Family.PAL, now = start + 10 * MIN_GAP_MS)
+        assertTrue(policy.decide(50f, live = true, current = hz60, modes = modes, home = Family.PAL, now = start + 10 * MIN_GAP_MS) is Decision.Switch)
+    }
+
+    @Test
+    fun fallbackGetsOneLateRetryOnly() {
+        val policy = FrameRatePolicy()
+        policy.onContentStart(live = true, now = start)
+        policy.noteSwitch(hz50.id, start + LIVE_STAY_MS, player = true)
+        policy.noteReached(hz50.id)
+        // Fernseher springt von selbst zurück auf 60 Hz.
+        val seen = start + 5 * MIN_GAP_MS
+        val first = policy.decide(50f, live = true, current = hz60, modes = modes, home = Family.PAL, now = seen)
+        assertEquals(seen + FrameRatePolicy.FALLBACK_WAIT_MS, (first as Decision.Later).atMs)
+        val retryAt = seen + FrameRatePolicy.FALLBACK_WAIT_MS
+        val retry = policy.decide(50f, live = true, current = hz60, modes = modes, home = Family.PAL, now = retryAt)
+        assertEquals(hz50.id, (retry as Decision.Switch).modeId)
+        policy.noteSwitch(hz50.id, retryAt, player = true)
+        policy.noteReached(hz50.id)
+        // Und noch einmal zurück: jetzt bleibt es so.
+        val again = policy.decide(50f, live = true, current = hz60, modes = modes, home = Family.PAL, now = retryAt + 60 * 60_000L)
+        assertTrue(again is Decision.Stay)
+    }
+
+    // ---------------------------------------------------------------- Schutz
+
+    @Test
+    fun tvGoneAfterSwitchStopsAllSwitching() {
+        val policy = FrameRatePolicy()
+        policy.noteSwitch(hz50.id, start, player = true)
+        assertNull(policy.onHdmi(plugged = false, switching = false, now = start + 4_000))
+        assertNotNull(policy.onHdmi(plugged = true, switching = false, now = start + 40_000))
+        policy.onContentStart(live = false, now = start + 10 * 60_000L)
+        assertTrue(policy.decide(23.976f, live = false, current = hz50, modes = modes, home = Family.PAL, now = start + 10 * 60_000L) is Decision.Stay)
+        // Von Hand in den Einstellungen neu eingeschaltet: wieder erlaubt.
+        policy.resetLocks()
+        assertTrue(policy.decide(23.976f, live = false, current = hz50, modes = modes, home = Family.PAL, now = start + 10 * 60_000L) is Decision.Switch)
+    }
+
+    @Test
+    fun shortBlipDuringSwitchIsNoTrouble() {
+        val policy = FrameRatePolicy()
+        policy.noteSwitch(hz50.id, start, player = true)
+        policy.onHdmi(plugged = false, switching = true, now = start + 500)
+        assertNull(policy.onHdmi(plugged = true, switching = true, now = start + 2_000))
+        assertEquals("", policy.protection)
+    }
+
+    @Test
+    fun tvOffForHoursIsNoTrouble() {
+        val policy = FrameRatePolicy()
+        policy.noteSwitch(hz50.id, start, player = true)
+        policy.onHdmi(plugged = false, switching = false, now = start + 10_000)
+        assertNull(policy.onHdmi(plugged = true, switching = false, now = start + 3 * 3_600_000L))
+        assertEquals("", policy.protection)
+    }
+
+    @Test
+    fun missingReconnectDoesNotBlockForever() {
+        val policy = FrameRatePolicy()
+        policy.onHdmi(plugged = false, switching = false, now = start)
+        policy.onContentStart(live = false, now = start + 10_000)
+        assertTrue(policy.decide(23.976f, live = false, current = hz50, modes = modes, home = Family.PAL, now = start + 10_000) is Decision.Later)
+        val muchLater = start + FrameRatePolicy.HDMI_DOWN_MAX_MS + 1
+        policy.onContentStart(live = false, now = muchLater)
+        assertTrue(policy.decide(23.976f, live = false, current = hz50, modes = modes, home = Family.PAL, now = muchLater) is Decision.Switch)
+    }
+
+    @Test
+    fun quietAfterHdmiReconnect() {
+        val policy = FrameRatePolicy()
+        // Fernseher aus und wieder an, lange nach dem letzten Wechsel: kein Schutz, aber erst einmal Ruhe.
+        policy.onHdmi(plugged = false, switching = false, now = start)
+        assertNull(policy.onHdmi(plugged = true, switching = false, now = start + 60_000))
+        policy.onContentStart(live = false, now = start + 61_000)
+        val decision = policy.decide(23.976f, live = false, current = hz50, modes = modes, home = Family.PAL, now = start + 61_000)
+        assertEquals(start + 60_000 + FrameRatePolicy.QUIET_MS, (decision as Decision.Later).atMs)
+    }
+
+    // ---------------------------------------------------------------- Menüs
+
+    @Test
+    fun fixed50SwitchesOnceAtStartThenNeverForContent() {
+        val policy = FrameRatePolicy()
+        // App öffnet (Fire-TV-Startseite lief mit 60 Hz): Menüs einmal auf 50 Hz.
+        val open = start
+        assertTrue(policy.decideMenu(hz60, hz50.id, open, open) is Decision.Switch)
+        policy.noteSwitch(hz50.id, open, player = false)
+        policy.noteReached(hz50.id)
+        // Player mit fester Rate: Fernseher steht schon auf 50 Hz.
+        policy.onContentStart(live = false, now = open + 120_000)
+        assertTrue(policy.decide(FrameRatePolicy.homeFps(Family.PAL), live = false, current = hz50, modes = modes, home = Family.PAL, now = open + 120_000) is Decision.Stay)
+        assertEquals(1, policy.switchCount)
+    }
+
+    @Test
+    fun returningFromHomeScreenIsNoFallback() {
+        val policy = FrameRatePolicy()
+        policy.noteSwitch(hz50.id, start, player = false)
+        policy.noteReached(hz50.id)
+        // App im Hintergrund, Startseite des Fire TV wieder mit 60 Hz; zurück in der App: gewöhnlicher Wechsel, kein Warten.
+        policy.noteBackground()
+        val back = start + 10 * 60_000L
+        assertTrue(policy.decideMenu(hz60, hz50.id, back, back) is Decision.Switch)
+    }
+
+    @Test
+    fun menusFallbackGetsOneLateRetryOnly() {
+        val policy = FrameRatePolicy()
+        policy.noteSwitch(hz50.id, start, player = false)
+        policy.noteReached(hz50.id)
+        // Fernseher springt von selbst auf 60 Hz, während die App vorne ist.
+        val seen = start + 10 * 60_000L
+        val first = policy.decideMenu(hz60, hz50.id, seen, seen)
+        assertEquals(seen + FrameRatePolicy.FALLBACK_WAIT_MS, (first as Decision.Later).atMs)
+        val retryAt = seen + FrameRatePolicy.FALLBACK_WAIT_MS
+        assertTrue(policy.decideMenu(hz60, hz50.id, retryAt, seen) is Decision.Switch)
+        policy.noteSwitch(hz50.id, retryAt, player = false)
+        policy.noteReached(hz50.id)
+        assertTrue(policy.decideMenu(hz60, hz50.id, retryAt + 60 * 60_000L, seen) is Decision.Stay)
+    }
+
+    @Test
+    fun refusedMenuModeIsNotRequestedAgain() {
+        val policy = FrameRatePolicy()
+        policy.noteSwitch(hz50.id, start, player = false)
+        policy.noteRefused(hz50.id)
+        assertTrue(policy.decideMenu(hz60, hz50.id, start + 60 * 60_000L, start + 60 * 60_000L) is Decision.Stay)
+    }
+
+    @Test
+    fun menusStayAtFilmRateForAWhile() {
+        val policy = FrameRatePolicy()
+        policy.noteSwitch(hz23976.id, start, player = true)
+        val back = start + 90 * 60_000L
+        val now = policy.decideMenu(hz23976, hz50.id, back, back)
+        assertEquals(back + FrameRatePolicy.MENU_HOLD_MS, (now as Decision.Later).atMs)
+        assertTrue(policy.decideMenu(hz23976, hz50.id, back + FrameRatePolicy.MENU_HOLD_MS, back) is Decision.Switch)
+    }
+}
