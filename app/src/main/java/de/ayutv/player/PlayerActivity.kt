@@ -1591,6 +1591,8 @@ class PlayerActivity : ComponentActivity() {
                 val fps = stats.frameRate
                 val pal = fps in 24.5f..25.5f || fps in 49.5f..50.5f
                 if (!pal || hz !in 59f..61f) "" else if (afrFixed) "fest 50 Hz: ${frameRateMatcher.lastEvent.ifEmpty { "nicht versucht" }}"
+                // „Nur Filme und Serien“ ist nicht „aus“.
+                else if (settings.matchFrameRate && isLive && settings.frameRateFilmsOnly) "nur für Filme und Serien an"
                 else if (!afrActive) "in den Einstellungen aus" else frameRateMatcher.lastEvent.ifEmpty { "nicht versucht" }
             },
         )

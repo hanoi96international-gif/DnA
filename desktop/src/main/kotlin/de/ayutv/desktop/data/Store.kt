@@ -39,7 +39,7 @@ class Store(val dir: File) {
     private val _guide = MutableStateFlow<Map<String, List<Programme>>>(emptyMap())
     val guide: StateFlow<Map<String, List<Programme>>> = _guide.asStateFlow()
     /** TV-Guide wie geladen (ohne Verschiebung); vor [init] angelegt, weil [load] ihn füllt. */
-    @Volatile private var rawGuide: Map<String, List<Programme>> = emptyMap()
+    @Volatile var rawGuide: Map<String, List<Programme>> = emptyMap(); private set
 
     private val _user = MutableStateFlow(UserData())
     val user: StateFlow<UserData> = _user.asStateFlow()

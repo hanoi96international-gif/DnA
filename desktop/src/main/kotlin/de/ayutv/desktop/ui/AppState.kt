@@ -1169,7 +1169,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     internal fun popBack(handler: () -> Boolean) = backStack.remove(handler)
 
     fun syncNow() = scope.launch {
-        runCatching { sync.syncAll() }.onFailure { toast("Laden fehlgeschlagen: ${it.message}") }
+        val problems = runCatching { sync.syncAll() }.getOrElse { listOf(it.message ?: "Fehler") }
+        problems.firstOrNull()?.let { toast("Laden fehlgeschlagen: $it") }
         applyProxy()
     }
 

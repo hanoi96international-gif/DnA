@@ -4307,9 +4307,3 @@ private object ParkedOutput {
         key = null
     }
 }
-
-/** Film: weniger Vorrat als das von Bild oder Ton gilt als „fast nichts“. */
-private const val STARVED_US = 2_000_000L
-
-/** Vorrat einer Spur (letzte Probe [lastUs], null = leer) reicht bei [nowUs] keine [STARVED_US] weit. */
-internal fun trackStarved(lastUs: Long?, nowUs: Long): Boolean = lastUs == null || lastUs < nowUs + STARVED_US

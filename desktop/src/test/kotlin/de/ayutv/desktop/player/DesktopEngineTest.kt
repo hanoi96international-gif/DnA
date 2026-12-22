@@ -149,4 +149,113 @@ class DesktopEngineTest {
         assertTrue("4K: Uhr steht ($moved µs)", moved > 2_000_000)
         assertTrue("4K: zu wenige Bilder ($shown in 3 s)", shown >= 15)
     }
+
+    /** Tonausgang, der wie ein echter spielt: 200 ms Puffer, Position nur, solange er läuft und etwas zu spielen hat. */
+    private class FakeLine(private val rate: Int) {
+        private var written = 0L
+        private var played = 0.0
+        private var last = System.nanoTime()
+        private var running = false
+        /** Bisher geschriebene Samples (auch Stille). */
+        val frames: Long @Synchronized get() = written
+
+        @Synchronized private fun advance() {
+            val now = System.nanoTime()
+            if (running) played = minOf(written.toDouble(), played + (now - last) / 1e9 * rate)
+            last = now
+        }
+
+        @Synchronized private fun position(): Long { advance(); return played.toLong() }
+        @Synchronized private fun run(on: Boolean) { advance(); running = on }
+        @Synchronized private fun offer(frames: Int): Int {
+            advance()
+            val n = minOf(frames.toLong(), rate / 5 - (written - played.toLong())).coerceAtLeast(0).toInt()
+            written += n
+            return n
+        }
+
+        val line: javax.sound.sampled.SourceDataLine = java.lang.reflect.Proxy.newProxyInstance(
+            javaClass.classLoader, arrayOf(javax.sound.sampled.SourceDataLine::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "getLongFramePosition" -> position()
+                "isRunning" -> synchronized(this) { running }
+                "start" -> run(true)
+                "stop" -> run(false)
+                "write" -> {
+                    var left = (args[2] as Int) / 4
+                    while (left > 0) {
+                        val n = offer(left)
+                        left -= n
+                        if (n == 0) Thread.sleep(5)
+                    }
+                    args[2] as Int
+                }
+                "close" -> Unit
+                else -> error(method.name)
+            }
+        } as javax.sound.sampled.SourceDataLine
+    }
+
+    private val lines = CopyOnWriteArrayList<FakeLine>()
+    private val withSound = DesktopEngine(OkHttpClient(), out) { rate -> FakeLine(rate).also { lines += it }.line }
+
+    @After
+    fun releaseWithSound() = withSound.release()
+
+    @Test
+    fun filmWhoseSoundEndsEarlyStillReachesItsEnd() {
+        // 5 s Bild, nur 2 s Ton: Die Uhr blieb am Ende des Tons stehen, der Film kam nie zum Ende.
+        withSound.open(resource("/selftest/short_audio.mkv"), null, live = false, startUs = 0)
+        val started = System.currentTimeMillis()
+        val ended = waitFor(12_000) { out.ended }
+        assertTrue("Ende fehlt, Bilder ${out.frames.get()}, Stelle ${withSound.positionUs}", ended)
+        assertNull(out.error)
+        assertTrue("Bilder: ${out.frames.get()}, verworfen ${withSound.droppedFrames}", out.frames.get() >= 115)
+        assertTrue("zu schnell vorbei", System.currentTimeMillis() - started > 4_000)
+    }
+
+    @Test
+    fun holeInTheSoundKeepsSoundAndPictureTogether() {
+        // 6 s Bild, im Ton fehlen die Sekunden 1 bis 3: Danach muss der Ton wieder zu seiner Zeit kommen.
+        withSound.open(resource("/selftest/audio_hole.mkv"), null, live = false, startUs = 0)
+        val ended = waitFor(15_000) { out.ended }
+        assertTrue("Ende fehlt, Stelle ${withSound.positionUs}", ended)
+        assertTrue("Bilder: ${out.frames.get()}, verworfen ${withSound.droppedFrames}", out.frames.get() >= 140)
+        val seconds = lines.single().frames / 48_000.0
+        assertTrue("Ton samt Stille: $seconds s", seconds in 5.7..6.3)
+    }
+
+    @Test
+    fun lateSoundDoesNotSkipTheBeginning() {
+        // Ton beginnt 1,5 s nach dem Bild: Die Uhr sprang auf den Ton, der Anfang fehlte.
+        withSound.open(appMedia("late_audio.mp4"), null, live = false, startUs = 0)
+        assertTrue("Ende fehlt", waitFor(15_000) { out.ended })
+        assertTrue("verworfen ${withSound.droppedFrames} von ${out.frames.get()}", withSound.droppedFrames <= 3)
+    }
+
+    @Test
+    fun soundLaterMeansPictureEarlier() {
+        withSound.audioDelayMs = 1_000
+        withSound.open(resource("/selftest/audio_hole.mkv"), null, live = false, startUs = 0)
+        assertTrue(waitFor(10_000) { lines.isNotEmpty() && lines[0].line.longFramePosition > 24_000 })
+        val sound = lines[0].line.longFramePosition * 1_000_000 / 48_000
+        val ahead = withSound.positionUs - sound
+        assertTrue("Bild $ahead µs vor dem Ton", ahead in 900_000..1_150_000)
+    }
+
+    @Test
+    fun badlyInterleavedFileShowsThePictureFromTheStart() {
+        // Erst aller Ton, dann das ganze Bild: Der Vorrat galt als voll, das Bild kam viel zu spät.
+        val source = File(appMedia("h264_aac.ts")).readBytes()
+        val packets = (0 until source.size / 188).map { source.copyOfRange(it * 188, it * 188 + 188) }
+        fun pid(p: ByteArray) = (p[1].toInt() and 0x1F shl 8) or (p[2].toInt() and 0xFF)
+        val video = packets.groupingBy(::pid).eachCount().maxByOrNull { it.value }!!.key
+        val file = File.createTempFile("dna-", ".ts").apply { deleteOnExit() }
+        file.outputStream().use { o -> (packets.filter { pid(it) != video } + packets.filter { pid(it) == video }).forEach(o::write) }
+        withSound.config = DesktopEngine.Config(vodBufferUs = 500_000, startBufferUs = 300_000)
+        withSound.open(file.path, null, live = false, startUs = 0)
+        assertTrue("Ende fehlt", waitFor(12_000) { out.ended })
+        assertTrue("Bilder: ${out.frames.get()}, verworfen ${withSound.droppedFrames}", out.frames.get() >= 40)
+    }
 }

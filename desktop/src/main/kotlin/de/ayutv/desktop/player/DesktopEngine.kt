@@ -6,6 +6,7 @@ import de.ayutv.player.dna.engine.Kind
 import de.ayutv.player.dna.engine.Sample
 import de.ayutv.player.dna.engine.SubtitleImage
 import de.ayutv.player.dna.engine.Track
+import de.ayutv.player.dna.engine.trackStarved
 import org.bytedeco.ffmpeg.avcodec.AVCodecContext
 import org.bytedeco.ffmpeg.avcodec.AVPacket
 import org.bytedeco.ffmpeg.avfilter.AVFilterContext
@@ -36,7 +37,12 @@ import kotlin.concurrent.thread
  *
  * Bilder gehen als YUV-Ebenen an [Output.onFrame] (die Oberfläche rechnet die Farben per Shader um, auch HDR).
  */
-class DesktopEngine(private val http: OkHttpClient, private val output: Output) {
+class DesktopEngine(
+    private val http: OkHttpClient,
+    private val output: Output,
+    /** Tonausgang für eine Abtastrate (null = der des Systems; Tests geben einen eigenen). */
+    private val audioOutput: ((rate: Int) -> SourceDataLine?)? = null,
+) {
     interface Output {
         fun onPrepared(durationMs: Long, seekable: Boolean, live: Boolean)
         fun onTracks(video: Track?, audio: List<Track>, text: List<Track>, selectedAudio: Track?)
@@ -153,7 +159,7 @@ class DesktopEngine(private val http: OkHttpClient, private val output: Output) 
         override fun awaitRoom(gen: Int, limitUs: Long) {
             val limit = if (live) config.liveBufferUs else config.vodBufferUs
             synchronized(lock) {
-                while (alive(gen) && (bufferedAheadLocked() > limit || queuedBytes > config.maxBufferBytes)) (lock as Object).wait(50)
+                while (alive(gen) && (queuedBytes > config.maxBufferBytes || bufferedAheadLocked() > limit && !starvedLocked())) (lock as Object).wait(50)
             }
         }
         override val lastMediaUs: Long get() = this@DesktopEngine.lastMediaUs
@@ -262,7 +268,10 @@ class DesktopEngine(private val http: OkHttpClient, private val output: Output) 
     // ================================================================ Proben
 
     private fun handleTracks(tracks: List<Track>) {
-        val v = tracks.firstOrNull { it.codec.kind == Kind.VIDEO }
+        // Mehrere Bildspuren (Vorschau, zweite Fassung): die als Standard markierte, sonst die größte (wie auf dem Fire TV).
+        val v = tracks.filter { it.codec.kind == Kind.VIDEO }.let { videos ->
+            videos.filter { it.isDefault }.ifEmpty { videos }.maxByOrNull { it.width.toLong() * it.height }
+        }
         val audios = tracks.filter { it.codec.kind == Kind.AUDIO && audioCodecId(it.codec) != AV_CODEC_ID_NONE }
         val texts = tracks.filter { it.codec.kind == Kind.TEXT }
         videoTrack = v
@@ -304,6 +313,20 @@ class DesktopEngine(private val http: OkHttpClient, private val output: Output) 
         return maxOf(ahead(videoQueue), ahead(audioQueue))
     }
 
+    /**
+     * Film: Eine Spur hat reichlich Vorrat, von der anderen (Bild oder Ton) liegt fast nichts vor – sie folgt in der Datei
+     * erst weiter hinten. Dann weiterlesen, bis [Config.maxBufferBytes] erreicht ist (wie auf dem Fire TV).
+     */
+    private fun starvedLocked(): Boolean {
+        if (live || inputEnded) return false
+        val now = if (clock.started) clock.nowUs() else seekTargetUs
+        return videoTrack != null && trackStarved(videoQueue.lastOrNull()?.timeUs, now) ||
+            audioTrack != null && trackStarved(audioQueue.lastOrNull()?.timeUs, now)
+    }
+
+    /** Bild liegt weit voraus bereit, während Ton fehlt: Er setzt wirklich aus und kommt nicht nur etwas später. */
+    private fun videoFarAheadLocked() = (videoQueue.lastOrNull()?.timeUs ?: Long.MIN_VALUE) > clock.nowUs() + AUDIO_GONE_US
+
     private fun startBufferReachedLocked(): Boolean {
         if (clock.started || inputEnded) return true
         val first = minOf(videoQueue.firstOrNull()?.timeUs ?: Long.MAX_VALUE, audioQueue.firstOrNull()?.timeUs ?: Long.MAX_VALUE)
@@ -311,9 +334,11 @@ class DesktopEngine(private val http: OkHttpClient, private val output: Output) 
         return (last != Long.MIN_VALUE && last - maxOf(first, seekTargetUs) >= config.startBufferUs) || videoQueue.size > 120 || audioQueue.size > 500
     }
 
-    private fun take(gen: Int, queue: ArrayDeque<Sample>): Sample? = synchronized(lock) {
+    /** Nächste Probe; [waiting] läuft (unter der Sperre), solange keine da ist. */
+    private fun take(gen: Int, queue: ArrayDeque<Sample>, waiting: () -> Unit = {}): Sample? = synchronized(lock) {
         while (alive(gen) && (queue.isEmpty() || !startBufferReachedLocked())) {
             if (inputEnded && queue.isEmpty()) return null
+            waiting()
             (lock as Object).wait(50)
         }
         queue.removeFirstOrNull()?.also { queuedBytes -= it.data.size; (lock as Object).notifyAll() }
@@ -334,7 +359,7 @@ class DesktopEngine(private val http: OkHttpClient, private val output: Output) 
     private fun videoLoop(gen: Int) {
         var decoder: VideoDecoder? = null
         var firstShown = false
-        var lastPts = Long.MIN_VALUE
+        val rate = RateMeter()
         try {
             while (alive(gen)) {
                 val sample = take(gen, videoQueue)
@@ -365,11 +390,7 @@ class DesktopEngine(private val http: OkHttpClient, private val output: Output) 
                         frame.yuv.close()
                         continue
                     }
-                    if (lastPts != Long.MIN_VALUE && frame.timeUs > lastPts) {
-                        val delta = (frame.timeUs - lastPts) / 1e6
-                        if (delta in 0.005..0.2) frameRate = if (frameRate == 0.0) 1 / delta else frameRate * 0.95 + 0.05 / delta
-                    }
-                    lastPts = frame.timeUs
+                    rate.add(frame.timeUs)?.let { frameRate = it }
                     if (!clock.started) clock.startFromVideo(frame.timeUs, hasAudio = audioTrack != null)
                     // Zeitsprung (Live): Uhr neu ab diesem Bild.
                     if (live && kotlin.math.abs(frame.timeUs - clock.nowUs()) > JUMP_US) {
@@ -387,7 +408,11 @@ class DesktopEngine(private val http: OkHttpClient, private val output: Output) 
                         Thread.sleep((early / 1000).coerceIn(1, 20))
                     }
                     val late = clock.nowUs() - frame.timeUs
-                    if (firstShown && late > LATE_US) {
+                    if (firstShown && late > STALL_US && clock.audio == null && synchronized(lock) { videoQueue.size } < 5) {
+                        // Netz-Aussetzer ohne Ton als Taktgeber: Die Wanduhr lief weiter, jedes folgende Bild käme zu spät und
+                        // das Bild bliebe stehen. Uhr auf dieses Bild zurückstellen.
+                        clock.setWall(frame.timeUs)
+                    } else if (firstShown && late > LATE_US) {
                         droppedFrames++
                         frame.yuv.close()
                         continue
@@ -616,20 +641,61 @@ class DesktopEngine(private val http: OkHttpClient, private val output: Output) 
         var decoder: AudioDecoder? = null
         var line: SourceDataLine? = null
         var lineRate = 0
-        var firstPtsUs = Long.MIN_VALUE
+        /** Der Ton hat angesetzt (auf diesem Tonausgang). */
+        var begun = false
         var framesWritten = 0L
+        /** Uhr nach diesem Ton. Steht sie nicht (mehr) in [clock], läuft das Bild gerade nach der Wanduhr. */
+        var audioClock: AudioClock? = null
+        fun attached() = audioClock != null && clock.audio === audioClock
+        var drainPosition = -1L
+        var drainSince = 0L
+        /**
+         * Der Ton ist aus (Tonspur kürzer als das Bild, Aussetzer beim Sender): Das Bild läuft nach der Wanduhr weiter. Sonst
+         * stünde die Uhr am Ende des Tons – der Film blieb kurz vor Schluss stehen und kam nie zum Ende (nächste Folge).
+         */
+        fun letVideoRunOn() {
+            val l = line ?: return
+            if (!attached()) return
+            val position = l.longFramePosition
+            if (position != drainPosition) {
+                drainPosition = position
+                drainSince = System.nanoTime()
+            }
+            // Zählt der Tonausgang die letzten Samples nicht mehr, reicht Stillstand.
+            if (position >= framesWritten || System.nanoTime() - drainSince > 500_000_000L) clock.continueOnWall()
+        }
         val eq = Equalizer()
         val dynamics = Dynamics()
         fun closeLine() {
-            clock.audio = null
+            if (attached()) clock.continueOnWall()
             runCatching { line?.stop(); line?.close() }
             line = null
             lineRate = 0
+            audioClock = null
+            begun = false
+            framesWritten = 0
+        }
+        /** Stille schreiben (Lücke im Ton), damit Ton und Bild danach wieder zusammenpassen. */
+        fun writeSilence(l: SourceDataLine, us: Long) {
+            var frames = us * lineRate / 1_000_000
+            val zeros = ByteArray(lineRate / 20 * 4)
+            while (frames > 0 && alive(gen)) {
+                while (paused && alive(gen)) {
+                    if (l.isRunning) l.stop()
+                    Thread.sleep(20)
+                }
+                if (!l.isRunning) l.start()
+                val n = minOf(frames, zeros.size / 4L).toInt()
+                l.write(zeros, 0, n * 4)
+                frames -= n
+                framesWritten += n
+            }
         }
         try {
             while (alive(gen)) {
-                val sample = take(gen, audioQueue)
+                val sample = take(gen, audioQueue) { if (videoFarAheadLocked()) letVideoRunOn() }
                 if (sample == null) {
+                    if (videoTrack != null) letVideoRunOn()
                     checkEnded()
                     if (!alive(gen)) break
                     Thread.sleep(50)
@@ -653,7 +719,7 @@ class DesktopEngine(private val http: OkHttpClient, private val output: Output) 
                     continue
                 }
                 // Mit Bild: Ton erst ab dem ersten gezeigten Bild (lippensynchron, keine Uhr, die zurückspringt).
-                if (firstPtsUs == Long.MIN_VALUE && videoTrack != null) {
+                if (!begun && videoTrack != null) {
                     val until = System.currentTimeMillis() + 4_000
                     while (!clock.started && alive(gen) && System.currentTimeMillis() < until) Thread.sleep(10)
                     if (clock.started && sample.timeUs + 30_000 < clock.firstUs) continue
@@ -664,15 +730,31 @@ class DesktopEngine(private val http: OkHttpClient, private val output: Output) 
                         closeLine()
                         line = openLine(pcm.rate)
                         lineRate = pcm.rate
-                        framesWritten = 0
-                        firstPtsUs = Long.MIN_VALUE
                     }
                     val l = line
-                    if (firstPtsUs == Long.MIN_VALUE) {
-                        firstPtsUs = pcm.timeUs
-                        if (l != null) clock.audio = AudioClock(l, pcm.rate, firstPtsUs) { audioDelayMs * 1000 }
-                        clock.startFromAudio(firstPtsUs)
+                    if (l != null && attached()) {
+                        val gap = pcm.timeUs - (audioClock?.mediaUs(framesWritten) ?: pcm.timeUs)
+                        when {
+                            // Zeitsprung (Live): neu ansetzen; nur Ton (Radio) sofort mit neuer Zeit.
+                            live && kotlin.math.abs(gap) > JUMP_US -> if (videoTrack == null) clock.reset() else clock.continueOnWall()
+                            gap > GAP_US -> writeSilence(l, gap)
+                            // Schon gespielt (doppelt geliefert).
+                            gap < -GAP_US -> continue
+                        }
                     }
+                    if (l != null && !attached()) {
+                        // Ton setzt an oder nach einer Pause wieder ein: genau zu seiner Zeit. Früher sprang die Uhr auf den Ton.
+                        if (clock.started) {
+                            fun early() = pcm.timeUs + audioDelayMs * 1000 - clock.nowUs()
+                            val limit = if (!begun && pcm.timeUs < clock.firstUs + 100_000) EARLY_US else 5_000L
+                            if (live && early() > MAX_WAIT_US) continue
+                            while (alive(gen) && clock.started && early() > limit) Thread.sleep(5)
+                            if (begun && early() < -pcm.frames * 1_000_000L / pcm.rate) continue
+                        }
+                        audioClock = AudioClock(l, pcm.rate, framesWritten, pcm.timeUs) { audioDelayMs * 1000 }.also { clock.audio = it }
+                    }
+                    begun = true
+                    clock.startFromAudio(pcm.timeUs)
                     output.onPcm(pcm.data, pcm.frames, pcm.rate, pcm.timeUs)
                     if (l == null) {
                         // Kein Tonausgang (kein Lautsprecher, Gerät belegt): Bild läuft nach der Wanduhr weiter, der
@@ -699,7 +781,7 @@ class DesktopEngine(private val http: OkHttpClient, private val output: Output) 
         }
     }
 
-    private fun openLine(rate: Int): SourceDataLine? = runCatching {
+    private fun openLine(rate: Int): SourceDataLine? = if (audioOutput != null) audioOutput.invoke(rate) else runCatching {
         val format = AudioFormat(rate.toFloat(), 16, 2, true, false)
         AudioSystem.getSourceDataLine(format).apply {
             open(format, rate * 4 / 5) // ~200 ms
@@ -800,8 +882,19 @@ class DesktopEngine(private val http: OkHttpClient, private val output: Output) 
 
     // ================================================================ Uhr
 
-    private class AudioClock(private val line: SourceDataLine, private val rate: Int, private val firstPtsUs: Long, private val delayUs: () -> Long) {
-        fun nowUs(): Long = firstPtsUs + line.longFramePosition * 1_000_000L / rate - delayUs()
+    /** Zeit nach dem Tonausgang: Der Ton ab [firstFrame] (gezählt seit dem Öffnen) gehört zur Medienzeit [firstPtsUs]. */
+    private class AudioClock(
+        private val line: SourceDataLine,
+        private val rate: Int,
+        private val firstFrame: Long,
+        private val firstPtsUs: Long,
+        private val delayUs: () -> Long,
+    ) {
+        /** Medienzeit des [frame]-ten geschriebenen Samples. */
+        fun mediaUs(frame: Long): Long = firstPtsUs + (frame - firstFrame) * 1_000_000L / rate
+
+        // Ton später: Bei gleichem Ton ist das Bild schon weiter (wie avSyncUs auf dem Fire TV; hier war es bis 0.72 verkehrt herum).
+        fun nowUs(): Long = mediaUs(line.longFramePosition) + delayUs()
     }
 
     private class Clock {
@@ -836,6 +929,16 @@ class DesktopEngine(private val http: OkHttpClient, private val output: Output) 
             started = true
         }
 
+        /** Ab der jetzigen Zeit nach der Wanduhr weiter, ohne Sprung (der Ton ist zu Ende oder setzt aus). */
+        fun continueOnWall() = setWall(nowUs())
+
+        /** Nach der Wanduhr, die jetzt [us] zeigt. */
+        @Synchronized fun setWall(us: Long) {
+            anchorUs = us
+            anchorNs = if (pausedAt > 0) pausedAt else System.nanoTime()
+            audio = null
+        }
+
         @Synchronized fun setPaused(paused: Boolean) {
             val now = System.nanoTime()
             if (paused) {
@@ -860,6 +963,16 @@ class DesktopEngine(private val http: OkHttpClient, private val output: Output) 
     companion object {
         private const val LATE_US = 80_000L
         private const val JUMP_US = 3_000_000L
+        /** Bild ohne Ton so spät, obwohl kaum Vorrat da ist: Das Netz hatte ausgesetzt. */
+        private const val STALL_US = 300_000L
+        /** Ton: ab dieser Abweichung gilt die Zeit als Lücke bzw. als doppelt geliefert. */
+        private const val GAP_US = 60_000L
+        /** Ton darf so viel vor seiner Zeit in den Ausgang (der puffert ~200 ms). */
+        private const val EARLY_US = 200_000L
+        /** Live: So weit voraus liegender Ton gehört zu einer alten Zeitrechnung (Sprung zurück). */
+        private const val MAX_WAIT_US = 10_000_000L
+        /** So weit muss das Bild voraus sein, damit fehlender Ton als Aussetzer gilt. */
+        private const val AUDIO_GONE_US = 3_000_000L
         val isWindows = System.getProperty("os.name").orEmpty().lowercase().contains("win")
 
         fun videoCodecId(codec: Codec): Int = when (codec) {
@@ -1057,4 +1170,31 @@ private class Dynamics {
     }
 
     private fun Double.pow(e: Double) = Math.pow(this, e)
+}
+
+/**
+ * Bildrate aus den Bildzeiten: Mittel über viele Bilder statt von Bild zu Bild. MKV rundet auf ganze Millisekunden
+ * (59,94 Bilder/s: mal 16, mal 17 ms) – aus einzelnen Abständen kam eine Rate heraus, zu der kein Bildschirm-Modus passte.
+ */
+internal class RateMeter {
+    private var firstUs = Long.MIN_VALUE
+    private var lastUs = Long.MIN_VALUE
+    private var steps = 0
+
+    /** Nächstes Bild; liefert die Rate, sobald sie feststeht (ab [MIN_STEPS] Abständen). */
+    fun add(timeUs: Long): Double? {
+        val delta = timeUs - lastUs
+        // Neuer Anfang, Lücke oder Sprung; ab und zu neu beginnen, damit sich eine geänderte Rate zeigt.
+        if (lastUs == Long.MIN_VALUE || delta !in 5_000L..200_000L || steps >= MAX_STEPS) {
+            firstUs = timeUs
+            steps = 0
+        } else steps++
+        lastUs = timeUs
+        return if (steps < MIN_STEPS) null else steps * 1e6 / (timeUs - firstUs)
+    }
+
+    private companion object {
+        const val MIN_STEPS = 10
+        const val MAX_STEPS = 500
+    }
 }
