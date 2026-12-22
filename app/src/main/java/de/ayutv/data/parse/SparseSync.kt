@@ -23,6 +23,18 @@ object SparseSync {
     /** Gleiche Liste wie beim letzten Mal, und alle damals eingetragenen Einträge sind noch da. */
     fun unchanged(stored: String?, digest: String, countNow: Int): Boolean = stored != null && stored == stored(digest, countNow)
 
+    /**
+     * Leere, aber formal gültige Antwort, obwohl vorher Einträge da waren: Der Anbieter meldet „nicht angemeldet“, schickt eine
+     * Wartungsseite oder hat gerade Probleme. Dann bleibt die bisherige Liste – früher löschte der Abgleich alle Sender, und
+     * sie fehlten bis zum nächsten erfolgreichen Abgleich.
+     */
+    class LostAll(what: String) : java.io.IOException("Der Anbieter lieferte eine leere Liste ($what) – die bisherige bleibt")
+
+    /** Wirft [LostAll], wenn die neue Liste leer ist und die alte ([before]) nicht. Innerhalb der Transaktion: macht sie rückgängig. */
+    fun requireNotLost(now: Int, before: Int, what: String) {
+        if (now == 0 && before > 0) throw LostAll(what)
+    }
+
     /** Unveränderte Eingaben des TV-Guides ([inputs]), zuletzt vor weniger als [GUIDE_SKIP_MAX_MS] eingelesen? */
     fun guideUnchanged(storedInputs: String?, importedAt: String?, inputs: String?, now: Long): Boolean {
         if (inputs == null || storedInputs != inputs) return false

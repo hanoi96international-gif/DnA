@@ -325,6 +325,7 @@ class PlaylistRepository(
                 Log.i(TAG, "${playlist.name}: Playlist unverändert – nicht neu eingetragen")
                 return playlist.copy(lastSync = System.currentTimeMillis())
             }
+            val before = entries()
             db.runInTransaction(Runnable {
             val referenced = db.channels().referenced(playlist.id)
             db.channels().deleteForPlaylist(playlist.id)
@@ -368,6 +369,7 @@ class PlaylistRepository(
                 }
                 detectedEpg = header.epgUrls.joinToString(",").ifEmpty { null }
             }
+            SparseSync.requireNotLost(position, before, "Sender")
             db.channels().insertAll(channels)
             db.vod().insertAll(vod)
             rescueKeys(referenced, playlist.id)
@@ -398,6 +400,7 @@ class PlaylistRepository(
             Log.i(TAG, "${playlist.name}: Senderliste unverändert – nicht neu eingetragen")
             discard(liveFile)
         } else try { db.runInTransaction(Runnable {
+            val before = db.channels().countFor(playlist.id)
             val referenced = db.channels().referenced(playlist.id)
             db.channels().deleteForPlaylist(playlist.id)
 
@@ -418,6 +421,7 @@ class PlaylistRepository(
                 )
                 if (channels.size >= BATCH) db.channels().insertAll(channels.drain())
             } }
+            SparseSync.requireNotLost(position, before, "Sender")
             db.channels().insertAll(channels)
             rescueKeys(referenced, playlist.id)
         })
@@ -447,13 +451,22 @@ class PlaylistRepository(
         memory: SparseSync.Memory,
         periodic: Boolean,
     ) {
-        val vodCategories = runCatching { client.vodCategories() }.getOrDefault(emptyMap())
-        val seriesCategories = runCatching { client.seriesCategories() }.getOrDefault(emptyMap())
+        val vodBefore = db.vod().countFor(playlist.id)
+        val seriesBefore = db.series().countFor(playlist.id)
+        // Gruppen nicht geladen: die bisherige Liste behalten, sonst landeten alle Filme in einer einzigen Gruppe.
+        var complete = true
+        fun categoriesOf(what: String, before: Int, load: () -> Map<String, String>): Map<String, String>? = runCatching(load)
+            .onFailure { Log.w(TAG, "Gruppen ($what) konnten nicht geladen werden", it) }.getOrNull()
+            ?: if (before == 0) emptyMap() else null.also { complete = false }
+        val loadedVodCategories = categoriesOf("Filme", vodBefore) { client.vodCategories() }
+        val loadedSeriesCategories = categoriesOf("Serien", seriesBefore) { client.seriesCategories() }
+        val vodCategories = loadedVodCategories.orEmpty()
+        val seriesCategories = loadedSeriesCategories.orEmpty()
         fun categories(map: Map<String, String>) = map.entries.sortedBy { it.key }.joinToString("\u0001") { "${it.key}=${it.value}" }
         val vodExtra = categories(vodCategories) + "\u0002" + client.vodUrl("0", "mp4")
         val seriesExtra = categories(seriesCategories)
         _state.value = SyncState.Running("${playlist.name}: Filme werden geladen …")
-        val vodFile = runCatching {
+        val vodFile = if (loadedVodCategories == null) null else runCatching {
             fetch(client.apiUrl("get_vod_streams"), "xtream-${playlist.id}-vod.json", "${playlist.name}: Filme werden geladen", attempts = 2, limitMinutes = LIBRARY_LIMIT_MIN)
         }.onFailure { Log.w(TAG, "Filme konnten nicht geladen werden", it) }.getOrNull()
         val vodDigest = vodFile?.let { f -> runCatching { SparseSync.digest(f, vodExtra) }.getOrNull() }
@@ -463,7 +476,9 @@ class PlaylistRepository(
         } else if (vodFile != null) try { db.runInTransaction(Runnable {
                 db.vod().deleteForPlaylist(playlist.id)
                 val vod = ArrayList<VodEntity>(BATCH)
+                var count = 0
                 openFile(vodFile).use { input -> XtreamParsing.vodStreams(input) { item ->
+                    count++
                     vod += VodEntity(
                         key = "${playlist.id}:v:${item.streamId}",
                         playlistId = playlist.id,
@@ -476,13 +491,17 @@ class PlaylistRepository(
                     )
                     if (vod.size >= BATCH) db.vod().insertAll(vod.drain())
                 } }
+                SparseSync.requireNotLost(count, vodBefore, "Filme")
                 db.vod().insertAll(vod)
         })
             memory["vod"] = vodDigest?.let { SparseSync.stored(it, db.vod().countFor(playlist.id)) }
+        } catch (e: SparseSync.LostAll) {
+            Log.w(TAG, "${playlist.name}: ${e.message}")
+            complete = false
         } finally { discard(vodFile) }
 
         _state.value = SyncState.Running("${playlist.name}: Serien werden geladen …")
-        val seriesFile = runCatching {
+        val seriesFile = if (loadedSeriesCategories == null) null else runCatching {
             fetch(client.apiUrl("get_series"), "xtream-${playlist.id}-series.json", "${playlist.name}: Serien werden geladen", attempts = 2, limitMinutes = LIBRARY_LIMIT_MIN)
         }.onFailure { Log.w(TAG, "Serien konnten nicht geladen werden", it) }.getOrNull()
         val seriesDigest = seriesFile?.let { f -> runCatching { SparseSync.digest(f, seriesExtra) }.getOrNull() }
@@ -492,7 +511,9 @@ class PlaylistRepository(
         } else if (seriesFile != null) try { db.runInTransaction(Runnable {
                 db.series().deleteForPlaylist(playlist.id)
                 val series = ArrayList<SeriesEntity>(BATCH)
+                var count = 0
                 openFile(seriesFile).use { input -> XtreamParsing.series(input) { item ->
+                    count++
                     series += SeriesEntity(
                         key = "${playlist.id}:s:${item.seriesId}",
                         playlistId = playlist.id,
@@ -506,12 +527,16 @@ class PlaylistRepository(
                     )
                     if (series.size >= BATCH) db.series().insertAll(series.drain())
                 } }
+                SparseSync.requireNotLost(count, seriesBefore, "Serien")
                 db.series().insertAll(series)
         })
             memory["series"] = seriesDigest?.let { SparseSync.stored(it, db.series().countFor(playlist.id)) }
+        } catch (e: SparseSync.LostAll) {
+            Log.w(TAG, "${playlist.name}: ${e.message}")
+            complete = false
         } finally { discard(seriesFile) }
         // Erst wenn beide Listen kamen, gilt die Bibliothek als geladen (sonst beim nächsten Abgleich wieder versuchen).
-        if (vodFile != null && seriesFile != null) memory["library_at"] = System.currentTimeMillis().toString()
+        if (complete && vodFile != null && seriesFile != null) memory["library_at"] = System.currentTimeMillis().toString()
         memory.save()
     }
 
@@ -1164,7 +1189,7 @@ class PlaylistRepository(
         private const val IDLE_GUIDE = "im TV-Guide, gerade ohne Sendungen"
         private fun String.clean() = replace('\t', ' ').replace('\n', ' ')
         /** Erhöhen, wenn sich die Senderzuordnung verbessert: Dann wird nach dem Update neu zugeordnet. */
-        private const val EPG_MATCH_VERSION = "10"
+        private const val EPG_MATCH_VERSION = "11"
         /** Trennt die Adressen der zuletzt genutzten TV-Guide-Quellen im Gedächtnis des Abgleichs. */
         private const val USED_SEPARATOR = "\u001f"
     }

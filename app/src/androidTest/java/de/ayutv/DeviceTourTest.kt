@@ -1688,7 +1688,7 @@ class DeviceTourTest {
                 log("dna_engine_4k audio: ${(if (a0 != null && a1 != null) a1.since(a0, (System.nanoTime() - w0) / 1_000_000) else null) ?: "nicht messbar"}")
                 // Gerät ohne 4K-HEVC-Decoder, auf dem der eigene Software-Decoder bewusst aus ist (Fernseher-Sticks und
                 // Geräte unter 2,5 GB Arbeitsspeicher, auch der Emulator): Erwartet ist eine klare Meldung statt eines Bildes.
-                val noSoft = !de.ayutv.player.dna.engine.DnaEngineCore.softVideoSupported("video/hevc")
+                val noSoft = !de.ayutv.player.dna.engine.DnaEngineCore.softVideoSupported(HEVC_4K)
                 if (!shown && noSoft && dnaInfo().let { "scheitern an" in it || "Kein Bild-Decoder" in it }) {
                     log("dna_engine_4k: kein 4K-Decoder, Software-Decoder aus – klare Meldung statt Bild")
                     return@section
@@ -1714,7 +1714,7 @@ class DeviceTourTest {
             Thread.sleep(9_000)
             assertTrue("4K-Test ohne Ergebnis", done)
             // Ohne 4K-Decoder und ohne erlaubten Software-Decoder: ein klares „✗ … scheitern an …“ ist das richtige Ergebnis.
-            val noSoft = !de.ayutv.player.dna.engine.DnaEngineCore.softVideoSupported("video/hevc")
+            val noSoft = !de.ayutv.player.dna.engine.DnaEngineCore.softVideoSupported(HEVC_4K)
             val clearNo = noSoft && result?.startsWith("✗") == true && ("scheitern an" in result || "Kein Bild-Decoder" in result)
             assertTrue("4K-Test: $result", result?.startsWith("✗") == false || clearNo)
         }
@@ -1723,6 +1723,9 @@ class DeviceTourTest {
         assertTrue("$failures Abschnitte fehlgeschlagen", failures == 0)
     }
 }
+
+/** Wie der 4K-Testsender: HEVC in 3840×2160. */
+private val HEVC_4K = de.ayutv.player.dna.engine.VideoConfig("video/hevc", 3840, 2160, null, null)
 
 /**
  * Kleiner Proxy für den Gerätetest: HTTP (Basic-Anmeldung) und SOCKS5 (Benutzer/Passwort). Statt weiterzuleiten

@@ -4,6 +4,7 @@ import de.ayutv.data.parse.EpgMatcher
 import de.ayutv.data.parse.EventNames
 import de.ayutv.data.parse.EpgSources
 import de.ayutv.data.parse.M3uParser
+import de.ayutv.data.parse.SparseSync
 import de.ayutv.data.parse.XmltvParser
 import de.ayutv.data.parse.XtreamEpisode
 import de.ayutv.data.parse.XtreamParsing
@@ -64,6 +65,13 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
                     PlaylistType.XTREAM -> importXtream(playlist)
                 }
             }
+            // Leere Antwort (Anmeldung kurz abgelehnt, Wartungsseite): die bisherige Liste behalten.
+            val old = store.content.value[playlist.id] ?: Store.Content()
+            if (playlist.type == PlaylistType.M3U) {
+                SparseSync.requireNotLost(content.channels.size + content.movies.size, old.channels.size + old.movies.size, "Sender")
+            } else {
+                SparseSync.requireNotLost(content.channels.size, old.channels.size, "Sender")
+            }
             store.setContent(playlist.id, content)
             // Zeitzone des Servers (Xtream): die Archiv-Adressen rechnen in Serverzeit.
             val timezone = if (playlist.type == PlaylistType.XTREAM) {
@@ -107,8 +115,10 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
     private fun importXtream(playlist: Playlist): Pair<Store.Content, String?> {
         val api = Xtream(playlist)
         val liveGroups = api.get(api.action("get_live_categories"), XtreamParsing::categories)
-        val vodGroups = runCatching { api.get(api.action("get_vod_categories"), XtreamParsing::categories) }.getOrDefault(emptyMap())
-        val seriesGroups = runCatching { api.get(api.action("get_series_categories"), XtreamParsing::categories) }.getOrDefault(emptyMap())
+        // Filme oder Serien nicht (ganz) geladen: die bisherigen behalten. Früher waren sie nach einem Aussetzer beim Anbieter weg.
+        val old = store.content.value[playlist.id] ?: Store.Content()
+        val vodGroups = runCatching { api.get(api.action("get_vod_categories"), XtreamParsing::categories) }.getOrNull()
+        val seriesGroups = runCatching { api.get(api.action("get_series_categories"), XtreamParsing::categories) }.getOrNull()
         val channels = ArrayList<Channel>()
         var position = 0
         api.get(api.action("get_live_streams")) { input ->
@@ -128,28 +138,33 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
             }
         }
         val movies = ArrayList<Movie>()
-        runCatching {
+        val moviesLoaded = runCatching {
             api.get(api.action("get_vod_streams")) { input ->
                 XtreamParsing.vodStreams(input) { item ->
                     movies += Movie(
-                        "${playlist.id}:v:${item.streamId}", playlist.id, item.name, vodGroups[item.categoryId] ?: "Filme",
+                        "${playlist.id}:v:${item.streamId}", playlist.id, item.name, vodGroups?.get(item.categoryId) ?: "Filme",
                         item.icon, item.rating, api.movie(item.streamId, item.extension), item.added,
                     )
                 }
             }
         }
         val series = ArrayList<Series>()
-        runCatching {
+        val seriesLoaded = runCatching {
             api.get(api.action("get_series")) { input ->
                 XtreamParsing.series(input) { item ->
                     series += Series(
-                        "${playlist.id}:s:${item.seriesId}", playlist.id, item.seriesId, item.name, seriesGroups[item.categoryId] ?: "Serien",
+                        "${playlist.id}:s:${item.seriesId}", playlist.id, item.seriesId, item.name, seriesGroups?.get(item.categoryId) ?: "Serien",
                         item.cover, item.plot, item.rating, item.added,
                     )
                 }
             }
         }
-        return Store.Content(channels, movies, series) to null
+        fun <T> keep(loaded: Boolean, now: List<T>, before: List<T>) = if (before.isNotEmpty() && (!loaded || now.isEmpty())) before else now
+        return Store.Content(
+            channels,
+            keep(moviesLoaded.isSuccess && vodGroups != null, movies, old.movies),
+            keep(seriesLoaded.isSuccess && seriesGroups != null, series, old.series),
+        ) to null
     }
 
     /** Folgen einer Serie (Xtream), mit abspielbarer Adresse. */
