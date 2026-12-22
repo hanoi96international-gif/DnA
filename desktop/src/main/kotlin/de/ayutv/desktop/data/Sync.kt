@@ -4,6 +4,7 @@ import de.ayutv.data.parse.EpgMatcher
 import de.ayutv.data.parse.EventNames
 import de.ayutv.data.parse.EpgSources
 import de.ayutv.data.parse.M3uParser
+import de.ayutv.data.parse.SparseSync
 import de.ayutv.data.parse.XmltvParser
 import de.ayutv.data.parse.XtreamEpisode
 import de.ayutv.data.parse.XtreamParsing
@@ -32,9 +33,14 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
     /** Was gerade geladen wird (null = nichts). */
     val status: StateFlow<String?> = _status.asStateFlow()
 
-    suspend fun syncAll() {
-        for (p in store.playlists.value.filter { it.enabled }) runCatching { syncPlaylist(p.id) }
-        runCatching { syncGuide() }
+    /** Alles neu laden. Liefert die Fehler wie [refreshDue] (früher gingen sie verloren, die Oberfläche meldete nichts). */
+    suspend fun syncAll(): List<String> {
+        val problems = ArrayList<String>()
+        for (p in store.playlists.value.filter { it.enabled }) {
+            runCatching { syncPlaylist(p.id) }.onFailure { problems += "${p.name}: ${it.message}" }
+        }
+        runCatching { syncGuide() }.onFailure { problems += "TV-Guide: ${it.message}" }
+        return problems
     }
 
     /**
@@ -63,6 +69,13 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
                     PlaylistType.M3U -> importM3u(playlist)
                     PlaylistType.XTREAM -> importXtream(playlist)
                 }
+            }
+            // Leere Antwort (Anmeldung kurz abgelehnt, Wartungsseite): die bisherige Liste behalten.
+            val old = store.content.value[playlist.id] ?: Store.Content()
+            if (playlist.type == PlaylistType.M3U) {
+                SparseSync.requireNotLost(content.channels.size + content.movies.size, old.channels.size + old.movies.size, "Sender")
+            } else {
+                SparseSync.requireNotLost(content.channels.size, old.channels.size, "Sender")
             }
             store.setContent(playlist.id, content)
             // Zeitzone des Servers (Xtream): die Archiv-Adressen rechnen in Serverzeit.
@@ -107,8 +120,10 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
     private fun importXtream(playlist: Playlist): Pair<Store.Content, String?> {
         val api = Xtream(playlist)
         val liveGroups = api.get(api.action("get_live_categories"), XtreamParsing::categories)
-        val vodGroups = runCatching { api.get(api.action("get_vod_categories"), XtreamParsing::categories) }.getOrDefault(emptyMap())
-        val seriesGroups = runCatching { api.get(api.action("get_series_categories"), XtreamParsing::categories) }.getOrDefault(emptyMap())
+        // Filme oder Serien nicht (ganz) geladen: die bisherigen behalten. Früher waren sie nach einem Aussetzer beim Anbieter weg.
+        val old = store.content.value[playlist.id] ?: Store.Content()
+        val vodGroups = runCatching { api.get(api.action("get_vod_categories"), XtreamParsing::categories) }.getOrNull()
+        val seriesGroups = runCatching { api.get(api.action("get_series_categories"), XtreamParsing::categories) }.getOrNull()
         val channels = ArrayList<Channel>()
         var position = 0
         api.get(api.action("get_live_streams")) { input ->
@@ -128,28 +143,33 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
             }
         }
         val movies = ArrayList<Movie>()
-        runCatching {
+        val moviesLoaded = runCatching {
             api.get(api.action("get_vod_streams")) { input ->
                 XtreamParsing.vodStreams(input) { item ->
                     movies += Movie(
-                        "${playlist.id}:v:${item.streamId}", playlist.id, item.name, vodGroups[item.categoryId] ?: "Filme",
+                        "${playlist.id}:v:${item.streamId}", playlist.id, item.name, vodGroups?.get(item.categoryId) ?: "Filme",
                         item.icon, item.rating, api.movie(item.streamId, item.extension), item.added,
                     )
                 }
             }
         }
         val series = ArrayList<Series>()
-        runCatching {
+        val seriesLoaded = runCatching {
             api.get(api.action("get_series")) { input ->
                 XtreamParsing.series(input) { item ->
                     series += Series(
-                        "${playlist.id}:s:${item.seriesId}", playlist.id, item.seriesId, item.name, seriesGroups[item.categoryId] ?: "Serien",
+                        "${playlist.id}:s:${item.seriesId}", playlist.id, item.seriesId, item.name, seriesGroups?.get(item.categoryId) ?: "Serien",
                         item.cover, item.plot, item.rating, item.added,
                     )
                 }
             }
         }
-        return Store.Content(channels, movies, series) to null
+        fun <T> keep(loaded: Boolean, now: List<T>, before: List<T>) = if (before.isNotEmpty() && (!loaded || now.isEmpty())) before else now
+        return Store.Content(
+            channels,
+            keep(moviesLoaded.isSuccess && vodGroups != null, movies, old.movies),
+            keep(seriesLoaded.isSuccess && seriesGroups != null, series, old.series),
+        ) to null
     }
 
     /** Folgen einer Serie (Xtream), mit abspielbarer Adresse. */
@@ -165,12 +185,19 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
     /**
      * TV-Guide aller Playlists einlesen: eigene Adressen und die des Anbieters, danach das freie EPG für Sender ohne
      * Programm. Nur die nächsten 7 Tage (und der heutige Rückblick) der Sender, die es in den Playlists gibt.
+     *
+     * Fällt eine Quelle aus, behalten die Sender ohne neues Programm ihr bisheriges; fallen alle aus, bleibt der TV-Guide,
+     * wie er ist (früher war er dann bis zum nächsten Laden in 8 Stunden leer).
      */
     suspend fun syncGuide() = mutex.withLock {
         try {
+            val failures = ArrayList<String>()
+            var loaded = 0
+            val before = store.rawGuide
             val result = withContext(Dispatchers.IO) {
                 val channels = store.channels()
                 val guide = HashMap<String, MutableList<Programme>>()
+                val partial = HashMap<String, MutableList<Programme>>()
                 val now = System.currentTimeMillis()
                 val from = now - DAY
                 val until = now + 7 * DAY
@@ -185,13 +212,34 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
                     if (missing.isEmpty()) break
                     if (!EpgSources.relevant(url, missing.map { it.name })) continue
                     _status.value = "TV-Guide: ${EpgSources.label(url)} …"
-                    runCatching { readGuide(url, missing, from, until, guide) }
+                    val part = HashMap<String, MutableList<Programme>>()
+                    runCatching { readGuide(url, missing, from, until, part) }
+                        .onSuccess {
+                            loaded++
+                            guide += part
+                        }
+                        .onFailure {
+                            de.ayutv.desktop.Log.warn("TV-Guide: ${EpgSources.label(url)} nicht geladen (${it.javaClass.simpleName}: ${it.message})")
+                            failures += "${EpgSources.label(url)} nicht geladen (${it.message ?: it.javaClass.simpleName})"
+                            // Mittendrin abgebrochen: Was schon da ist, ergänzt unten das bisherige Programm.
+                            part.forEach { (key, list) -> partial.getOrPut(key) { ArrayList() } += list }
+                        }
                 }
                 eventProgrammes(channels.filter { it.key !in guide }, now, guide)
+                if (failures.isNotEmpty()) {
+                    for (c in channels) {
+                        if (c.key in guide) continue
+                        val kept = partial[c.key].orEmpty() + before[c.key].orEmpty().filter { it.stop > from }
+                        if (kept.isNotEmpty()) guide[c.key] = kept.toMutableList()
+                    }
+                }
                 guide.mapValues { (_, list) -> list.sortedBy { it.start }.distinctBy { it.start } }
             }
             store.setGuide(result)
-            store.updateUser { it.copy(guideSyncedAt = System.currentTimeMillis()) }
+            // Keine einzige Quelle erreichbar: in einer Stunde wieder, nicht erst in acht.
+            val outage = loaded == 0 && failures.isNotEmpty()
+            store.updateUser { it.copy(guideSyncedAt = System.currentTimeMillis() - if (outage) GUIDE_EVERY - GUIDE_RETRY else 0L) }
+            if (outage && before.isNotEmpty()) throw IOException(failures.first() + " – bisheriges Programm bleibt")
         } finally {
             _status.value = null
         }
@@ -298,5 +346,7 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
         private const val DAY = 24 * 3_600_000L
         const val PLAYLIST_EVERY = 12 * 3_600_000L
         const val GUIDE_EVERY = 8 * 3_600_000L
+        /** Nach einem Ausfall aller TV-Guide-Quellen. */
+        const val GUIDE_RETRY = 3_600_000L
     }
 }

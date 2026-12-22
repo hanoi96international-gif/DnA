@@ -153,7 +153,13 @@ object WatchLog {
         recent.filter { it.minBufferS >= 0 }.minByOrNull { it.minBufferS }?.let { out.append("Puffer am knappsten: ${it.minBufferS} s (${it.channel}, ${time(it.at)})\n") }
         out.append("Verworfene Bilder: ${recent.sumOf { it.droppedFrames }}, Player-Fehler: ${recent.sumOf { it.errors }}\n")
         // Verworfene Bilder je Tonweg: zeigt, ob das Dekodieren von Dolby im Gerät das Bild bremst.
-        val byAudio = recent.filter { it.audio.isNotBlank() }.groupBy { if (it.audio.endsWith("im Gerät")) "Ton im Gerät dekodiert" else "Ton durchgereicht" }
+        val byAudio = recent.filter { it.audio.isNotBlank() }.groupBy {
+            when {
+                it.audio.endsWith("im Gerät") -> "Ton im Gerät dekodiert"
+                it.audio.endsWith("nicht gestartet") -> "ohne Ton (nicht gestartet)"
+                else -> "Ton durchgereicht"
+            }
+        }
         if (byAudio.size > 1 || byAudio.values.any { list -> list.any { it.droppedFrames > 0 } }) {
             out.append("Verworfene Bilder je Ton: " + byAudio.entries.joinToString { (way, list) ->
                 "$way ${list.sumOf { it.droppedFrames }} (${list.size} Sender)"

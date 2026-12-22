@@ -1,8 +1,7 @@
 package de.ayutv.data.parse
 
-import java.time.LocalDate
-import java.time.LocalDateTime
-import java.time.ZoneOffset
+import java.util.Calendar
+import java.util.GregorianCalendar
 import java.util.Locale
 
 /**
@@ -25,6 +24,7 @@ object EventNames {
     /** Dauer, wenn der Name nur den Beginn nennt. */
     const val DEFAULT_MS = 150 * 60_000L
     private const val STALE_LIVE_MS = 6 * 60 * 60_000L
+    private const val DAY_MS = 24 * 60 * 60_000L
 
     private val STATE = Regex(Hid.s("GkYtRCIzazSmcTASNF03OXozrW44HS5COipyNKd1IQAlSDAqcTOtYDcGJEl9CnU="), RegexOption.IGNORE_CASE)
     private val DAY_MONTH_TIME = Regex(Hid.s("GkZ+Fw8XOgCiJD4zOh94ZWoG7TYYHWoEa35LPrg4aFw8BAglPHKYSGk0IAAulZOZZ8rSrffuyJWrB7g6aBNocXppSynoIRgKOhx4ZGpz+SEYCjofKX8/ZflVN0VpdhV7TQe4O2haPAR9aQ=="))
@@ -127,14 +127,27 @@ object EventNames {
 
     private fun at(year: Int, month: Int, day: Int, hour: Int, minute: Int, zone: String?): Long? = runCatching {
         val offset = ZONES[zone?.uppercase(Locale.ROOT)] ?: 1 // ohne Angabe: deutsche Zeit (Winter)
-        LocalDateTime.of(year, month, day, hour, minute).toInstant(ZoneOffset.ofHours(offset)).toEpochMilli()
+        utc(year, month, day, hour, minute) - offset * 3_600_000L
     }.getOrNull()
 
+    /**
+     * Zeitpunkt in UTC (ms); wirft bei unmöglichen Angaben (30. Februar, 25 Uhr). Ohne java.time: Das gibt es erst ab
+     * Android 8, auf Fire OS 6 (Android 7.1) brach daran das Einlesen der Event-Sender ab.
+     */
+    internal fun utc(year: Int, month: Int, day: Int, hour: Int = 0, minute: Int = 0): Long =
+        GregorianCalendar(java.util.TimeZone.getTimeZone("UTC"), Locale.ROOT).run {
+            clear()
+            isLenient = false
+            set(year, month - 1, day, hour, minute, 0)
+            timeInMillis
+        }
+
     /** Jahr zu Tag und Monat ohne Jahresangabe: das, bei dem das Datum am nächsten an [now] liegt (Jahreswechsel). */
-    private fun nearestYear(month: Int, day: Int, now: Long): Int {
-        val today = java.time.Instant.ofEpochMilli(now).atOffset(ZoneOffset.UTC).toLocalDate()
-        return listOf(today.year - 1, today.year, today.year + 1).minByOrNull { y ->
-            runCatching { kotlin.math.abs(LocalDate.of(y, month, day).toEpochDay() - today.toEpochDay()) }.getOrDefault(Long.MAX_VALUE)
-        } ?: today.year
+    internal fun nearestYear(month: Int, day: Int, now: Long): Int {
+        val year = GregorianCalendar(java.util.TimeZone.getTimeZone("UTC"), Locale.ROOT).apply { timeInMillis = now }.get(Calendar.YEAR)
+        val today = Math.floorDiv(now, DAY_MS)
+        return listOf(year - 1, year, year + 1).minByOrNull { y ->
+            runCatching { kotlin.math.abs(Math.floorDiv(utc(y, month, day), DAY_MS) - today) }.getOrDefault(Long.MAX_VALUE)
+        } ?: year
     }
 }

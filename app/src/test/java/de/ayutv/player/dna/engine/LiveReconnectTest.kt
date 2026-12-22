@@ -92,4 +92,119 @@ class LiveReconnectTest {
         assertTrue("Zeit springt zurück: ${second.minOf { it.timeUs }} ≤ $firstPassEnd", second.minOf { it.timeUs } > firstPassEnd)
         assertEquals(video.map { it.timeUs }.toSet().size, video.size)
     }
+
+    /**
+     * Anbieter mit nur einer erlaubten Verbindung: Eine zweite lehnt er mit HTTP 460 ab, auch noch [releaseMs] nachdem die
+     * erste zu ist (Kurzbericht 12.12.: RTL – 28× „HTTP 460“ in unter einer Minute, der Sender kam nie).
+     */
+    private inner class OneConnectionProvider(private val releaseMs: Long) : AutoCloseable {
+        private val server = java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+        private var current: java.net.Socket? = null
+        private var releasedAt = 0L
+        /** Neue Anfrage, während die App die vorige Verbindung noch offen hielt. */
+        val overlaps = AtomicInteger()
+        val refused = AtomicInteger()
+        val accepted = AtomicInteger()
+
+        fun url(channel: String) = "http://127.0.0.1:${server.localPort}/live/$channel.ts"
+
+        init {
+            kotlin.concurrent.thread(isDaemon = true) {
+                while (true) {
+                    val socket = runCatching { server.accept() }.getOrNull() ?: break
+                    kotlin.concurrent.thread(isDaemon = true) { runCatching { socket.use(::handle) } }
+                }
+            }
+        }
+
+        private fun hungUp(socket: java.net.Socket): Boolean = try {
+            socket.soTimeout = 200
+            socket.getInputStream().read() < 0
+        } catch (e: java.net.SocketTimeoutException) {
+            false
+        } catch (e: java.io.IOException) {
+            true
+        }
+
+        @Synchronized private fun admit(socket: java.net.Socket): Boolean {
+            current?.let { old ->
+                if (!hungUp(old)) overlaps.incrementAndGet() else {
+                    current = null
+                    releasedAt = System.currentTimeMillis()
+                }
+            }
+            if (current != null || System.currentTimeMillis() - releasedAt < releaseMs) return false
+            current = socket
+            return true
+        }
+
+        private fun handle(socket: java.net.Socket) {
+            val input = socket.getInputStream()
+            var ends = 0
+            while (ends < 2) when (input.read()) {
+                -1 -> return
+                '\n'.code -> ends++
+                '\r'.code -> Unit
+                else -> ends = 0
+            }
+            val out = socket.getOutputStream()
+            if (!admit(socket)) {
+                refused.incrementAndGet()
+                out.write("HTTP/1.1 460 Limit\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                return
+            }
+            accepted.incrementAndGet()
+            out.write("HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n".toByteArray())
+            out.write(file)
+            // Danach Füllpakete: Die Verbindung bleibt offen, wie bei einem laufenden Sender.
+            val filler = ByteArray(188) { if (it == 0) 0x47 else if (it == 1) 0x1F else if (it == 2) 0xFF.toByte() else if (it == 3) 0x10 else 0 }
+            while (true) {
+                out.write(filler)
+                Thread.sleep(50)
+            }
+        }
+
+        override fun close() = server.close()
+    }
+
+    @Test
+    fun zappingWithOnlyOneAllowedConnectionArrives() {
+        val samples = AtomicInteger()
+        val errors = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val generation = AtomicInteger()
+        val sink = object : DnaReader.Sink {
+            override fun alive(gen: Int) = gen == generation.get()
+            override fun onPrepared(durationUs: Long, seekable: Boolean, live: Boolean) = Unit
+            override fun onTracks(tracks: List<Track>) = Unit
+            override fun onSample(sample: Sample, gen: Int) { if (gen == generation.get()) samples.incrementAndGet() }
+            override fun onEnded() = Unit
+            override fun onError(message: String, fatal: Boolean) { if (fatal) errors += message }
+            override fun onInfo(text: String) = Unit
+            override fun onReconnect() = Unit
+            override fun awaitRoom(gen: Int, limitUs: Long) = Unit
+            override val lastMediaUs: Long get() = 0L
+        }
+        OneConnectionProvider(releaseMs = 2_000).use { provider ->
+            val reader = DnaReader(OkHttpClient(), DnaReader.Config(), sink)
+            fun zapTo(channel: String): Boolean {
+                val gen = generation.incrementAndGet()
+                samples.set(0)
+                reader.open(provider.url(channel), null, null, live = true)
+                reader.start(gen, 0, true) { _, block -> block() }
+                val until = System.currentTimeMillis() + 15_000
+                while (samples.get() < 20 && System.currentTimeMillis() < until) Thread.sleep(20)
+                return samples.get() >= 20
+            }
+            assertTrue("erster Sender", zapTo("eins"))
+            assertTrue("RTL kommt nicht: $errors", zapTo("rtl"))
+            assertTrue("dritter Sender: $errors", zapTo("drei"))
+            reader.stop()
+            reader.close()
+            assertEquals("vorige Verbindung war beim Umschalten noch offen", 0, provider.overlaps.get())
+            assertEquals(3, provider.accepted.get())
+            // Zwei Ablehnungen je Umschalten (sofort, nach 1,5 s), dann ist die alte frei – kein Dauerfeuer.
+            assertTrue("${provider.refused.get()} Ablehnungen", provider.refused.get() in 2..4)
+            assertEquals(emptyList<String>(), errors.toList())
+        }
+    }
 }

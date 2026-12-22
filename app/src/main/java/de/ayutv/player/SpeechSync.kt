@@ -244,8 +244,10 @@ object SpeechSync {
     fun confirmed(percent: Int?): Boolean = percent != null && percent >= MIN_MATCH_PERCENT
 
     /** [signal] aus [SpeechActivity.signal], [cues] Start/Ende der geladenen Untertitel (Dateizeit, ms). */
-    fun estimate(signal: FloatArray, cues: List<Pair<Long, Long>>): SubtitleSync.Fit? {
-        val e = evaluate(signal, cues)
+    fun estimate(signal: FloatArray, cues: List<Pair<Long, Long>>): SubtitleSync.Fit? = estimate(signal, cues, evaluate(signal, cues))
+
+    /** Wie oben, mit der schon berechneten Bewertung [e] über alle Verschiebungen. */
+    private fun estimate(signal: FloatArray, cues: List<Pair<Long, Long>>, e: Evaluation?): SubtitleSync.Fit? {
         // Eindeutig: weit über dem Rauschen und deutlich vor der zweitbesten Lösung.
         if (e != null && e.z >= MIN_Z && e.z >= e.runnerUpZ * CLEAR) return SubtitleSync.Fit(e.timing, (e.z * 10).toInt(), e.heardSeconds)
         // Die meisten Dateien liegen nur Sekunden neben dem Film. Nur dort gesucht gibt es viel weniger zufällige Gipfel:
@@ -378,6 +380,21 @@ object SpeechSync {
         if (winner.z < COMPARE_MIN_Z || winner.z < winner.runnerUpZ * COMPARE_CLEAR || winner.z < others * COMPARE_MARGIN) return null
         return best
     }
+
+    /**
+     * Keine Datei liegt vor allen anderen ([pickBest]), aber eine passt für sich eindeutig – mit derselben Grenze, mit der
+     * eine geladene Datei übernommen wird ([estimate], fragliche Lagen nur mit [confirmed]). Mehrere Dateien desselben Films
+     * liegen am Ton gleich gut und nahmen sich in [pickBest] gegenseitig den Vorsprung: Kurzbericht 22.12.: vier Runden „keine
+     * passt klar besser“ (Güte 5,4 und 5,2 gegen 3,1), ausgerichtet erst nach 570 s – mit einer der verglichenen Dateien.
+     * [files] und [evaluations] gehören zusammen; Index der Datei mit der höchsten Güte und ihre Lage, sonst null.
+     */
+    fun pickFitting(signal: FloatArray, files: List<List<Pair<Long, Long>>>, evaluations: List<Evaluation?>): Pair<Int, SubtitleSync.Fit>? =
+        files.indices.mapNotNull { i ->
+            // Weit unter jeder Grenze: die zweite, nahe Suche sparen (Rechenzeit auf dem Stick).
+            val e = evaluations[i]?.takeIf { it.z >= PICK_FITTING_MIN_Z } ?: return@mapNotNull null
+            val fit = estimate(signal, files[i], e) ?: return@mapNotNull null
+            if (suspect(fit.timing) && !confirmed(matchPercent(signal, files[i], fit.timing))) null else i to fit
+        }.maxByOrNull { it.second.votes }
 
     private class Found(val ratio: Double, offset: Long, val z: Double, val secondZ: Double) {
         val timing = SubtitleTiming(ratio, offset)
@@ -535,6 +552,8 @@ object SpeechSync {
     /** Gemessen (SpeechSyncTest): Dateien anderer Filme erreichen bis 5,8, die richtige nach 90 s Gespräch meist über 5,7. */
     const val COMPARE_MIN_Z = 5.8
     private const val COMPARE_MARGIN = 1.3
+    /** Die beste Lage überhaupt liegt nie unter der besten nahen: darunter kann auch die nahe [NEAR_MIN_Z] nicht erreichen. */
+    private const val PICK_FITTING_MIN_Z = NEAR_MIN_Z
     private const val COMPARE_CLEAR = 1.15
     private const val LINGER_MS = 500L
     private const val CLEAR = 1.3

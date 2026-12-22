@@ -26,6 +26,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -37,6 +38,7 @@ import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.CardBorder
 import androidx.tv.material3.CardColors
 import androidx.tv.material3.CardDefaults
+import androidx.tv.material3.CardShape
 import androidx.tv.material3.ClickableSurfaceBorder
 import androidx.tv.material3.ClickableSurfaceColors
 import androidx.tv.material3.ClickableSurfaceDefaults
@@ -247,14 +249,35 @@ fun Card(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
+    shape: CardShape = CardDefaults.shape(),
     colors: CardColors = CardDefaults.colors(),
+    focusedScale: Float = 1.1f,
     border: CardBorder = CardDefaults.border(),
     content: @Composable ColumnScope.() -> Unit,
-) = androidx.tv.material3.Card(
-    onClick = onClick,
-    modifier = modifier.touchClick(onClick, onLongClick),
-    onLongClick = onLongClick,
-    colors = colors,
-    border = border,
-    content = content,
-)
+) {
+    val reduced = de.ayutv.ui.UiPerformance.reduced
+    androidx.tv.material3.Card(
+        onClick = onClick,
+        modifier = modifier.touchClick(onClick, onLongClick).then(if (reduced) Modifier.snapScale(focusedScale) else Modifier),
+        onLongClick = onLongClick,
+        shape = shape,
+        colors = colors,
+        scale = CardDefaults.scale(focusedScale = if (reduced) 1f else focusedScale),
+        border = border,
+        content = content,
+    )
+}
+
+/**
+ * Gewählte Karte sofort in voller Größe statt 0,3 s lang zu wachsen (schwache Geräte): Jeder Tastendruck kostete sonst rund
+ * 18 ganze Bilder, die der Stick nicht rechtzeitig schafft (Kurzbericht 22.12.: 75–89 % der Bilder auf Start, Filme und
+ * Serien über 25 ms) – die Auswahl hinkte der Taste hinterher. Liest den Fokus nur beim Zeichnen, baut nichts neu auf.
+ */
+private fun Modifier.snapScale(focusedScale: Float): Modifier = composed {
+    val focused = remember { mutableStateOf(false) }
+    Modifier.onFocusChanged { focused.value = it.hasFocus }.graphicsLayer {
+        val scale = if (focused.value) focusedScale else 1f
+        scaleX = scale
+        scaleY = scale
+    }
+}

@@ -27,6 +27,8 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
         /** Probe in Medienzeit. */
         fun onSample(sample: Sample, gen: Int)
         fun onEnded()
+        /** Lesen mitten im Film endgültig gescheitert (Verbindung weg): Der Vorrat läuft noch aus, das Ende ist es nicht. */
+        fun onBroken(message: String) = onEnded()
         fun onError(message: String, fatal: Boolean)
         fun onInfo(text: String)
         /** Live neu verbunden: Decoder frisch ab dem nächsten Schlüsselbild. */
@@ -47,24 +49,43 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
     @Volatile private var reconnectUrl: String? = null
     @Volatile private var userAgent: String? = null
     @Volatile private var liveHint = true
-    @Volatile private var call: okhttp3.Call? = null
-    private val sourceLock = Object()
-    private var container: ContainerDemuxer? = null
-    @Volatile private var byteSource: ByteSource? = null
-    private var sourceKind: SourceKind? = null
-    private var hls: HlsLoader? = null
-    @Volatile private var tsFileBaseUs = Long.MIN_VALUE
-    /** Zeitbasis der Quelle (TS/HLS): Medienzeit = PTS − Basis. */
-    @Volatile private var timeBaseUs = Long.MIN_VALUE
-    @Volatile private var rebaseToUs = Long.MIN_VALUE
+    /**
+     * Zustand einer geöffneten Quelle. Jede [open] legt einen neuen an: Der Lese-Thread der vorigen Quelle arbeitet auf seinem
+     * eigenen weiter, bis er endet. Früher teilten sich alle eine Sperre – wer einen Film verließ, während er noch verband,
+     * wartete im Hauptthread, bis die Verbindung stand oder ablief (die App reagierte so lange nicht).
+     */
+    private class Session {
+        /** Nur Lese-Threads: Nach dem Spulen wartet der neue, bis der alte die Quelle losgelassen hat. */
+        val lock = Object()
+        @Volatile var closed = false
+        @Volatile var call: okhttp3.Call? = null
+        @Volatile var byteSource: ByteSource? = null
+        @Volatile var hls: HlsLoader? = null
+        @Volatile var kind: SourceKind? = null
+        var container: ContainerDemuxer? = null
+        @Volatile var tsFileBaseUs = Long.MIN_VALUE
+        /** Zeitbasis der Quelle (TS/HLS): Medienzeit = PTS − Basis. */
+        @Volatile var timeBaseUs = Long.MIN_VALUE
+        @Volatile var rebaseToUs = Long.MIN_VALUE
+        @Volatile var durationUs = -1L
+        @Volatile var seekable = false
+        @Volatile var live = true
+
+        /** Laufenden Abruf abbrechen, ohne zu warten. */
+        fun abort() {
+            call?.cancel()
+            call = null
+            (byteSource as? HttpByteSource)?.abort()
+            hls?.abort()
+        }
+    }
+
+    @Volatile private var session = Session()
     private var thread: Thread? = null
 
-    @Volatile var durationUs: Long = -1
-        private set
-    @Volatile var seekable = false
-        private set
-    @Volatile var live = true
-        private set
+    val durationUs: Long get() = session.durationUs
+    val seekable: Boolean get() = session.seekable
+    val live: Boolean get() = session.live
 
     /** Neue Quelle (alles Vorherige wird geschlossen). */
     fun open(url: String, userAgent: String?, reconnectUrl: String?, live: Boolean) {
@@ -74,69 +95,57 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
         this.reconnectUrl = reconnectUrl
         this.userAgent = userAgent
         this.liveHint = live
-        this.live = live
-        durationUs = -1
-        seekable = false
-        timeBaseUs = Long.MIN_VALUE
-        rebaseToUs = Long.MIN_VALUE
-        tsFileBaseUs = Long.MIN_VALUE
+        session = Session().also { it.live = live }
     }
 
     val hasUrl: Boolean get() = url != null
 
     /** Lesen ab [startUs] auf einem eigenen Thread (für Generation [gen] des Aufrufers). */
     fun start(gen: Int, startUs: Long, first: Boolean, guard: (String, () -> Unit) -> Unit) {
-        thread = thread(name = "dna-net", isDaemon = true) { guard("Lesen") { readerLoop(gen, startUs, first) } }
+        val target = session
+        thread = thread(name = "dna-net", isDaemon = true) { guard("Lesen") { target.readerLoop(gen, startUs, first) } }
     }
 
-    /** Laufenden Abruf abbrechen (Spulen, Stopp); die Quelle eines Films bleibt für das nächste [start]. */
+    /** Laufenden Abruf abbrechen (Spulen, Stopp); die Quelle eines Films bleibt für das nächste [start]. Wartet nie. */
     fun stop() {
-        call?.cancel()
-        call = null
-        (byteSource as? HttpByteSource)?.abort()
+        session.abort()
         thread?.interrupt()
         thread = null
     }
 
-    /** Quelle schließen. */
+    /** Quelle schließen. Wartet nie (läuft im Hauptthread). */
     fun close() {
-        val source = byteSource
-        byteSource = null
-        synchronized(sourceLock) {
-            container = null
-            sourceKind = null
-            hls = null
-        }
-        source?.let { runCatching { it.close() } }
+        val old = session
+        old.closed = true
+        old.abort()
+        old.byteSource?.let { runCatching { it.close() } }
+        session = Session().also { it.live = old.live }
     }
 
-    private fun readerLoop(gen: Int, startUs: Long, first: Boolean) {
-        val kind = synchronized(sourceLock) { sourceKind } ?: detect(gen) ?: return
-        when (kind) {
+    private fun Session.readerLoop(gen: Int, startUs: Long, first: Boolean) {
+        when (kind ?: detect(gen) ?: return) {
             SourceKind.LIVE_TS -> readLiveTs(gen)
-            SourceKind.TS_FILE -> synchronized(sourceLock) { readTsFile(gen, startUs) }
-            SourceKind.CONTAINER -> synchronized(sourceLock) { readContainer(gen, startUs, first) }
-            SourceKind.HLS -> synchronized(sourceLock) { readHls(gen, startUs) }
+            SourceKind.TS_FILE -> synchronized(lock) { readTsFile(gen, startUs) }
+            SourceKind.CONTAINER -> synchronized(lock) { readContainer(gen, startUs, first) }
+            SourceKind.HLS -> synchronized(lock) { readHls(gen, startUs) }
         }
     }
 
     /** Art der Quelle: an der Adresse, sonst an den ersten Bytes. */
-    private fun detect(gen: Int): SourceKind? {
+    private fun Session.detect(gen: Int): SourceKind? {
         val target = url ?: return null
         val path = target.substringBefore('?').lowercase()
         val ext = path.substringAfterLast('/').substringAfterLast('.', "")
-        val kind = when {
+        return when {
             ext == "m3u8" || ext == "m3u" -> SourceKind.HLS
             ext in setOf("mkv", "webm", "mk3d", "mka", "mp4", "m4v", "mov", "m4a", "3gp") -> SourceKind.CONTAINER
             ext in setOf("ts", "mts", "m2ts", "trp") -> if (liveHint) SourceKind.LIVE_TS else SourceKind.TS_FILE
             liveHint && target.startsWith("http://127.0.0.1") -> SourceKind.LIVE_TS
-            else -> sniff(gen, target, liveHint) ?: return null
-        }
-        synchronized(sourceLock) { sourceKind = kind }
-        return kind
+            else -> sniff(gen, target, liveHint)
+        }.also { kind = it }
     }
 
-    private fun sniff(gen: Int, target: String, liveHint: Boolean): SourceKind? {
+    private fun Session.sniff(gen: Int, target: String, liveHint: Boolean): SourceKind? {
         return try {
             val request = Request.Builder().url(target).header("Range", "bytes=0-1023").apply { userAgent?.let { header("User-Agent", it) } }.build()
             val c = http.newCall(request)
@@ -169,7 +178,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
     }
 
     /** Medienzeit aus einer Quellzeit (TS/HLS). */
-    private fun rebase(sample: Sample): Sample {
+    private fun Session.rebase(sample: Sample): Sample {
         if (timeBaseUs == Long.MIN_VALUE || rebaseToUs != Long.MIN_VALUE) {
             val to = if (rebaseToUs != Long.MIN_VALUE) rebaseToUs else 0L
             timeBaseUs = sample.timeUs - to
@@ -184,7 +193,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
      * verworfen (Bild nach Zeitstempel, auch mit B-Bildern; Ton bis zum letzten gespielten). Springt die Uhr (anderer
      * Server, Datei von vorn), geht es lückenlos mit neuer Zeitbasis ab dem nächsten Schlüsselbild weiter.
      */
-    private inner class LiveSeam {
+    private inner class LiveSeam(private val source: Session) {
         private var afterReconnect = false
         private var dedupe = false
         private var needKey = false
@@ -199,10 +208,10 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
 
         fun accept(raw: Sample): Sample? {
             val kind = raw.track.codec.kind
-            if (kind == Kind.TEXT) return rebase(raw)
+            if (kind == Kind.TEXT) return source.rebase(raw)
             if (afterReconnect) {
                 afterReconnect = false
-                val expected = if (timeBaseUs == Long.MIN_VALUE) Long.MIN_VALUE else raw.timeUs - timeBaseUs
+                val expected = if (source.timeBaseUs == Long.MIN_VALUE) Long.MIN_VALUE else raw.timeUs - source.timeBaseUs
                 val last = sink.lastMediaUs
                 if (expected != Long.MIN_VALUE && expected in (last - SEAM_BACK_US)..(last + SEAM_AHEAD_US)) {
                     dedupe = true
@@ -212,7 +221,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 } else {
                     dedupe = false
                     needKey = true
-                    rebaseToUs = last
+                    source.rebaseToUs = last
                     DnaLog.i(TAG, "Neu verbunden: Zeitsprung, neue Zeitbasis ab dem nächsten Schlüsselbild")
                 }
             }
@@ -233,13 +242,13 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 if (dedupe && previous != null && raw.timeUs <= previous) return null
                 lastAudio[raw.track.id] = raw.timeUs
             }
-            return rebase(raw)
+            return source.rebase(raw)
         }
     }
 
-    private fun readLiveTs(gen: Int) {
+    private fun Session.readLiveTs(gen: Int) {
         var attempt = 0
-        val seam = LiveSeam()
+        val seam = LiveSeam(this)
         val demuxer = TsDemuxer(object : TsDemuxer.Output {
             override fun onTracks(tracks: List<Track>) = sink.onTracks(tracks)
             override fun onSample(sample: Sample) {
@@ -265,7 +274,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 val request = Request.Builder().url(target).apply { userAgent?.let { header("User-Agent", it) } }.build()
                 val current = http.newCall(request)
                 call = current
-                if (!sink.alive(gen)) return
+                if (closed || !sink.alive(gen)) return
                 current.execute().use { response ->
                     if (!response.isSuccessful) {
                         val code = response.code
@@ -321,18 +330,26 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
         }
     }
 
-    private fun openByteSource(): ByteSource {
+    private fun Session.openByteSource(): ByteSource {
         byteSource?.let { return it }
         val target = url ?: throw IOException("keine Adresse")
         // Datei: „file:…“, „/…“ oder unter Windows „C:\…“.
-        val source = if (target.startsWith("file:") || target.startsWith("/") || WINDOWS_PATH.matches(target.take(3))) {
-            FileByteSource(java.io.File(if (target.startsWith("file:")) java.net.URI(target).path else target))
-        } else HttpByteSource(http, target, userAgent).also { it.connect() }
-        byteSource = source
-        return source
+        return if (target.startsWith("file:") || target.startsWith("/") || WINDOWS_PATH.matches(target.take(3))) {
+            FileByteSource(java.io.File(if (target.startsWith("file:")) java.net.URI(target).path else target)).also { byteSource = it }
+        } else HttpByteSource(http, target, userAgent).also {
+            // Vor dem Verbinden bekannt machen: Nur so bricht [stop] auch die erste Anfrage ab.
+            byteSource = it
+            if (closed) it.close()
+            try {
+                it.connect()
+            } catch (e: IOException) {
+                byteSource = null
+                throw e
+            }
+        }
     }
 
-    private fun readContainer(gen: Int, startUs: Long, first: Boolean) {
+    private fun Session.readContainer(gen: Int, startUs: Long, first: Boolean) {
         try {
             var demuxer = container
             if (demuxer == null) {
@@ -341,14 +358,21 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 reader.readFully(head)
                 reader.seek(0)
                 demuxer = if (MkvDemuxer.sniff(head)) MkvDemuxer(reader) else Mp4Demuxer(reader)
-                val info = demuxer.init()
+                // Kopf und Verzeichnis: nur springen, wenn der Server das kann – sonst lüde die App die halbe Datei, bevor sie anfängt.
+                val remote = byteSource as? HttpByteSource
+                remote?.skipLimit = HEADER_SKIP_LIMIT
+                val info = try { demuxer.init() } finally { remote?.skipLimit = Long.MAX_VALUE }
+                val canJump = info.seekable && remote?.rangeSupported != false
+                if (!sink.alive(gen)) return
                 container = demuxer
                 durationUs = info.durationUs
-                seekable = info.seekable
+                seekable = canJump
                 live = false
                 sink.onTracks(info.tracks)
-                sink.onPrepared(info.durationUs, info.seekable, false)
-                if (startUs > 0) demuxer.seek(startUs)
+                sink.onPrepared(info.durationUs, canJump, false)
+                if (startUs > 0) {
+                    if (canJump) demuxer.seek(startUs) else sink.onInfo("Server kann nicht springen – Film beginnt von vorn")
+                }
             } else {
                 demuxer.seek(startUs)
             }
@@ -363,21 +387,24 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
             return
         } catch (e: Exception) {
             if (!sink.alive(gen)) return
-            DnaLog.i(TAG, "Datei: ${e.message}")
-            if (first && container == null) sink.onError("Datei lässt sich nicht lesen (${e.message})", fatal = true)
-            else {
-                sink.onInfo("Lesefehler (${e.message}) – Ende")
-                sink.onEnded()
+            DnaLog.i(TAG, "Datei: ${e.javaClass.simpleName} ${e.message}")
+            when {
+                container == null -> sink.onError("Datei lässt sich nicht lesen (${e.message})", fatal = true)
+                // Datei hört mitten in einer Probe auf (unvollständig hochgeladen): Mehr gibt es nicht.
+                e is java.io.EOFException -> sink.onEnded()
+                // Früher galt das als Ende des Films: Er schloss sich mittendrin bzw. die nächste Folge begann.
+                else -> sink.onBroken("Verbindung zum Film abgebrochen (${e.message})")
             }
         }
     }
 
-    private fun readTsFile(gen: Int, startUs: Long) {
+    private fun Session.readTsFile(gen: Int, startUs: Long) {
         try {
             val source = openByteSource()
             val reader = SourceReader(source)
             if (tsFileBaseUs == Long.MIN_VALUE) {
                 val (firstUs, lastUs) = tsTimes(reader)
+                if (!sink.alive(gen)) return
                 tsFileBaseUs = firstUs
                 durationUs = if (lastUs > firstUs) lastUs - firstUs else -1
                 seekable = source.length > 0 && durationUs > 0
@@ -414,8 +441,8 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
             return
         } catch (e: Exception) {
             if (!sink.alive(gen)) return
-            sink.onError("Datei lässt sich nicht lesen (${e.message})", fatal = durationUs < 0)
-            sink.onEnded()
+            if (tsFileBaseUs == Long.MIN_VALUE) sink.onError("Datei lässt sich nicht lesen (${e.message})", fatal = true)
+            else sink.onBroken("Verbindung zum Film abgebrochen (${e.message})")
         }
     }
 
@@ -449,13 +476,15 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
         return (if (firstUs == Long.MIN_VALUE) 0 else firstUs) to lastUs
     }
 
-    private fun readHls(gen: Int, startUs: Long) {
+    private fun Session.readHls(gen: Int, startUs: Long) {
         try {
-            val loader = hls ?: HlsLoader(http, userAgent, { sink.alive(gen) }, config.maxVideoHeight, config.maxBandwidth).also {
-                it.open(url ?: return)
+            val loader = hls?.takeIf { it.media != null } ?: HlsLoader(http, userAgent, { sink.alive(gen) }, config.maxVideoHeight, config.maxBandwidth).also {
+                // Vor dem Laden bekannt machen: Nur so bricht [stop] auch die erste Anfrage ab.
                 hls = it
+                it.open(url ?: return)
             }
-            loader.running = { sink.alive(gen) }
+            loader.running = { !closed && sink.alive(gen) }
+            if (!sink.alive(gen)) return
             live = loader.live
             durationUs = if (loader.live) -1 else loader.media?.durationUs ?: -1
             seekable = !loader.live && durationUs > 0
@@ -521,6 +550,14 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
         private const val SEAM_BACK_US = 60_000_000L
         private const val SEAM_AHEAD_US = 15_000_000L
         private const val RECENT_VIDEO = 600
+        /** Kopf einer Datei lesen: kann der Server nicht springen, höchstens so weit überlesen (Anfang größer Kopfdaten). */
+        private const val HEADER_SKIP_LIMIT = 32L * 1024 * 1024
         private val WINDOWS_PATH = Regex("""[A-Za-z]:[\\/]""")
     }
 }
+
+/** Film: weniger Vorrat als das von Bild oder Ton gilt als „fast nichts“. */
+private const val STARVED_US = 2_000_000L
+
+/** Vorrat einer Spur (letzte Probe [lastUs], null = leer) reicht bei [nowUs] keine [STARVED_US] weit. */
+internal fun trackStarved(lastUs: Long?, nowUs: Long): Boolean = lastUs == null || lastUs < nowUs + STARVED_US

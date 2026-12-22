@@ -195,23 +195,33 @@ internal class HlsLoader(
     private var lastSequence = -1L
     private val keys = HashMap<String, ByteArray>()
     private val inits = HashMap<String, ByteArray>()
+    @Volatile private var call: okhttp3.Call? = null
 
-    fun get(url: String): ByteArray {
-        val request = Request.Builder().url(url).apply { userAgent?.let { header("User-Agent", it) } }.build()
-        http.newCall(request).execute().use { r ->
+    /** Laufenden Abruf abbrechen (Spulen, Stopp), ohne zu warten. */
+    fun abort() {
+        call?.cancel()
+        call = null
+    }
+
+    private fun fetch(request: Request): ByteArray {
+        val current = http.newCall(request)
+        call = current
+        if (!running()) throw IOException("abgebrochen")
+        current.execute().use { r ->
             if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
             return r.body.bytes()
         }
     }
 
+    fun get(url: String): ByteArray =
+        fetch(Request.Builder().url(url).apply { userAgent?.let { header("User-Agent", it) } }.build())
+
     private fun getRange(url: String, range: Pair<Long, Long>?): ByteArray {
         if (range == null) return get(url)
-        val request = Request.Builder().url(url).header("Range", "bytes=${range.second}-${range.second + range.first - 1}")
-            .apply { userAgent?.let { header("User-Agent", it) } }.build()
-        http.newCall(request).execute().use { r ->
-            if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
-            return r.body.bytes()
-        }
+        return fetch(
+            Request.Builder().url(url).header("Range", "bytes=${range.second}-${range.second + range.first - 1}")
+                .apply { userAgent?.let { header("User-Agent", it) } }.build(),
+        )
     }
 
     /** Übersicht bzw. Abschnittsliste laden und eine Fassung wählen. */

@@ -849,9 +849,10 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                         changes[r.id] = if (size > 100_000) de.ayutv.desktop.data.Recording.DONE else de.ayutv.desktop.data.Recording.FAILED
                         toast(if (size > 100_000) "⏺ Aufnahme fertig: ${r.title}" else "Aufnahme „${r.title}“ ist leer geblieben")
                     } else if (!recorder.isRunning(r.id)) {
-                        // Nach einem Neustart von DnA-TV weiter aufnehmen (in eine neue Datei).
+                        // Nach einem Neustart von DnA-TV weiter aufnehmen, in dieselbe Datei (der Recorder hängt an). Eine
+                        // zweite Datei stand nirgends in der Liste, und „fertig“ richtete sich nach der ersten.
                         val channel = store.channel(r.channelKey)
-                        if (channel != null) recorder.start(r.copy(file = recorder.fileFor(r.channelName, r.title, now).absolutePath), channel.url, Sync.USER_AGENT)
+                        if (channel != null) recorder.start(r, channel.url, Sync.USER_AGENT)
                     }
                 }
             }
@@ -1169,7 +1170,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     internal fun popBack(handler: () -> Boolean) = backStack.remove(handler)
 
     fun syncNow() = scope.launch {
-        runCatching { sync.syncAll() }.onFailure { toast("Laden fehlgeschlagen: ${it.message}") }
+        val problems = runCatching { sync.syncAll() }.getOrElse { listOf(it.message ?: "Fehler") }
+        problems.firstOrNull()?.let { toast("Laden fehlgeschlagen: $it") }
         applyProxy()
     }
 

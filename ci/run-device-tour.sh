@@ -55,6 +55,8 @@ adb exec-out screencap -p > ci-out/release_live.png
 key KEYCODE_DPAD_CENTER; sleep 12
 adb exec-out screencap -p > ci-out/release_play.png
 adb logcat -d -v time DnaEngine:I DnaEnginePlayer:I AndroidRuntime:E DEBUG:F libc:F '*:S' > ci-out/release_play.txt 2>&1 || true
+# Erstes Zurück: Senderliste mit kleinem Bild, zweites: Menüs. Mit nur einem lief alles Weitere im Player (TV-Guide nie gemessen).
+key KEYCODE_BACK; sleep 2
 key KEYCODE_BACK; sleep 2
 for i in $(seq 1 20); do key KEYCODE_DPAD_UP; done; sleep 1
 adb shell dumpsys gfxinfo de.ayutv > ci-out/release_gfxinfo_live.txt 2>&1 || true

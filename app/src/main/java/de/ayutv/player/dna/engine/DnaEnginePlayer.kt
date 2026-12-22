@@ -134,7 +134,7 @@ class DnaEnginePlayer(
     /** Eingebettete Untertitel für die App (Übersetzung mit Vorlauf): Format der Spur, Zeit, Dauer, Einblendungen. */
     var textSink: ((format: Format, timeUs: Long, durationUs: Long, cues: List<Cue>) -> Unit)? = null
 
-    private val core = DnaEngineCore(http, object : DnaEngineCore.Listener {
+    private val core: DnaEngineCore = DnaEngineCore(http, object : DnaEngineCore.Listener {
         override fun onPrepared(durationUs: Long, seekable: Boolean, live: Boolean) = onMain {
             this@DnaEnginePlayer.durationUs = durationUs
             this@DnaEnginePlayer.seekable = seekable
@@ -204,9 +204,23 @@ class DnaEnginePlayer(
         DnaLog.sink = { tag, text -> android.util.Log.i(tag, text) }
     }
 
-    private val firstFrameTimeout = Runnable {
-        if (!shownFirstFrame && item != null && playbackState != Player.STATE_IDLE && videoTrackNow != null) {
-            fail("DNA Engine: kein Bild nach ${firstFrameTimeoutMs / 1000} s" + lastInfo.takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty())
+    private var audioOnlyNoted = false
+    private val firstFrameTimeout = object : Runnable {
+        override fun run() {
+            if (shownFirstFrame || item == null || playbackState == Player.STATE_IDLE || videoTrackNow == null) return
+            // Film, der mit Ton beginnt (das Bild setzt erst später ein): läuft, also weiter zusehen statt abbrechen.
+            if (!live && core.waitingForVideoData) {
+                if (!audioOnlyNoted) {
+                    audioOnlyNoted = true
+                    DnaLog.i("DnaEnginePlayer", "Film liefert bisher nur Ton: ${core.noPictureReason()}")
+                    onNotice?.invoke("Dieser Film liefert bisher nur Ton – das Bild folgt, sobald es in der Datei kommt")
+                }
+                main.postDelayed(this, FIRST_FRAME_RECHECK_MS)
+                return
+            }
+            // Der Grund zuerst: Die App kürzt den Text im Bericht. Bisher stand dort nur „kein Bild nach 25 s“.
+            fail("DNA Engine: kein Bild nach ${firstFrameTimeoutMs / 1000} s: ${core.noPictureReason()}" +
+                lastInfo.takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty())
         }
     }
 
@@ -260,9 +274,16 @@ class DnaEnginePlayer(
         get() = core.extraReadAheadUs
         set(value) { core.extraReadAheadUs = value }
 
+    /**
+     * Zählt mit jedem neuen Strom und jedem Halt weiter. Rückrufe der Engine kommen über den Hauptthread und damit verspätet:
+     * Ein Fehler, „erstes Bild“ oder „Ende“ des vorigen Senders traf nach schnellem Umschalten sonst den neuen.
+     */
+    @Volatile private var streamToken = 0
+
     private fun onMain(block: () -> Unit) {
+        val token = streamToken
         main.post {
-            if (released) return@post
+            if (released || token != streamToken) return@post
             block()
             invalidateState()
         }
@@ -282,6 +303,7 @@ class DnaEnginePlayer(
         error = PlaybackException(message, null, code)
         rememberPosition()
         playbackState = Player.STATE_IDLE
+        streamToken++
         core.stop()
         invalidateState()
     }
@@ -292,8 +314,9 @@ class DnaEnginePlayer(
         val track = sample.track
         val decoder = synchronized(textDecoders) { textDecoders.getOrPut(track.id) { SubtitleCues(track) } }
         val entry = runCatching { decoder.decode(sample) }.getOrNull() ?: return
+        val token = streamToken
         main.post {
-            if (released) return@post
+            if (released || token != streamToken) return@post
             val map = textEntries.getOrPut(track.id) { TreeMap() }
             // Bild-Untertitel ohne Dauer: die vorige endet hier.
             map.floorEntry(entry.startUs - 1)?.value?.let { previous -> if (previous.endUs == Long.MAX_VALUE) previous.endUs = entry.startUs }
@@ -374,7 +397,10 @@ class DnaEnginePlayer(
     }
 
     override fun handleSetMediaItems(mediaItems: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long): ListenableFuture<*> {
+        streamToken++
         core.release()
+        videoTrackNow = null
+        lastInfo = ""
         currentUrl = null
         liveUrl = null
         item = mediaItems.getOrNull(if (startIndex == C.INDEX_UNSET) 0 else startIndex)
@@ -409,7 +435,10 @@ class DnaEnginePlayer(
     private fun start(url: String, startUs: Long) {
         currentUrl = url
         error = null
+        core.stop()
+        streamToken++
         shownFirstFrame = false
+        audioOnlyNoted = false
         playbackState = Player.STATE_BUFFERING
         core.setPaused(!playWhenReady)
         core.setSpeed(speed)
@@ -453,6 +482,7 @@ class DnaEnginePlayer(
 
     override fun handleStop(): ListenableFuture<*> {
         rememberPosition()
+        streamToken++
         core.release()
         main.removeCallbacks(firstFrameTimeout)
         playbackState = Player.STATE_IDLE
@@ -538,19 +568,17 @@ class DnaEnginePlayer(
     private fun attachHolder(h: SurfaceHolder) {
         holder = h
         h.addCallback(surfaceCallback)
-        h.surface?.takeIf { it.isValid }?.let(core::setSurface)
+        h.surface?.takeIf { it.isValid }?.let { core.setSurface(it) }
     }
 
     private val textureListener = object : TextureView.SurfaceTextureListener {
         override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, width: Int, height: Int) {
-            textureSurface?.release()
-            textureSurface = Surface(st).also(core::setSurface)
+            dropTextureSurface()
+            textureSurface = Surface(st).also { core.setSurface(it) }
         }
         override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, width: Int, height: Int) = Unit
         override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture): Boolean {
-            core.setSurface(null)
-            textureSurface?.release()
-            textureSurface = null
+            dropTextureSurface()
             return true
         }
         override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) = Unit
@@ -565,12 +593,17 @@ class DnaEnginePlayer(
     private fun detach() {
         texture?.let { if (it.surfaceTextureListener === textureListener) it.surfaceTextureListener = null }
         texture = null
-        textureSurface?.release()
-        textureSurface = null
         holder?.removeCallback(surfaceCallback)
         holder = null
         videoOutput = null
-        core.setSurface(null)
+        if (textureSurface != null) dropTextureSurface() else core.setSurface(null)
+    }
+
+    /** Eigene Bildfläche erst freigeben, wenn der Decoder nicht mehr hineinschreibt (das geschieht auf dem Bild-Thread). */
+    private fun dropTextureSurface() {
+        val old = textureSurface ?: return
+        textureSurface = null
+        core.setSurface(null) { old.release() }
     }
 
     // ---------------------------------------------------------------- Spuren
@@ -604,6 +637,8 @@ class DnaEnginePlayer(
     }
 
     companion object {
+        /** Film spielt schon Ton, aber noch ohne Bilddaten: so oft wieder nachsehen. */
+        private const val FIRST_FRAME_RECHECK_MS = 5_000L
         private const val AUDIO_PREFIX = "dna-audio-"
         private const val TEXT_PREFIX = "dna-text-"
         private val TEXT_SUPPORTED = setOf(Codec.SRT, Codec.ASS, Codec.WEBVTT, Codec.TX3G, Codec.PGS, Codec.DVBSUB, Codec.TELETEXT)

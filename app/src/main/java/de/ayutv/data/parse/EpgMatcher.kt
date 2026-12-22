@@ -76,7 +76,8 @@ class EpgMatcher(private val country: String = Hid.s("IAs=")) {
             pick(weak[k.weak], wanted, uhd)?.let { return it }
             k.region?.let { pick(strong[it], wanted, uhd)?.let { id -> return id } }
         }
-        return null
+        // Landesfassung mit gleichem Programm, nur anderer Werbung („Sendername Land“): sonst der Sender selbst.
+        return sameProgramme(name)?.let { (key, land) -> pick(strong[key], land, uhd) }
     }
 
     /**
@@ -120,8 +121,8 @@ class EpgMatcher(private val country: String = Hid.s("IAs=")) {
         if (k.strong.length < 3 || k.strong in keys || k.region in keys) return true
         val bare = analyse(name.replace(ANY_PREFIX, ""), isId = false)
         if (bare.strong in keys || bare.region in keys) return true
-        // Nur Füllwörter verschieden („Sendername“ / „Bibel“): passt.
-        return k.weak in keys || bare.weak in keys
+        // Nur Füllwörter verschieden („Sendername“ / „Bibel“) oder Landesfassung mit demselben Programm: passt.
+        return k.weak in keys || bare.weak in keys || sameProgramme(name)?.first in keys
     }
 
     /**
@@ -213,6 +214,23 @@ class EpgMatcher(private val country: String = Hid.s("IAs=")) {
         /** Anstalten mit Regionalprogrammen: „Sendername“ fällt auf „Sendername“ zurück. */
         private val REGIONAL = setOf(Hid.s("KQoz"), Hid.s("Mwoz"), Hid.s("Kgoz"), Hid.s("Jhw="), Hid.s("Nxkz"), Hid.s("LBw="), Hid.s("Ngwj"), Hid.s("Nxw="), Hid.s("KxwnHw=="), Hid.s("NxwnHA=="))
 
+        /** Land als Wort hinter dem Sendernamen → Kürzel. */
+        private val LAND_WORDS = mapOf(Hid.s("JRsyWSY/dg==") to Hid.s("JRo="), Hid.s("Kx01SCYkcjOgYQ==") to Hid.s("JRo="), Hid.s("KwsyWTEkZT+qaiw=") to Hid.s("JRo="), Hid.s("Nw0pWjE/bQ==") to Hid.s("JwY="))
+
+        /**
+         * Sender, deren Fassung für ein Nachbarland dasselbe Programm mit anderer Werbung zeigt (Kurzbericht 22.12.2026: sechs
+         * solche Sender ohne TV-Guide). Nur diese: Bei anderen steht das Land für einen eigenen Sender mit eigenem Programm.
+         */
+        private val SAME_PROGRAMME = setOf(Hid.s("Nhot"), Hid.s("NhotWCQ="), Hid.s("NhotVyMzfg=="), Hid.s("NxsxSCYkYzY="), Hid.s("MgE5"), Hid.s("Kgc1Xzs="), Hid.s("MAstSGE="))
+
+        /** Kern des Senders und Land, wenn [name] die Landesfassung eines Senders aus [SAME_PROGRAMME] ist. */
+        private fun sameProgramme(name: String): Pair<String, String>? {
+            val key = coreOf(name)
+            val (word, land) = LAND_WORDS.entries.firstOrNull { key.length > it.key.length && key.endsWith(it.key) } ?: return null
+            val base = canonical(key.removeSuffix(word))
+            return if (base in SAME_PROGRAMME) base to land else null
+        }
+
         /** Zweitnamen → ein Name (nach dem Zusammenziehen, ohne Leer- und Sonderzeichen). */
         private val ALIASES = mapOf(
             Hid.s("JRwl") to Hid.s("IA8ySCYlYz8="), Hid.s("IRwyWTE=") to Hid.s("IA8ySCYlYz8="), Hid.s("JRwlRTA=") to Hid.s("IA8ySCYlYz8="), Hid.s("JRwlTDgmfzs=") to Hid.s("JQIxRTU="), Hid.s("JhwgQSQ+dg==") to Hid.s("JQIxRTU="),
@@ -235,6 +253,7 @@ class EpgMatcher(private val country: String = Hid.s("IAs=")) {
             // Amazon: „Sendername“ (epgshare01 DE), „Sendername“ (CH), in Listen auch „Sendername“.
             Hid.s("NBwoQDEgfj6mZg==") to Hid.s("NBwoQDE="), Hid.s("JQMgVzs4ZyiqZCE=") to Hid.s("NBwoQDE="), Hid.s("JQMgVzs4ZyiqZCEYKEkxOQ==") to Hid.s("NBwoQDE="), Hid.s("NBwoQDEgfj6mZigHN0g=") to Hid.s("NBwoQDE="),
             Hid.s("NBwoQDEgfj6mZjceLl8g") to Hid.s("NBwoQDE="), Hid.s("JQMgVzs4ZyiqZCEYKEkxOXsztWw=") to Hid.s("NBwoQDE="),
+            Hid.s("NhotXiEmcig=") to Hid.s("NxsxSCYkYzY="),
             // Aus Kurzberichten (01.11.2026): Schreibweisen der Anbieter gegen die Namen im TV-Guide.
             Hid.s("Iwsu") to Hid.s("IwsuWTE6ciyqei0BLw=="), Hid.s("LB0kH2A=") to Hid.s("LB0k"), Hid.s("LAsyXj0ldDKmezYbL0kyI3kx") to Hid.s("LBw="), Hid.s("NwEvVDUueQ==") to Hid.s("JRYv"),
             Hid.s("JxwoQDE/eSymejAHJkwgP3g0") to Hid.s("JxwoQDEmey+wYCoYJF4gP3A7t2ArAA=="), Hid.s("JxszRDslfi66aiwPL0MxOmc1tGw2CyVPLSVnM6ZuIQI=") to Hid.s("JxszRDslfi66aiwPL0MxOg=="),

@@ -287,6 +287,7 @@ class DlnaRelay(
         @Volatile var ended = false
             private set
         @Volatile private var stopped = false
+        @Volatile private var call: okhttp3.Call? = null
         private val readers = java.util.concurrent.atomic.AtomicInteger()
         @Volatile private var idleSince = System.currentTimeMillis()
 
@@ -296,12 +297,17 @@ class DlnaRelay(
 
         fun stop() {
             stopped = true
+            // Sofort trennen: Schickt der Anbieter gerade nichts, blieb die Verbindung sonst bis zur Zeitüberschreitung offen.
+            call?.cancel()
             synchronized(lock) { lock.notifyAll() }
         }
 
         private fun pump() {
             try {
-                http.newCall(request(source)).execute().use { response ->
+                val c = http.newCall(request(source))
+                call = c
+                if (stopped) return
+                c.execute().use { response ->
                     if (!response.isSuccessful) {
                         failed = "Anbieter antwortet mit ${response.code}"
                         lastError = failed
@@ -328,7 +334,7 @@ class DlnaRelay(
                     }
                 }
             } catch (e: Exception) {
-                if (written == 0L) {
+                if (written == 0L && !stopped) {
                     failed = "Anbieter: ${e.javaClass.simpleName}"
                     lastError = failed
                 }
@@ -694,6 +700,8 @@ class DlnaRelay(
             recentParts[moved.seq] = moved
         }
         nextSeq = seq
+        // Der Takt galt noch für die übersprungenen Teile: Ohne das hier kam so lange kein neuer, und der Fernseher hing wieder.
+        keep.lastOrNull()?.let { nextPublish = minOf(nextPublish, System.currentTimeMillis() + (it.duration * 1000).toLong()) }
         caughtUpSeconds += ahead.sumOf { it.duration } - kept
     }
 
@@ -861,17 +869,20 @@ class DlnaRelay(
 
     /**
      * Zurückgehaltene Teile im Takt der Echtzeit freigeben. Wächst der Vorrat zu sehr (Anbieter lieferte stoßweise),
-     * schneller. Auch während ein Stück lädt (aus [downloadParts]): Sonst stand der Fernseher so lange ohne neuen Teil da.
+     * geht das Zuviel sofort raus – nur das: Früher war dann der ganze Vorrat weg und fehlte beim nächsten Aussetzer. Auch während ein Stück lädt (aus [downloadParts]): Sonst stand der Fernseher so lange ohne neuen Teil da.
      */
     private fun publishDue() {
         synchronized(window) {
             val t = System.currentTimeMillis()
-            val waiting = backlog.sumOf { it.first.seconds }
+            var waiting = backlog.sumOf { it.first.seconds }
             while (backlog.isNotEmpty() && (t >= nextPublish || waiting > MAX_BACKLOG_SECONDS)) {
+                val excess = waiting > MAX_BACKLOG_SECONDS
                 val (part, discontinuity) = backlog.removeFirst()
                 publish(part, discontinuity)
-                nextPublish = maxOf(t, nextPublish) + (part.seconds * 1000).toLong()
-                if (waiting <= MAX_BACKLOG_SECONDS) break
+                waiting -= part.seconds
+                // Kleine Verspätungen (diese Schleife läuft alle 150 ms) aufholen, sonst liefe der Takt langsamer als die Zeit.
+                nextPublish = (if (t - nextPublish in 0 until 1_000) nextPublish else maxOf(t, nextPublish)) + (part.seconds * 1000).toLong()
+                if (!excess) break
             }
             (window as Object).notifyAll()
         }

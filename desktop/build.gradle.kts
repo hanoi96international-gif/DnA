@@ -55,6 +55,7 @@ sourceSets {
             "de/ayutv/data/parse/Countries.kt",
             "de/ayutv/data/parse/CatchupUrls.kt",
             "de/ayutv/data/parse/KeyRescue.kt",
+            "de/ayutv/data/parse/SparseSync.kt",
             "de/ayutv/data/parse/PlaylistIdentity.kt",
             "de/ayutv/data/parse/StreamingApps.kt",
             "de/ayutv/data/parse/StreamBadges.kt",

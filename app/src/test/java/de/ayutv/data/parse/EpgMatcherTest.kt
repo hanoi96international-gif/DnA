@@ -33,6 +33,23 @@ class EpgMatcherTest {
         addGuideChannel(Hid.s("BQILTC4zciiiTCoJLUQnPjkrog=="), listOf(Hid.s("BQJhZzUscj+xaGQrL0o4P2Qy")))
     }
 
+    @Test
+    fun countryVersionsWithTheSameProgrammeUseTheMainChannel() {
+        val guide = EpgMatcher().apply {
+            for (id in listOf(Hid.s("FjoNAzAz"), Hid.s("FjoNdwMTXnSnbA=="), Hid.s("EiEZAzAz"), Hid.s("EiEZAzUi"), Hid.s("ECsNaHpjOT6m"), Hid.s("FxsxSCZ4RQ6PJyAL"), Hid.s("FwU4AwcmeCi3JyAL"), Hid.s("FBstXnpiOTu3"))) addGuideChannel(id, listOf(id.substringBeforeLast('.').replace('.', ' ')))
+        }
+        fun match(name: String) = guide.match(null, name)
+        assertEquals(Hid.s("FjoNAzAz"), match(Hid.s("FCIAdH9sNwiXRWQvFH4ABF4b4+jw0aCZ+Lei2A==")))
+        assertEquals(Hid.s("FjoNdwMTXnSnbA=="), match(Hid.s("FCIAdH9sNwiXRR45BGR0F0IJl1sNL2HM4On27m/o8ew=")))
+        assertEquals(Hid.s("EiEZAzUi"), match(Hid.s("FCIAdH9sNwyMUWQvFH4ABF4b4+jw0aCZ+Lei2A==")))
+        assertEquals(Hid.s("ECsNaHpjOT6m"), match(Hid.s("FCIAdH9sNw6GRQFOdA0VA0QOkUAFTqCZ67ej9iK8xg==")))
+        assertEquals(Hid.s("FxsxSCZ4RQ6PJyAL"), match(Hid.s("FCIAdH9sNwiXRWQ9FH0RBDcblloQPAhsdLej5SK96I/0rw==")))
+        assertTrue(guide.fitsName(Hid.s("FjoNAzAz"), Hid.s("FjoNDRUjZC6xYCVOCWk=")))
+        // Eigener Sender mit eigenem Programm: nicht dem Hauptsender zuordnen.
+        assertNull(match(Hid.s("ACt7DQcdTnqQWQs8FQ0VA0QOkUAF")))
+        assertNull(match(Hid.s("BTp7DRsEUXqCXBc6E2QV")))
+    }
+
     private fun check(expected: String?, name: String, epgId: String? = null) =
         assertEquals("„$name${Hid.s("pu7dDXwdcjStfCoJYQ==")}$epgId)", expected, matcher.match(epgId, name))
 

@@ -186,6 +186,31 @@ class SpeechSyncTest {
     }
 
     @Test
+    fun twoFilesOfTheSameFilmDoNotBlockEachOther() {
+        // Kurzbericht 22.12.: Zwei weitere Dateien passten gleich gut, keine lag „klar vorn“ – 570 s ohne Ausrichtung.
+        val signal = listen(film, fromMinute = 2, minutes = 6).signal()
+        val random = Random(5)
+        val second = shifted(film.cues, 1.0, 20_900).map { (a, b) -> a + random.nextLong(-150, 150) to b + random.nextLong(-150, 150) }
+        val files = listOf(film(51, 20).cues, shifted(film.cues, 1.0, 20_900), second)
+        val evaluations = files.map { SpeechSync.evaluate(signal, it) }
+        assertNull("pickBest verlangt Vorsprung vor allen anderen", SpeechSync.pickBest(evaluations))
+        val picked = SpeechSync.pickFitting(signal, files, evaluations)
+        assertNotNull("keine der beiden passenden Dateien gewählt", picked)
+        assertTrue("Datei ${picked!!.first}", picked.first in 1..2)
+        assertTrue("Versatz ${picked.second.timing.offsetMs}", abs(picked.second.timing.offsetMs - 20_900) <= 300)
+    }
+
+    @Test
+    fun noFileOfAnotherFilmIsPickedAlone() {
+        // Dieselbe Grenze wie für die geladene Datei: Dateien anderer Filme kommen auch einzeln nicht durch.
+        for (minute in listOf(1, 6, 11)) {
+            val signal = listen(film, fromMinute = minute, minutes = 4).signal()
+            val files = (61..66).map { film(it, 20).cues }
+            assertNull(SpeechSync.pickFitting(signal, files, files.map { SpeechSync.evaluate(signal, it) }))
+        }
+    }
+
+    @Test
     fun picksNothingWhenNoFileBelongsToTheFilm() {
         val signal = listen(film, fromMinute = 3, minutes = 2).signal()
         val evaluations = (53..56).map { SpeechSync.evaluate(signal, film(it, 20).cues) }

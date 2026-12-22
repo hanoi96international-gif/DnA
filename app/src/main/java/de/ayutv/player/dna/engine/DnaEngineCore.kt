@@ -118,11 +118,17 @@ class DnaEngineCore(
                 this@DnaEngineCore.durationUs = durationUs
                 this@DnaEngineCore.seekable = seekable
                 this@DnaEngineCore.live = live
+                // Weiterschauen, aber der Server liefert nur von vorn: dort zeigen, statt bis zur Stelle alles zu verwerfen.
+                if (!live && !seekable) seekTargetUs = 0
                 listener.onPrepared(durationUs, seekable, live)
             }
             override fun onTracks(tracks: List<Track>) = handleTracks(tracks)
             override fun onSample(sample: Sample, gen: Int) = handleSample(sample, gen)
             override fun onEnded() = markEnded()
+            override fun onBroken(message: String) {
+                brokenReason = message
+                markEnded()
+            }
             override fun onError(message: String, fatal: Boolean) = listener.onError(message, fatal)
             override fun onInfo(text: String) = listener.onInfo(text)
             override fun onStreamService(service: StreamService) = listener.onStreamService(service)
@@ -140,6 +146,12 @@ class DnaEngineCore(
     @Volatile private var inputEnded = false
     @Volatile private var lastMediaUs = 0L
     @Volatile private var endedSent = false
+    /** Lesen endgültig gescheitert: Ist der Vorrat zu Ende, kommt dieser Fehler statt des Film-Endes (die App setzt neu an). */
+    @Volatile private var brokenReason: String? = null
+    /** Bildproben der gewählten Spur seit dem Start (0 = die Datei lieferte bisher nur Ton), davon Schlüsselbilder. */
+    @Volatile private var videoSamples = 0
+    @Volatile private var videoKeyframes = 0
+    private var otherVideoSamples = 0
 
     @Volatile private var videoTrack: Track? = null
     @Volatile private var audioTracks: List<Track> = emptyList()
@@ -387,8 +399,13 @@ class DnaEngineCore(
         parameterSetsTrack = null
         // Anzeige: nicht den Decoder des vorigen Senders zeigen, solange für diesen noch keiner läuft.
         videoDecoderName = null
+        audioDecoderName = null
         videoSetup = ""
         videoNoConfigLogged = 0
+        videoSamples = 0
+        videoKeyframes = 0
+        otherVideoSamples = 0
+        brokenReason = null
         inputEnded = false
         endedSent = false
         lastMediaUs = startUs
@@ -436,13 +453,16 @@ class DnaEngineCore(
         }
     }
 
-    fun setSurface(surface: Surface?) {
+    /** [after]: läuft, wenn kein Decoder mehr in die vorige Bildfläche schreibt (dann darf sie freigegeben werden). */
+    fun setSurface(surface: Surface?, after: (() -> Unit)? = null) {
         this.surface = surface
-        videoHandler?.post {
+        val posted = videoHandler?.post {
             // Neue Bildfläche: Decoder neu (ein Wechsel per setOutputSurface ist auf manchen Geräten unzuverlässig).
             releaseVideo()
+            after?.invoke()
             feedVideo()
         }
+        if (posted != true) after?.invoke()
     }
 
     fun setPaused(paused: Boolean) {
@@ -939,7 +959,7 @@ class DnaEngineCore(
         val empty = synchronized(lock) { videoQueue.isEmpty() && audioQueue.isEmpty() }
         if (empty && (!clock.started || positionUs >= lastMediaUs - 150_000)) {
             endedSent = true
-            listener.onEnded()
+            brokenReason?.let { listener.onError(it, fatal = true) } ?: listener.onEnded()
         }
         return endedSent
     }
@@ -968,22 +988,39 @@ class DnaEngineCore(
         val headroomOk = memoryHeadroom?.ok() ?: true
         val effectiveMaxBytes = if (headroomOk) config.maxBufferBytes else (config.maxBufferBytes * 2 / 3)
         synchronized(lock) {
-            while (alive(gen) && (bufferedAheadLocked() > (if (live) limitUs else maxOf(limitUs, extraReadAheadUs)) ||
-                    queuedBytes > effectiveMaxBytes)) lock.wait(50)
+            while (alive(gen) && (queuedBytes > effectiveMaxBytes ||
+                    bufferedAheadLocked() > (if (live) limitUs else maxOf(limitUs, extraReadAheadUs)) && !starvedLocked())) lock.wait(50)
         }
     }
 
+    /**
+     * Film: Eine Spur hat reichlich Vorrat, von der anderen (Bild oder Ton) liegt fast nichts vor – sie folgt in der Datei erst
+     * weiter hinten. Dann weiterlesen (die Grenze in Bytes gilt weiter). Früher galt der Vorrat als voll, gelesen wurde nur
+     * noch im Takt der Wiedergabe: Der Ton lief, das Bild kam nicht, nach 25 s brach der Film ab (Kurzbericht 22.12.).
+     */
+    private fun starvedLocked(): Boolean {
+        if (live || inputEnded) return false
+        val now = if (clock.started) clock.nowUs() else seekTargetUs
+        return videoTrack != null && videoEnabled && trackStarved(videoQueue.lastOrNull()?.timeUs, now) ||
+            audioTrack != null && trackStarved(audioQueue.lastOrNull()?.timeUs, now)
+    }
+
     private fun handleTracks(tracks: List<Track>) {
-        val v = tracks.firstOrNull { it.codec.kind == Kind.VIDEO }
+        // Mehrere Bildspuren (Vorschau, zweite Fassung): die als Standard markierte, sonst die größte.
+        val v = tracks.filter { it.codec.kind == Kind.VIDEO }.let { videos ->
+            videos.filter { it.isDefault }.ifEmpty { videos }.maxByOrNull { it.width.toLong() * it.height }
+        }
         val audios = tracks.filter { it.codec.kind == Kind.AUDIO }
         val texts = tracks.filter { it.codec.kind == Kind.TEXT }
-        videoTrack = v
+        // Meldet der Strom seine Spuren erneut, bleibt es bei der Bildspur, die Bilder liefert (siehe switchToFilledVideo).
+        val shown = videoTrack
+        videoTrack = if (shown != null && videoSamples > 0) tracks.firstOrNull { it.id == shown.id && it.codec == shown.codec } ?: v else v
         audioTracks = audios
         textTracks = texts
         val current = audioTrack
         if (current == null || current !in audios) audioTrack = chooseAudio(audios)
-        decideTunneling(v)
-        listener.onTracks(v, audios, texts, audioTrack)
+        decideTunneling(videoTrack)
+        listener.onTracks(videoTrack, audios, texts, audioTrack)
     }
 
     // ---------------------------------------------------------------- Tunneling (Option)
@@ -1060,7 +1097,12 @@ class DnaEngineCore(
                 runCatching { listener.onText(sample) }
                 return
             }
-            Kind.VIDEO -> if (track != videoTrack || !videoEnabled) return
+            Kind.VIDEO -> {
+                if (!videoEnabled) return
+                if (track != videoTrack && !switchToFilledVideo(sample)) return
+                videoSamples++
+                if (sample.keyframe) videoKeyframes++
+            }
             Kind.AUDIO -> {
                 if (track != audioTrack) return
                 audioTap?.let { tap -> runCatching { tap(sample) } }
@@ -1080,6 +1122,32 @@ class DnaEngineCore(
             lock.notifyAll()
         }
         if (track.codec.kind == Kind.VIDEO) videoHandler?.post { feedVideo() }
+    }
+
+    /** Die gewählte Bildspur ist leer, eine andere liefert Bilder: auf diese wechseln, ab ihrem nächsten Schlüsselbild. */
+    private fun switchToFilledVideo(sample: Sample): Boolean {
+        if (videoSamples > 0 || ++otherVideoSamples < OTHER_VIDEO_SAMPLES || !sample.keyframe) return false
+        DnaLog.w(TAG, "Bild: Spur ${videoTrack?.id} ohne Daten – weiter mit Spur ${sample.track.id}")
+        videoTrack = sample.track
+        listener.onTracks(sample.track, audioTracks, textTracks, audioTrack)
+        return true
+    }
+
+    /** Es kommen (noch) keine Bilddaten an, der Ton läuft aber: kein Fehler, das Bild beginnt später. */
+    val waitingForVideoData: Boolean get() = videoSamples == 0 && audioStarted && !inputEnded
+
+    /** Warum noch kein Bild da ist – für die Fehlermeldung und den Kurzbericht. */
+    fun noPictureReason(): String {
+        val decoder = videoDecoderName
+        val counts = synchronized(lock) { "Bild $videoSamples empfangen/${videoQueue.size} im Vorrat, Ton ${audioQueue.size}, ${queuedBytes / 1024} KB" }
+        return when {
+            videoSamples == 0 && !audioStarted && synchronized(lock) { audioQueue.isEmpty() } -> "keine Daten empfangen"
+            videoSamples == 0 -> "Datei liefert nur Ton"
+            surface == null -> "keine Bildfläche"
+            videoKeyframes == 0 -> "kein Schlüsselbild"
+            decoder == null -> "Decoder nicht gestartet"
+            else -> "$decoder liefert nichts"
+        } + " · $counts"
     }
 
     // Wiederholung nach dem Neuverbinden (Live): größte bisher angenommene Zeit je Art und, solange übersprungen wird,
@@ -1305,13 +1373,18 @@ class DnaEngineCore(
                 videoFailures = 0
                 // Scheiterten die Decoder des Geräts an genau dieser Art Bild schon einmal (etwa 4K HDR10 auf MediaTek):
                 // gleich der eigene – sonst kostet jeder Senderwechsel wieder mehrere Sekunden Fehlversuche.
-                useSoftwareVideo = hardwareFailedRecently(softwareKey(cfg, live)) && softVideoSupported(cfg.mime)
-                if (useSoftwareVideo) DnaLog.i(TAG, "Bild: Decoder des Geräts scheiterten hieran schon – gleich eigener Software-Decoder")
+                // 10-Bit-H.264, das kein Decoder im Gerät kann: gleich der eigene (die anderen bleiben sonst ~20 s stumm).
+                val noDecoder = cfg.h264HighProfile && videoCandidates.isEmpty()
+                useSoftwareVideo = (noDecoder || hardwareFailedRecently(softwareKey(cfg, live))) && softVideoSupported(cfg)
+                if (noDecoder) DnaLog.i(TAG, "Bild: H.264 mit ${cfg.bitDepth} Bit, Farbformat ${cfg.chroma} – kein Decoder im Gerät" +
+                    (if (useSoftwareVideo) ", eigener Software-Decoder" else ""))
+                else if (useSoftwareVideo) DnaLog.i(TAG, "Bild: Decoder des Geräts scheiterten hieran schon – gleich eigener Software-Decoder")
                 val sps = if (cfg.mime == Codec.HEVC.mime) cfg.csd0?.let { runCatching { de.ayutv.player.HevcSps.find(it)?.describe() }.getOrNull() } else null
                 DnaLog.i(TAG, "Bild: ${cfg.mime} ${cfg.width}×${cfg.height} ${cfg.bitDepth} Bit" + (sps?.let { " · HEVC-Kopf: $it" } ?: "") +
                     " · Decoder-Reihenfolge: ${videoCandidates.joinToString()}")
-                if (videoCandidates.isEmpty() && !softVideoSupported(cfg.mime)) {
-                    listener.onError("Kein Bild-Decoder für ${cfg.mime} ${cfg.width}×${cfg.height} auf diesem Gerät", fatal = true)
+                if (videoCandidates.isEmpty() && !softVideoSupported(cfg)) {
+                    listener.onError("Kein Bild-Decoder für ${cfg.mime} ${cfg.width}×${cfg.height}" +
+                        (if (cfg.bitDepth > 8) " mit ${cfg.bitDepth} Bit" else "") + " auf diesem Gerät", fatal = true)
                     return
                 }
             }
@@ -1320,7 +1393,7 @@ class DnaEngineCore(
                 return
             }
             val name = videoCandidates.getOrNull(videoCandidateIndex) ?: run {
-                if (softVideoSupported(cfg.mime)) {
+                if (softVideoSupported(cfg)) {
                     useSoftwareVideo = true
                     startSoftVideo(cfg, target)
                 } else listener.onError("Bild-Decoder scheitern an ${cfg.mime} ${cfg.width}×${cfg.height}", fatal = true)
@@ -1394,7 +1467,7 @@ class DnaEngineCore(
         if (videoCandidateIndex >= videoCandidates.size) {
             // Wie VLC: Scheitern alle Decoder des Geräts, dekodiert die App selbst (FFmpeg, alle Kerne).
             val cfg = videoConfig
-            if (cfg != null && softVideoSupported(cfg.mime)) {
+            if (cfg != null && softVideoSupported(cfg)) {
                 useSoftwareVideo = true
                 rememberHardware(softwareKey(cfg, live), failed = true)
                 listener.onInfo("$reason – eigener Software-Decoder")
@@ -1861,7 +1934,7 @@ class DnaEngineCore(
         /** Einrichtung dieses Versuchs (siehe [VARIANT_TUNED] …). */
         private var variant = VARIANT_TUNED
         /** Unter diesem Schlüssel wird die Einrichtung gemerkt, die ein Bild brachte (Decoder, Bittiefe, 4K). Vor init. */
-        private val rememberKey = variantKey(name, config)
+        private val rememberKey = variantKey(name, config, live)
 
         /**
          * Synchroner Betrieb: freie Eingänge holen, Proben hinein, fertige Bilder heraus – alle paar Millisekunden.
@@ -1946,7 +2019,7 @@ class DnaEngineCore(
             // HEVC 8 Bit liefen so „schlicht wie VLC“, ohne Echtzeit-Vorrang und Arbeitstakt – der Decoder kam knapp nicht
             // mit, alle ~11 s fielen ~5 Bilder als „zu spät“ weg (1.150–1.520 je Folge), das Nachfordern des Arbeitstakts
             // im laufenden Betrieb wirkte nicht.
-            val variants = variantsFor(config)
+            val variants = variantsFor(config, live)
             val order = workingVariant[rememberKey]?.takeIf { it in variants }?.let { listOf(it) + (variants - it) } ?: variants
             variant = order[videoFailures % order.size]
             val tunedNow = variant == VARIANT_TUNED
@@ -2083,9 +2156,10 @@ class DnaEngineCore(
                     DnaLog.w(TAG, "Video-Decoder $name: kein Bild nach ${timeout / 1000} s ($inputsQueued Proben hinein, $outputsSeen Ausgaben)")
                     release()
                     video = null
+                    giveBack()
                     // Einmal frisch mit demselben Decoder in der anderen Einrichtung (schlicht/Media3) – erst dann der nächste.
                     videoFailures++
-                    if (videoFailures >= variantsFor(config).size) nextCandidate("$name liefert kein Bild")
+                    if (videoFailures >= variantsFor(config, live).size) nextCandidate("$name liefert kein Bild")
                     else listener.onInfo("$name liefert kein Bild – neu eingerichtet")
                     videoHandler?.post { feedVideo() }
                 }
@@ -2110,14 +2184,36 @@ class DnaEngineCore(
             release()
             if (video === this@VideoDecoder) video = null
             if (gen != generation) return
+            // Bildfläche weg (Player verlassen, Fenster gewechselt): kein Fehler des Decoders – mit der nächsten Fläche neu.
+            if (this@DnaEngineCore.surface.let { it == null || it !== surfaceForRate }) return
+            giveBack()
             if (!firstFrameShown) {
                 videoFailures++
-                if (videoFailures >= variantsFor(config).size) nextCandidate("$name: $reason")
+                if (videoFailures >= variantsFor(config, live).size) nextCandidate("$name: $reason")
                 else listener.onInfo("Bild-Decoder neu eingerichtet ($reason)")
             } else listener.onInfo("Bild-Decoder neu gestartet ($reason)")
             videoHandler?.post { feedVideo() }
         }
         private var failureHandled = false
+
+        /** Film, vor dem ersten Bild: was der Decoder schon bekam (ab dem Schlüsselbild), siehe [giveBack]. */
+        private val fedBeforeFirstFrame = ArrayList<Sample>()
+        private var giveBackPossible = true
+
+        /**
+         * Kein Bild aus diesem Decoder: seine Proben zurück in den Vorrat, damit der nächste Versuch mit demselben
+         * Schlüsselbild beginnt. Früher waren sie weg – er wartete auf das nächste, bei Filmen oft 10 s weiter hinten.
+         */
+        private fun giveBack() {
+            if (firstFrameShown || gen != generation || fedBeforeFirstFrame.isEmpty()) return
+            synchronized(lock) {
+                for (sample in fedBeforeFirstFrame.asReversed()) {
+                    videoQueue.addFirst(sample)
+                    queuedBytes += sample.data.size
+                }
+            }
+            fedBeforeFirstFrame.clear()
+        }
 
         /** Proben an freie Eingabepuffer geben. */
         fun pump() {
@@ -2187,6 +2283,10 @@ class DnaEngineCore(
                 buffer.put(data)
                 codec.queueInputBuffer(index, 0, data.size, sample.timeUs, if (sample.keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
                 inputsQueued++
+                if (firstFrameShown || live || fedBeforeFirstFrame.size >= MAX_GIVE_BACK) {
+                    fedBeforeFirstFrame.clear()
+                    giveBackPossible = false
+                } else if (giveBackPossible) fedBeforeFirstFrame += sample
                 if (sample.keyframe && !fedKeyframe) {
                     leadingBeforeUs = sample.timeUs
                     leadingRun = 0
@@ -3667,9 +3767,10 @@ class DnaEngineCore(
         private const val VARIANT_PLAIN = 1
         private const val VARIANT_GPU = 2
         // Über die GPU nur auf Handys/Tablets: Fernseher-Sticks haben dafür bei 4K HDR zu wenig Grafikleistung und Speicher.
-        private fun variantsFor(cfg: VideoConfig): List<Int> =
+        // Fernseher, Film: mit Arbeitstakt zuerst (so liefen 10-Bit-Filme dort schon immer, ohne ihn drosselt der Decoder).
+        private fun variantsFor(cfg: VideoConfig, live: Boolean): List<Int> =
             if (cfg.bitDepth >= 10 && !isTv) listOf(VARIANT_PLAIN, VARIANT_TUNED, VARIANT_GPU)
-            else if (cfg.bitDepth >= 10) listOf(VARIANT_PLAIN, VARIANT_TUNED)
+            else if (cfg.bitDepth >= 10 && live) listOf(VARIANT_PLAIN, VARIANT_TUNED)
             else listOf(VARIANT_TUNED, VARIANT_PLAIN)
 
         /**
@@ -3688,7 +3789,12 @@ class DnaEngineCore(
             return (!am.isLowRamDevice && info.totalMem >= 2_560L * 1024 * 1024).also { softVideoKnown = it }
         }
 
-        fun softVideoSupported(mime: String): Boolean = softVideoAllowed && NativeVideo.supports(mime)
+        /**
+         * Auf Fernseher-Sticks nur für H.264 mit 10 Bit bis Full HD: Das kann dort kein Decoder im Gerät (es gäbe gar kein
+         * Bild), und in dieser Größe reicht die Rechenleistung meist.
+         */
+        internal fun softVideoSupported(cfg: VideoConfig): Boolean = NativeVideo.supports(cfg.mime) &&
+            (softVideoAllowed || cfg.h264HighProfile && cfg.width.toLong() * cfg.height <= 1920L * 1088)
 
         /** Kann das eingebaute Display HDR10 zeigen (Handy mit HDR-Bildschirm)? */
         fun displayHdr10(): Boolean = runCatching {
@@ -3706,8 +3812,8 @@ class DnaEngineCore(
          * Schlüssel für [workingVariant]: Decoder, Bittiefe und 4K oder nicht – die Reihenfolge der Einrichtungen hängt
          * davon ab (siehe [variantsFor]), was bei 4K 10 Bit klappt, sagt nichts über 1080p 8 Bit.
          */
-        internal fun variantKey(name: String, cfg: VideoConfig): String =
-            "$name/${if (cfg.bitDepth >= 10) 10 else 8}/${if (cfg.width >= 3000 || cfg.height >= 2000) "4k" else "hd"}"
+        internal fun variantKey(name: String, cfg: VideoConfig, live: Boolean): String =
+            "$name/${if (cfg.bitDepth >= 10) (if (live) "10" else "10film") else "8"}/${if (cfg.width >= 3000 || cfg.height >= 2000) "4k" else "hd"}"
 
         /** Je Decoder und Art Bild ([variantKey]): welche Einrichtung zuletzt ein Bild brachte (siehe [VARIANT_TUNED] …). */
         private val workingVariant: MutableMap<String, Int> by lazy {
@@ -3842,6 +3948,10 @@ class DnaEngineCore(
         private const val HOLD_US = 80_000L
         /** Größer als das ist ein Zeitsprung (kein normales Vor- oder Nacheilen). */
         private const val JUMP_US = 3_000_000L
+        /** Höchstens so viele Proben für den nächsten Versuch aufheben (siehe giveBack). */
+        private const val MAX_GIVE_BACK = 400
+        /** So viele Bilder einer anderen Spur, bevor von einer leeren Bildspur gewechselt wird. */
+        private const val OTHER_VIDEO_SAMPLES = 50
         /** So lange wartet der Ton beim Start höchstens auf das erste Bild. */
         private const val VIDEO_START_WAIT_MS = 4_000L
         /** Ton-Bearbeitung: Abstand, ab dem ein PCM-Block als Sprung gilt (dann an seiner Zeit neu ansetzen). */
@@ -4044,6 +4154,17 @@ class DnaEngineCore(
             // Wie Media3/VLC: Hardware zuerst. Software-Decoder des Geräts nur, wenn sie das Profil können – die
             // Android-eigenen HEVC-Decoder (c2.android, OMX.google) können kein 10 Bit (Main10) und nehmen solche Ströme an,
             // ohne je ein Bild zu liefern; dafür gibt es den eigenen Software-Decoder (FFmpeg) danach.
+            if (config.h264HighProfile) {
+                // Ohne passendes Profil nehmen die Decoder den Strom an und liefern nie ein Bild (oder nur Blöcke).
+                val wanted = setOf(MediaCodecInfo.CodecProfileLevel.AVCProfileHigh444) + when {
+                    config.chroma > 2 -> emptySet()
+                    config.chroma == 2 -> setOf(MediaCodecInfo.CodecProfileLevel.AVCProfileHigh422)
+                    else -> setOf(MediaCodecInfo.CodecProfileLevel.AVCProfileHigh422, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh10)
+                }
+                return (hardware + hardwareUnlisted + software).filter { info ->
+                    runCatching { info.getCapabilitiesForType(config.mime).profileLevels.any { it.profile in wanted } }.getOrDefault(false)
+                }.map { it.name }.distinct()
+            }
             val tenBit = config.mime == Codec.HEVC.mime && config.bitDepth >= 10
             fun canMain10(info: MediaCodecInfo): Boolean = runCatching {
                 val levels = info.getCapabilitiesForType(config.mime).profileLevels

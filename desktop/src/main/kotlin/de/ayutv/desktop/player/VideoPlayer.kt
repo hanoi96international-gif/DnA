@@ -71,6 +71,7 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
     private var engineTracks: List<Track> = emptyList()
     private var textTracksNow: List<Track> = emptyList()
     private var externalCues: List<Triple<Long, Long, String>> = emptyList()
+    private var lastUrl: String? = null
     @Volatile private var subtitleDelayUs = 0L
     @Volatile private var speechRestart = true
 
@@ -211,8 +212,12 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
         audioTracks = emptyList()
         subtitleTracks = emptyList()
         audioTrack = -1
-        subtitleTrack = -1
-        externalCues = emptyList()
+        // Derselbe Film/Sender noch einmal (neu verbunden nach einem Abbruch): Untertitel bleiben, wie sie waren.
+        if (url != lastUrl) {
+            subtitleTrack = -1
+            externalCues = emptyList()
+        }
+        lastUrl = url
         subtitleText = null
         subtitleImages = emptyList()
         val live = isLiveUrl(url)
@@ -285,6 +290,8 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
         e.setPaused(false)
         paused = false
         playing = true
+        // Sonst hält der Watchdog die Pause für ein stehendes Bild und verbindet neu.
+        lastFrameAt = System.currentTimeMillis()
     }
 
     fun seekBy(deltaMs: Long) {
@@ -298,6 +305,7 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
         if (!e.seekable) return
         speechRestart = true
         positionMs = ms
+        lastFrameAt = System.currentTimeMillis()
         e.seekTo(ms.coerceAtLeast(0) * 1000)
     }
 
@@ -386,6 +394,7 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
 
     fun stop() {
         engine?.stop()
+        lastUrl = null
         clearFrames()
         playing = false
     }

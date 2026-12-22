@@ -76,4 +76,18 @@ class SparseSyncTest {
         assertEquals(listOf("pause:http://a/b.xml.gz"), again.keys("pause:"))
         assertNull(again["weg"])
     }
+
+    @Test
+    fun emptyAnswerNeverReplacesAFullList() {
+        // Gültige Antworten ohne einen einzigen Eintrag: „nicht angemeldet“ (Xtream) und eine Wartungsseite statt der M3U.
+        var live = 0
+        XtreamParsing.liveStreams("""{"user_info":{"auth":0}}""".byteInputStream()) { live++ }
+        var entries = 0
+        M3uParser.parse("<html><body>Wartung</body></html>".reader().buffered()) { entries++ }
+        assertEquals(0, live + entries)
+        assertTrue(runCatching { SparseSync.requireNotLost(live, 1200, "Sender") }.exceptionOrNull() is SparseSync.LostAll)
+        // Erster Abgleich oder weniger Sender als vorher: ganz normal.
+        SparseSync.requireNotLost(0, 0, "Sender")
+        SparseSync.requireNotLost(3, 1200, "Sender")
+    }
 }

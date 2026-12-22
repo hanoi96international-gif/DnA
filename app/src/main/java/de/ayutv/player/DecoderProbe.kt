@@ -116,7 +116,8 @@ object DecoderProbe {
             val c = if (name != null) MediaCodec.createByCodecName(name) else MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
             codec = c
             if (variant.surface) {
-                val st = SurfaceTexture(false)
+                // Ohne GL-Umgebung erst ab Android 8; davor genügt eine gedachte Textur (das Bild wird nie gezeichnet).
+                val st = if (android.os.Build.VERSION.SDK_INT >= 26) SurfaceTexture(false) else SurfaceTexture(0)
                 texture = st
                 surface = Surface(st)
             }

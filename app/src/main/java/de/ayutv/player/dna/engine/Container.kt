@@ -22,7 +22,10 @@ internal object NalUnits {
 
     class Config(val csd: List<ByteArray>, val nalLengthSize: Int, val width: Int, val height: Int)
 
-    /** avcC (ISO/IEC 14496-15): csd-0 = SPS, csd-1 = PPS (Annex B). */
+    /**
+     * avcC (ISO/IEC 14496-15): csd-0 = SPS, csd-1 = PPS (Annex B). Stehen die Parametersätze nur im Strom (avc3), bleiben sie
+     * leer – die Spur ist trotzdem spielbar (früher fehlte dann das ganze Bild).
+     */
     fun avcC(data: ByteArray): Config? {
         if (data.size < 7 || data[0].toInt() != 1) return null
         val lengthSize = (data[4].toInt() and 3) + 1
@@ -35,17 +38,19 @@ internal object NalUnits {
             if (pos + len > data.size) return null
             sps += data.copyOfRange(pos, pos + len); pos += len
         }
-        if (pos >= data.size) return null
-        val ppsCount = data[pos++].toInt() and 0xFF
+        val ppsCount = if (pos < data.size) data[pos++].toInt() and 0xFF else 0
         repeat(ppsCount) {
             val len = u16(data, pos); pos += 2
             if (pos + len > data.size) return null
             pps += data.copyOfRange(pos, pos + len); pos += len
         }
-        if (sps.isEmpty()) return null
+        if (sps.isEmpty()) return Config(emptyList(), lengthSize, 0, 0)
         val (w, h) = runCatching { H264Sps.size(sps.first()) }.getOrDefault(0 to 0)
-        return Config(listOf(join(sps), join(pps)), lengthSize, w, h)
+        return Config(listOf(sps, pps).filter { it.isNotEmpty() }.map(::join), lengthSize, w, h)
     }
+
+    /** Ohne lesbare Kopfdaten im Container: Annex B mit Parametersätzen im Strom. */
+    val IN_BAND = Config(emptyList(), 0, 0, 0)
 
     /** hvcC (ISO/IEC 14496-15): csd-0 = VPS+SPS+PPS (Annex B). */
     fun hvcC(data: ByteArray): Config? {
@@ -69,7 +74,7 @@ internal object NalUnits {
                 pos += len
             }
         }
-        if (nals.isEmpty()) return null
+        if (nals.isEmpty()) return Config(emptyList(), lengthSize, 0, 0)
         val info = sps?.let { runCatching { de.ayutv.player.HevcSps.parse(it) }.getOrNull() }
         return Config(listOf(join(nals)), lengthSize, info?.width ?: 0, info?.height ?: 0)
     }

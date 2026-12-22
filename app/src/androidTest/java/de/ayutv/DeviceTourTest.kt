@@ -945,9 +945,9 @@ class DeviceTourTest {
                 val rejected = waitFor(900_000) {
                     scenario.read { a ->
                         filmMs = a.player?.currentPosition ?: 0L
-                        a.statusHistory.any { "anderen Film" in it }
+                        a.statusHistory.any { PlayerActivity.SUBTITLES_REJECTED in it }
                     } || filmMs >= 330_000
-                } && scenario.read { a -> a.statusHistory.any { "anderen Film" in it } }
+                } && scenario.read { a -> a.statusHistory.any { PlayerActivity.SUBTITLES_REJECTED in it } }
                 log("wrong_subtitles: rejected=$rejected film_ms=$filmMs synced=${scenario.read { it.subtitleAutoSynced }} statuses=${scenario.read { it.statusHistory.toList() }.takeLast(3)}")
                 // CI 29.11. (0.61.42): rejected=false, statuses=[] – woran es hing, stand nirgends (nur Warnungen im Logcat).
                 if (!rejected) de.ayutv.data.repo.SubtitleJournal.excerpt(40, 10).forEach { log("wrong_subtitles journal: $it") }
@@ -955,7 +955,7 @@ class DeviceTourTest {
                 // Nur die falsche Datei darf nicht ausgerichtet worden sein. Was danach an ihre Stelle tritt (etwa eine
                 // übersetzte Vorlage mit anderem Vorspann), wird zu Recht ausgerichtet – das ist kein Fehler.
                 val history = scenario.read { it.statusHistory.toList() }
-                val rejectedAt = history.indexOfFirst { "anderen Film" in it }
+                val rejectedAt = history.indexOfFirst { PlayerActivity.SUBTITLES_REJECTED in it }
                 val alignedBefore = history.take(rejectedAt.coerceAtLeast(0)).any { "angepasst" in it || "ausgerichtet" in it }
                 assertTrue("Falsche Untertitel wurden 'ausgerichtet': $history", !alignedBefore)
             }
@@ -1688,7 +1688,7 @@ class DeviceTourTest {
                 log("dna_engine_4k audio: ${(if (a0 != null && a1 != null) a1.since(a0, (System.nanoTime() - w0) / 1_000_000) else null) ?: "nicht messbar"}")
                 // Gerät ohne 4K-HEVC-Decoder, auf dem der eigene Software-Decoder bewusst aus ist (Fernseher-Sticks und
                 // Geräte unter 2,5 GB Arbeitsspeicher, auch der Emulator): Erwartet ist eine klare Meldung statt eines Bildes.
-                val noSoft = !de.ayutv.player.dna.engine.DnaEngineCore.softVideoSupported("video/hevc")
+                val noSoft = !de.ayutv.player.dna.engine.DnaEngineCore.softVideoSupported(HEVC_4K)
                 if (!shown && noSoft && dnaInfo().let { "scheitern an" in it || "Kein Bild-Decoder" in it }) {
                     log("dna_engine_4k: kein 4K-Decoder, Software-Decoder aus – klare Meldung statt Bild")
                     return@section
@@ -1714,7 +1714,7 @@ class DeviceTourTest {
             Thread.sleep(9_000)
             assertTrue("4K-Test ohne Ergebnis", done)
             // Ohne 4K-Decoder und ohne erlaubten Software-Decoder: ein klares „✗ … scheitern an …“ ist das richtige Ergebnis.
-            val noSoft = !de.ayutv.player.dna.engine.DnaEngineCore.softVideoSupported("video/hevc")
+            val noSoft = !de.ayutv.player.dna.engine.DnaEngineCore.softVideoSupported(HEVC_4K)
             val clearNo = noSoft && result?.startsWith("✗") == true && ("scheitern an" in result || "Kein Bild-Decoder" in result)
             assertTrue("4K-Test: $result", result?.startsWith("✗") == false || clearNo)
         }
@@ -1723,6 +1723,9 @@ class DeviceTourTest {
         assertTrue("$failures Abschnitte fehlgeschlagen", failures == 0)
     }
 }
+
+/** Wie der 4K-Testsender: HEVC in 3840×2160. */
+private val HEVC_4K = de.ayutv.player.dna.engine.VideoConfig("video/hevc", 3840, 2160, null, null)
 
 /**
  * Kleiner Proxy für den Gerätetest: HTTP (Basic-Anmeldung) und SOCKS5 (Benutzer/Passwort). Statt weiterzuleiten

@@ -47,4 +47,106 @@ class SyncTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun outageAtTheProviderKeepsTheLists() = runBlocking {
+        // „Nicht angemeldet“ ist gültiges JSON ohne einen einzigen Sender; Filme antworten mit einem Fehler.
+        var mode = "ok"
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/player_api.php") { exchange ->
+            val action = Regex("action=(\\w+)").find(exchange.requestURI.query.orEmpty())?.groupValues?.get(1)
+            val full = when (action) {
+                "get_live_streams" -> """[{"stream_id":1,"name":"Eins","category_id":"1"}]"""
+                "get_vod_streams" -> """[{"stream_id":2,"name":"Film","category_id":"1","container_extension":"mkv"}]"""
+                "get_series" -> """[{"series_id":3,"name":"Serie","category_id":"1"}]"""
+                null -> """{"user_info":{"auth":1,"status":"Active"}}"""
+                else -> """[{"category_id":"1","category_name":"Gruppe"}]"""
+            }
+            val fails = mode == "library" && action in setOf("get_vod_streams", "get_series")
+            val body = (if (mode == "auth") """{"user_info":{"auth":0}}""" else full).toByteArray()
+            exchange.sendResponseHeaders(if (fails) 500 else 200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            val store = Store(Files.createTempDirectory("dna").toFile())
+            store.updateUser { it.copy(publicEpg = false) }
+            store.savePlaylist(Playlist(1, "X", PlaylistType.XTREAM, "http://127.0.0.1:${server.address.port}", username = "u", password = "p"))
+            val sync = Sync(store, okhttp3.OkHttpClient())
+            fun counts() = store.content.value.getValue(1).let { Triple(it.channels.size, it.movies.size, it.series.size) }
+            sync.syncPlaylist(1)
+            assertEquals(Triple(1, 1, 1), counts())
+            mode = "library"
+            sync.syncPlaylist(1)
+            assertEquals(Triple(1, 1, 1), counts())
+            mode = "auth"
+            assertTrue(runCatching { sync.syncPlaylist(1) }.exceptionOrNull() is de.ayutv.data.parse.SparseSync.LostAll)
+            assertEquals(Triple(1, 1, 1), counts())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun outageOfTheGuideKeepsTheProgramme() = runBlocking {
+        var mode = "ok"
+        val fmt = java.text.SimpleDateFormat("yyyyMMddHHmmss Z", java.util.Locale.ROOT)
+        val hour = 3_600_000L
+        val now = System.currentTimeMillis()
+        fun programme(channel: String, title: String, inHours: Int) =
+            """<programme channel="$channel" start="${fmt.format(now + inHours * hour)}" stop="${fmt.format(now + (inHours + 1) * hour)}"><title>$title</title></programme>"""
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        fun page(path: String, body: () -> String?) = server.createContext(path) { exchange ->
+            val bytes = body()?.toByteArray()
+            // „…“ am Ende: mehr angekündigt, als kommt – die Verbindung reißt mittendrin ab.
+            val cut = if (bytes != null && String(bytes).endsWith("…")) 10_000 else 0
+            exchange.sendResponseHeaders(if (bytes == null) 500 else 200, bytes?.let { it.size.toLong() + cut } ?: -1)
+            runCatching { exchange.responseBody.use { if (bytes != null) it.write(bytes) } }
+            exchange.close()
+        }
+        page("/list.m3u") { "#EXTM3U\n#EXTINF:-1 tvg-id=\"eins\",Eins\nhttp://127.0.0.1/1.ts\n#EXTINF:-1 tvg-id=\"zwei\",Zwei\nhttp://127.0.0.1/2.ts\n" }
+        page("/a.xml") {
+            when (mode) {
+                "ok" -> """<tv><channel id="eins"><display-name>Eins</display-name></channel>${programme("eins", "Alt A", 1)}</tv>"""
+                "a" -> """<tv><channel id="eins"><display-name>Eins</display-name></channel>${programme("eins", "Neu A", 1)}</tv>"""
+                else -> null
+            }
+        }
+        page("/b.xml") {
+            when (mode) {
+                "ok" -> """<tv><channel id="zwei"><display-name>Zwei</display-name></channel>${programme("zwei", "Alt B", 1)}${programme("zwei", "Alt B2", 2)}</tv>"""
+                // Bricht mitten in der Datei ab.
+                "a" -> """<tv><channel id="zwei"><display-name>Zwei</display-name></channel>${programme("zwei", "Neu B", 1)}…"""
+                else -> null
+            }
+        }
+        server.start()
+        try {
+            val store = Store(Files.createTempDirectory("dna").toFile())
+            store.updateUser { it.copy(publicEpg = false) }
+            val base = "http://127.0.0.1:${server.address.port}"
+            store.savePlaylist(Playlist(1, "M", PlaylistType.M3U, "$base/list.m3u", epgUrl = "$base/a.xml,$base/b.xml"))
+            val sync = Sync(store, okhttp3.OkHttpClient())
+            fun titles() = store.channels().associate { c -> c.name to store.programmes(c).map { it.title } }
+            sync.syncPlaylist(1)
+            sync.syncGuide()
+            assertEquals(mapOf("Eins" to listOf("Alt A"), "Zwei" to listOf("Alt B", "Alt B2")), titles())
+
+            // Eine Quelle fällt mittendrin aus: Neues zählt, der Rest bleibt wie bisher.
+            mode = "a"
+            sync.syncGuide()
+            assertEquals(mapOf("Eins" to listOf("Neu A"), "Zwei" to listOf("Neu B", "Alt B2")), titles())
+
+            // Alle fallen aus: Der TV-Guide bleibt, der Ausfall wird gemeldet, und in einer Stunde geht es weiter.
+            mode = "down"
+            val before = titles()
+            val problems = sync.syncAll()
+            assertTrue("$problems", problems.single().startsWith("TV-Guide:"))
+            assertEquals(before, titles())
+            val next = store.user.value.guideSyncedAt + Sync.GUIDE_EVERY - System.currentTimeMillis()
+            assertTrue("nächster Versuch in ${next / 60_000} min", next in 50 * 60_000L..hour)
+        } finally {
+            server.stop(0)
+        }
+    }
 }
