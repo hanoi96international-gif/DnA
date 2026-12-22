@@ -287,6 +287,7 @@ class DlnaRelay(
         @Volatile var ended = false
             private set
         @Volatile private var stopped = false
+        @Volatile private var call: okhttp3.Call? = null
         private val readers = java.util.concurrent.atomic.AtomicInteger()
         @Volatile private var idleSince = System.currentTimeMillis()
 
@@ -296,12 +297,17 @@ class DlnaRelay(
 
         fun stop() {
             stopped = true
+            // Sofort trennen: Schickt der Anbieter gerade nichts, blieb die Verbindung sonst bis zur Zeitüberschreitung offen.
+            call?.cancel()
             synchronized(lock) { lock.notifyAll() }
         }
 
         private fun pump() {
             try {
-                http.newCall(request(source)).execute().use { response ->
+                val c = http.newCall(request(source))
+                call = c
+                if (stopped) return
+                c.execute().use { response ->
                     if (!response.isSuccessful) {
                         failed = "Anbieter antwortet mit ${response.code}"
                         lastError = failed
@@ -328,7 +334,7 @@ class DlnaRelay(
                     }
                 }
             } catch (e: Exception) {
-                if (written == 0L) {
+                if (written == 0L && !stopped) {
                     failed = "Anbieter: ${e.javaClass.simpleName}"
                     lastError = failed
                 }

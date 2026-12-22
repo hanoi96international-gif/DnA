@@ -945,9 +945,9 @@ class DeviceTourTest {
                 val rejected = waitFor(900_000) {
                     scenario.read { a ->
                         filmMs = a.player?.currentPosition ?: 0L
-                        a.statusHistory.any { "anderen Film" in it }
+                        a.statusHistory.any { PlayerActivity.SUBTITLES_REJECTED in it }
                     } || filmMs >= 330_000
-                } && scenario.read { a -> a.statusHistory.any { "anderen Film" in it } }
+                } && scenario.read { a -> a.statusHistory.any { PlayerActivity.SUBTITLES_REJECTED in it } }
                 log("wrong_subtitles: rejected=$rejected film_ms=$filmMs synced=${scenario.read { it.subtitleAutoSynced }} statuses=${scenario.read { it.statusHistory.toList() }.takeLast(3)}")
                 // CI 29.11. (0.61.42): rejected=false, statuses=[] – woran es hing, stand nirgends (nur Warnungen im Logcat).
                 if (!rejected) de.ayutv.data.repo.SubtitleJournal.excerpt(40, 10).forEach { log("wrong_subtitles journal: $it") }
@@ -955,7 +955,7 @@ class DeviceTourTest {
                 // Nur die falsche Datei darf nicht ausgerichtet worden sein. Was danach an ihre Stelle tritt (etwa eine
                 // übersetzte Vorlage mit anderem Vorspann), wird zu Recht ausgerichtet – das ist kein Fehler.
                 val history = scenario.read { it.statusHistory.toList() }
-                val rejectedAt = history.indexOfFirst { "anderen Film" in it }
+                val rejectedAt = history.indexOfFirst { PlayerActivity.SUBTITLES_REJECTED in it }
                 val alignedBefore = history.take(rejectedAt.coerceAtLeast(0)).any { "angepasst" in it || "ausgerichtet" in it }
                 assertTrue("Falsche Untertitel wurden 'ausgerichtet': $history", !alignedBefore)
             }

@@ -4063,7 +4063,7 @@ class PlayerActivity : ComponentActivity() {
         loadedLanguages = subtitleFiles.keys.toList()
         stopLiveTranslation()
         // „passen nicht zum Ton“ statt „gehören zu einem anderen Film“: Oft ist es nur eine andere Fassung (Kurzbericht 22.12.).
-        subtitleStatus = "Diese Untertitel passen nicht zum Film. Suche andere …"
+        subtitleStatus = SUBTITLES_REJECTED
         subtitleJob?.cancel()
         subtitleJob = lifecycleScope.launch {
             // Der Film hat eine eigene Untertitel-Spur (auch Bild-Untertitel zählen, nur ihre Zeiten): alle weiteren Treffer
@@ -7326,6 +7326,8 @@ class PlayerActivity : ComponentActivity() {
     }
 
     companion object {
+        /** Meldung, wenn eine Untertitel-Datei verworfen wird (auch für den Gerätetest). */
+        const val SUBTITLES_REJECTED = "Diese Untertitel passen nicht zum Film. Suche andere …"
         /** Fernseher, auf dem gerade abgespielt wird – gilt für jeden Player, bis man „hier weiterschauen“ wählt. */
         @Volatile var activeTv: de.ayutv.data.net.DlnaCast.Renderer? = null
         /** Hinweis auf 50 Hz nur einmal pro App-Start, nicht bei jedem Sender. */

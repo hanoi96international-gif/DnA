@@ -1,5 +1,6 @@
 package de.ayutv.data.net
 
+import de.ayutv.player.dna.engine.closeAside
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -32,7 +33,8 @@ class HttpRangeSource(
         private set
 
     private var pos = 0L
-    private var response: Response? = null
+    @Volatile private var call: okhttp3.Call? = null
+    @Volatile private var response: Response? = null
     private var stream: InputStream? = null
     private var streamPos = 0L
     @Volatile private var closed = false
@@ -104,7 +106,10 @@ class HttpRangeSource(
             userAgent?.takeIf { it.isNotBlank() }?.let { header("User-Agent", it) }
             header("Range", "bytes=$at-")
         }.build()
-        val r = http.newCall(request).execute()
+        val c = http.newCall(request)
+        call = c
+        if (closed) return null
+        val r = c.execute()
         if (!r.isSuccessful) {
             lastError = "Anbieter antwortet mit ${r.code}"
             r.close()
@@ -157,7 +162,9 @@ class HttpRangeSource(
     }
 
     private fun disconnect() {
-        runCatching { response?.close() }
+        // Erst trennen: Bei Konten mit nur einer Verbindung lehnte der Anbieter sonst den nächsten Sender ab.
+        call?.cancel()
+        response?.let(::closeAside)
         response = null
         stream = null
     }

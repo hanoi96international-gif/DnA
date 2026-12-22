@@ -59,6 +59,15 @@ class FileByteSource(file: File) : ByteSource {
     override fun close() = raf.close()
 }
 
+private val closer = java.util.concurrent.Executors.newCachedThreadPool { r -> Thread(r, "dna-http-close").apply { isDaemon = true } }
+
+/**
+ * Antwort eines Abrufs schließen, der schon abgebrochen ist (`cancel()` trennt sofort). OkHttp will dabei Reste lesen – auf dem
+ * Oberflächen-Thread (Film verlassen, spulen, Übertragung beenden) verbietet Android das: Das Schließen brach still ab, und die
+ * Verbindung blieb liegen.
+ */
+internal fun closeAside(response: Closeable) = closer.execute { runCatching { response.close() } }
+
 /**
  * HTTP mit Range: Spulen = neue Anfrage ab der Stelle (kurze Sprünge nach vorn werden überlesen, das ist schneller als
  * eine neue Verbindung). Bricht die Verbindung ab, geht es an derselben Stelle weiter (bis [retries] Mal hintereinander).
@@ -231,9 +240,10 @@ class HttpByteSource(
 
     private fun closeInput() {
         call?.cancel()
-        runCatching { input?.close() }
+        val open = input
         input = null
         inputAt = -1
+        if (open != null) closeAside(open)
     }
 
     override fun close() {
