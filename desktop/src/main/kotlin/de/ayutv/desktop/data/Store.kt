@@ -13,6 +13,9 @@ import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
@@ -421,7 +424,8 @@ class Store(val dir: File) {
     private fun rescueKeys(before: List<Channel>, after: List<Channel>) {
         if (before.isEmpty() || after.isEmpty()) return
         val u = _user.value
-        val used = (u.favorites + u.customGroups.flatMap { it.keys } + u.groupOrder.values.flatten() + u.recent).toHashSet()
+        val used = (u.favorites + u.customGroups.flatMap { it.keys } + u.groupOrder.values.flatten() + u.recent +
+            u.channelNumbers.keys + u.reminders.map { it.channelKey } + u.recordings.map { it.channelKey }).toHashSet()
         val referenced = before.filter { it.key in used }
         if (referenced.isEmpty()) return
         fun Channel.ref() = de.ayutv.data.parse.KeyRescue.Ref(key, name, epgId, group)
@@ -434,6 +438,10 @@ class Store(val dir: File) {
                 customGroups = x.customGroups.map { it.copy(keys = it.keys.moved()) },
                 groupOrder = x.groupOrder.mapValues { (_, keys) -> keys.moved() },
                 recent = x.recent.moved(),
+                // Geplante Aufnahmen und Erinnerungen fanden ihren Sender sonst nicht mehr.
+                channelNumbers = x.channelNumbers.mapKeys { (key, _) -> moves[key] ?: key },
+                reminders = x.reminders.map { r -> moves[r.channelKey]?.let { r.copy(channelKey = it) } ?: r },
+                recordings = x.recordings.map { r -> moves[r.channelKey]?.let { r.copy(channelKey = it) } ?: r },
             )
         }
     }
@@ -443,6 +451,7 @@ class Store(val dir: File) {
         _content.update { it - id }
         save(PLAYLISTS, ListSerializer(Playlist.serializer()), _playlists.value)
         File(dir, "content-$id.json.gz").delete()
+        File(dir, "content-$id.json.gz.tmp").delete()
     }
 
     fun setContent(playlistId: Long, content: Content) {
@@ -505,6 +514,7 @@ class Store(val dir: File) {
         _profiles.update { list -> list.filterNot { it.id == id } }
         save(PROFILES, ListSerializer(Profile.serializer()), _profiles.value)
         File(dir, userFile(id)).delete()
+        File(dir, userFile(id) + ".tmp").delete()
     }
 
     /** Zu Profil [id] wechseln; false bei falscher PIN. */
@@ -535,12 +545,26 @@ class Store(val dir: File) {
         _guide.value = shifted(rawGuide)
     }
 
-    private fun <T> read(name: String, serializer: KSerializer<T>): T? = runCatching {
+    /**
+     * Datei lesen. Liegt daneben noch eine fertige „.tmp“, ließ sich die Datei beim letzten Speichern nicht ersetzen
+     * (Virenscanner, Absturz): Dann gilt sie. Eine unlesbare Datei bleibt als „.defekt“ liegen, statt beim nächsten Speichern
+     * mit leeren Einstellungen überschrieben zu werden.
+     */
+    private fun <T> read(name: String, serializer: KSerializer<T>): T? {
+        fun decode(file: File): T? = runCatching {
+            val text = if (name.endsWith(".gz")) GZIPInputStream(file.inputStream()).bufferedReader().use { it.readText() } else file.readText()
+            JSON.decodeFromString(serializer, text)
+        }.getOrNull()
         val file = File(dir, name)
+        val temp = File(dir, "$name.tmp")
+        if (temp.isFile && (!file.isFile || temp.lastModified() >= file.lastModified())) decode(temp)?.let { return it }
         if (!file.isFile) return null
-        val text = if (name.endsWith(".gz")) GZIPInputStream(file.inputStream()).bufferedReader().use { it.readText() } else file.readText()
-        JSON.decodeFromString(serializer, text)
-    }.getOrNull()
+        return decode(file) ?: run {
+            runCatching { file.copyTo(File(dir, "$name.defekt"), overwrite = true) }
+            de.ayutv.desktop.Log.warn("$name ist unlesbar (Kopie: $name.defekt)")
+            null
+        }
+    }
 
     @Synchronized
     private fun <T> save(name: String, serializer: KSerializer<T>, value: T) {
@@ -548,9 +572,15 @@ class Store(val dir: File) {
         val temp = File(dir, "$name.tmp")
         val text = JSON.encodeToString(serializer, value)
         if (name.endsWith(".gz")) GZIPOutputStream(temp.outputStream()).bufferedWriter().use { it.write(text) } else temp.writeText(text)
-        if (!temp.renameTo(target)) {
-            target.delete()
-            temp.renameTo(target)
+        // Unteilbar ersetzen. Hält ein Virenscanner die Datei kurz fest, noch einmal; bleibt es dabei, liest [read] die
+        // „.tmp“. Früher wurde die alte Datei dann erst gelöscht – ging auch das Umbenennen schief, war alles weg.
+        repeat(REPLACE_TRIES) { n ->
+            try {
+                Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                return
+            } catch (e: IOException) {
+                if (n == REPLACE_TRIES - 1) de.ayutv.desktop.Log.warn("$name ließ sich nicht ersetzen: $e") else Thread.sleep(30L * (n + 1))
+            }
         }
     }
 
@@ -561,6 +591,7 @@ class Store(val dir: File) {
         private const val CURRENT_PROFILE = "profile.json"
         private const val GUIDE = "guide.json.gz"
         private const val DAY = 24 * 3_600_000L
+        private const val REPLACE_TRIES = 4
         val JSON = Json { ignoreUnknownKeys = true; encodeDefaults = false }
 
         /** Datenordner: unter Windows %APPDATA%\DnA-TV, sonst ~/.dna-tv. */

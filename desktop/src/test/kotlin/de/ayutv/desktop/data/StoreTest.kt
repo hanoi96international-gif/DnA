@@ -216,6 +216,60 @@ class StoreTest {
     }
 
     @Test
+    fun plannedRecordingRemindersAndNumbersSurviveNewStreamAddresses() {
+        val s = store()
+        s.savePlaylist(Playlist(1, "M3U", PlaylistType.M3U, "http://x.invalid"))
+        fun ch(token: String) = Channel("1:c:eins:http://x.invalid/1?t=$token", 1, "Eins HD", "Alle", url = "http://x.invalid/1?t=$token", epgId = "eins")
+        val old = ch("alt")
+        s.setContent(1, Store.Content(listOf(old)))
+        s.setChannelNumber(old.key, 7)
+        s.updateUser {
+            it.copy(
+                reminders = listOf(Reminder(old.key, old.name, "Film", 1_000)),
+                recordings = listOf(Recording(1, old.key, old.name, "Film", 1_000, 2_000, "film.ts")),
+            )
+        }
+        val new = ch("neu")
+        s.setContent(1, Store.Content(listOf(new)))
+        val u = s.user.value
+        assertEquals(mapOf(new.key to 7), u.channelNumbers)
+        assertEquals(new.key, u.reminders.single().channelKey)
+        assertEquals("Eins HD", s.channel(u.recordings.single().channelKey)?.name)
+    }
+
+    @Test
+    fun unreadableSettingsAreKeptAside() {
+        val dir = Files.createTempDirectory("dna-store").toFile()
+        Store(dir).toggleFavorite("1:c:1")
+        val file = java.io.File(dir, "user.json")
+        val broken = file.readText().dropLast(5)
+        file.writeText(broken)
+        // Startet mit leeren Einstellungen und speichert – der alte Stand liegt noch daneben.
+        Store(dir).toggleFavorite("1:c:2")
+        assertEquals(broken, java.io.File(dir, "user.json.defekt").readText())
+        assertEquals(listOf("1:c:2"), Store(dir).user.value.favorites)
+    }
+
+    @Test
+    fun fileThatCouldNotBeReplacedIsReadFromItsCopy() {
+        val dir = Files.createTempDirectory("dna-store").toFile()
+        val s = Store(dir)
+        s.toggleFavorite("1:c:1")
+        val file = java.io.File(dir, "user.json")
+        val temp = java.io.File(dir, "user.json.tmp")
+        // Zustand nach einem gescheiterten Ersetzen: die neue Fassung liegt fertig daneben.
+        s.toggleFavorite("1:c:2")
+        file.copyTo(temp)
+        file.writeText(file.readText().replace("1:c:2", "1:c:9"))
+        temp.setLastModified(file.lastModified() + 1_000)
+        assertEquals(listOf("1:c:1", "1:c:2"), Store(dir).user.value.favorites)
+        // Nur halb geschrieben (Absturz beim Speichern): die alte Fassung gilt weiter.
+        temp.writeText(temp.readText().dropLast(5))
+        temp.setLastModified(file.lastModified() + 1_000)
+        assertEquals(listOf("1:c:1", "1:c:9"), Store(dir).user.value.favorites)
+    }
+
+    @Test
     fun reorderPutsShownKeysFirst() {
         assertEquals(listOf("c", "a", "b", "d"), Ordering.reorder(listOf("a", "b", "c", "d"), listOf("c", "a", "b")))
         assertEquals(listOf("x", "y"), Ordering.apply(listOf("y", "x"), listOf("x")) { it })
