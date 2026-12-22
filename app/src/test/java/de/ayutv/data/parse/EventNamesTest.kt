@@ -45,6 +45,25 @@ class EventNamesTest {
     }
 
     @Test
+    fun datesWithoutJavaTimeMatchTheCalendar() {
+        // Fire OS 6 (Android 7.1) kennt java.time nicht: die eigene Rechnung muss dasselbe liefern.
+        var day = java.time.LocalDate.of(2023, 12, 1)
+        while (day.year < 2029) {
+            val expected = day.atTime(23, 45).toInstant(java.time.ZoneOffset.UTC).toEpochMilli()
+            assertEquals("$day", expected, EventNames.utc(day.year, day.monthValue, day.dayOfMonth, 23, 45))
+            day = day.plusDays(1)
+        }
+        for ((y, m, d) in listOf(Triple(2026, 2, 29), Triple(2026, 4, 31), Triple(2026, 13, 1))) {
+            assertTrue("$y-$m-$d", runCatching { EventNames.utc(y, m, d) }.isFailure)
+        }
+        assertTrue(runCatching { EventNames.utc(2026, 1, 1, 25, 0) }.isFailure)
+        val newYearsEve = java.time.Instant.parse("2026-12-31T20:00:00Z").toEpochMilli()
+        assertEquals(2027, EventNames.nearestYear(1, 2, newYearsEve))
+        assertEquals(2026, EventNames.nearestYear(12, 30, newYearsEve))
+        assertEquals(2028, EventNames.nearestYear(2, 29, java.time.Instant.parse("2027-12-31T20:00:00Z").toEpochMilli()))
+    }
+
+    @Test
     fun nothingForEndedIdleOrNormalChannels() {
         assertNull(EventNames.parse(Hid.s("ASAFaBB2a3qGWhJOA3gGEVYP418XTgRudAxeCI8pOE4SWDp2J2vjRysYYRxkbCVv40oBOmEFEBM+er8pfCVhaAwVWw+QQBIrYVF0ElJg41oQLwhqEXZHCpUpdQ=="), now))
         assertNull(EventNames.parse(Hid.s("AQAlDSh2RD+sfChOcx1mYDd341otACZBMSU3HKpnJQJhAHRuNybjaCgCYVF0ZiZ38jhpXHEfYnZrevM/fl5xDXwRWg7qKThOeWZ0E08Zj1wXJxdodCo3HoYzZD0ObhcTRXqTWRJOcA=="), now))

@@ -32,6 +32,9 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
     private var clusterTimecode = 0L
     private val pending = ArrayDeque<Sample>()
 
+    /** Beschädigte Stelle (kein Netzfehler): beim nächsten Cluster geht es weiter. */
+    private class Malformed(message: String) : IOException(message)
+
     override fun init(): ContainerDemuxer.Info {
         val header = readId()
         if (header != ID_EBML) throw IOException("kein Matroska")
@@ -66,7 +69,8 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
             }
         }
         // Verzeichnis liegt meist am Ende: kurz hinspringen und zurück.
-        if (cues.isEmpty() && cuesPosition > 0 && reader.length > 0 && firstClusterPosition > 0) {
+        // Nicht hinter das Dateiende springen (unvollständig hochgeladen: der Film ist da, das Verzeichnis fehlt).
+        if (cues.isEmpty() && cuesPosition > 0 && cuesPosition < reader.length && firstClusterPosition > 0) {
             runCatching {
                 reader.seek(cuesPosition)
                 if (readId() == ID_CUES) {
@@ -91,6 +95,20 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
     override fun read(): Sample? {
         while (true) {
             pending.removeFirstOrNull()?.let { return it }
+            try {
+                return readElements()
+            } catch (e: Malformed) {
+                // Früher endete der Film an der ersten beschädigten Stelle; andere Player überspringen sie.
+                DnaLog.w(TAG, "MKV: beschädigte Stelle bei ${reader.position / (1024 * 1024)} MB (${e.message}) – weiter beim nächsten Cluster")
+                pending.clear()
+                if (!syncToCluster()) return null
+            }
+        }
+    }
+
+    private fun readElements(): Sample? {
+        while (true) {
+            pending.removeFirstOrNull()?.let { return it }
             if (reader.position >= segmentEnd) return null
             val id = try {
                 readId()
@@ -101,12 +119,14 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
             val size = try { readSize() } catch (e: EOFException) { return null }
             when (id) {
                 ID_CLUSTER -> clusterTimecode = 0 // Inhalt folgt (bekannte oder unbekannte Größe)
-                ID_TIMECODE -> clusterTimecode = readUInt(size.toInt())
-                ID_SIMPLE_BLOCK -> readBlock(size.toInt(), simple = true, durationTicks = -1, reference = false)
-                ID_BLOCK_GROUP -> readBlockGroup(reader.position + size)
+                ID_TIMECODE -> clusterTimecode = readUInt(checked(size, 8))
+                ID_SIMPLE_BLOCK -> readBlock(checked(size), simple = true, durationTicks = -1, reference = false)
+                ID_BLOCK_GROUP -> readBlockGroup(reader.position + checked(size))
                 ID_SEGMENT -> Unit // verschachtelt (verkettete Dateien): weiterlesen
                 else -> {
                     if (size == UNKNOWN) continue
+                    // Reicht über das Dateiende: keine echte Angabe, sondern Datenmüll. Nicht den Rest des Films überspringen.
+                    if (reader.length > 0 && reader.position + size > reader.length) throw Malformed("Element $size Bytes")
                     reader.skip(size)
                 }
             }
@@ -324,8 +344,8 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
             Track(number, codec, language, name, csd, sampleRate = rate, channels = channels, isDefault = isDefault, forced = forced, extra = extra)
         fun text(codec: Codec, extra: ByteArray? = private) = Track(number, codec, language, name, isDefault = isDefault, forced = forced, extra = extra)
         return when {
-            codecId == "V_MPEG4/ISO/AVC" -> private?.let(NalUnits::avcC)?.let { video(Codec.H264, it.csd, it.nalLengthSize, it.width, it.height) }
-            codecId == "V_MPEGH/ISO/HEVC" -> private?.let(NalUnits::hvcC)?.let { video(Codec.HEVC, it.csd, it.nalLengthSize, it.width, it.height) }
+            codecId == "V_MPEG4/ISO/AVC" -> (private?.let(NalUnits::avcC) ?: NalUnits.IN_BAND).let { video(Codec.H264, it.csd, it.nalLengthSize, it.width, it.height) }
+            codecId == "V_MPEGH/ISO/HEVC" -> (private?.let(NalUnits::hvcC) ?: NalUnits.IN_BAND).let { video(Codec.HEVC, it.csd, it.nalLengthSize, it.width, it.height) }
             codecId == "V_MPEG2" || codecId == "V_MPEG1" -> video(Codec.MPEG2_VIDEO)
             codecId.startsWith("V_MPEG4/ISO/") -> video(Codec.MPEG4_VIDEO, listOfNotNull(private))
             codecId == "V_VP8" -> video(Codec.VP8)
@@ -433,8 +453,8 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
             val id = readId()
             val size = readSize()
             when (id) {
-                ID_BLOCK -> { blockAt = reader.position; blockSize = size.toInt(); reader.skip(size) }
-                ID_BLOCK_DURATION -> duration = readUInt(size.toInt())
+                ID_BLOCK -> { blockAt = reader.position; blockSize = checked(size); reader.skip(size) }
+                ID_BLOCK_DURATION -> duration = readUInt(checked(size, 8))
                 ID_REFERENCE_BLOCK -> { reference = true; reader.skip(size) }
                 else -> reader.skip(size)
             }
@@ -470,6 +490,7 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         var t = timeUs
         for (frameSize in sizes) {
             if (frameSize < 0) break
+            if (frameSize > payload) throw Malformed("Bild $frameSize Bytes")
             var data = reader.readBytes(frameSize)
             data = unpack(state, data) ?: continue
             pending.addLast(makeSample(state.track, data, t, keyframe || state.track.codec.kind == Kind.AUDIO, durationUs))
@@ -548,15 +569,23 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
 
     // ---------------------------------------------------------------- EBML
 
+    /** Größe eines Elements innerhalb eines Clusters; Unplausibles ist eine beschädigte Stelle. */
+    private fun checked(size: Long, max: Int = SourceReader.MAX_ELEMENT): Int =
+        if (size in 0..max.toLong()) size.toInt() else throw Malformed("Größe $size")
+
     private fun readId(): Int {
-        val first = reader.readByte()
-        if (first < 0) throw EOFException()
+        var first: Int
+        // Ungültige Kennung (Lücke aus Nullen): Bytes überspringen. In einer Schleife – der frühere Selbstaufruf je Byte
+        // sprengte bei einer größeren Lücke den Stapel.
+        do {
+            first = reader.readByte()
+            if (first < 0) throw EOFException()
+        } while (first and 0xF0 == 0)
         val length = when {
             first and 0x80 != 0 -> 1
             first and 0x40 != 0 -> 2
             first and 0x20 != 0 -> 3
-            first and 0x10 != 0 -> 4
-            else -> return readId() // ungültig: Byte überspringen
+            else -> 4
         }
         var v = first
         repeat(length - 1) { v = (v shl 8) or reader.u8() }
@@ -579,7 +608,7 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
             mask = mask shr 1
             length++
         }
-        if (length > 8) throw IOException("EBML-Zahl ungültig")
+        if (length > 8) throw Malformed("EBML-Zahl ungültig")
         var v = (first and (mask - 1)).toLong()
         repeat(length - 1) { v = (v shl 8) or reader.u8().toLong() }
         return v to length

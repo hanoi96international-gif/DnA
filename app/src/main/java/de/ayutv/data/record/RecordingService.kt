@@ -92,7 +92,10 @@ class RecordingService : Service() {
     private suspend fun run(r: Recording) {
         recordings.update(r.id) { it.copy(state = Recording.State.RUNNING, error = null) }
         val result = runCatching { if (r.kind == Recording.Kind.RECORDING) record(r) else download(r) }
-        val error = result.exceptionOrNull()?.takeIf { it !is kotlinx.coroutines.CancellationException }
+        // Dienst beendet (System, Gerät aus): Der Auftrag bleibt „läuft“ und geht beim nächsten Start weiter. Bisher galt die
+        // halbe Aufnahme hier als fertig.
+        if (result.exceptionOrNull() is kotlinx.coroutines.CancellationException) return
+        val error = result.exceptionOrNull()
         if (recordings.all.value.none { it.id == r.id }) return
         val bytes = recordings.file(r).length()
         recordings.update(r.id) {
@@ -123,7 +126,8 @@ class RecordingService : Service() {
                     val input = response.body.byteStream()
                     FileOutputStream(file, true).use { out ->
                         val buffer = ByteArray(64 * 1024)
-                        var written = file.length()
+                        val before = file.length()
+                        var written = before
                         var reported = 0L
                         val write: (ByteArray, Int, Int) -> Unit = { b, o, l ->
                             out.write(b, o, l)
@@ -133,19 +137,24 @@ class RecordingService : Service() {
                             val n = input.read(buffer)
                             if (n < 0) break
                             replay.process(buffer, 0, n, write)
-                            failures = 0
+                            if (written > before) failures = 0
                             if (written - reported > REPORT_EVERY) {
                                 reported = written
                                 recordings.update(r.id) { it.copy(bytes = written) }
                                 if (recordings.all.value.none { it.id == r.id }) return
                             }
                         }
+                        // Leere Antwort (Sender gestört, Anbieter-Limit): als Fehlversuch mit Pause zählen. Sonst fragte die
+                        // Aufnahme bis zu ihrem Ende ohne Pause neu an.
+                        if (written == before && System.currentTimeMillis() < r.until) throw IOException("Sender liefert nichts")
                     }
                 }
             } catch (e: IOException) {
-                if (++failures > MAX_FAILURES) throw e
+                // Kam noch nie etwas, ist der Fehler echt. Läuft die Aufnahme schon, nach langem Ausfall jede Minute weiter
+                // versuchen: Bisher endete eine Aufnahme nach gut vier Minuten Störung, der Rest der Sendung fehlte.
+                if (++failures > MAX_FAILURES && file.length() == 0L) throw e
                 Log.w(TAG, "Aufnahme ${r.title}: ${e.message}, neuer Versuch")
-                delay(minOf(1_000L * failures, 10_000L))
+                delay(if (failures > MAX_FAILURES) 60_000L else minOf(1_000L * failures, 10_000L))
             }
         }
     }

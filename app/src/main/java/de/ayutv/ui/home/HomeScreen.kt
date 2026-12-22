@@ -560,7 +560,7 @@ private fun SpotlightCarousel(spots: List<Spotlight>) {
 private fun SpotlightCard(spot: Spotlight) {
     val context = coil3.compose.LocalPlatformContext.current
     var focused by remember { androidx.compose.runtime.mutableStateOf(false) }
-    androidx.tv.material3.Card(
+    de.ayutv.ui.components.Card(
         onClick = spot.play,
         modifier = Modifier.fillMaxWidth().height(250.dp).onFocusChanged { focused = it.hasFocus }.focusGlow(focused),
         shape = androidx.tv.material3.CardDefaults.shape(androidx.compose.foundation.shape.RoundedCornerShape(18.dp)),
@@ -569,7 +569,7 @@ private fun SpotlightCard(spot: Spotlight) {
             border = androidx.tv.material3.Border(androidx.compose.foundation.BorderStroke(1.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.08f))),
             focusedBorder = androidx.tv.material3.Border(androidx.compose.foundation.BorderStroke(2.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.9f))),
         ),
-        scale = androidx.tv.material3.CardDefaults.scale(focusedScale = 1.04f),
+        focusedScale = 1.04f,
     ) {
         androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
             val accent = AyuColors.Accent

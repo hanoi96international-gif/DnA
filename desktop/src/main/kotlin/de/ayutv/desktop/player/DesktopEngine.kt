@@ -140,6 +140,11 @@ class DesktopEngine(private val http: OkHttpClient, private val output: Output) 
             inputEnded = true
             synchronized(lock) { (lock as Object).notifyAll() }
         }
+        /** Verbindung mitten im Film weg: den Vorrat noch zeigen, dann als Fehler melden – nicht als Filmende (gesehen, nächste Folge). */
+        override fun onBroken(message: String) {
+            brokenReason = message
+            onEnded()
+        }
         override fun onError(message: String, fatal: Boolean) = if (fatal) output.onError(message) else output.onInfo(message)
         override fun onInfo(text: String) = output.onInfo(text)
         override fun onReconnect() {
@@ -155,6 +160,8 @@ class DesktopEngine(private val http: OkHttpClient, private val output: Output) 
     })
 
     @Volatile private var resetVideo = false
+    /** Grund, wenn das Lesen abbrach statt am Ende der Datei anzukommen. */
+    @Volatile private var brokenReason: String? = null
 
     private fun alive(gen: Int) = running.get() && gen == generation
 
@@ -188,6 +195,7 @@ class DesktopEngine(private val http: OkHttpClient, private val output: Output) 
         seekTargetUs = startUs
         inputEnded = false
         endedSent = false
+        brokenReason = null
         lastMediaUs = startUs
         clock.reset()
         resetVideo = false
@@ -317,7 +325,7 @@ class DesktopEngine(private val http: OkHttpClient, private val output: Output) 
         val empty = synchronized(lock) { videoQueue.isEmpty() && audioQueue.isEmpty() }
         if (empty && (!clock.started || positionUs >= lastMediaUs - 200_000)) {
             endedSent = true
-            output.onEnded()
+            brokenReason?.let { output.onError(it) } ?: output.onEnded()
         }
     }
 

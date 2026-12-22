@@ -1573,7 +1573,12 @@ class PlayerActivity : ComponentActivity() {
                 stats.audioCodec, stats.audioChannels.takeIf { it > 0 }?.let { "${it}ch" },
                 // Durchreichen hat auch einen Namen („Durchreichen an Receiver (AC3)“) – zählte bisher als „im Gerät“
                 // (Kurzbericht 21.11.: alle 17 Sender „Ton im Gerät dekodiert“, obwohl Dolby durchgereicht wurde).
-                if (stats.audioDecoder.isBlank() || stats.audioDecoder.startsWith("Durchreichen")) "durchgereicht" else "im Gerät",
+                // Ohne Namen lief gar kein Ton an (Kurzbericht 22.12.: Film ohne Bild stand mit „durchgereicht“ im Protokoll).
+                when {
+                    stats.audioDecoder.isBlank() -> "nicht gestartet"
+                    stats.audioDecoder.startsWith("Durchreichen") -> "durchgereicht"
+                    else -> "im Gerät"
+                },
             ).joinToString(" "),
             lastError = watchLastError,
             firstError = watchFirstError,
@@ -2301,7 +2306,10 @@ class PlayerActivity : ComponentActivity() {
      */
     private fun watchSubtitleDeadline(language: String) {
         deadlineJob?.cancel()
-        val started = subtitleSearchStartedAt.takeIf { it > 0 } ?: SystemClock.elapsedRealtime()
+        // Weitere Datei Minuten nach der Suche: ab dem Laden zählen. Sonst stand „Nach 20 s noch nicht ausgerichtet“ in
+        // derselben Sekunde wie „Geladen“ (Kurzbericht 22.12.).
+        val now = SystemClock.elapsedRealtime()
+        val started = subtitleSearchStartedAt.takeIf { it > 0 && now - it < SUBTITLE_DEADLINE_MS } ?: now
         deadlineJob = lifecycleScope.launch {
             delay((started + SUBTITLE_DEADLINE_MS - SystemClock.elapsedRealtime()).coerceAtLeast(0))
             if (externalLanguage != language || externalExact || subtitleAutoSynced) return@launch
@@ -3965,6 +3973,8 @@ class PlayerActivity : ComponentActivity() {
         // Schon geladene (aus der letzten Runde) mit dem jetzt längeren Ton neu bewerten.
         for ((_, cues) in alternatives) evaluations += withContext(SideWork.dispatcher) { SpeechSync.evaluate(signal, cues.map { it.start to it.end }) }
         val limit = (de.ayutv.data.repo.OpenSubtitlesQuota.candidatesPerFilm - 1).coerceAtLeast(1)
+        // Bis hierhin schon verglichen: nur neue Werte ins Protokoll (sonst viermal dieselbe Zeile, Kurzbericht 22.12.).
+        val comparedBefore = alternatives.size
         // Noch keine klar vorn: alle fehlenden weiteren Treffer gleichzeitig laden und bewerten (früher nacheinander).
         if (alternatives.size < limit && SpeechSync.pickBest(evaluations) == null && externalLanguage == language && !subtitleAutoSynced) {
             val loaded = container.subtitles.downloadAlternatives(request.key, language, settings, filmInfo(), limit - alternatives.size)
@@ -3981,7 +3991,14 @@ class PlayerActivity : ComponentActivity() {
                     " (geladene Datei ${current?.z?.let { "%.1f".format(Locale.ROOT, it) } ?: "–"})")
             }
         }
-        val best = SpeechSync.pickBest(evaluations)
+        val clear = SpeechSync.pickBest(evaluations)
+        // Keine vor allen anderen: Passt eine der weiteren für sich eindeutig, sie nehmen (zwei gleich gute Dateien desselben Films).
+        val fitting = if (clear != null) null else {
+            val files = alternatives.map { (_, cues) -> cues.map { it.start to it.end } }
+            val others = evaluations.drop(1)
+            if (files.size == others.size) speechWork { SpeechSync.pickFitting(signal, files, others) } else null
+        }
+        val best = clear ?: fitting?.let { it.first + 1 }
         val compared = alternatives.size
         // Während des Vergleichs eine andere Datei gewählt (Liste geleert): nichts übernehmen.
         if (alternatives.size != evaluations.size - 1) return false
@@ -4005,17 +4022,20 @@ class PlayerActivity : ComponentActivity() {
                 dropComparedAlternatives()
                 return false
             }
-            subLog("Keine der $compared weiteren Dateien passt klar besser")
+            fun quality(e: SpeechSync.Evaluation?) = e?.z?.let { "%.1f".format(Locale.ROOT, it) } ?: "–"
+            subLog("Keine der $compared weiteren Dateien passt klar besser" + if (comparedBefore == 0) "" else
+                " (jetzt Güte ${evaluations.drop(1).joinToString("/") { quality(it) }}, geladene Datei ${quality(current)})")
             return false
         }
         val (alternative, cues) = alternatives.removeAt(best - 1)
-        val fit = evaluations[best]!!
+        val timing = fitting?.second?.timing ?: evaluations[best]!!.timing
+        val quality = fitting?.let { it.second.votes / 10.0 } ?: evaluations[best]!!.z
         dropComparedAlternatives()
-        subLog("Weitere Datei „${alternative.release}“ passt zum Ton: ${fit.timing} (Güte ${"%.1f".format(Locale.ROOT, fit.z)})")
+        subLog("Weitere Datei „${alternative.release}“ passt zum Ton: $timing (Güte ${"%.1f".format(Locale.ROOT, quality)})")
         val file = container.subtitles.adoptAlternative(request.key, language, alternative)
         subtitleFiles[language] = file
         beginExternal(language, cues, null)
-        applyFit(fit.timing, bySpeech = true, toleranceMs = 0)
+        applyFit(timing, bySpeech = true, toleranceMs = 0)
         subtitleStatus = "Eine andere Untertitel-Datei passt zum Ton: übernommen und ausgerichtet ($subtitleShiftLabel)"
         return true
     }
@@ -4040,7 +4060,8 @@ class PlayerActivity : ComponentActivity() {
         subtitleFiles.remove(language)
         loadedLanguages = subtitleFiles.keys.toList()
         stopLiveTranslation()
-        subtitleStatus = "Diese Untertitel gehören zu einem anderen Film. Suche passende …"
+        // „passen nicht zum Ton“ statt „gehören zu einem anderen Film“: Oft ist es nur eine andere Fassung (Kurzbericht 22.12.).
+        subtitleStatus = "Diese Untertitel passen nicht zum Film. Suche andere …"
         subtitleJob?.cancel()
         subtitleJob = lifecycleScope.launch {
             // Der Film hat eine eigene Untertitel-Spur (auch Bild-Untertitel zählen, nur ihre Zeiten): alle weiteren Treffer
@@ -6739,7 +6760,7 @@ class PlayerActivity : ComponentActivity() {
             }
             dna?.let { statusHistory += "DNA Engine: Decoder ${it.videoDecoderName ?: "?"}, ${it.renderedFrames} Bilder gezeigt, ${it.droppedFrames} verworfen" + it.lastInfo.takeIf { i -> i.isNotEmpty() }?.let { i -> ", zuletzt: $i" }.orEmpty() }
             watchLastError = error.errorCodeName.removePrefix("ERROR_CODE_") +
-                ((error.cause?.message ?: error.message)?.takeIf { it.isNotBlank() }?.let { ": ${it.take(100)}" } ?: "")
+                ((error.cause?.message ?: error.message)?.takeIf { it.isNotBlank() }?.let { ": ${it.take(180)}" } ?: "")
             if (watchFirstError.isEmpty()) watchFirstError = watchLastError
             if (timeshifted) {
                 if (++timeshiftErrors <= 2) {
@@ -6823,6 +6844,12 @@ class PlayerActivity : ComponentActivity() {
                 // Startet gar nicht und dasselbe Spiel läuft auf einem anderen Sender: nach einem Versuch dorthin, statt
                 // über eine Minute zu warten.
                 !everReady && isLive && hasAlternative() && retries >= 1 && tryNextVariant("Sender startet nicht") -> Unit
+                // Film, bei dem Wiederholen nichts ändert (Datei fehlt beim Anbieter, Datei ohne brauchbares Bild): gleich sagen,
+                // woran es liegt, statt dreimal bis zu 25 s zu warten.
+                !isLive && FilmError.isFinal(error.message, retries) -> {
+                    fatalError = true
+                    message = FilmError.text(error.message, streamViaProxy())
+                }
                 retries < MAX_RETRIES -> {
                     retries++
                     // Erst Bescheid sagen, wenn nach 3 s noch kein Bild da ist: Meist läuft es nach dem Neustart gleich weiter.
@@ -6843,7 +6870,8 @@ class PlayerActivity : ComponentActivity() {
                         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
                         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "Keine Verbindung zum Server"
                         // Allgemeiner Lesefehler: Der Sender lieferte (über Proxy oder direkt) eine Weile nichts Brauchbares.
-                        PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> "Sender liefert gerade nichts" +
+                        PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> if (!isLive) FilmError.text(error.message, streamViaProxy())
+                        else "Sender liefert gerade nichts" +
                             (if (streamViaProxy()) " (Anbieter oder Proxy-Weg)" else " (Anbieter)")
                         else -> "Stream nicht verfügbar (${error.errorCodeName})"
                     }.let { base -> de.ayutv.data.net.AppProxy.recentFailure()?.let { "$it (Einstellungen → Proxy)" } ?: base }

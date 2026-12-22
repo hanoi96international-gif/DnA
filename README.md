@@ -1,6 +1,6 @@
 # DnA-TV
 
-Schneller, moderner IPTV-Player für **Fire TV** und Android TV. Gebaut mit Kotlin, Jetpack Compose for TV und Media3/ExoPlayer.
+Schneller, moderner IPTV-Player für **Fire TV** und Android TV. Gebaut mit Kotlin, Jetpack Compose for TV und einer eigenen Wiedergabe-Engine (DNA Engine).
 
 DnA-TV ist ein reiner Player. Sender, Filme und Serien kommen aus deinem eigenen Zugang (M3U oder Xtream Codes).
 
@@ -16,7 +16,7 @@ DnA-TV ist ein reiner Player. Sender, Filme und Serien kommen aus deinem eigenen
 | Suche nur nach Sendernamen | Eine Suche über Sender, laufende und kommende Sendungen, Filme und Serien |
 | Keine Empfehlungen | Die Startseite zeigt „Weiter schauen“, „Zuletzt gesehen“, Favoriten mit aktuellem Programm und „Mehr aus …“ für deine meistgeschauten Gruppen. Alles wird lokal berechnet, ohne Cloud |
 
-## Funktionen (Version 0.61)
+## Funktionen (Version 0.73)
 
 - **Quellen:** M3U/M3U8 (URL, gzip), XMLTV-EPG (auch `.xml.gz`), Xtream Codes API (Live, Filme, Serien, EPG)
 - **TV-Guide automatisch:** Ohne Eintrag kommt das EPG vom Anbieter (Xtream `xmltv.php`, bei einer M3U die Adressen aus `url-tvg`). Eigene EPG-Adressen (mehrere mit Komma) gehen vor; jede weitere Quelle füllt nur Sender, für die noch nichts da ist. Was dann noch fehlt, ergänzt DnA-TV aus freien EPG-Quellen (abschaltbar unter *Einstellungen → Anzeige*, höchstens einmal am Tag geladen, nur für Länder, in denen noch Sender ohne Programm sind). Sendernamen werden auch mit Länder-Vorsatz und Formatzusatz (SD, HD, Full HD, 4K, UHD, RAW) erkannt, Zeitversatz-Sender zeigen das Programm des Hauptsenders passend verschoben. *Einstellungen → Playlists* zeigt je Quelle, wie viele Sender sie abdeckt, und welche ohne Programm sind.
@@ -61,6 +61,8 @@ DnA-TV ist ein reiner Player. Sender, Filme und Serien kommen aus deinem eigenen
 - **TV-Guide prüft sich am Sender:** SAT-Sender schicken im Strom mit, wie sie heißen und was gerade läuft. Der Player liest das mit (Stream-Info: „Im Strom: … · läuft: …“) und vergleicht es mit dem TV-Guide. Zeigt der TV-Guide etwas anderes, aber genau ein anderer Eintrag derselben Senderreihe (andere Nummer oder Fassung) diese Sendung, ordnet er den Sender dort zu – sofort und beim nächsten Laden. Von Hand zugeordnete Sender bleiben, wie sie sind. Ohne TV-Guide steht in der Infoleiste, was laut Sender läuft. Geben Anbieter mehreren Sendern einer Reihe dieselbe Kennung, bekommt jeder sein eigenes Programm statt das des ersten; eine Zuordnung von Hand gilt für alle Fassungen des Senders und auch über Sendernummern hinweg.
 - **Andere Fassung, wenn die Quelle stockt:** Stockt das Bild mehrmals, weil der Anbieter keine Daten oder nach dem Neuverbinden nur schon Gesendetes schickt, bietet der Player die beste andere Fassung desselben Senders an (OK schaltet um, Zurück blendet aus).
 - **Schneller zurück aus dem Player:** Zurück hält Ton und Bild sofort an, statt sie über den ganzen Seitenwechsel weiterlaufen zu lassen. Die Startseite behält ihre Bilder im Speicher, auch wenn das System während eines Films knapp wird. Fire-TV-Empfehlungen gehen nur noch neu hinaus, wenn sich etwas geändert hat, und die Übersetzer werden erst vorbereitet, wenn die Menüs eine halbe Minute ruhig sind – nicht mehr in den ersten Sekunden auf der Startseite.
+- **Filme zuverlässiger (0.73):** Ungünstig gepackte Filme (Bild und Ton weit auseinander) hielten das Einlesen an und blieben schwarz – jetzt wird weitergelesen, bis beides da ist. Beschädigte Stellen in MKV werden übersprungen statt den Film zu beenden, abgebrochene Verbindungen gelten nicht mehr als Filmende, und den Film zu verlassen, während er noch verbindet, blockiert die Oberfläche nicht mehr. Fehlt eine Datei beim Anbieter oder enthält sie kein Bild, steht das so da.
+- **Untertitel finden schneller zusammen (0.73):** Passen zwei Dateien aus dem Internet gleich gut zum Ton, wird die bessere genommen – vorher blockierten sie sich gegenseitig.
 - **4K-Filme starten beim ersten Mal (0.71):** Der 4K-Decoder des Fire TV ist nur einmal da. Gibt der vorige Stream oder Player ihn noch frei, wartet die Engine kurz darauf (höchstens 1,5 s) und versucht es bei Bedarf nach 0,6 s noch einmal, statt abzubrechen. Auch die erste Anfrage eines Films ist jetzt geduldig: Lehnt der Anbieter ab, weil die vorige Verbindung noch offen ist, wird gewartet und neu gefragt.
 - **Noch sparsamer (0.71):** Keine Spielstände mehr – auch keine minütlichen Abfragen im Hintergrund, im Ruhebildschirm oder beim Schauen. Die Spielpläne für die Paarung hinter „Live: BL“ kommen höchstens stündlich und nur, wenn Sport läuft oder bald kommt. Der Apps-Reiter fragt das System nicht mehr alle 5 Sekunden, sondern beim Zurückkommen und wenn eine App installiert oder entfernt wird. Die Bild-Probe im Player prüft nach der ersten Minute nur noch alle 30 Sekunden, solange das Bild in Ordnung ist. Der Hintergrund-Abgleich weckt die App alle 8 statt 6 Stunden, und der Verlauf für den Fehlerbericht ist auf 300 Einträge begrenzt.
 - **Sparsamer Abgleich (0.70):** Der regelmäßige Abgleich schreibt nur, was sich geändert hat. Ist die Senderliste des Anbieters gleich geblieben, bleibt die Datenbank unangetastet – ohne Neueintragen, ohne erneuten Sender-Check im Hintergrund. Filme und Serien kommen höchstens einmal am Tag und werden ebenfalls nur bei Änderungen neu eingetragen. Der TV-Guide wird nicht neu eingelesen, solange Quellen, Senderliste, Zuordnungen und Einstellungen gleich sind. Freie EPG-Quellen ohne einen einzigen Treffer machen 7 Tage Pause (sofort vorbei, wenn sich die Sender ändern), ihre Dateien werden nicht aufgehoben. „Aktualisieren“ von Hand lädt und schreibt weiterhin alles.
@@ -80,7 +82,7 @@ DnA-TV ist ein reiner Player. Sender, Filme und Serien kommen aus deinem eigenen
 ### Weitere Verbesserungen
 
 - **4K und Stabilität:** asynchrone Ansteuerung der Hardware-Decoder (mehr Reserven bei 4K, automatischer Rückfall bei Problemen), Speicher-Obergrenze für den Puffer (kein Absturz nach langem 4K-Schauen auf Sticks mit wenig RAM), Watchdog, Tunneling-Rückfall, Erkennung von HDR10/HLG/Dolby Vision.
-- **Alle Tonformate, auch ohne AV-Receiver:** eingebaute FFmpeg-Tondecoder (in der CI aus dem Media3-Quellcode gebaut) für DTS, Dolby TrueHD, Dolby Digital (Plus), FLAC, ALAC, Opus, Vorbis, MP3. Was das Gerät selbst kann oder an den Receiver durchreicht, bleibt beim Gerät. Meldet eine Soundbar Formate, die sie nicht abspielt, schaltet DnA-TV automatisch auf Dekodierung im Gerät um (auch fest einstellbar). Die Stream-Info zeigt den aktiven Ton-Decoder.
+- **Alle Tonformate, auch ohne AV-Receiver:** eingebaute FFmpeg-Tondecoder (in der CI gebaut) für DTS, Dolby TrueHD, Dolby Digital (Plus), FLAC, ALAC, Opus, Vorbis, MP3. Was das Gerät selbst kann oder an den Receiver durchreicht, bleibt beim Gerät. Meldet eine Soundbar Formate, die sie nicht abspielt, schaltet DnA-TV automatisch auf Dekodierung im Gerät um (auch fest einstellbar). Die Stream-Info zeigt den aktiven Ton-Decoder.
 - **Weitere Absicherungen:** Bildwiederholrate wird beim Zappen nicht mehr zurückgesetzt (kein doppeltes Schwarzbild), Hinweis bei nicht abspielbarer Tonspur statt stiller Wiedergabe, Empfehlung für den 4K-Puffer bei schwankender Leitung.
 - **TV-Guide optional:** Das Programm-Raster lässt sich in den Einstellungen ausblenden. Die Programmdaten bleiben für „Jetzt läuft“, Fortschritt, Suche und Empfehlungen aktiv.
 - **Weitere:** EPG-Zeitverschiebung (−12 bis +12 Std.), gemessene Bildrate für TS-Streams ohne Angabe (damit greift die 50-Hz-Anpassung auch bei Live-TV), verständliche Fehlermeldungen („Dieses Gerät kann HEVC 10 Bit in 4K nicht abspielen“), Textfelder öffnen die Tastatur erst nach OK.
@@ -97,7 +99,7 @@ Jeder Push läuft durch einen Rundgang auf einem Android-TV-Emulator (API 30, wi
 | „Jetzt läuft“ für 3.000 Sender | 68 ms |
 | Xtream: Login, falsches Passwort, Live/Filme/Serien, Episoden | ✓ |
 | Film: Untertitel standardmäßig aus, einschaltbar, Spulen | ✓ |
-| Release-APK (R8): Kaltstart / Abstürze | ca. 0,5 s / 0 |
+| Release-APK: Kaltstart / Abstürze | ca. 0,5 s / 0 |
 
 Screenshots, Logs und Ruckler-Statistik liegen nach jedem Lauf im Branch `ci-results`.
 
@@ -159,9 +161,9 @@ Für **Untertitel aus dem Internet** (fast jeder Film, viele Sprachen, auch KI-�
 ./gradlew assembleRelease        # optimierte APK (mit Debug-Schlüssel signiert, zum Sideloaden)
 ```
 
-Voraussetzungen: JDK 17 und Android SDK (compileSdk 37). Unterstützt werden Fire OS 6 und neuer (minSdk 23), also alle Fire TV Sticks ab 2018.
+Voraussetzungen: JDK 17 und Android SDK (compileSdk 37). Unterstützt werden Fire OS 6 und neuer (minSdk 24), also alle Fire TV Sticks ab 2018.
 
-Technikstand (Oktober 2026): Kotlin 2.4, AGP 9.4 (mit eingebautem Kotlin), Gradle 9.8, compileSdk 37, Media3 1.11.1 (mit dynamischem Scheduling der Wiedergabeschleife standardmäßig an, besserer Bildraten-Schätzung, Dolby Vision Profil 10), Compose 1.12, Compose for TV Material 1.1, Room 2.8, Coil 3, OkHttp 5. Die GitHub-Action baut bei jedem Push automatisch beide APKs.
+Technikstand (Oktober 2026): Kotlin 2.4, AGP 9.4 (mit eingebautem Kotlin), Gradle 9.8, compileSdk 37, Media3 1.11.1 (nur gemeinsame Typen und Untertitel-Anzeige, die Wiedergabe macht die DNA Engine), Compose 1.12, Compose for TV Material 1.1, Room 2.8, Coil 3, OkHttp 5. Die GitHub-Action baut bei jedem Push automatisch beide APKs.
 Ein Tag `v*` (z. B. `v0.1.0`) erstellt ein Release mit der APK.
 
 ### Aufbau
@@ -171,7 +173,7 @@ app/src/main/java/de/ayutv/
 ├── data/parse/   Streaming-Parser (M3U, XMLTV, Xtream-JSON), ohne Android-Abhängigkeiten und getestet
 ├── data/db/      Room-Datenbank (Sender, EPG, Filme, Serien, Favoriten, Verlauf)
 ├── data/repo/    Synchronisierung (PlaylistRepository) und Abfragen (ContentRepository)
-├── player/       ExoPlayer-Konfiguration, Bildwiederholraten-Anpassung, Player-Activity und Overlays
+├── player/       DNA Engine (player/dna/engine), Bildwiederholraten-Anpassung, Player-Activity und Overlays
 └── ui/           Compose-for-TV-Oberfläche: Start, Live TV, TV-Guide, Filme, Serien, Suche, Einstellungen
 ```
 

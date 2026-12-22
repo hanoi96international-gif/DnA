@@ -49,7 +49,7 @@ object M3uParser {
 
         while (true) {
             val raw = reader.readLine() ?: break
-            val line = raw.trim().removePrefix("﻿")
+            val line = raw.trim().removePrefix("\uFEFF")
             if (line.isEmpty()) continue
 
             when {

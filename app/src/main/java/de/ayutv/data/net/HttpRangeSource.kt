@@ -128,7 +128,12 @@ class HttpRangeSource(
                     var left = at
                     val scratch = ByteArray(64 * 1024)
                     while (left > 0) {
-                        val n = input.read(scratch, 0, minOf(left, scratch.size.toLong()).toInt())
+                        val n = try {
+                            input.read(scratch, 0, minOf(left, scratch.size.toLong()).toInt())
+                        } catch (e: java.io.IOException) {
+                            r.close()
+                            throw e
+                        }
                         if (n < 0) {
                             r.close()
                             return null
@@ -140,6 +145,11 @@ class HttpRangeSource(
         }
         if (size < 0) r.body.contentLength().takeIf { it >= 0 }?.let { size = at + it }
         response = r
+        // Während der Anfrage geschlossen (anderer Thread): nicht offen liegen lassen.
+        if (closed) {
+            disconnect()
+            return null
+        }
         input = input.buffered(256 * 1024)
         stream = input
         streamPos = at

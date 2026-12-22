@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.height
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -377,9 +378,10 @@ fun AyuTheme(content: @Composable () -> Unit) {
 fun AppBackground(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val theme = AyuColors.theme
     Box(
-        modifier.fillMaxSize().background(AyuColors.Background)
+        modifier.fillMaxSize()
             .then(
-                if (AyuColors.calm) Modifier else when (theme) {
+                // Die Bilder decken alles ab (siehe rasterize): keine zweite volle Fläche dahinter.
+                if (AyuColors.calm) Modifier.background(AyuColors.Background) else when (theme) {
                     UiTheme.PRESTIGE -> Modifier.drawWithCache {
                         val image = rasterize { CarbonCockpit(it).draw(this) }
                         onDrawBehind { drawImage(image, dstSize = androidx.compose.ui.unit.IntSize(size.width.toInt(), size.height.toInt())) }
@@ -416,7 +418,7 @@ fun AppBackground(modifier: Modifier = Modifier, content: @Composable () -> Unit
                         val image = rasterize { NeonCity(it).draw(this) }
                         onDrawBehind { drawImage(image, dstSize = androidx.compose.ui.unit.IntSize(size.width.toInt(), size.height.toInt())) }
                     }
-                    UiTheme.CLASSIC, UiTheme.OLED -> Modifier
+                    UiTheme.CLASSIC, UiTheme.OLED -> Modifier.background(AyuColors.Background)
                 }
             )
     ) {
@@ -441,7 +443,12 @@ private fun androidx.compose.ui.draw.CacheDrawScope.rasterize(
     val image = androidx.compose.ui.graphics.ImageBitmap(target.width.toInt(), target.height.toInt())
     androidx.compose.ui.graphics.drawscope.CanvasDrawScope().draw(
         this, layoutDirection, androidx.compose.ui.graphics.Canvas(image), target,
-    ) { paint(target) }
+    ) {
+        drawRect(AyuColors.Background)
+        paint(target)
+    }
+    // Deckend: Die Grafik kopiert es, statt es bei jedem Bild mit dem Untergrund zu verrechnen.
+    image.asAndroidBitmap().setHasAlpha(false)
     return image
 }
 

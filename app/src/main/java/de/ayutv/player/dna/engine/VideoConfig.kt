@@ -19,7 +19,12 @@ data class VideoConfig(
     val interlaced: Boolean = false,
     /** Dolby-Vision-Profil aus dem RPU im Strom (siehe [DolbyVision]); null = kein Dolby Vision, 0 = Profil unbekannt. */
     val dvProfile: Int? = null,
+    /** H.264: Farbabtastung (chroma_format_idc: 1 = 4:2:0, 2 = 4:2:2, 3 = 4:4:4). */
+    val chroma: Int = 1,
 ) {
+    /** H.264 mit 10 Bit oder feinerer Farbabtastung (High 10, 4:2:2, 4:4:4): kann kaum ein Decoder im Gerät. */
+    val h264HighProfile: Boolean get() = mime == Codec.H264.mime && (bitDepth > 8 || chroma > 1)
+
     companion object {
         /**
          * Aus der Spur (MKV/MP4: Parametersätze im Container) oder, wenn dort nichts steht, aus dem Schlüsselbild.
@@ -27,6 +32,11 @@ data class VideoConfig(
          */
         fun forTrack(track: Track, keyframe: ByteArray): VideoConfig? {
             val inBand = if (track.codec == Codec.H264 || track.codec == Codec.HEVC || track.codec == Codec.MPEG2_VIDEO) from(track.codec, keyframe) else null
+            // Bittiefe, Halbbilder und Farbabtastung stehen bei MKV/MP4 meist nur im Kopf der Datei. Früher zählte allein das
+            // Schlüsselbild – Filme in 10 Bit (4K HDR) galten als 8 Bit, 1080i als Vollbild.
+            val fromHeader = if ((track.codec == Codec.H264 || track.codec == Codec.HEVC) && track.csd.isNotEmpty())
+                runCatching { from(track.codec, track.csd.fold(ByteArray(0)) { all, part -> all + part }) }.getOrNull() else null
+            val described = inBand ?: fromHeader
             return when {
                 inBand != null && (track.csd.isEmpty() || track.width == 0) -> inBand
                 track.csd.isNotEmpty() || track.codec !in setOf(Codec.H264, Codec.HEVC, Codec.MPEG2_VIDEO) -> VideoConfig(
@@ -35,7 +45,9 @@ data class VideoConfig(
                     (track.height.takeIf { it > 0 } ?: inBand?.height ?: 1080),
                     track.csd.getOrNull(0),
                     track.csd.getOrNull(1),
-                    inBand?.bitDepth ?: 8,
+                    described?.bitDepth ?: 8,
+                    interlaced = described?.interlaced ?: false,
+                    chroma = described?.chroma ?: 1,
                 )
                 else -> inBand
             }
@@ -59,9 +71,11 @@ data class VideoConfig(
                 Codec.H264 -> {
                     val sps = nals.firstOrNull { (it[0].toInt() and 0x1F) == 7 } ?: return null
                     val pps = nals.firstOrNull { (it[0].toInt() and 0x1F) == 8 } ?: return null
-                    val (w, h) = runCatching { H264Sps.size(sps) }.getOrNull() ?: (1920 to 1080)
-                    val interlaced = runCatching { H264Sps.interlaced(sps) }.getOrDefault(false)
-                    VideoConfig(codec.mime, w, h, START + sps, START + pps, interlaced = interlaced)
+                    val info = runCatching { H264Sps.info(sps) }.getOrNull()
+                    VideoConfig(
+                        codec.mime, info?.width ?: 1920, info?.height ?: 1080, START + sps, START + pps,
+                        bitDepth = info?.bitDepth ?: 8, interlaced = info?.interlaced ?: false, chroma = info?.chroma ?: 1,
+                    )
                 }
                 Codec.MPEG2_VIDEO -> {
                     val i = keyframe.indexOfSequence(byteArrayOf(0, 0, 1, 0xB3.toByte()))
@@ -181,21 +195,23 @@ internal object H264Sps {
     }
 
     /** Halbbilder erlaubt (frame_mbs_only_flag = 0)? */
-    fun interlaced(nal: ByteArray): Boolean = parse(nal)[2] == 0
+    fun interlaced(nal: ByteArray): Boolean = info(nal).interlaced
 
-    fun size(nal: ByteArray): Pair<Int, Int> = parse(nal).let { it[0] to it[1] }
+    fun size(nal: ByteArray): Pair<Int, Int> = info(nal).let { it.width to it.height }
 
-    /** Breite, Höhe, frame_mbs_only_flag. */
-    private fun parse(nal: ByteArray): IntArray {
+    class Info(val width: Int, val height: Int, val interlaced: Boolean, val bitDepth: Int, val chroma: Int)
+
+    fun info(nal: ByteArray): Info {
         val r = ExpGolomb(unescape(nal), 1)
         val profile = r.bits(8)
         r.bits(16) // constraint flags + level
         r.ue() // sps id
         var chromaFormat = 1
+        var bitDepth = 8
         if (profile in setOf(100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135)) {
             chromaFormat = r.ue()
             if (chromaFormat == 3) r.bits(1)
-            r.ue(); r.ue() // bit depth
+            bitDepth = 8 + maxOf(r.ue(), r.ue())
             r.bits(1)
             if (r.bits(1) == 1) { // scaling matrices
                 repeat(if (chromaFormat != 3) 8 else 12) { k ->
@@ -234,7 +250,7 @@ internal object H264Sps {
             width -= (left + right) * cropX
             height -= (top + bottom) * cropY
         }
-        return intArrayOf(width, height, frameMbsOnly)
+        return Info(width, height, frameMbsOnly == 0, bitDepth, chromaFormat)
     }
 
     private fun unescape(nal: ByteArray): ByteArray {

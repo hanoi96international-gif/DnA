@@ -75,12 +75,20 @@ class HttpByteSource(
     override var position = 0L
         private set
     @Volatile private var call: okhttp3.Call? = null
-    private var input: InputStream? = null
-    private var inputAt = -1L
+    @Volatile private var input: InputStream? = null
+    @Volatile private var inputAt = -1L
     @Volatile private var closed = false
     /** Der Server kann keine Range-Anfragen (dann nur vorwärts lesen). */
-    var rangeSupported = true
+    @Volatile var rangeSupported = true
         private set
+    /** Kann der Server nicht springen: höchstens so viele Bytes dafür überlesen, sonst [NoRangeException]. */
+    @Volatile var skipLimit = Long.MAX_VALUE
+
+    /** Der Server lehnt genau diese Anfrage endgültig ab (404, 416 …): Wiederholen hilft nicht. */
+    class FinalHttpException(val code: Int) : IOException("HTTP $code")
+
+    /** Der Server liefert Dateien nur von vorn; die Stelle liegt zu weit hinten, um bis dorthin zu lesen. */
+    class NoRangeException : IOException("Server kann nicht springen")
     /** Bytes kommen aus dem Netz (nicht vom Gerät selbst): für die Datenrate im Kurzbericht ([NetRate]). */
     private val countRate = NetRate.isNetwork(runCatching { java.net.URI(url).host }.getOrNull())
 
@@ -96,6 +104,9 @@ class HttpByteSource(
         val response = c.execute()
         if (!response.isSuccessful) {
             response.close()
+            // 4xx außer den Ablehnungen wegen des Verbindungslimits: Das gibt es dort nicht – 416 etwa, wenn das Verzeichnis
+            // eines unvollständig hochgeladenen Films hinter dem Dateiende läge. Wiederholt kostete das über 20 s.
+            if (response.code in 400..499 && response.code != 408 && !ProviderRefusal.isRefusal(response.code)) throw FinalHttpException(response.code)
             throw IOException("HTTP ${response.code}")
         }
         val body = response.body
@@ -103,7 +114,14 @@ class HttpByteSource(
         if (at > 0 && response.code != 206) {
             // Server ignoriert Range: bis zur Stelle überlesen.
             rangeSupported = false
-            skipFully(stream, at)
+            try {
+                if (at > skipLimit) throw NoRangeException()
+                skipFully(stream, at)
+            } catch (e: IOException) {
+                c.cancel()
+                response.close()
+                throw e
+            }
         }
         if (length < 0) {
             val range = response.header("Content-Range")
@@ -112,6 +130,12 @@ class HttpByteSource(
         }
         input = stream
         inputAt = at
+        // Während der Anfrage geschlossen (anderer Thread): Die Antwort bliebe sonst offen und belegte beim Anbieter weiter
+        // die Verbindung – bei Konten mit nur einer lehnte er dann den nächsten Film ab.
+        if (closed) {
+            closeInput()
+            throw IOException("geschlossen")
+        }
     }
 
     private fun skipFully(stream: InputStream, count: Long) {
@@ -139,10 +163,9 @@ class HttpByteSource(
             } catch (e: IOException) {
                 if (closed) throw e
                 closeInput()
-                val code = HTTP_STATUS.find(e.message.orEmpty())?.groupValues?.get(1)?.toIntOrNull()
                 val refusal = ProviderRefusal.codeOf(e.message)
                 // Endgültig: Adresse gibt es nicht bzw. Anfrage falsch (4xx ohne Limit-Ablehnung).
-                if (code != null && code in 400..499 && refusal == null) throw e
+                if (e is FinalHttpException) throw e
                 if (Thread.currentThread().isInterrupted || ++failures > CONNECT_RETRIES) throw e
                 if (refusal != null) refusals++ else refusals = 0
                 val waitMs = if (refusals > 0) ProviderRefusal.waitMs(refusals) else minOf(500L * failures, 2_000L)
@@ -158,6 +181,8 @@ class HttpByteSource(
         var failures = 0
         while (true) {
             if (closed) throw IOException("geschlossen")
+            // Am oder hinter dem Ende (abgeschnittene Datei): nicht erst anfragen, der Server lehnt das ab (416).
+            if (length in 0..position) return -1
             try {
                 if (input == null || inputAt != position) open(position)
                 val n = input!!.read(buffer, offset, len)
@@ -173,6 +198,7 @@ class HttpByteSource(
             } catch (e: IOException) {
                 if (closed) throw e
                 closeInput()
+                if (e is FinalHttpException || e is NoRangeException) throw e
                 if (Thread.currentThread().isInterrupted || ++failures > retries) throw e
                 // Bisher still: Im Kurzbericht 29.11. 21:47 lief der 4K-Vorrat leer, ohne dass zu sehen war, ob und
                 // warum der Anbieter die Verbindung trennte oder ablehnte (HTTP 509/403 bei Konten mit einer Verbindung).
@@ -219,7 +245,6 @@ class HttpByteSource(
         private const val TAG = "DnaHttp"
         /** Erste Anfrage eines Films: so oft neu (Ablehnungen: 1,5 + 3 + 5 + 8 s, sonst kürzer). */
         private const val CONNECT_RETRIES = 4
-        private val HTTP_STATUS = Regex("""HTTP (\d{3})""")
         /** Bis so weit nach vorn wird überlesen statt neu angefragt. */
         private const val SKIP_FORWARD = 512L * 1024
     }

@@ -29,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -245,9 +246,11 @@ fun PosterCard(
             border = CardHairline,
         ) {
             Box(Modifier.fillMaxSize()) {
-                // Ohne Poster (oder wenn es nicht lädt): ruhiger Verlauf mit dem Anfangsbuchstaben, darüber das Bild.
+                // Ohne Poster (oder wenn es nicht lädt): ruhiger Verlauf mit dem Anfangsbuchstaben, darüber das Bild. Ist das
+                // Bild da, wird der Platzhalter nicht mehr gezeichnet (früher bei jeder Bewegung hinter jedem Poster mit).
+                val loaded = remember(image) { mutableStateOf(false) }
                 Box(
-                    Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(AyuColors.SurfaceRaised, AyuColors.Surface))),
+                    Modifier.fillMaxSize().drawWithContent { if (!loaded.value) drawContent() }.background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(AyuColors.SurfaceRaised, AyuColors.Surface))),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -260,6 +263,7 @@ fun PosterCard(
                 if (!image.isNullOrBlank()) {
                     AsyncImage(
                         model = image,
+                        onSuccess = { loaded.value = true },
                         contentDescription = title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
@@ -397,7 +401,7 @@ fun EveningCard(
     onLongClick: (() -> Unit)? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
-    androidx.tv.material3.Card(
+    Card(
         onClick = onClick,
         onLongClick = onLongClick,
         modifier = Modifier.width(260.dp).onFocusChanged { focused = it.hasFocus }.focusGlow(focused),

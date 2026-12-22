@@ -71,14 +71,24 @@ class Mp4Demuxer(private val reader: SourceReader) : ContainerDemuxer {
             nextBoxPosition = if (firstFragmentPosition >= 0) firstFragmentPosition else position
         }
         val tracks = if (fragmented) fragmentTracks.values.map { it.track } else tables.map { it.track }
-        return ContainerDemuxer.Info(tracks, durationUs, !fragmented || segmentIndex.isNotEmpty())
+        val tablesCoverFilm = tables.isNotEmpty() && tablesEndUs() >= durationUs * 9 / 10
+        return ContainerDemuxer.Info(tracks, durationUs, !fragmented || segmentIndex.isNotEmpty() || tablesCoverFilm)
     }
 
-    override fun read(): Sample? = if (fragmented) readFragmented() else readTable()
+    /**
+     * Auch „fragmentierte“ Dateien (mvex) können ein gefülltes Inhaltsverzeichnis haben: den Anfang des Films (ffmpeg mit
+     * frag_keyframe) oder den ganzen. Erst das Verzeichnis, dann die Fragmente – früher fehlten diese Bilder.
+     */
+    override fun read(): Sample? = readTable() ?: if (fragmented) readFragmented() else null
+
+    private fun tablesEndUs(): Long = tables.maxOfOrNull { it.timesUs.lastOrNull() ?: 0 } ?: 0
 
     override fun seek(timeUs: Long): Long {
-        if (fragmented) {
-            fragmentQueue.clear()
+        catchingUp = null
+        fragmentQueue.clear()
+        nextBoxPosition = firstFragmentPosition.coerceAtLeast(0)
+        if (fragmented && (tables.isEmpty() || segmentIndex.isNotEmpty() && timeUs > tablesEndUs())) {
+            for (table in tables) table.next = table.offsets.size
             val target = segmentIndex.lastOrNull { it.first <= timeUs } ?: segmentIndex.firstOrNull()
             nextBoxPosition = target?.second ?: firstFragmentPosition.coerceAtLeast(0)
             return target?.first ?: 0
@@ -106,13 +116,39 @@ class Mp4Demuxer(private val reader: SourceReader) : ContainerDemuxer {
 
     // ---------------------------------------------------------------- klassisch
 
-    private fun readTable(): Sample? {
-        var chosen: Table? = null
+    /** Spur, die gerade außer der Reihe aufholt (siehe [nextTable]). */
+    private var catchingUp: Table? = null
+
+    /**
+     * Nächste Probe: in Dateireihenfolge – solange Bild und Ton dabei zeitlich beieinander bleiben. Schlecht verschachtelte
+     * Dateien legen Minuten von Ton (oder allen Ton) vor das Bild oder umgekehrt: In Dateireihenfolge war der Vorrat dann mit
+     * einer Spur voll, von der anderen kam nichts – kein Bild. Läuft eine Spur mehr als [INTERLEAVE_MAX_US] voraus, holt die
+     * andere an ihrer Stelle in der Datei auf, bis sie ihrerseits [INTERLEAVE_LEAD_US] weiter ist (wenige Sprünge).
+     */
+    private fun nextTable(): Table? {
+        var byOffset: Table? = null
+        var behind: Table? = null
         for (t in tables) {
             if (t.next >= t.offsets.size) continue
-            if (chosen == null || t.offsets[t.next] < chosen.offsets[chosen.next]) chosen = t
+            if (byOffset == null || t.offsets[t.next] < byOffset.offsets[byOffset.next]) byOffset = t
+            if (t.track.codec.kind != Kind.TEXT && (behind == null || t.timesUs[t.next] < behind.timesUs[behind.next])) behind = t
         }
-        val t = chosen ?: return null
+        val chosen = byOffset ?: return null
+        val slow = behind ?: return chosen
+        catchingUp?.let { late ->
+            val others = tables.filter { it !== late && it.track.codec.kind != Kind.TEXT && it.next < it.offsets.size }
+            if (late.next < late.offsets.size && others.any { late.timesUs[late.next] < it.timesUs[it.next] + INTERLEAVE_LEAD_US }) return late
+            catchingUp = null
+        }
+        if (chosen !== slow && chosen.track.codec.kind != Kind.TEXT && chosen.timesUs[chosen.next] - slow.timesUs[slow.next] > INTERLEAVE_MAX_US) {
+            catchingUp = slow
+            return slow
+        }
+        return chosen
+    }
+
+    private fun readTable(): Sample? {
+        val t = nextTable() ?: return null
         val i = t.next++
         reader.seek(t.offsets[i])
         val data = try { reader.readBytes(t.sizes[i]) } catch (e: EOFException) { return null }
@@ -276,6 +312,8 @@ class Mp4Demuxer(private val reader: SourceReader) : ContainerDemuxer {
         var handler = ""
         var language: String? = null
         var editMediaTime = 0L
+        /** Leerer Abschnitt am Anfang (Edit-List −1): so viel später beginnt die Spur, in der Zeiteinheit des Films. */
+        var editDelay = 0L
         var entry: SampleEntry? = null
         val stbl = HashMap<String, Pair<Long, Long>>()
         forEachBox(start, end) { type, s, e ->
@@ -297,9 +335,10 @@ class Mp4Demuxer(private val reader: SourceReader) : ContainerDemuxer {
                             val segmentDuration = if (version == 1) reader.u64() else reader.u32()
                             val mediaTime = if (version == 1) reader.u64() else reader.u32().toInt().toLong()
                             reader.u32()
-                            // Leerer Abschnitt (-1) am Anfang verschiebt nach hinten; sonst zählt der erste Medienbeginn.
+                            // Leerer Abschnitt (-1) am Anfang verschiebt nach hinten; dann zählt der erste Medienbeginn. Die
+                            // Verschiebung fehlte bisher: Ton, der so versetzt ist, lief um diesen Betrag zu früh.
                             if (mediaTime >= 0) { editMediaTime = mediaTime; break }
-                            if (segmentDuration == 0L) continue
+                            editDelay += segmentDuration
                         }
                     }
                 }
@@ -334,7 +373,7 @@ class Mp4Demuxer(private val reader: SourceReader) : ContainerDemuxer {
         entry = parseStsd(stsd.first, stsd.second, handler) ?: return
         val lang = normalizeLanguage(language)
         val track = entry.toTrack(trackId, lang) ?: return
-        val shiftUs = editMediaTime * 1_000_000 / timescale
+        val shiftUs = editMediaTime * 1_000_000 / timescale - editDelay * 1_000_000 / movieTimescale
         parsedTracks += ParsedTrack(track, timescale, shiftUs)
         if (fragmented && stbl["stsz"]?.let { it.second - it.first <= 12 } != false && stbl["stz2"] == null) return
         buildTable(track, timescale, shiftUs, stbl)?.let { tables += it }
@@ -534,7 +573,8 @@ class Mp4Demuxer(private val reader: SourceReader) : ContainerDemuxer {
     private fun makeSample(track: Track, data: ByteArray, timeUs: Long, keyframe: Boolean): Sample = when (track.codec) {
         Codec.H264, Codec.HEVC -> {
             val annexB = if (track.nalLengthSize > 0) NalUnits.toAnnexB(data, track.nalLengthSize) else data
-            Sample(track, annexB, timeUs, keyframe)
+            // Fehlt ein Bild im Verzeichnis der Schlüsselbilder (oder ist es leer), zählt der Strom selbst.
+            Sample(track, annexB, timeUs, keyframe || NalUnits.isKeyframe(track.codec, annexB))
         }
         Codec.TX3G -> {
             val length = if (data.size >= 2) ((data[0].toInt() and 0xFF) shl 8) or (data[1].toInt() and 0xFF) else 0
@@ -571,6 +611,10 @@ class Mp4Demuxer(private val reader: SourceReader) : ContainerDemuxer {
 
     companion object {
         private const val TAG = "DnaMp4"
+        /** Läuft eine Spur in Dateireihenfolge so weit voraus, wird die andere vorgezogen. */
+        private const val INTERLEAVE_MAX_US = 10_000_000L
+        /** … bis sie ihrerseits so weit voraus ist. */
+        private const val INTERLEAVE_LEAD_US = 8_000_000L
 
         fun sniff(head: ByteArray): Boolean {
             if (head.size < 12) return false

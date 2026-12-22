@@ -8,7 +8,7 @@ object Srt {
     private val tags = Regex("""<[^>]+>|\{\\[^}]*\}""")
 
     fun parse(content: String): List<SrtCue> {
-        val lines = content.removePrefix("﻿").replace("\r\n", "\n").replace('\r', '\n').split('\n')
+        val lines = content.removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n').split('\n')
         val cues = ArrayList<SrtCue>()
         var i = 0
         while (i < lines.size) {

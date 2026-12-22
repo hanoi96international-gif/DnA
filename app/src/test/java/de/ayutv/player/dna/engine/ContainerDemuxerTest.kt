@@ -85,18 +85,19 @@ class ContainerDemuxerTest {
 
     @Test
     fun seekLandsOnKeyframeAtOrBefore() {
-        for (name in listOf("h264_aac_srt.mkv", "h264_aac_tx3g.mp4", "hevc_ac3.mkv")) {
+        // MP4: Das Bild beginnt laut Edit-List 21 ms nach dem Ton (ffprobe: Schlüsselbild bei 1,021 s).
+        for ((name, key) in listOf("h264_aac_srt.mkv" to 1_000_000L, "h264_aac_tx3g.mp4" to 1_021_000L, "hevc_ac3.mkv" to 1_000_000L)) {
             val d = open(name)
             d.init()
             val at = d.seek(1_500_000)
-            assertEquals(name, 1_000_000L, at)
+            assertEquals(name, key, at)
             var firstVideo: Sample? = null
             while (firstVideo == null) {
                 val s = d.read() ?: break
                 if (s.track.codec.kind == Kind.VIDEO) firstVideo = s
             }
             assertTrue(name, firstVideo!!.keyframe)
-            assertEquals(name, 1_000_000L, firstVideo.timeUs)
+            assertEquals(name, key, firstVideo.timeUs)
         }
     }
 
