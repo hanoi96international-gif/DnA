@@ -348,7 +348,12 @@ class DnaEnginePlayer(
             if (e.startUs < positionUs - 30_000_000) break
             if (positionUs < e.endUs) active.addAll(0, e.cues)
         }
-        return if (active.isEmpty()) CueGroup.EMPTY_TIME_ZERO else CueGroup(active, positionUs)
+        return when {
+            active.isEmpty() -> CueGroup.EMPTY_TIME_ZERO
+            // Dieselben Zeilen wie beim letzten Nachsehen (fast immer): nichts neu anlegen, das läuft zehnmal je Sekunde.
+            active == cues.cues -> cues
+            else -> CueGroup(active, positionUs)
+        }
     }
 
     /** Untertitelspur: ausdrücklich gewählt, sonst bevorzugte Sprache, sonst eine erzwungene (Fremdsprachen-Teile). */

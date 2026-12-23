@@ -108,6 +108,28 @@ class DlnaRelayTest {
         }
     }
 
+    /** HLS für den LG: Die Weiterleitung holt nur Adressen aus ihren eigenen Listen, keine, die sich ein Gerät im Netz ausdenkt. */
+    @Test
+    fun onlyAddressesFromTheOwnPlaylist() {
+        DlnaRelay(client, "$base/hls/master.m3u8", null, live = false, InetAddress.getLoopbackAddress(), hlsToTv = true).use { relay ->
+            fun get(url: String) = client.newCall(Request.Builder().url(url).build()).execute().use { it.code to it.body.bytes() }
+            fun links(url: String) = String(get(url).second).lines().filter { it.startsWith("http") }
+            // Hauptliste → Stückliste → Stücke: alles, was die App selbst herausgibt, kommt an.
+            var next = links(relay.url)
+            while (next.first().substringAfter("u=").contains(".m3u8")) next = links(next.first())
+            val (code, body) = get(next.first())
+            assertEquals(200, code)
+            assertEquals(1, body[0].toInt())
+            // Ohne oder mit falscher Prüfsumme: nichts.
+            val root = relay.url.substringBefore("/stream")
+            val foreign = java.net.URLEncoder.encode("$base/live/u/p/381.ts", "UTF-8")
+            assertEquals(404, get("$root/seg?u=$foreign").first)
+            assertEquals(404, get("$root/seg?k=000000000000000000000000&u=$foreign").first)
+            assertEquals(404, get("$root/seg?s=1&u=$foreign").first)
+            assertEquals(404, get(next.first().substringBefore("u=") + "u=$foreign").first)
+        }
+    }
+
     @Test
     fun providerRefusesShowsReason() {
         DlnaRelay(client, "$base/live/u/p/381.ts", "Fremd", live = true, InetAddress.getLoopbackAddress()).use { relay ->
