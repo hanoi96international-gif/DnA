@@ -346,6 +346,8 @@ class DesktopEngine(
             waiting()
             (lock as Object).wait(50)
         }
+        // Inzwischen gespult: Der Vorrat gehört schon dem nächsten Strom.
+        if (!alive(gen)) return null
         queue.removeFirstOrNull()?.also { queuedBytes -= it.data.size; (lock as Object).notifyAll() }
     }
 
