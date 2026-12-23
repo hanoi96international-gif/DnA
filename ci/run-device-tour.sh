@@ -32,6 +32,20 @@ adb logcat -d -v time '*:W' AyuSubtitles:I AyuTour:I DnaEngine:I DnaReader:I Dna
 adb exec-out run-as de.ayutv tar c -C files ci | tar x -C ci-out --strip-components=1 || true
 adb logcat -d -v time AyuTour:I ActivityTaskManager:I ActivityManager:I PlayerActivity:I ExoPlayerImpl:W MediaCodec:W AndroidRuntime:E PlaylistRepository:W Subtitles:I '*:E' > ci-out/logcat.txt 2>&1 || true
 
+# Update aus der App heraus: Die Release-APK als Sitzung mit Profil über die Debug-Version installieren, wie es der Updater auf
+# dem Fire TV tut (Android 11). Das beendet den Test mitten im Lauf – geprüft wird, was Android danach daraus gemacht hat.
+adb shell appops set de.ayutv REQUEST_INSTALL_PACKAGES allow
+adb push app/build/outputs/apk/release/app-release.apk /data/local/tmp/update.apk
+adb shell "run-as de.ayutv mkdir -p cache/update && cat /data/local/tmp/update.apk | run-as de.ayutv sh -c 'cat > cache/update/test.apk'"
+adb logcat -c
+timeout 240 adb shell am instrument -w -e class de.ayutv.UpdateInstallTest#installsWithProfile de.ayutv.test/androidx.test.runner.AndroidJUnitRunner | tee ci-out/update_install.txt
+for i in $(seq 1 30); do adb shell dumpsys package de.ayutv | grep -q "flags=.*DEBUGGABLE" || break; sleep 2; done
+sleep 5
+adb shell dumpsys activity activities | grep -m3 -i "ResumedActivity" > ci-out/update_reopened.txt || true
+adb shell dumpsys package dexopt | grep -F -A 6 "[de.ayutv]" | tee ci-out/update_dexopt.txt
+adb logcat -d -v time DnAUpdate:I PackageManager:I PackageInstaller:I PackageInstallerSession:I dex2oat:I ActivityTaskManager:W AndroidRuntime:E '*:S' > ci-out/update_log.txt 2>&1 || true
+timeout 120 adb shell am instrument -w -e class de.ayutv.UpdateInstallTest#reportsCompilation de.ayutv.test/androidx.test.runner.AndroidJUnitRunner | tee ci-out/update_status.txt
+
 # Release-APK (R8-optimiert) über die Debug-Version installieren: gleiche Signatur, Daten bleiben erhalten.
 adb uninstall de.ayutv.test || true
 adb install -r app/build/outputs/apk/release/app-release.apk
@@ -73,6 +87,8 @@ adb logcat -d -v time AndroidRuntime:E '*:S' > ci-out/release_crash.txt 2>&1 || 
 # Release-APK ohne Absturz gestartet (vorher stand ein Fehler nur in results.txt).
 status=0
 grep -q "^OK (" ci-out/instrument.txt || { echo "::error::Rundgang im Emulator fehlgeschlagen (siehe results.txt)"; status=1; }
+grep -q "speed-profile" ci-out/update_dexopt.txt && grep -q "install-dm" ci-out/update_dexopt.txt || { echo "::error::Update aus der App: nicht installiert oder nicht übersetzt (siehe update_dexopt.txt, update_log.txt)"; status=1; }
+grep -q "^OK (" ci-out/update_status.txt || { echo "::error::Kurzbericht erkennt die Übersetzung nicht (siehe update_status.txt)"; status=1; }
 grep -q "FATAL EXCEPTION" ci-out/release_crash.txt && { echo "::error::Release-APK abgestürzt"; status=1; }
 grep -qE "FATAL EXCEPTION|Fatal signal" ci-out/release_play.txt && { echo "::error::Release-APK beim Abspielen abgestürzt"; status=1; }
 grep -E "erstes Bild gezeigt|Ton läuft|Neuer Stream" ci-out/release_play.txt | head -5 || true

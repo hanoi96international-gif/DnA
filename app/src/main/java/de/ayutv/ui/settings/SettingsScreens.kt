@@ -1292,6 +1292,7 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                 val release = when (val s = update) {
                                     is de.ayutv.data.update.Updater.State.Available -> s.release
                                     is de.ayutv.data.update.Updater.State.Ready -> s.release
+                                    is de.ayutv.data.update.Updater.State.Installing -> s.release
                                     else -> container.updates.check(force = true)
                                 }
                                 if (release != null) container.updates.downloadAndInstall(release) { context.startActivity(it) }

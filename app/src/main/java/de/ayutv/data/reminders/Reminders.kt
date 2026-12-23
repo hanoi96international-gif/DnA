@@ -128,6 +128,7 @@ class ReminderReceiver : BroadcastReceiver() {
         val app = context.applicationContext as AyuApp
         when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) de.ayutv.data.update.Updater.reopen(app)
                 val pending = goAsync()
                 app.container.scope.launch {
                     try {

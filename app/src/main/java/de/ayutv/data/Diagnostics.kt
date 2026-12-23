@@ -119,8 +119,11 @@ object Diagnostics {
         }
         // Baseline-Profil (vorkompilierte Menüs): Wirkt erst, wenn das System die App damit übersetzt hat – bei
         // installierten APKs außerhalb eines Stores meist erst nachts im Ruhezustand. Steht hier „noch nicht“, laufen
-        // die Menüs bis dahin im langsameren Interpreter/JIT.
-        runCatching {
+        // die Menüs bis dahin im langsameren Interpreter/JIT. Android 9–11 meldet es nicht: dort selbst nachsehen.
+        val precompiled = if (de.ayutv.data.update.Precompiled.supported) runCatching {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { de.ayutv.data.update.Precompiled.status(context) }
+        }.getOrNull() else null
+        if (precompiled != null) out.append("Vorkompiliert (Baseline-Profil): $precompiled\n") else runCatching {
             val status = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 androidx.profileinstaller.ProfileVerifier.getCompilationStatusAsync().get(2, java.util.concurrent.TimeUnit.SECONDS)
             }
