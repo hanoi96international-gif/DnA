@@ -12,8 +12,8 @@ class TsReplayFilterTest {
     private val audio = 0x101
     private val cc = HashMap<Int, Int>()
 
-    private fun packet(pid: Int, pts: Long?): ByteArray {
-        val p = ByteArray(TsReplayFilter.PACKET) { 0xFF.toByte() }
+    private fun packet(pid: Int, pts: Long?, content: Int = 0xFF): ByteArray {
+        val p = ByteArray(TsReplayFilter.PACKET) { content.toByte() }
         val counter = cc.getOrDefault(pid, 0)
         cc[pid] = (counter + 1) and 0x0F
         p[0] = 0x47
@@ -35,14 +35,14 @@ class TsReplayFilterTest {
     }
 
     /** Ein Bild = 3 Pakete (Beginn + 2 Fortsetzungen), dazu ein Tonpaket; alle 10 Bilder eine PAT. */
-    private fun stream(frames: IntRange, base: Long = 900_000): ByteArray {
+    private fun stream(frames: IntRange, base: Long = 900_000, content: Int = 0xFF): ByteArray {
         val out = ByteArrayOutputStream()
         for (f in frames) {
             if (f % 10 == 0) out.write(packet(0, null))
-            out.write(packet(video, base + f * 3600L))
-            out.write(packet(video, null))
-            out.write(packet(video, null))
-            out.write(packet(audio, base + f * 3600L + 100))
+            out.write(packet(video, base + f * 3600L, content))
+            out.write(packet(video, null, content))
+            out.write(packet(video, null, content))
+            out.write(packet(audio, base + f * 3600L + 100, content))
         }
         return out.toByteArray()
     }
@@ -145,6 +145,24 @@ class TsReplayFilterTest {
         // Nach gut einer Sekunde Echtzeit geht es weiter, statt 10 s lang zu verwerfen.
         assertTrue("erst ab ${frames.drop(301).firstOrNull()} weiter", frames.drop(301).first() <= 80)
         assertTrue(filter.takeNewTimeBase())
+    }
+
+    /**
+     * Umrechner beim Anbieter neu gestartet: Die Uhr beginnt an derselben Stelle, der Inhalt ist neu und kommt als Schub.
+     * Bisher fehlte in der Aufnahme alles, bis die Uhr wieder so weit war wie vor dem Abbruch.
+     */
+    @Test
+    fun newContentOnTheSameClockIsKept() {
+        val filter = TsReplayFilter()
+        val out = ByteArrayOutputStream()
+        feed(filter, stream(0..500), out, Random(6))
+        filter.reconnected()
+        feed(filter, stream(0..200, content = 0x55), out, Random(6))
+        val frames = starts(out.toByteArray(), video).map { ((it - 900_000) / 3600).toInt() }
+        assertEquals((0..500).toList() + (0..200).toList(), frames)
+        assertEquals(501 + 201, starts(out.toByteArray(), audio).size)
+        assertTrue(filter.takeNewTimeBase())
+        assertEquals(0L, filter.skippedBytes)
     }
 
     @Test

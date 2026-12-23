@@ -1465,6 +1465,8 @@ class PlayerActivity : ComponentActivity() {
     private var watchRequestsAtStart = 0L
     /** Seit dem Start wurde ein Bild gezeigt. */
     private var watchPictureSeen = false
+    /** Tonweg, der seit dem Start wirklich lief (auch wenn die Engine gerade neu ansetzt). */
+    private var watchAudioDecoder = ""
     private var watchNet = ""
     private var watchWorstRssi = 0
     private var watchTicks = 0
@@ -1489,6 +1491,7 @@ class PlayerActivity : ComponentActivity() {
         watchBytesAtStart = de.ayutv.player.dna.engine.NetRate.total()
         watchRequestsAtStart = de.ayutv.player.dna.engine.NetRate.requests()
         watchPictureSeen = false
+        watchAudioDecoder = ""
         watchTicks = 0
         watchLastError = ""
         watchFirstError = ""
@@ -1583,8 +1586,8 @@ class PlayerActivity : ComponentActivity() {
                 // (Kurzbericht 21.11.: alle 17 Sender „Ton im Gerät dekodiert“, obwohl Dolby durchgereicht wurde).
                 // Ohne Namen lief gar kein Ton an (Kurzbericht 22.12.: Film ohne Bild stand mit „durchgereicht“ im Protokoll).
                 when {
-                    stats.audioDecoder.isBlank() -> "nicht gestartet"
-                    stats.audioDecoder.startsWith("Durchreichen") -> "durchgereicht"
+                    watchAudioDecoder.isBlank() -> "nicht gestartet"
+                    watchAudioDecoder.startsWith("Durchreichen") -> "durchgereicht"
                     else -> "im Gerät"
                 },
             ).joinToString(" "),
@@ -6937,6 +6940,9 @@ class PlayerActivity : ComponentActivity() {
         dna?.let { d ->
             val decoder = d.videoDecoderName.orEmpty()
             val audioDecoder = d.audioDecoderName.orEmpty()
+            // Nach einem Hänger setzt die Engine neu an und hat kurz keinen Decoder: Wer genau dann wegschaltete, bekam „Ton
+            // nicht gestartet“ ins Protokoll, obwohl der Ton vorher lief (Kurzbericht 23.12., RTL UHD 17:55).
+            if (audioDecoder.isNotBlank()) watchAudioDecoder = audioDecoder
             if (decoder != stats.decoder || audioDecoder != stats.audioDecoder || d.droppedFrames != stats.droppedFrames) {
                 stats = stats.copy(decoder = decoder, audioDecoder = audioDecoder, droppedFrames = d.droppedFrames)
             }

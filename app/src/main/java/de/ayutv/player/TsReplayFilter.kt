@@ -8,6 +8,10 @@ package de.ayutv.player
  * Wiederholung davor fällt weg. Tabellen (PAT, PMT …) gehen immer durch. Sind es keine TS-Daten,
  * bleibt alles unverändert.
  *
+ * Eine ältere Zeit allein ist noch keine Wiederholung: Beginnt der Umrechner des Anbieters neu, startet auch die Uhr wieder
+ * vorn – mit neuem Inhalt. Deshalb wird der Anfang erst zurückgehalten und mit dem schon Gesehenen verglichen; nur gleicher
+ * Inhalt fällt weg.
+ *
  * Ausgegeben werden nur ganze 188-Byte-Pakete. Ein angefangenes Paket am Ende der alten Verbindung
  * wird verworfen, sonst stünde der Extractor danach versetzt.
  */
@@ -18,6 +22,10 @@ class TsReplayFilter(private val clock: () -> Long = { System.nanoTime() / 1_000
         var lastStart = -1L
         var maxPts = -1L
         var passing = true
+        /** Zeitstempel → Prüfsumme des Anfangs der zuletzt begonnenen Einheiten. */
+        val prints = object : LinkedHashMap<Long, Int>() {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Int>?) = size > PRINTS_MAX
+        }
     }
 
     private var mode = Mode.DETECT
@@ -30,6 +38,13 @@ class TsReplayFilter(private val clock: () -> Long = { System.nanoTime() / 1_000
     private var windowAt = 0L
     private var windowPts = 0L
     private var newTimeBase = false
+    /** Nach dem Neuverbinden zurückgehalten, solange offen ist, ob es eine Wiederholung ist. */
+    private val pending = java.io.ByteArrayOutputStream()
+    private var undecided = false
+    private var same = 0
+    private var other = 0
+    /** Doch neuer Inhalt: [pending] geht vor dem nächsten Paket hinaus. */
+    private var release = false
 
     /** Bytes, die als Wiederholung weggefallen sind (seit Beginn). */
     var skippedBytes = 0L
@@ -47,6 +62,7 @@ class TsReplayFilter(private val clock: () -> Long = { System.nanoTime() / 1_000
         for ((pid, s) in streams) c.streams[pid] = Stream().apply {
             lastStart = s.lastStart
             maxPts = s.maxPts
+            prints.putAll(s.prints)
         }
     }
 
@@ -58,6 +74,10 @@ class TsReplayFilter(private val clock: () -> Long = { System.nanoTime() / 1_000
         skipping = false
         windowPid = -1
         newTimeBase = false
+        pending.reset()
+        same = 0
+        other = 0
+        undecided = true
         for (s in streams.values) if (s.lastStart >= 0) {
             s.passing = false
             skipping = true
@@ -101,7 +121,17 @@ class TsReplayFilter(private val clock: () -> Long = { System.nanoTime() / 1_000
                 i = next
                 continue
             }
-            if (keep(i)) {
+            val keep = keep(i)
+            if (release) {
+                release = false
+                if (run >= 0) out(work, run, i - run)
+                run = -1
+                val packets = pending.toByteArray()
+                pending.reset()
+                skippedBytes -= packets.size
+                if (packets.isNotEmpty()) out(packets, 0, packets.size)
+            }
+            if (keep) {
                 if (run < 0) run = i
             } else {
                 if (run >= 0) out(work, run, i - run)
@@ -133,27 +163,38 @@ class TsReplayFilter(private val clock: () -> Long = { System.nanoTime() / 1_000
         // Fehlerhafte Pakete (Transport-Error-Bit) nicht auswerten, aber weitergeben.
         if (work[i + 1].toInt() and 0x80 != 0) return true
         val pid = ((work[i + 1].toInt() and 0x1F) shl 8) or (work[i + 2].toInt() and 0xFF)
-        val pts = pesPts(i)
+        val pts = pesPts(work, i)
         if (!skipping) {
-            if (pts != null) track(pid, pts)
+            if (pts != null) track(pid, pts, i)
             return true
         }
         val s = streams[pid]
         if (s == null || s.passing) {
-            if (pts != null) track(pid, pts)
+            if (pts != null) track(pid, pts, i)
             return true
         }
-        if (pts == null) return dropped()
+        if (pts == null) return dropped(i)
+        if (undecided) {
+            if (s.prints[pts] == print(i)) same++ else if (pts != s.lastStart) other++
+        }
         val ahead = diff(pts, s.maxPts)
         when {
+            // Der Inhalt ist neu, nur die Uhr begann von vorn: nichts davon verwerfen.
+            undecided && other >= OTHER_MIN -> passAll(newBase = true)
             // Genau die zuletzt begonnene Einheit oder etwas Neueres: nahtlos weiter.
-            pts == s.lastStart || ahead > 0 -> s.passing = true
+            pts == s.lastStart || ahead > 0 -> {
+                if (undecided && other > same) passAll(newBase = true) else confirmed()
+                s.passing = true
+            }
             // Ganz andere Zeitbasis (Sender neu gestartet) oder keine schnelle Wiederholung: nicht verwerfen.
             ahead < -RESTART_WINDOW || !fastReplay(pid, pts) -> passAll(newBase = true)
-            else -> return dropped()
+            else -> {
+                if (undecided && same >= SAME_MIN && other <= SAME_MIN / 10) confirmed()
+                return dropped(i)
+            }
         }
         if (skipping && streams.values.all { it.passing }) skipping = false
-        track(pid, pts)
+        track(pid, pts, i)
         return true
     }
 
@@ -182,36 +223,43 @@ class TsReplayFilter(private val clock: () -> Long = { System.nanoTime() / 1_000
         for (s in streams.values) s.passing = true
         skipping = false
         if (newBase) newTimeBase = true
+        if (undecided) release = true
+        undecided = false
     }
 
-    private fun dropped(): Boolean {
+    /** Wirklich eine Wiederholung: Zurückgehaltenes fällt weg. */
+    private fun confirmed() {
+        undecided = false
+        pending.reset()
+    }
+
+    private fun dropped(i: Int): Boolean {
+        if (undecided) {
+            pending.write(work, i, PACKET)
+            // Weder klar gleich noch klar neu: lieber etwas doppelt als eine Lücke in der Aufnahme.
+            if (pending.size() > PENDING_MAX) passAll(newBase = true)
+        }
         skippedThisTime += PACKET
         // Sicherung: Wiederholt der Server mehr als üblich, nicht ewig verwerfen.
         if (skippedThisTime > MAX_SKIP_BYTES) passAll(newBase = true)
         return false
     }
 
-    private fun track(pid: Int, pts: Long) {
+    private fun track(pid: Int, pts: Long, i: Int) {
         val s = streams.getOrPut(pid) { Stream() }
+        s.prints[pts] = print(i)
         s.lastStart = pts
         val ahead = if (s.maxPts < 0) 1 else diff(pts, s.maxPts)
         if (ahead > 0 || ahead < -RESTART_WINDOW) s.maxPts = pts
     }
 
-    /** PTS, wenn mit diesem Paket eine Ton-, Bild- oder Untertitel-Einheit (PES) beginnt. */
-    private fun pesPts(i: Int): Long? {
-        if (work[i + 1].toInt() and 0x40 == 0) return null
-        val control = (work[i + 3].toInt() shr 4) and 0x03
-        if (control and 0x01 == 0) return null
-        var p = i + 4
-        if (control and 0x02 != 0) p += 1 + (work[p].toInt() and 0xFF)
-        if (p + 14 > i + PACKET) return null
-        if (work[p].toInt() != 0 || work[p + 1].toInt() != 0 || work[p + 2].toInt() != 1) return null
-        val streamId = work[p + 3].toInt() and 0xFF
-        if (streamId !in 0xC0..0xEF && streamId != 0xBD) return null
-        if (work[p + 7].toInt() and 0x80 == 0) return null
-        fun b(k: Int) = work[p + 9 + k].toLong() and 0xFF
-        return (((b(0) shr 1) and 0x07) shl 30) or (b(1) shl 22) or ((b(2) shr 1) shl 15) or (b(3) shl 7) or (b(4) shr 1)
+    /** Prüfsumme der ersten Bytes einer Einheit (nach dem PES-Kopf, der Rest des Pakets hängt von der Verpackung ab). */
+    private fun print(i: Int): Int {
+        val p = pesStart(work, i)
+        val from = p + 9 + (work[p + 8].toInt() and 0xFF)
+        var hash = 1
+        for (k in from until minOf(i + PACKET, from + PRINT_BYTES)) hash = hash * 31 + work[k]
+        return hash
     }
 
     /** Sync-Byte ab [from], bestätigt durch die nächsten Pakete (am Pufferende genügt, was da ist). */
@@ -235,6 +283,35 @@ class TsReplayFilter(private val clock: () -> Long = { System.nanoTime() / 1_000
         private const val RESTART_WINDOW = 30L * 90_000
         private const val RATE_WINDOW_MS = 1_000L
         private const val WRAP = 1L shl 33
+
+        private const val PRINT_BYTES = 120
+        private const val PRINTS_MAX = 4_000
+        /** So viele Einheiten mit anderem Inhalt: neu. So viele gleiche (fast ohne andere): Wiederholung. */
+        private const val OTHER_MIN = 8
+        private const val SAME_MIN = 24
+        private const val PENDING_MAX = 24 * 1024 * 1024
+
+        /** Beginn des PES-Kopfs in diesem Paket (nur gültig, wenn [pesPts] eine Zeit liefert). */
+        internal fun pesStart(b: ByteArray, i: Int): Int =
+            i + 4 + if (b[i + 3].toInt() and 0x20 != 0) 1 + (b[i + 4].toInt() and 0xFF) else 0
+
+        /** PTS, wenn mit diesem Paket eine Ton-, Bild- oder Untertitel-Einheit (PES) beginnt. */
+        internal fun pesPts(b: ByteArray, i: Int): Long? {
+            if (b[i + 1].toInt() and 0x40 == 0 || b[i + 3].toInt() and 0x10 == 0) return null
+            val p = pesStart(b, i)
+            if (p + 14 > i + PACKET) return null
+            if (b[p].toInt() != 0 || b[p + 1].toInt() != 0 || b[p + 2].toInt() != 1) return null
+            val streamId = b[p + 3].toInt() and 0xFF
+            if (streamId !in 0xC0..0xEF && streamId != 0xBD) return null
+            if (b[p + 7].toInt() and 0x80 == 0) return null
+            return time(b, p + 9)
+        }
+
+        /** 33-Bit-Zeit (PTS oder DTS) aus dem PES-Kopf. */
+        internal fun time(b: ByteArray, at: Int): Long {
+            fun u(k: Int) = b[at + k].toLong() and 0xFF
+            return (((u(0) shr 1) and 0x07) shl 30) or (u(1) shl 22) or ((u(2) shr 1) shl 15) or (u(3) shl 7) or (u(4) shr 1)
+        }
 
         /** Abstand zweier PTS mit Überlauf nach 33 Bit (alle 26,5 Stunden). */
         fun diff(a: Long, b: Long): Long {

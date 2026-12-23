@@ -13,6 +13,7 @@ import android.os.PowerManager
 import android.util.Log
 import de.ayutv.AyuApp
 import de.ayutv.R
+import de.ayutv.player.TsContinuity
 import de.ayutv.player.TsReplayFilter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -116,6 +117,9 @@ class RecordingService : Service() {
         var failures = 0
         // Nach dem Neuverbinden schicken viele Server die letzten Sekunden noch einmal: nicht doppelt aufnehmen.
         val replay = TsReplayFilter()
+        // Beginnt die Uhr des Senders neu, läuft sie in der Datei trotzdem weiter (sonst falsche Dauer und Rücksprünge).
+        val continuity = TsContinuity()
+        runCatching { continuity.resume(file) }.onFailure { Log.w(TAG, "Ende der Aufnahme nicht lesbar", it) }
         while (scope.isActive && System.currentTimeMillis() < r.until && recordings.all.value.any { it.id == r.id }) {
             if (recordings.freeBytes() < MIN_FREE) throw IOException("Speicher voll")
             replay.reconnected()
@@ -136,7 +140,7 @@ class RecordingService : Service() {
                         while (System.currentTimeMillis() < r.until) {
                             val n = input.read(buffer)
                             if (n < 0) break
-                            replay.process(buffer, 0, n, write)
+                            replay.process(buffer, 0, n) { b, o, l -> if (replay.isTs) continuity.process(b, o, l, write) else write(b, o, l) }
                             if (written > before) failures = 0
                             if (written - reported > REPORT_EVERY) {
                                 reported = written
@@ -144,6 +148,7 @@ class RecordingService : Service() {
                                 if (recordings.all.value.none { it.id == r.id }) return
                             }
                         }
+                        continuity.flush(write)
                         // Leere Antwort (Sender gestört, Anbieter-Limit): als Fehlversuch mit Pause zählen. Sonst fragte die
                         // Aufnahme bis zu ihrem Ende ohne Pause neu an.
                         if (written == before && System.currentTimeMillis() < r.until) throw IOException("Sender liefert nichts")

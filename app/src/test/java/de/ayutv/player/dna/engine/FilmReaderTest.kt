@@ -256,6 +256,32 @@ class FilmReaderTest {
         assertEquals(jumpsBefore, read(2_000, 30_000_000).first)
     }
 
+    /** Das Verzeichnis wird am Stück geladen: am Dateiende kostet es einen Sprung hin, am Anfang keinen. */
+    @Test
+    fun directoryIsReadInOneGo() {
+        fun jumps(name: String): Int {
+            val source = JumpCounter(resource(name))
+            val info = Mp4Demuxer(SourceReader(source, bufferSize = 256)).init()
+            assertTrue(info.tracks.isNotEmpty())
+            return source.jumps
+        }
+        assertEquals(0, jumps("faststart.mp4"))
+        assertEquals(1, jumps("h264_aac_tx3g.mp4"))
+    }
+
+    /** Mitten im Verzeichnis abgeschnitten: kein Absturz, sondern eine klare Meldung oder die Spuren, die noch ganz da sind. */
+    @Test
+    fun cutOffDirectoryIsHandled() {
+        val data = resource("faststart.mp4")
+        for (size in listOf(200, 1_000, 2_500)) {
+            try {
+                Mp4Demuxer(SourceReader(ArrayByteSource(data.copyOf(size)))).init()
+            } catch (e: java.io.IOException) {
+                // erwartet
+            }
+        }
+    }
+
     /** Versetzter Ton (leerer Abschnitt in der Edit-List): beginnt 1,5 s nach dem Bild. */
     @Test
     fun emptyEditDelaysTheTrack() {

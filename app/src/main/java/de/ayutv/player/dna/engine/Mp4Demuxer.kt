@@ -12,11 +12,14 @@ import java.io.IOException
  * Opus, FLAC, DTS. Untertitel: tx3g, WebVTT.
  */
 class Mp4Demuxer(
-    private val reader: SourceReader,
+    private val file: SourceReader,
     /** Liegen Bild und Ton höchstens so weit auseinander, wird der Reihe nach gelesen statt gesprungen (siehe [withinReach]). */
     private val reachBytes: Long = 0,
     private val reachUs: Long = 0,
 ) : ContainerDemuxer {
+    /** Woraus gerade gelesen wird: die Datei, beim Auswerten des Verzeichnisses dessen Kopie im Speicher ([loadMoov]). */
+    private var reader = file
+
     private class Table(
         val track: Track,
         val timescale: Long,
@@ -57,7 +60,8 @@ class Mp4Demuxer(
             val end = if (size == 0L) (reader.length.takeIf { it > 0 } ?: Long.MAX_VALUE) else position + size
             when (type) {
                 "moov" -> {
-                    parseMoov(bodyStart, end)
+                    reader = loadMoov(bodyStart, end) ?: file
+                    try { parseMoov(bodyStart, end) } finally { reader = file }
                     moovSeen = true
                     if (fragmented && firstFragmentPosition < 0) firstFragmentPosition = end
                 }
@@ -298,6 +302,30 @@ class Mp4Demuxer(
     }
 
     // ---------------------------------------------------------------- moov
+
+    /**
+     * Verzeichnis am Stück laden. Bei einem Spielfilm ist es mehrere MB groß, und seine Tabellen werden nicht der Reihe nach
+     * gebraucht: Jeder Rücksprung darin war eine neue Anfrage beim Anbieter – über den Proxy gut eine halbe Sekunde, je Film
+     * sechs- bis achtmal vor dem ersten Bild. Null = zu groß oder abgeschnitten, dann wie bisher direkt aus der Datei.
+     */
+    private fun loadMoov(start: Long, end: Long): SourceReader? {
+        if (end - start !in 1..MOOV_IN_MEMORY) return null
+        file.seek(start)
+        val data = try { file.readBytes((end - start).toInt()) } catch (e: EOFException) { return null }
+        return SourceReader(object : ByteSource {
+            override val length = end
+            override var position = start
+            override fun read(buffer: ByteArray, offset: Int, len: Int): Int {
+                if (position !in start until end) return -1
+                val n = minOf(len.toLong(), end - position).toInt()
+                System.arraycopy(data, (position - start).toInt(), buffer, offset, n)
+                position += n
+                return n
+            }
+            override fun seek(position: Long) { this.position = position }
+            override fun close() = Unit
+        }, 16 * 1024)
+    }
 
     private fun parseMoov(start: Long, end: Long) {
         forEachBox(start, end) { type, s, e ->
@@ -646,6 +674,8 @@ class Mp4Demuxer(
 
     companion object {
         private const val TAG = "DnaMp4"
+        /** Größtes Verzeichnis, das im Speicher ausgewertet wird. */
+        private const val MOOV_IN_MEMORY = 32L * 1024 * 1024
         /** Läuft eine Spur in Dateireihenfolge so weit voraus, wird die andere vorgezogen. */
         private const val INTERLEAVE_MAX_US = 10_000_000L
         /** … bis sie ihrerseits so weit voraus ist. */
