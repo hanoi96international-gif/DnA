@@ -22,7 +22,8 @@ import java.io.IOException
  * Daten im Datenordner bleiben.
  */
 class Updater(private val http: OkHttpClient, val currentVersion: String = installedVersion()) {
-    data class Release(val version: String, val url: String, val sizeBytes: Long, val notes: String)
+    /** [sha256]: Prüfsumme des Installers, wie GitHub sie zur Datei meldet (Kleinbuchstaben-Hex), sonst null. */
+    data class Release(val version: String, val url: String, val sizeBytes: Long, val notes: String, val sha256: String? = null)
 
     sealed interface State {
         data object Idle : State
@@ -88,6 +89,11 @@ class Updater(private val http: OkHttpClient, val currentVersion: String = insta
                         }
                     }
                 }
+                // Wie auf dem Fire TV: Verändert oder unvollständig übertragen – nicht starten.
+                if (!intact(target, release.sha256)) {
+                    target.delete()
+                    throw IOException("Prüfsumme des Installers stimmt nicht – Download verworfen")
+                }
                 target
             }.onFailure {
                 Log.warn("Update-Download fehlgeschlagen", it)
@@ -117,7 +123,25 @@ class Updater(private val http: OkHttpClient, val currentVersion: String = insta
             val url = asset["browser_download_url"]?.jsonPrimitive?.contentOrNull ?: return null
             val size = asset["size"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
             val notes = (root["body"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
-            return Release(tag.removePrefix("v"), url, size, notes)
+            val digest = asset["digest"]?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:")?.lowercase()
+                ?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+            return Release(tag.removePrefix("v"), url, size, notes, digest)
+        }
+
+        /** Hat [file] die Prüfsumme [sha256]? Ohne Angabe von GitHub (null) gilt die Datei als in Ordnung. */
+        fun intact(file: File, sha256: String?): Boolean {
+            if (sha256 == null) return true
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    digest.update(buffer, 0, n)
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) } == sha256
         }
 
         /** "0.41.1" neuer als "0.41.0"? Zahlen je Stelle vergleichen, Zusätze („-beta“) ignorieren. */
