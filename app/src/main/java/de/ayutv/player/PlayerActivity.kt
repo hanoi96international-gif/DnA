@@ -372,6 +372,8 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Fernseher: ohne Fensteranimation öffnen und schließen – währenddessen gilt die verlangte Bildwiederholrate nicht.
+        FrameRateMatcher.withoutTransitionAnimation(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // Verhindert Screenshots und Screen-Recording (auch Fire-TV-eigene Funktion und die meisten Mirror-Apps).
         // Die Menüs und der Stream erscheinen in Aufnahmen schwarz.

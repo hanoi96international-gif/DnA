@@ -187,6 +187,33 @@ class FrameRatePolicy {
      */
     fun noteBackground() {
         lastModeId = 0
+        foreground = false
+    }
+
+    fun noteForeground() {
+        foreground = true
+    }
+
+    private var foreground = true
+    private var demandedModeId = 0
+    /** So oft verließ der Fernseher den verlangten Modus, ohne dass die App es wollte, und wann zuletzt (Uhrzeit). */
+    private var leftCount = 0
+    private var leftAt = ""
+
+    /** Modus, den das Fenster der App gerade verlangt (0 = keine Vorgabe). */
+    fun noteDemanded(modeId: Int) {
+        demandedModeId = modeId
+    }
+
+    /** Der Fernseher läuft jetzt in [modeId]: Hat er damit den verlangten Modus verlassen? */
+    fun leftDemanded(modeId: Int): Boolean = foreground && demandedModeId != 0 && modeId != demandedModeId
+
+    /** Verlassen um [at] zählen – außer die App ist inzwischen im Hintergrund (dann durfte das System umschalten). */
+    fun noteLeft(at: String): Boolean {
+        if (!foreground) return false
+        leftCount++
+        leftAt = at
+        return true
     }
 
     /** Der Fernseher läuft im verlangten Modus. */
@@ -237,6 +264,7 @@ class FrameRatePolicy {
     /** Kurz für den Bericht. */
     fun summary(): String = buildString {
         append("$switchCount Wechsel seit dem Start")
+        append(if (leftCount == 0) ", keiner ohne die App" else ", dazu $leftCount ohne die App (zuletzt $leftAt)")
         if (refused.isNotEmpty()) append(", ${refused.size} Modus/Modi nicht angenommen")
         if (fallbackRetried) append(", Rückfall schon einmal neu versucht")
         if (protection.isNotEmpty()) append(", Schutz aktiv: $protection")
