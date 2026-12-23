@@ -88,8 +88,12 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
                 cues.addAll(videoCues)
             }
         }
+        if (durationUs <= 0 && firstClusterPosition > 0 && reader.length > firstClusterPosition) {
+            durationUs = cues.lastOrNull()?.timeUs?.takeIf { it > 0 } ?: runCatching { lastClusterUs() }.getOrDefault(-1)
+            reader.seek(firstClusterPosition)
+        }
         val list = tracks.values.map { it.track }
-        return ContainerDemuxer.Info(list, durationUs, cues.isNotEmpty() || reader.length > 0)
+        return ContainerDemuxer.Info(list, durationUs, cues.isNotEmpty() || reader.length > 0 && durationUs > 0)
     }
 
     override fun read(): Sample? {
@@ -150,6 +154,35 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         reader.seek(target.coerceIn(start, reader.length - 4))
         if (!syncToCluster()) reader.seek(start)
         return timeUs
+    }
+
+    /**
+     * Beginn des letzten Clusters. Fehlen Länge und Verzeichnis (Mitschnitt, in einem Zug geschrieben), ist das die Länge des
+     * Films – früher sprang jedes Spulen in solchen Dateien an den Anfang.
+     */
+    private fun lastClusterUs(): Long {
+        for (tail in TAIL_BYTES) {
+            var last = -1L
+            reader.seek((reader.length - tail).coerceAtLeast(firstClusterPosition))
+            // Am Dateiende ist Schluss: Dann gilt, was bis dahin gefunden wurde.
+            try {
+                while (syncToCluster()) {
+                    readId()
+                    readSize()
+                    // Der Zeitstempel steht am Anfang des Clusters (davor höchstens eine Prüfsumme).
+                    for (i in 0 until 3) {
+                        val id = readId()
+                        val size = readSize()
+                        if (id == ID_TIMECODE) { last = readUInt(checked(size, 8)) * timecodeScale / 1000; break }
+                        if (size !in 0..64) break
+                        reader.skip(size)
+                    }
+                }
+            } catch (_: EOFException) {
+            }
+            if (last > 0) return last
+        }
+        return -1
     }
 
     /** Bis zur nächsten Cluster-Kennung lesen (1F 43 B6 75). */
@@ -643,6 +676,8 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
     companion object {
         private const val TAG = "DnaMkv"
         private const val UNKNOWN = Long.MAX_VALUE
+        /** So weit vor dem Dateiende nach dem letzten Cluster suchen; große Cluster (4K) brauchen den zweiten Versuch. */
+        private val TAIL_BYTES = longArrayOf(4L * 1024 * 1024, 24L * 1024 * 1024)
         private const val ID_EBML = 0x1A45DFA3
         private const val ID_SEGMENT = 0x18538067
         private const val ID_SEEK_HEAD = 0x114D9B74

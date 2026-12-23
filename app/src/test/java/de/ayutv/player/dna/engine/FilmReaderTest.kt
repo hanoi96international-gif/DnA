@@ -391,6 +391,113 @@ class FilmReaderTest {
         }
     }
 
+    private fun box(type: String, vararg parts: ByteArray): ByteArray {
+        val size = 8 + parts.sumOf { it.size }
+        return u32(size) + type.toByteArray(Charsets.ISO_8859_1) + parts.fold(ByteArray(0)) { a, b -> a + b }
+    }
+
+    private fun u32(v: Int) = byteArrayOf((v ushr 24).toByte(), (v ushr 16).toByte(), (v ushr 8).toByte(), v.toByte())
+
+    /**
+     * Fragmentierte MP4 mit einem Fragment je Probe (so schreiben manche Werkzeuge beim Mitschneiden): Kopf aus [head], dann
+     * [frames] Bilder zu je [frameBytes], jedes zehnte ein Schlüsselbild, dazu je Bild ein Tonstück und am Ende das Verzeichnis.
+     */
+    private fun fragmentPerFrame(head: ByteArray, frames: Int, frameBytes: Int): ByteArray {
+        val moovAt = String(head, Charsets.ISO_8859_1).indexOf("moov") - 4
+        val moovEnd = moovAt + (0 until 4).fold(0) { v, i -> (v shl 8) or (head[moovAt + i].toInt() and 0xFF) }
+        val tracks = Mp4Demuxer(SourceReader(ArrayByteSource(head))).init().tracks
+        val video = tracks.first { it.codec.kind == Kind.VIDEO }.id
+        val audio = tracks.first { it.codec.kind == Kind.AUDIO }.id
+        val out = java.io.ByteArrayOutputStream()
+        out.write(head, 0, moovEnd)
+        val index = java.io.ByteArrayOutputStream()
+        var entries = 0
+        fun fragment(track: Int, time: Int, key: Boolean, data: ByteArray) {
+            fun moof(dataOffset: Int) = box("moof", box("mfhd", u32(0), u32(1)), box("traf",
+                box("tfhd", u32(0x020000), u32(track)), box("tfdt", u32(0), u32(time)),
+                box("trun", u32(0x000701), u32(1), u32(dataOffset), u32(512), u32(data.size), u32(if (key) 0 else 0x10000))))
+            if (track == video && key) { index.write(u32(time) + u32(out.size()) + byteArrayOf(1, 1, 1)); entries++ }
+            out.write(moof(moof(0).size + 8))
+            out.write(box("mdat", data))
+        }
+        for (i in 0 until frames) {
+            val key = i % 10 == 0
+            fragment(video, i * 512, key, u32(frameBytes - 4) + byteArrayOf(if (key) 0x65 else 0x41) + ByteArray(frameBytes - 5) { 0x5A })
+            fragment(audio, i * 1024, true, ByteArray(300) { 0x21 })
+        }
+        val tfra = box("tfra", u32(0), u32(video), u32(0), u32(entries), index.toByteArray())
+        out.write(box("mfra", tfra, box("mfro", u32(0), u32(8 + tfra.size + 16))))
+        return out.toByteArray()
+    }
+
+    /**
+     * Nach jedem Fragment sprang der Leser zurück zum Kopf des Datenblocks: bei einem Fragment je Bild eine Anfrage je Bild. Über
+     * den Proxy kam so ein Film nie ins Laufen. Dazu fehlten ihm Länge und Spulen.
+     */
+    @Test
+    fun fragmentsAreReadInOneGo() {
+        val film = fragmentPerFrame(resource("frag.mp4"), frames = 60, frameBytes = 28_000)
+        val all = readAll(film)
+        assertEquals(60, all.count { it.track.codec.kind == Kind.VIDEO })
+        assertEquals(60, all.count { it.track.codec.kind == Kind.AUDIO })
+        FileServer { ex, _, at -> ex.part(film, at) }.use { server ->
+            val sink = play(server.url("film.mp4"))
+            assertTrue(sink.broken ?: sink.error ?: "nicht am Ende", sink.ended)
+            // Anfang, Verzeichnis am Ende, Film.
+            assertTrue("${server.requests.get()} Anfragen", server.requests.get() <= 3)
+            assertEquals(120, sink.samples.size)
+            assertEquals(true, sink.seekable)
+        }
+        val demuxer = Mp4Demuxer(SourceReader(ArrayByteSource(film)))
+        assertTrue(demuxer.init().durationUs > 0)
+        val videos = all.filter { it.track.codec.kind == Kind.VIDEO }
+        val landed = demuxer.seek(videos[37].timeUs)
+        assertEquals(videos[30].timeUs, landed)
+        val first = demuxer.read()!!
+        assertEquals(videos[30].timeUs, first.timeUs)
+        assertTrue(first.keyframe)
+    }
+
+    /** AVI & Co.: sofort sagen, dass es nicht geht, statt den Film als MPEG-TS herunterzuladen. */
+    @Test
+    fun foreignFormatIsNamedAtOnce() {
+        val film = "RIFF".toByteArray() + ByteArray(4) + "AVI LIST".toByteArray() + ByteArray(3_000_000)
+        FileServer { ex, _, at -> ex.part(film, at) }.use { server ->
+            val sink = play(server.url("film.avi"))
+            assertEquals("Dateiformat AVI nicht unterstützt", sink.error)
+            assertEquals(1, server.requests.get())
+        }
+        assertEquals("WMV", DnaReader.foreignFormat(String(byteArrayOf(0x30, 0x26, 0xB2.toByte(), 0x75, 0x8E.toByte(), 0x66, 0xCF.toByte(), 0x11), Charsets.ISO_8859_1)))
+        assertNull(DnaReader.foreignFormat("G@\u0000\u0010"))
+    }
+
+    /** Nennt das Verzeichnis nur den Anfang (der Rest steckt in Fragmenten), ist dessen Dauer nicht die des Films. */
+    @Test
+    fun durationOfTheFirstFragmentIsNotTheFilm() {
+        val data = resource("hybrid_frag.mp4")
+        val lastUs = readAll(data).maxOf { it.timeUs }
+        val durationUs = Mp4Demuxer(SourceReader(ArrayByteSource(data))).init().durationUs
+        assertTrue("$durationUs µs, letzte Probe $lastUs µs", durationUs <= 0 || durationUs >= lastUs)
+    }
+
+    /** MKV ohne Länge und Verzeichnis (Mitschnitt): Die Länge ergibt sich aus dem letzten Cluster, Spulen landet nicht am Anfang. */
+    @Test
+    fun mkvWithoutDurationCanSeek() {
+        val data = resource("h264_aac_srt.mkv")
+        fun replace(from: ByteArray, to: ByteArray) {
+            for (i in 0..data.size - from.size) if (from.indices.all { data[i + it] == from[it] }) to.copyInto(data, i)
+        }
+        replace(byteArrayOf(0x44, 0x89.toByte(), 0x88.toByte()), byteArrayOf(0xEC.toByte(), 0x89.toByte(), 0))
+        replace(byteArrayOf(0x1C, 0x53, 0xBB.toByte(), 0x6B), byteArrayOf(0x1C, 0x53, 0xBB.toByte(), 0x6A))
+        val demuxer = MkvDemuxer(SourceReader(ArrayByteSource(data)))
+        val info = demuxer.init()
+        assertTrue("${info.durationUs}", info.durationUs > 0)
+        assertTrue(info.seekable)
+        val expected = readAll(resource("h264_aac_srt.mkv"))
+        val samples = generateSequence { demuxer.read() }.toList()
+        assertEquals(expected.map { it.track.id to it.timeUs }, samples.map { it.track.id to it.timeUs })
+    }
+
     /** H.264 mit 10 Bit wird erkannt (das kann kaum ein Decoder im Gerät). */
     @Test
     fun h264HighTenIsRecognised() {

@@ -163,6 +163,11 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                     n += k
                 }
                 val text = String(head, 0, n.coerceAtMost(16), Charsets.ISO_8859_1)
+                foreignFormat(text)?.takeIf { !liveHint }?.let { format ->
+                    // Früher wie MPEG-TS gelesen: Die App lud 25 s lang den Film herunter, ohne etwas zu finden, und das zweimal.
+                    if (sink.alive(gen)) sink.onError("Dateiformat $format nicht unterstützt", fatal = true)
+                    return null
+                }
                 when {
                     text.startsWith("#EXTM3U") -> SourceKind.HLS
                     MkvDemuxer.sniff(head) || Mp4Demuxer.sniff(head) -> SourceKind.CONTAINER
@@ -497,6 +502,15 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
     }
 
     companion object {
+        /** Film in einem Format, das die Engine nicht liest – erkannt am Dateianfang; null = lesbar oder unbekannt. */
+        internal fun foreignFormat(head: String): String? = when {
+            head.startsWith("RIFF") && head.startsWith("AVI ", 8) -> "AVI"
+            head.startsWith("FLV") -> "FLV"
+            head.startsWith("0&\u00B2u\u008Ef\u00CF\u0011") -> "WMV"
+            head.startsWith(".RMF") -> "RealMedia"
+            else -> null
+        }
+
         private const val TAG = "DnaReader"
         private const val MAX_ATTEMPTS = 8
         /** Kopf einer Datei lesen: kann der Server nicht springen, höchstens so weit überlesen (Anfang größer Kopfdaten). */
