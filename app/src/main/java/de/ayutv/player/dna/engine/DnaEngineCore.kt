@@ -220,11 +220,20 @@ class DnaEngineCore(
             // Ganz ohne Wert (gerade gestartet, Ton fängt an, Zeitsprung): aus dem Anker der Uhr, ebenfalls ohne die Tonausgabe.
             // Bisher fragte der Player-Takt dann selbst die Tonausgabe ab und wartete dabei auf den Ton-Thread – Kurzbericht
             // 12.12.: Hauptthread 6× im Mittel 84 ms durch den Player-Takt belegt („DnaEngineCore.read“).
-            android.os.Looper.myLooper() == android.os.Looper.getMainLooper() ->
-                (clock.recentUs(maxAgeMs = MAIN_CLOCK_MAX_AGE_MS, stopped = paused || buffering || catchUpHold)
-                    ?: clock.lastKnownUs() ?: clock.withoutAudioUs()).coerceAtLeast(0)
+            android.os.Looper.myLooper() == android.os.Looper.getMainLooper() -> quietPositionUs()
             else -> clock.nowUs().coerceAtLeast(0)
         }
+
+    /** Wiedergabestelle, ohne die Tonausgabe zu fragen (für alle Threads, siehe [positionUs]). */
+    private fun quietPositionUs(): Long =
+        (clock.recentUs(maxAgeMs = MAIN_CLOCK_MAX_AGE_MS, stopped = paused || buffering || catchUpHold)
+            ?: clock.lastKnownUs() ?: clock.withoutAudioUs()).coerceAtLeast(0)
+
+    /** Wie [bufferedUs], aber von jedem Thread ohne Abfrage der Tonausgabe (Aufzeichnung: lohnt sich das Warten auf den Sender?). */
+    fun reserveUs(): Long {
+        val now = if (clock.started) quietPositionUs() else seekTargetUs
+        return synchronized(lock) { bufferedAheadLocked(now) }
+    }
 
     /** Vorrat in µs ab der Wiedergabestelle. */
     val bufferedUs: Long

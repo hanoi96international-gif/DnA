@@ -122,6 +122,9 @@ class DnaEnginePlayer(
     /** Kanäle des laufenden Tons (0 = unbekannt). */
     val audioChannels: Int get() = core.audioChannels
 
+    /** Vorrat ab der Wiedergabestelle – anders als der Player-Zustand von jedem Thread abfragbar. */
+    val reserveMs: Long get() = core.reserveUs() / 1000
+
     /** Verbindung zum Anbieter abgerissen (die Engine verbindet selbst neu) – für Stream-Info und Fehlerbericht. */
     var onDrop: ((reason: String) -> Unit)? = null
     /** Hinweis der Engine für den Zuschauer (Text beginnt mit „⚠ “), etwa Dolby Vision, das dieses Gerät nicht zeigen kann. */

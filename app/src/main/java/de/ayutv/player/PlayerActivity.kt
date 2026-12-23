@@ -642,6 +642,7 @@ class PlayerActivity : ComponentActivity() {
             } else null
         }.onFailure { Log.w(TAG, "Zeitversatz der DNA Engine nicht gestartet", it) }.getOrNull() ?: return null
         shift.onDrop = { reason -> handler.post { liveDrops.add(reason) } }
+        shift.reserveMs = { dna?.reserveMs ?: 0L }
         return shift
     }
 
@@ -1478,6 +1479,8 @@ class PlayerActivity : ComponentActivity() {
     private var watchRateSum = 0L
     private var watchRateSeconds = 0
     private var watchRateLow = 0L
+    /** Zeit und Bytezähler der letzten [RATE_WINDOW_MS] Wiedergabe (für [watchRateLow]). */
+    private val watchRateWindow = ArrayDeque<LongArray>()
     /** Zähler beim Start: Läuft ein Film gar nicht an, steht im Kurzbericht, wie viel trotzdem ankam. */
     private var watchBytesAtStart = 0L
     private var watchRequestsAtStart = 0L
@@ -1506,6 +1509,7 @@ class PlayerActivity : ComponentActivity() {
         watchRateSum = 0L
         watchRateSeconds = 0
         watchRateLow = 0L
+        watchRateWindow.clear()
         netRateBps = 0L
         watchBytesAtStart = de.ayutv.player.dna.engine.NetRate.total()
         watchRequestsAtStart = de.ayutv.player.dna.engine.NetRate.requests()
@@ -1540,9 +1544,18 @@ class PlayerActivity : ComponentActivity() {
             if (rate > 0) {
                 watchRateSum += rate
                 watchRateSeconds++
-                if (watchRateLow == 0L || rate < watchRateLow) watchRateLow = rate
             }
-        }
+            // Tiefster Wert über eine Spanne: Sender, die in Abschnitten von 10 s kommen, stehen zwischendurch immer bei 0.
+            val total = de.ayutv.player.dna.engine.NetRate.total()
+            val now = SystemClock.elapsedRealtime()
+            watchRateWindow.addLast(longArrayOf(now, total))
+            while (watchRateWindow.size > 2 && now - watchRateWindow[1][0] >= RATE_WINDOW_MS) watchRateWindow.removeFirst()
+            val (since, before) = watchRateWindow.first()
+            if (now - since >= RATE_WINDOW_MS) {
+                val low = (total - before) * 8_000 / (now - since)
+                if (watchRateLow == 0L || low < watchRateLow) watchRateLow = low
+            }
+        } else watchRateWindow.clear()
         // Bildrate nachprüfen (nach 30 s, dann alle 5 min): Nach Neuverbindungen lief 4K mit 50 fps eine Stunde lang auf
         // 59,94 Hz (Kurzbericht 28.11., 15:40), weil nur beim ersten Messen umgeschaltet wurde. Ob tatsächlich umgeschaltet
         // wird, entscheiden die schonenden Regeln (FrameRatePolicy): Ist der Fernseher von selbst zurückgesprungen, gibt
@@ -7594,6 +7607,7 @@ class PlayerActivity : ComponentActivity() {
         /** DeepL: Ab so einem Sprung gibt es an der neuen Stelle einen kurzen Vorlauf. */
         private const val ONLINE_SEEK_JUMP_MS = 5_000L
         private const val DROP_WARN_COUNT = 3
+        private const val RATE_WINDOW_MS = 30_000L
         private const val FIRST_CONNECT_STALL_SECONDS = 15
         /** So viele eingebettete Einblendungen (gut 4 Minuten Dialog) ohne gemeinsamen Takt: falsche Datei. */
         private const val WRONG_FILE_REFERENCES = 60
