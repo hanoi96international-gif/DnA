@@ -3,6 +3,7 @@ package de.ayutv.data.profile
 import android.content.Context
 import de.ayutv.AppContainer
 import de.ayutv.data.remote.DeviceSync
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -60,15 +61,28 @@ class Profiles(private val context: Context, private val container: AppContainer
     /** Muss vor dem Wechsel die PIN abgefragt werden? (aus einem Kinderprofil heraus, wenn eine PIN gesetzt ist) */
     suspend fun needsPin(): Boolean = _active.value.kids && container.parental.hasPinNow()
 
-    /** Zum Profil [target] wechseln: Favoriten und Verlauf tauschen. [pin] nur aus einem Kinderprofil heraus. */
-    suspend fun switchTo(target: Profile, pin: String? = null): Boolean = lock.withLock {
+    /**
+     * Zum Profil [target] wechseln: Favoriten und Verlauf tauschen. [pin] nur aus einem Kinderprofil heraus. Einmal
+     * begonnen, läuft der Wechsel zu Ende, auch wenn die Auswahl geschlossen wird: Abgebrochen zwischen Leeren und
+     * Einlesen stand das alte Profil leer da, und der nächste Wechsel hätte seine Favoriten endgültig überschrieben.
+     */
+    suspend fun switchTo(target: Profile, pin: String? = null): Boolean = withContext(NonCancellable) { swap(target, pin) }
+
+    private suspend fun swap(target: Profile, pin: String?): Boolean = lock.withLock {
         val current = _active.value
         if (target.id == current.id) return@withLock true
         if (needsPin() && (pin == null || !container.parental.check(pin))) return@withLock false
         val sync = DeviceSync(container)
         val db = container.db
         withContext(Dispatchers.IO) {
-            File(dir, "${current.id}.json").writeText(sync.export())
+            // Erst vollständig daneben schreiben, dann tauschen: Ein Abbruch mittendrin lässt die alte Datei heil.
+            val file = File(dir, "${current.id}.json")
+            val fresh = File(dir, "${current.id}.neu")
+            fresh.writeText(sync.export())
+            if (!fresh.renameTo(file)) {
+                fresh.copyTo(file, overwrite = true)
+                fresh.delete()
+            }
             db.favorites().clear()
             db.history().clear()
         }

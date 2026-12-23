@@ -52,4 +52,11 @@ class XtreamParsingTest {
         XtreamParsing.vodStreams("""{"user_info":{"auth":0}}""".byteInputStream()) { count++ }
         assertEquals(0, count)
     }
+
+    /** Manche Anbieter führen eine Folge doppelt: Zweimal dieselbe Nummer in der Liste ließ die App abstürzen. */
+    @Test
+    fun sameEpisodeOnlyOnce() {
+        val body = """{"episodes":{"1":[{"id":"5","episode_num":1,"season":1},{"id":"5","episode_num":1,"season":1},{"id":"6","episode_num":2,"season":1}]}}"""
+        assertEquals(listOf("5", "6"), XtreamParsing.episodes(body.byteInputStream()).map { it.id })
+    }
 }

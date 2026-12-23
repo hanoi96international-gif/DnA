@@ -83,14 +83,19 @@ object StreamingApps {
         return ordered.distinctBy { it.id }.filter { it.id !in hidden }
     }
 
-    /** Neue Reihenfolge, nachdem [id] um [step] verschoben wurde (−1 nach vorn, +1 nach hinten). */
-    fun move(order: List<String>, id: String, step: Int): List<String> {
+    /**
+     * Neue Reihenfolge, nachdem [id] um [step] verschoben wurde (−1 nach vorn, +1 nach hinten). Ausgeblendete Apps
+     * ([hidden]) zählen nicht mit: Sonst tauschte die App den Platz mit einer unsichtbaren und bewegte sich scheinbar nicht.
+     */
+    fun move(order: List<String>, id: String, step: Int, hidden: Set<String> = emptySet()): List<String> {
         val full = (order.filter { o -> ALL.any { it.id == o } } + ALL.map { it.id }.filter { it !in order }).distinct().toMutableList()
-        val from = full.indexOf(id)
-        if (from < 0) return full
-        val to = (from + step).coerceIn(0, full.size - 1)
-        full.removeAt(from)
-        full.add(to, id)
+        if (id !in full) return full
+        val shown = full.filter { it == id || it !in hidden }
+        val from = shown.indexOf(id)
+        val neighbour = shown[(from + step).coerceIn(0, shown.size - 1)]
+        if (neighbour == id) return full
+        full.remove(id)
+        full.add(full.indexOf(neighbour) + if (step > 0) 1 else 0, id)
         return full
     }
 }

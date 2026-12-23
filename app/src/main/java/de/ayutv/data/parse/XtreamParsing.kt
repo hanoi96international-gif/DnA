@@ -164,6 +164,8 @@ object XtreamParsing {
                     durationSeconds = info?.long("duration_secs") ?: 0L,
                 )
             }
+            // Manche Panels führen eine Folge doppelt; die Liste braucht eindeutige Kennungen (sonst Absturz der Seite).
+            .distinctBy { it.id }
             .sortedWith(compareBy({ it.season }, { it.episode }))
     }
 
