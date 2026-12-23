@@ -51,6 +51,8 @@ object WatchLog {
          * nach 22 Fehlern ist der letzte nur die Folge; womit es anfing, stand nirgends.
          */
         val firstError: String = "",
+        /** Film kam nicht ins Laufen: was bis dahin ankam, z. B. „0,4 Mbit/s, 37 Anfragen in 28 s“ (leer = lief). */
+        val notStarted: String = "",
     ) {
         val dropCount: Int get() = drops.values.sum()
     }
@@ -76,7 +78,7 @@ object WatchLog {
         "1", e.at, clean(e.channel), e.watchedS, e.height, e.fps, e.displayHz, clean(e.codec), e.avgKbps, e.lowKbps,
         e.minBufferS, e.stalls, e.stallS, e.drops.entries.joinToString(";") { "${clean(it.key).replace(";", ",").replace("=", "-")}=${it.value}" },
         e.droppedFrames, e.startMs, e.errors, clean(e.route), clean(e.net), e.worstRssi, clean(e.audio), clean(e.lastError).take(160), clean(e.otherDrop).take(120), clean(e.afr).take(120),
-        clean(e.dropDetail).take(240), clean(e.firstError).take(160),
+        clean(e.dropDetail).take(240), clean(e.firstError).take(160), clean(e.notStarted).take(120),
     ).joinToString("\t")
 
     fun decode(line: String): Entry? = runCatching {
@@ -94,6 +96,7 @@ object WatchLog {
             afr = f.getOrNull(23).orEmpty(),
             dropDetail = f.getOrNull(24).orEmpty(),
             firstError = f.getOrNull(25).orEmpty(),
+            notStarted = f.getOrNull(26).orEmpty(),
         )
     }.getOrNull()
 
@@ -234,6 +237,7 @@ object WatchLog {
         if (e.displayHz > 0f) append(" auf ${fmt(e.displayHz).removeSuffix(",0")} Hz")
         if (e.afr.isNotBlank() && cadenceMismatch(e)) append(" (Anpassung: ${e.afr})")
         if (e.avgKbps > 0) append(" · ${mbit(e.avgKbps)}" + (if (e.lowKbps > 0) " (Tief ${mbit(e.lowKbps)})" else ""))
+        if (e.notStarted.isNotBlank()) append(" · nicht angelaufen: ${e.notStarted}")
         if (e.stalls > 0) append(" · Ruckler ${e.stalls} (${e.stallS} s)")
         if (e.dropCount > 0) append(" · neu verbunden ${e.dropCount} (" + e.drops.entries.joinToString { "${it.key} ${it.value}" } + ")" +
             (if (e.otherDrop.isNotBlank()) ", andere vor allem: ${e.otherDrop}" else ""))
@@ -251,6 +255,10 @@ object WatchLog {
         if (e.route.isNotBlank()) append(" · ${e.route}")
         if (e.worstRssi < 0) append(" · WLAN bis ${e.worstRssi} dBm")
     }
+
+    /** Für [Entry.notStarted]: [bytes] und [requests] in [ms] seit dem Start. */
+    fun arrived(bytes: Long, requests: Long, ms: Long): String =
+        "${mbit((bytes * 8 / ms.coerceAtLeast(1)).toInt())}, $requests Anfragen in ${ms / 1000} s"
 
     private fun fmt(v: Float) = String.format(Locale.GERMANY, "%.1f", v)
     private fun mbit(kbps: Int) = String.format(Locale.GERMANY, "%.1f Mbit/s", kbps / 1000f)

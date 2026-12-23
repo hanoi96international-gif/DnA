@@ -327,4 +327,33 @@ class FrameRatePolicyTest {
         assertEquals(back + FrameRatePolicy.MENU_HOLD_MS, (now as Decision.Later).atMs)
         assertTrue(policy.decideMenu(hz23976, hz50.id, back + FrameRatePolicy.MENU_HOLD_MS, back) is Decision.Switch)
     }
+
+    // ---------------------------------------------------------------- Bericht: Modus verlassen, ohne dass die App es wollte
+
+    /** Kurzbericht 23.12.: Beim Öffnen des Players sprang der Fernseher von den verlangten 50 auf 59,94 Hz. */
+    @Test
+    fun countsWhenTheTvLeavesTheDemandedMode() {
+        val policy = FrameRatePolicy()
+        assertFalse("ohne Vorgabe", policy.leftDemanded(hz5994.id))
+        policy.noteDemanded(hz50.id)
+        assertFalse("im verlangten Modus", policy.leftDemanded(hz50.id))
+        assertTrue(policy.summary().contains("keiner ohne die App"))
+        assertTrue(policy.leftDemanded(hz5994.id))
+        assertTrue(policy.noteLeft("17:58"))
+        assertTrue(policy.summary(), policy.summary().contains("dazu 1 ohne die App (zuletzt 17:58)"))
+    }
+
+    /** Startseite des Fire TV: Dort bestimmt das System den Modus, das zählt nicht – auch nicht, wenn es kurz davor geschah. */
+    @Test
+    fun leavingTheAppIsNotCounted() {
+        val policy = FrameRatePolicy()
+        policy.noteDemanded(hz50.id)
+        assertTrue(policy.leftDemanded(hz5994.id))
+        policy.noteBackground()
+        assertFalse(policy.noteLeft("20:15"))
+        assertFalse(policy.leftDemanded(hz5994.id))
+        policy.noteForeground()
+        assertTrue(policy.leftDemanded(hz5994.id))
+        assertTrue(policy.summary().contains("keiner ohne die App"))
+    }
 }

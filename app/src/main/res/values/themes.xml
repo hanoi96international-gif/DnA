@@ -15,6 +15,24 @@
         <item name="android:activityCloseExitAnimation">@anim/player_close_exit</item>
     </style>
 
+    <!-- Fernseher: Player ohne Fensteranimation (gesetzt in FrameRateMatcher.withoutTransitionAnimation). Android beachtet die
+         verlangte Bildwiederholrate eines Fensters nicht, solange es animiert: Der Fernseher sprang bei jedem Öffnen und
+         Schließen des Players auf 59,94 Hz. Handys behalten die Animation. -->
+    <style name="AyuActivityAnimationNone">
+        <item name="android:activityOpenEnterAnimation">@null</item>
+        <item name="android:activityOpenExitAnimation">@null</item>
+        <item name="android:activityCloseEnterAnimation">@null</item>
+        <item name="android:activityCloseExitAnimation">@null</item>
+        <item name="android:taskOpenEnterAnimation">@null</item>
+        <item name="android:taskOpenExitAnimation">@null</item>
+        <item name="android:taskCloseEnterAnimation">@null</item>
+        <item name="android:taskCloseExitAnimation">@null</item>
+        <item name="android:taskToFrontEnterAnimation">@null</item>
+        <item name="android:taskToFrontExitAnimation">@null</item>
+        <item name="android:taskToBackEnterAnimation">@null</item>
+        <item name="android:taskToBackExitAnimation">@null</item>
+    </style>
+
     <style name="Theme.AyuTV.Player">
         <item name="android:windowBackground">@android:color/black</item>
     </style>

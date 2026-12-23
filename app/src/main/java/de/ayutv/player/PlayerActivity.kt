@@ -388,6 +388,8 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Fernseher: ohne Fensteranimation öffnen und schließen – währenddessen gilt die verlangte Bildwiederholrate nicht.
+        FrameRateMatcher.withoutTransitionAnimation(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // Verhindert Screenshots und Screen-Recording (auch Fire-TV-eigene Funktion und die meisten Mirror-Apps).
         // Die Menüs und der Stream erscheinen in Aufnahmen schwarz.
@@ -1476,6 +1478,13 @@ class PlayerActivity : ComponentActivity() {
     private var watchRateSum = 0L
     private var watchRateSeconds = 0
     private var watchRateLow = 0L
+    /** Zähler beim Start: Läuft ein Film gar nicht an, steht im Kurzbericht, wie viel trotzdem ankam. */
+    private var watchBytesAtStart = 0L
+    private var watchRequestsAtStart = 0L
+    /** Seit dem Start wurde ein Bild gezeigt. */
+    private var watchPictureSeen = false
+    /** Tonweg, der seit dem Start wirklich lief (auch wenn die Engine gerade neu ansetzt). */
+    private var watchAudioDecoder = ""
     private var watchNet = ""
     private var watchWorstRssi = 0
     private var watchTicks = 0
@@ -1497,6 +1506,10 @@ class PlayerActivity : ComponentActivity() {
         watchRateSum = 0L
         watchRateSeconds = 0
         watchRateLow = 0L
+        watchBytesAtStart = de.ayutv.player.dna.engine.NetRate.total()
+        watchRequestsAtStart = de.ayutv.player.dna.engine.NetRate.requests()
+        watchPictureSeen = false
+        watchAudioDecoder = ""
         watchTicks = 0
         watchLastError = ""
         watchFirstError = ""
@@ -1591,13 +1604,18 @@ class PlayerActivity : ComponentActivity() {
                 // (Kurzbericht 21.11.: alle 17 Sender „Ton im Gerät dekodiert“, obwohl Dolby durchgereicht wurde).
                 // Ohne Namen lief gar kein Ton an (Kurzbericht 22.12.: Film ohne Bild stand mit „durchgereicht“ im Protokoll).
                 when {
-                    stats.audioDecoder.isBlank() -> "nicht gestartet"
-                    stats.audioDecoder.startsWith("Durchreichen") -> "durchgereicht"
+                    watchAudioDecoder.isBlank() -> "nicht gestartet"
+                    watchAudioDecoder.startsWith("Durchreichen") -> "durchgereicht"
                     else -> "im Gerät"
                 },
             ).joinToString(" "),
             lastError = watchLastError,
             firstError = watchFirstError,
+            // Ohne Start fehlte bisher jede Zahl (Kurzbericht 23.12.: Film mit 0,4 Mbit/s auf dem Schirm, im Bericht nichts davon).
+            notStarted = if (isLive || watchPictureSeen) "" else de.ayutv.data.parse.WatchLog.arrived(
+                de.ayutv.player.dna.engine.NetRate.total() - watchBytesAtStart,
+                de.ayutv.player.dna.engine.NetRate.requests() - watchRequestsAtStart, sinceStartMs,
+            ),
             otherDrop = otherReason,
             // Dazu, wie viel die Ausrichtung am Ton nebenbei rechnete (Kurzbericht 05.12.: verworfene Bilder fast nur dort).
             dropDetail = listOf(dna?.dropDetail().orEmpty(), speechWorkDetail()).filter { it.isNotBlank() }.joinToString(", "),
@@ -6805,6 +6823,7 @@ class PlayerActivity : ComponentActivity() {
         }
 
         override fun onRenderedFirstFrame() {
+            watchPictureSeen = true
             if (zapStartedAt > 0) {
                 stats = stats.copy(startupMs = SystemClock.elapsedRealtime() - zapStartedAt)
                 zapStartedAt = 0
@@ -7049,6 +7068,9 @@ class PlayerActivity : ComponentActivity() {
         dna?.let { d ->
             val decoder = d.videoDecoderName.orEmpty()
             val audioDecoder = d.audioDecoderName.orEmpty()
+            // Nach einem Hänger setzt die Engine neu an und hat kurz keinen Decoder: Wer genau dann wegschaltete, bekam „Ton
+            // nicht gestartet“ ins Protokoll, obwohl der Ton vorher lief (Kurzbericht 23.12., RTL UHD 17:55).
+            if (audioDecoder.isNotBlank()) watchAudioDecoder = audioDecoder
             if (decoder != stats.decoder || audioDecoder != stats.audioDecoder || d.droppedFrames != stats.droppedFrames) {
                 stats = stats.copy(decoder = decoder, audioDecoder = audioDecoder, droppedFrames = d.droppedFrames)
             }

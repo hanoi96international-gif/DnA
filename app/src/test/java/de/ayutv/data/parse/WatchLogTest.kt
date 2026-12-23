@@ -134,4 +134,15 @@ class WatchLogTest {
         val messy = e.copy(dropDetail = "zu spät 3\tbis\nSchlüsselbild 2")
         assertEquals("zu spät 3 bis Schlüsselbild 2", WatchLog.decode(WatchLog.encode(messy))!!.dropDetail)
     }
+
+    /** Kurzbericht 23.12.: Film mit 0,4 Mbit/s auf dem Schirm, der nie anlief – im Bericht stand dazu keine einzige Zahl. */
+    @Test
+    fun filmThatNeverStartedShowsWhatArrived() {
+        val e = entry(5_000L).copy(startMs = 0, avgKbps = 0, lowKbps = 0, notStarted = WatchLog.arrived(1_400_000, 37, 28_000))
+        assertEquals(e, WatchLog.decode(WatchLog.encode(e)))
+        assertTrue(WatchLog.line(e), WatchLog.line(e).contains("nicht angelaufen: 0,4 Mbit/s, 37 Anfragen in 28 s"))
+        val older = WatchLog.decode(WatchLog.encode(e).split('\t').take(26).joinToString("\t"))!!
+        assertEquals("", older.notStarted)
+        assertTrue(!WatchLog.line(older).contains("nicht angelaufen"))
+    }
 }

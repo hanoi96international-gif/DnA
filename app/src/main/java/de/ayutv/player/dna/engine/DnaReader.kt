@@ -18,6 +18,8 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
         val maxBandwidth: Long = 0,
         /** Live: Netz-Puffer vor dem TS-Leser (Bytes), siehe [NetworkPrefetch]. */
         val prefetchBytes: Int = 16 * 1024 * 1024,
+        /** Film: So viel darf zwischen zusammengehörigem Bild und Ton in der Datei liegen, ohne dass gesprungen wird ([Mp4Demuxer]). */
+        val filmReachBytes: Long = 32L * 1024 * 1024,
     )
 
     interface Sink {
@@ -64,7 +66,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
         @Volatile var kind: SourceKind? = null
         var container: ContainerDemuxer? = null
         @Volatile var tsFileBaseUs = Long.MIN_VALUE
-        /** Zeitbasis der Quelle (TS/HLS): Medienzeit = PTS − Basis. */
+        /** Zeitbasis der Quelle (Film als HLS): Medienzeit = PTS − Basis. */
         @Volatile var timeBaseUs = Long.MIN_VALUE
         @Volatile var rebaseToUs = Long.MIN_VALUE
         @Volatile var durationUs = -1L
@@ -177,7 +179,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
         }
     }
 
-    /** Medienzeit aus einer Quellzeit (TS/HLS). */
+    /** Medienzeit aus einer Quellzeit (Film als HLS). */
     private fun Session.rebase(sample: Sample): Sample {
         if (timeBaseUs == Long.MIN_VALUE || rebaseToUs != Long.MIN_VALUE) {
             val to = if (rebaseToUs != Long.MIN_VALUE) rebaseToUs else 0L
@@ -187,73 +189,19 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
         return Sample(sample.track, sample.data, sample.timeUs - timeBaseUs, sample.keyframe, sample.audio, sample.durationUs)
     }
 
-    /**
-     * Naht beim Neuverbinden eines Live-Streams. Echte IPTV-Server schicken nach dem Neuverbinden die letzten Sekunden
-     * noch einmal (aus ihrem Puffer) und die Zeitstempel laufen weiter: Dann wird nahtlos angeschlossen und Doppeltes
-     * verworfen (Bild nach Zeitstempel, auch mit B-Bildern; Ton bis zum letzten gespielten). Springt die Uhr (anderer
-     * Server, Datei von vorn), geht es lückenlos mit neuer Zeitbasis ab dem nächsten Schlüsselbild weiter.
-     */
-    private inner class LiveSeam(private val source: Session) {
-        private var afterReconnect = false
-        private var dedupe = false
-        private var needKey = false
-        private val recentVideo = ArrayDeque<Long>()
-        private val recentVideoSet = HashSet<Long>()
-        private var videoDeduping = false
-        private val lastAudio = HashMap<Int, Long>()
-
-        fun reconnected() {
-            afterReconnect = true
-        }
-
-        fun accept(raw: Sample): Sample? {
-            val kind = raw.track.codec.kind
-            if (kind == Kind.TEXT) return source.rebase(raw)
-            if (afterReconnect) {
-                afterReconnect = false
-                val expected = if (source.timeBaseUs == Long.MIN_VALUE) Long.MIN_VALUE else raw.timeUs - source.timeBaseUs
-                val last = sink.lastMediaUs
-                if (expected != Long.MIN_VALUE && expected in (last - SEAM_BACK_US)..(last + SEAM_AHEAD_US)) {
-                    dedupe = true
-                    videoDeduping = true
-                    needKey = false
-                    DnaLog.i(TAG, "Neu verbunden: Zeit läuft weiter (${(expected - last) / 1000} ms), schließe nahtlos an")
-                } else {
-                    dedupe = false
-                    needKey = true
-                    source.rebaseToUs = last
-                    DnaLog.i(TAG, "Neu verbunden: Zeitsprung, neue Zeitbasis ab dem nächsten Schlüsselbild")
-                }
-            }
-            if (kind == Kind.VIDEO) {
-                if (dedupe && videoDeduping) {
-                    if (raw.timeUs in recentVideoSet) return null
-                    videoDeduping = false
-                }
-                if (needKey) {
-                    if (!raw.keyframe) return null
-                    needKey = false
-                }
-                recentVideo.addLast(raw.timeUs)
-                recentVideoSet.add(raw.timeUs)
-                while (recentVideo.size > RECENT_VIDEO) recentVideoSet.remove(recentVideo.removeFirst())
-            } else if (kind == Kind.AUDIO) {
-                val previous = lastAudio[raw.track.id]
-                if (dedupe && previous != null && raw.timeUs <= previous) return null
-                lastAudio[raw.track.id] = raw.timeUs
-            }
-            return source.rebase(raw)
-        }
-    }
+    /** Gleicht Sprünge der Senderuhr aus (Neuverbinden, Neustart beim Anbieter), siehe [LiveTimeline]. */
+    private fun liveTimeline(gen: Int) = LiveTimeline(
+        lastMediaUs = { sink.lastMediaUs },
+        note = { text, forApp -> if (forApp) sink.onInfo(text) else DnaLog.i(TAG, text) },
+        output = { sink.onSample(it, gen) },
+    )
 
     private fun Session.readLiveTs(gen: Int) {
         var attempt = 0
-        val seam = LiveSeam(this)
+        val timeline = liveTimeline(gen)
         val demuxer = TsDemuxer(object : TsDemuxer.Output {
             override fun onTracks(tracks: List<Track>) = sink.onTracks(tracks)
-            override fun onSample(sample: Sample) {
-                seam.accept(sample)?.let { sink.onSample(it, gen) }
-            }
+            override fun onSample(sample: Sample) = timeline.accept(sample)
             override fun onService(service: StreamService) = sink.onStreamService(service)
             override fun onEvent(event: StreamEvent) = sink.onStreamEvent(event)
         })
@@ -318,9 +266,9 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 sink.onInfo("Verbindung unterbrochen – verbinde neu ($attempt/$MAX_ATTEMPTS) …")
             }
             // Neu verbinden: Läuft die Uhr des Senders weiter, nahtlos anschließen (doppelt Geliefertes fällt weg),
-            // sonst lückenlos neue Zeitbasis ab dem nächsten Schlüsselbild. Der Bild-Decoder bleibt in beiden Fällen.
+            // sonst lückenlos ab dem nächsten Schlüsselbild. Der Bild-Decoder bleibt in beiden Fällen.
             demuxer.reset()
-            seam.reconnected()
+            timeline.interrupted()
             val waitMs = if (refusals > 0) ProviderRefusal.waitMs(refusals) else maxOf(minOf(500L * attempt, 3_000L), minOf(300L * quickCloses, 2_000L))
             if (refusals > 0) {
                 DnaLog.w(TAG, ProviderRefusal.describe(refusalCode, waitMs))
@@ -357,7 +305,10 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 val head = ByteArray(16)
                 reader.readFully(head)
                 reader.seek(0)
-                demuxer = if (MkvDemuxer.sniff(head)) MkvDemuxer(reader) else Mp4Demuxer(reader)
+                demuxer = if (MkvDemuxer.sniff(head)) MkvDemuxer(reader) else {
+                    // Etwas unter dem Vorrat bleiben: Sonst gälte er als voll, bevor die spätere Spur an der Reihe ist.
+                    Mp4Demuxer(reader, config.filmReachBytes, config.vodBufferUs - REACH_MARGIN_US)
+                }
                 // Kopf und Verzeichnis: nur springen, wenn der Server das kann – sonst lüde die App die halbe Datei, bevor sie anfängt.
                 val remote = byteSource as? HttpByteSource
                 remote?.skipLimit = HEADER_SKIP_LIMIT
@@ -490,14 +441,16 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
             seekable = !loader.live && durationUs > 0
             sink.onPrepared(durationUs, seekable, loader.live)
             var segment = loader.firstSegment(startUs) ?: run { sink.onEnded(); return }
+            // Live: lückenlos, auch wenn die Uhr ohne Ankündigung springt. Filme: Stelle des Abschnitts in der Liste.
+            val timeline = if (loader.live) liveTimeline(gen) else null
+            fun deliver(sample: Sample) = if (timeline != null) timeline.accept(sample) else sink.onSample(rebase(sample), gen)
             val tsDemuxer = TsDemuxer(object : TsDemuxer.Output {
                 override fun onTracks(tracks: List<Track>) = sink.onTracks(tracks)
-                override fun onSample(sample: Sample) = sink.onSample(rebase(sample), gen)
+                override fun onSample(sample: Sample) = deliver(sample)
                 override fun onService(service: StreamService) = sink.onStreamService(service)
                 override fun onEvent(event: StreamEvent) = sink.onStreamEvent(event)
             })
-            // Medienzeit = Stelle des Abschnitts in der Liste (Filme) bzw. lückenlos (Live).
-            rebaseToUs = if (loader.live) sink.lastMediaUs.coerceAtLeast(0) else segment.startUs
+            rebaseToUs = segment.startUs
             var failures = 0
             var fmp4Tracks = false
             while (sink.alive(gen)) {
@@ -515,7 +468,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 failures = 0
                 if (segment.discontinuity) {
                     tsDemuxer.reset()
-                    rebaseToUs = if (loader.live) sink.lastMediaUs else segment.startUs
+                    if (timeline != null) timeline.newClock() else rebaseToUs = segment.startUs
                 }
                 val init = loader.init(segment)
                 if (init != null || Mp4Demuxer.sniff(data)) {
@@ -525,7 +478,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                     if (!fmp4Tracks) { sink.onTracks(info.tracks); fmp4Tracks = true }
                     while (sink.alive(gen)) {
                         val s = demuxer.read() ?: break
-                        sink.onSample(rebase(s), gen)
+                        deliver(s)
                     }
                 } else {
                     tsDemuxer.feed(data, 0, data.size)
@@ -546,12 +499,9 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
     companion object {
         private const val TAG = "DnaReader"
         private const val MAX_ATTEMPTS = 8
-        /** Neu verbunden: so weit darf die Uhr zurück (Server-Puffer) bzw. vor (Lücke) liegen, um nahtlos anzuschließen. */
-        private const val SEAM_BACK_US = 60_000_000L
-        private const val SEAM_AHEAD_US = 15_000_000L
-        private const val RECENT_VIDEO = 600
         /** Kopf einer Datei lesen: kann der Server nicht springen, höchstens so weit überlesen (Anfang größer Kopfdaten). */
         private const val HEADER_SKIP_LIMIT = 32L * 1024 * 1024
+        private const val REACH_MARGIN_US = 8_000_000L
         private val WINDOWS_PATH = Regex("""[A-Za-z]:[\\/]""")
     }
 }

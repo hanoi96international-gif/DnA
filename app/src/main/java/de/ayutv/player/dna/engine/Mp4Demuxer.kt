@@ -11,7 +11,15 @@ import java.io.IOException
  * Bild: H.264, HEVC (auch Dolby-Vision-Kennungen mit HEVC-Basis), MPEG-4, VP9, AV1. Ton: AAC, MP3, AC-3, E-AC-3,
  * Opus, FLAC, DTS. Untertitel: tx3g, WebVTT.
  */
-class Mp4Demuxer(private val reader: SourceReader) : ContainerDemuxer {
+class Mp4Demuxer(
+    private val file: SourceReader,
+    /** Liegen Bild und Ton höchstens so weit auseinander, wird der Reihe nach gelesen statt gesprungen (siehe [withinReach]). */
+    private val reachBytes: Long = 0,
+    private val reachUs: Long = 0,
+) : ContainerDemuxer {
+    /** Woraus gerade gelesen wird: die Datei, beim Auswerten des Verzeichnisses dessen Kopie im Speicher ([loadMoov]). */
+    private var reader = file
+
     private class Table(
         val track: Track,
         val timescale: Long,
@@ -52,7 +60,8 @@ class Mp4Demuxer(private val reader: SourceReader) : ContainerDemuxer {
             val end = if (size == 0L) (reader.length.takeIf { it > 0 } ?: Long.MAX_VALUE) else position + size
             when (type) {
                 "moov" -> {
-                    parseMoov(bodyStart, end)
+                    reader = loadMoov(bodyStart, end) ?: file
+                    try { parseMoov(bodyStart, end) } finally { reader = file }
                     moovSeen = true
                     if (fragmented && firstFragmentPosition < 0) firstFragmentPosition = end
                 }
@@ -123,7 +132,8 @@ class Mp4Demuxer(private val reader: SourceReader) : ContainerDemuxer {
      * Nächste Probe: in Dateireihenfolge – solange Bild und Ton dabei zeitlich beieinander bleiben. Schlecht verschachtelte
      * Dateien legen Minuten von Ton (oder allen Ton) vor das Bild oder umgekehrt: In Dateireihenfolge war der Vorrat dann mit
      * einer Spur voll, von der anderen kam nichts – kein Bild. Läuft eine Spur mehr als [INTERLEAVE_MAX_US] voraus, holt die
-     * andere an ihrer Stelle in der Datei auf, bis sie ihrerseits [INTERLEAVE_LEAD_US] weiter ist (wenige Sprünge).
+     * andere an ihrer Stelle in der Datei auf, bis sie ihrerseits [INTERLEAVE_LEAD_US] weiter ist (wenige Sprünge) – außer
+     * ihre Stelle ist ohnehin in Reichweite ([withinReach]).
      */
     private fun nextTable(): Table? {
         var byOffset: Table? = null
@@ -140,11 +150,40 @@ class Mp4Demuxer(private val reader: SourceReader) : ContainerDemuxer {
             if (late.next < late.offsets.size && others.any { late.timesUs[late.next] < it.timesUs[it.next] + INTERLEAVE_LEAD_US }) return late
             catchingUp = null
         }
-        if (chosen !== slow && chosen.track.codec.kind != Kind.TEXT && chosen.timesUs[chosen.next] - slow.timesUs[slow.next] > INTERLEAVE_MAX_US) {
+        if (chosen !== slow && chosen.track.codec.kind != Kind.TEXT && chosen.timesUs[chosen.next] - slow.timesUs[slow.next] > INTERLEAVE_MAX_US &&
+            !withinReach(chosen, slow)
+        ) {
             catchingUp = slow
             return slow
         }
         return chosen
+    }
+
+    /**
+     * Passt der Versatz zwischen den Spuren in den Vorrat? Dann einfach der Reihe nach weiterlesen. Liegt der Ton etwa durchweg
+     * 12 s hinter dem Bild, brauchte jedes einzelne Tonstück einen Sprung über die Bilddaten dazwischen und damit eine neue
+     * Anfrage beim Anbieter (gemessen: 73 je Filmminute). Über den Proxy blieben 0,2–0,4 Mbit/s übrig, der Vorrat wuchs nie
+     * (Kurzbericht 23.12.: Film sechsmal gestartet, kam nicht ins Laufen).
+     */
+    private fun withinReach(ahead: Table, late: Table): Boolean {
+        val lateUs = late.timesUs[late.next]
+        val lateAt = late.offsets[late.next]
+        // Was die vorauslaufende Spur seit der Zeit der späten schon gelesen hat und bis zu deren Stelle noch lesen wird.
+        val from = firstIndex(ahead.offsets.size) { ahead.timesUs[it] >= lateUs }
+        val to = firstIndex(ahead.offsets.size) { ahead.offsets[it] >= lateAt }
+        if (from >= ahead.offsets.size) return false
+        return lateAt - ahead.offsets[from] <= reachBytes && ahead.timesUs[minOf(to, ahead.offsets.size - 1)] - lateUs <= reachUs
+    }
+
+    /** Kleinster Index, ab dem [reached] gilt (aufsteigend sortiert), sonst [size]. */
+    private inline fun firstIndex(size: Int, reached: (Int) -> Boolean): Int {
+        var low = 0
+        var high = size
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (reached(mid)) high = mid else low = mid + 1
+        }
+        return low
     }
 
     private fun readTable(): Sample? {
@@ -263,6 +302,30 @@ class Mp4Demuxer(private val reader: SourceReader) : ContainerDemuxer {
     }
 
     // ---------------------------------------------------------------- moov
+
+    /**
+     * Verzeichnis am Stück laden. Bei einem Spielfilm ist es mehrere MB groß, und seine Tabellen werden nicht der Reihe nach
+     * gebraucht: Jeder Rücksprung darin war eine neue Anfrage beim Anbieter – über den Proxy gut eine halbe Sekunde, je Film
+     * sechs- bis achtmal vor dem ersten Bild. Null = zu groß oder abgeschnitten, dann wie bisher direkt aus der Datei.
+     */
+    private fun loadMoov(start: Long, end: Long): SourceReader? {
+        if (end - start !in 1..MOOV_IN_MEMORY) return null
+        file.seek(start)
+        val data = try { file.readBytes((end - start).toInt()) } catch (e: EOFException) { return null }
+        return SourceReader(object : ByteSource {
+            override val length = end
+            override var position = start
+            override fun read(buffer: ByteArray, offset: Int, len: Int): Int {
+                if (position !in start until end) return -1
+                val n = minOf(len.toLong(), end - position).toInt()
+                System.arraycopy(data, (position - start).toInt(), buffer, offset, n)
+                position += n
+                return n
+            }
+            override fun seek(position: Long) { this.position = position }
+            override fun close() = Unit
+        }, 16 * 1024)
+    }
 
     private fun parseMoov(start: Long, end: Long) {
         forEachBox(start, end) { type, s, e ->
@@ -611,6 +674,8 @@ class Mp4Demuxer(private val reader: SourceReader) : ContainerDemuxer {
 
     companion object {
         private const val TAG = "DnaMp4"
+        /** Größtes Verzeichnis, das im Speicher ausgewertet wird. */
+        private const val MOOV_IN_MEMORY = 32L * 1024 * 1024
         /** Läuft eine Spur in Dateireihenfolge so weit voraus, wird die andere vorgezogen. */
         private const val INTERLEAVE_MAX_US = 10_000_000L
         /** … bis sie ihrerseits so weit voraus ist. */

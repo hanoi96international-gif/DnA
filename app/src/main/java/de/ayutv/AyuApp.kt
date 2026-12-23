@@ -92,6 +92,7 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
         // So ist die Sperre auch beim nächsten Start sofort aktiv.
         ProcessLifecycleOwner.get().lifecycle.addObserver(LifecycleEventObserver { _, event ->
             // Bildwiederholrate: Ohne die App vorn bestimmt das System den Modus (kein „Rückfall“ des Fernsehers).
+            if (event == Lifecycle.Event.ON_START) de.ayutv.player.FrameRateMatcher.onAppForeground()
             if (event == Lifecycle.Event.ON_STOP) de.ayutv.player.FrameRateMatcher.onAppBackground()
             if (event == Lifecycle.Event.ON_STOP && container.parental.unlocked.value) {
                 container.scope.launch { container.parental.lock() }

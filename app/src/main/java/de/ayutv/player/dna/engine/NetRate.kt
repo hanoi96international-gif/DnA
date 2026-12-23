@@ -17,6 +17,16 @@ object NetRate {
         if (count > 0) bytes.addAndGet(count.toLong())
     }
 
+    private val requestCount = AtomicLong()
+
+    /** Neue Anfrage für einen Film (Start, Sprung in der Datei, neu verbunden). */
+    fun addRequest() {
+        requestCount.incrementAndGet()
+    }
+
+    /** Bisher insgesamt gestellte Film-Anfragen (nur Differenzen sind aussagekräftig). */
+    fun requests(): Long = requestCount.get()
+
     /** Bisher insgesamt angekommen (nur Differenzen sind aussagekräftig). */
     fun total(): Long = bytes.get()
 
