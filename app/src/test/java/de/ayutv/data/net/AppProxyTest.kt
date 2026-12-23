@@ -91,6 +91,44 @@ class AppProxyTest {
         }
     }
 
+    /** Der Proxy hat die Verbindung aufgebaut, nur der Server dahinter schweigt: Das darf nicht „Proxy nicht erreichbar“ heißen. */
+    @Test
+    fun silentServerBehindTheProxyIsNotBlamedOnTheProxy() {
+        ServerSocket(0).use { server ->
+            thread(isDaemon = true) {
+                while (!server.isClosed) {
+                    val s = runCatching { server.accept() }.getOrNull() ?: break
+                    thread(isDaemon = true) {
+                        runCatching {
+                            val input = java.io.DataInputStream(s.getInputStream())
+                            input.readUnsignedByte()
+                            input.readFully(ByteArray(input.readUnsignedByte()))
+                            s.getOutputStream().write(byteArrayOf(5, 0))
+                            input.readFully(ByteArray(4))
+                            input.readFully(ByteArray(input.readUnsignedByte() + 2))
+                            s.getOutputStream().write(byteArrayOf(5, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+                            Thread.sleep(3_000)
+                        }
+                    }
+                }
+            }
+            AppProxy.configure(ProxyConfig(ProxyMode.ALL, ProxyType.SOCKS5, host = "127.0.0.1", port = server.localPort), emptySet())
+            val http = OkHttpClient.Builder().proxySelector(AppProxy.selector).retryOnConnectionFailure(false)
+                .connectTimeout(2, TimeUnit.SECONDS).readTimeout(400, TimeUnit.MILLISECONDS).build()
+            val error = runCatching { http.newCall(Request.Builder().url("http://provider.example/live/1.ts").build()).execute().close() }.exceptionOrNull()
+            assertTrue("$error", error is java.net.SocketTimeoutException)
+            val told = AppProxy.recentFailure()
+            assertFalse("$told", told.orEmpty().contains("nicht erreichbar"))
+            assertTrue("$told", told == null || "provider.example" in told)
+        }
+        // Proxy wirklich weg: das wird weiter gesagt.
+        val port = ServerSocket(0).use { it.localPort }
+        AppProxy.configure(ProxyConfig(ProxyMode.ALL, ProxyType.SOCKS5, host = "127.0.0.1", port = port), emptySet())
+        val http = OkHttpClient.Builder().proxySelector(AppProxy.selector).connectTimeout(2, TimeUnit.SECONDS).build()
+        runCatching { http.newCall(Request.Builder().url("http://provider.example/live/1.ts").build()).execute().close() }
+        assertTrue("${AppProxy.recentFailure()}", AppProxy.recentFailure().orEmpty().contains("nicht erreichbar"))
+    }
+
     @Test
     fun wrongPasswordIsReported() {
         val server = FakeProxy(user = "dna", password = "richtig")

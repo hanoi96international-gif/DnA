@@ -128,7 +128,8 @@ object AppProxy {
     /** Eingang der Kette (nur solange die Kette in Betrieb ist). */
     @Volatile private var relay: ProxyChain.Relay? = null
 
-    class Failure(val at: Long, val message: String)
+    /** [byProxy]: Liegt es am Proxy (dann sagt es auch der Player), oder schweigt nur der Server dahinter? */
+    class Failure(val at: Long, val message: String, val byProxy: Boolean = true)
 
     /** Letzter Fehler am Proxy (nicht erreichbar, Anmeldung abgelehnt). */
     @Volatile var lastFailure: Failure? = null
@@ -210,6 +211,15 @@ object AppProxy {
             if (text.contains("closed", ignoreCase = true) || text.contains("canceled", ignoreCase = true) || ioe is java.io.InterruptedIOException && text.isEmpty()) return
             if (config?.active != true) return
             val target = uri?.host?.lowercase()
+            // OkHttp meldet hier auch, wenn die Verbindung stand und danach keine Antwort kam („timeout“). Bei SOCKS ist der Proxy
+            // dann nachweislich da, und der Server dahinter schweigt – im Kurzbericht 23.12. stand trotzdem „Proxy 1 nicht
+            // erreichbar (timeout)“, und im Player hieß es, man solle die Proxy-Einstellungen prüfen.
+            val name = config?.label ?: "Proxy"
+            if (ioe is java.net.SocketTimeoutException && text.equals("timeout", ignoreCase = true) || text.startsWith("unexpected end of stream")) {
+                if (config?.chained == true || config?.single?.type == ProxyType.SOCKS5) fail("${target ?: "Das Ziel"} antwortet nicht ($name ist erreichbar)", byProxy = false)
+                else fail("keine Antwort über $name" + (target?.let { " · Ziel $it" } ?: ""))
+                return
+            }
             // Kette: Der Eingang hat schon genau gemeldet, welcher Proxy scheiterte und warum.
             ProxyChain.relayAt(sa)?.let { r ->
                 if (System.currentTimeMillis() - r.lastErrorAt > 15_000) {
@@ -220,7 +230,6 @@ object AppProxy {
             // SOCKS-Antwort 2: Der Proxy ist erreichbar, lässt aber dieses Ziel nicht zu (Regel beim Proxy-Anbieter).
             // Kurzbericht 28.11. hieß das „Proxy nicht erreichbar (SOCKS: Connection not allowed by ruleset)“ – ohne
             // Ziel war nicht zu sehen, welcher Server (Anbieter, TV-Guide, Bilder, Updates) gesperrt ist.
-            val name = config?.label ?: "Proxy"
             if (text.contains("not allowed by ruleset", ignoreCase = true)) {
                 fail("$name sperrt das Ziel ${target ?: "?"} (Regel des Proxys)")
             } else {
@@ -296,10 +305,10 @@ object AppProxy {
 
     /** Fehler in der letzten halben Minute (für die Meldung im Player). */
     fun recentFailure(now: Long = System.currentTimeMillis()): String? =
-        lastFailure?.takeIf { now - it.at < 30_000 }?.message
+        lastFailure?.takeIf { it.byProxy && now - it.at < 30_000 }?.message
 
-    private fun fail(message: String) {
-        lastFailure = Failure(System.currentTimeMillis(), message)
+    private fun fail(message: String, byProxy: Boolean = true) {
+        lastFailure = Failure(System.currentTimeMillis(), message, byProxy)
     }
 
     private fun basic(hop: ProxyHop) = okhttp3.Credentials.basic(hop.user, hop.password)
