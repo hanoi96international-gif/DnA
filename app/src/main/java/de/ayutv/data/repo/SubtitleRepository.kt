@@ -108,16 +108,39 @@ class SubtitleRepository(
 
     data class Result(val file: File, val source: Source, val translator: String? = null, val language: String? = null)
 
-    /** Gemerkte zeitliche Lage geladener Untertitel: automatisch erkannt ([ratio], [offsetMs]) plus von Hand ([manualMs]). */
-    data class SavedTiming(val ratio: Double, val offsetMs: Long, val manualMs: Long)
+    /**
+     * Gemerkte zeitliche Lage geladener Untertitel: automatisch erkannt ([ratio], [offsetMs]) plus von Hand ([manualMs]).
+     * [exact]: per Datei-Hash gefunden, passt genau zu dieser Filmdatei. [anchors]: Ausrichtung Zeile für Zeile (Zeit in der
+     * Datei, Filmzeit) – vorher galt sie nur bis zum Ende der Wiedergabe und wurde jedes Mal neu gesucht. [lines]: Zeilen der
+     * Datei, für die das gilt (0 = unbekannt); je Sprache kann es eine geladene Datei und eine Übersetzung geben.
+     */
+    data class SavedTiming(
+        val ratio: Double, val offsetMs: Long, val manualMs: Long, val exact: Boolean = false,
+        val anchors: List<Pair<Long, Long>> = emptyList(), val lines: Int = 0,
+    ) {
+        /** Eine Zeile: die drei Zahlen wie seit jeher, dahinter der Rest (ältere Fassungen lesen nur den Anfang). */
+        fun encode(): String = String.format(Locale.ROOT, "%.6f %d %d", ratio, offsetMs, manualMs) +
+            (if (exact) " $EXACT" else "") + (if (lines > 0) " $LINES$lines" else "") +
+            anchors.joinToString("") { (file, video) -> " $file:$video" }
 
-    fun timing(key: String, language: String): SavedTiming? = runCatching {
-        val parts = timingFile(key, language).takeIf { it.isFile }?.readText()?.trim()?.split(' ') ?: return null
-        SavedTiming(parts[0].toDouble(), parts[1].toLong(), parts[2].toLong())
-    }.getOrNull()
+        companion object {
+            private const val EXACT = "exact"
+            private const val LINES = "lines="
+
+            fun decode(text: String): SavedTiming? = runCatching {
+                val parts = text.trim().split(' ')
+                SavedTiming(parts[0].toDouble(), parts[1].toLong(), parts[2].toLong(), EXACT in parts,
+                    parts.drop(3).filter { ':' in it }.map { it.substringBefore(':').toLong() to it.substringAfter(':').toLong() },
+                    parts.firstOrNull { it.startsWith(LINES) }?.removePrefix(LINES)?.toInt() ?: 0)
+            }.getOrNull()
+        }
+    }
+
+    fun timing(key: String, language: String): SavedTiming? =
+        runCatching { timingFile(key, language).takeIf { it.isFile }?.readText() }.getOrNull()?.let(SavedTiming::decode)
 
     fun saveTiming(key: String, language: String, timing: SavedTiming) {
-        runCatching { timingFile(key, language).writeText(String.format(Locale.ROOT, "%.6f %d %d", timing.ratio, timing.offsetMs, timing.manualMs)) }
+        runCatching { timingFile(key, language).writeText(timing.encode()) }
     }
 
     /**
@@ -388,7 +411,7 @@ class SubtitleRepository(
             // anderer Bildrate, gleich umrechnen; die Ausrichtung im Player sucht dann nur noch den Versatz.
             val ratio = fit?.ratio ?: 1.0
             if (ratio != 1.0) Log.i(TAG, "„${best.release}“ passt nur mit Faktor $ratio zur Filmlänge: voreingestellt")
-            saveTiming(key, actualLanguage, SavedTiming(ratio, 0L, 0L))
+            saveTiming(key, actualLanguage, SavedTiming(ratio, 0L, 0L, exact = best.hashMatch))
             // Nach Titel gefunden: die nächsten Treffer merken. Findet der Player am Ton keinen Takt, vergleicht
             // er mit ihnen, statt eine Viertelstunde auf die falsche Datei zu warten.
             val rest = if (source == Source.HASH) emptyList() else candidates.drop(attempt + 1).take(maxOf(MAX_ALTERNATIVES, OpenSubtitlesQuota.candidatesPerFilm - 1))
@@ -399,6 +422,53 @@ class SubtitleRepository(
             return Result(target, source, language = actualLanguage)
         }
         return null
+    }
+
+    /** Filme, für die schon nach einer Zeitvorlage gesucht wurde (nur im Speicher). */
+    private val referenceSearched = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Zeitvorlage: Untertitel in irgendeiner Sprache, die per Datei-Hash genau zu dieser Filmdatei gehören. Gesprochen wird in
+     * jeder Sprache zur selben Zeit – an ihren Zeiten lässt sich die Datei der gewünschten Sprache sofort Zeile für Zeile
+     * ausrichten, ohne minutenlang auf Gespräch im Ton zu warten. Für seltene Sprachen gibt es fast nie einen eigenen
+     * Hash-Treffer (Kurzbericht 22.12., Indonesisch: 0 Treffer), für Englisch oder Spanisch oft.
+     *
+     * Kostet höchstens zwei Downloads je Film (wird gespeichert). null: keine da. Nur Zeiten: im Menü erscheint sie nicht.
+     */
+    suspend fun timingReference(key: String, videoUrl: String, language: String, settings: AppSettings, film: FilmInfo): File? = withContext(Dispatchers.IO) {
+        val target = referenceFile(key)
+        // Leer: war schon da und hat sich als falsch erwiesen ([rejectTimingReference]).
+        if (target.isFile) return@withContext target.takeIf { it.length() > 0 }
+        cachedAll(key).entries.firstOrNull { (other, _) -> other != language && timing(key, other)?.exact == true }?.let { return@withContext it.value }
+        val apiKey = settings.openSubtitlesApiKey
+        val hash = hashCache[videoUrl].orEmpty()
+        if (!settings.onlineSubtitlesEnabled || apiKey.isEmpty() || hash.isEmpty() || !referenceSearched.add(videoUrl)) return@withContext null
+        val found = search(apiKey, mapOf("moviehash" to hash, "moviehash_match" to "only"))
+            .filter { it.hashMatch && it.language != language }.let(OpenSubtitlesParsing::byQuality)
+        if (found.isEmpty()) {
+            SubtitleJournal.add("Zeitvorlage: auch in keiner anderen Sprache eine Datei zum Datei-Hash")
+            return@withContext null
+        }
+        for (candidate in found.take(2)) {
+            val link = downloadLink(apiKey, candidate.fileId, settings) ?: return@withContext null
+            val text = http.newCall(Request.Builder().url(link).build()).execute().use { response ->
+                if (!response.isSuccessful) throw IOException("Untertitel-Download: HTTP ${response.code}")
+                response.body.string()
+            }
+            // Falsch zugeordneter Hash (kommt vor): Eine Datei, die nicht zur Filmlänge passt, taugt nicht als Taktgeber.
+            val last = OpenSubtitlesParsing.lastCueEndMs(text) ?: continue
+            val fits = film.durationMs <= 0 || OpenSubtitlesParsing.lengthFit(last, film.durationMs, null, film.frameRate)?.ratio == 1.0
+            if (!fits) continue
+            writeAtomically(target, text)
+            SubtitleJournal.add("Zeitvorlage geladen: „${candidate.release}“ (${candidate.language}, per Datei-Hash)")
+            return@withContext target
+        }
+        null
+    }
+
+    /** Die Zeitvorlage gehört doch nicht zu diesem Film (der Ton widerspricht): leer behalten, damit sie nicht wiederkommt. */
+    fun rejectTimingReference(key: String) {
+        runCatching { referenceFile(key).writeText("") }
     }
 
     /** Eine weitere Datei derselben Suche, noch nicht übernommen ([file] liegt neben der gespeicherten). */
@@ -883,6 +953,9 @@ class SubtitleRepository(
     private fun altFile(key: String, language: String): File = File(cacheFile(key, language).path.removeSuffix(".srt") + ".alt")
 
     private fun timingFile(key: String, language: String): File = File(cacheFile(key, language).path.removeSuffix(".srt") + ".sync")
+
+    /** Zeitvorlage ([timingReference]); eigene Endung, damit sie nicht als geladene Sprache gilt. */
+    private fun referenceFile(key: String): File = File(cacheFile(key, "ref").path.removeSuffix(".srt"))
 
     private fun cacheFile(key: String, language: String): File {
         val dir = File(cacheDir, "subtitles").apply { mkdirs() }

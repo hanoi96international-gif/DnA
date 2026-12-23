@@ -377,7 +377,7 @@ private fun EventRow(
                 if (sides.size == 2) {
                     Text(
                         (competitionOf(p, match) + "  ·  " + ProgrammeText.channelLabel(e.channel.name)).uppercase(),
-                        color = AyuColors.Accent, fontSize = 11.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        color = if (focused) Color.White else AyuColors.Accent, fontSize = 11.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
                     Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(sides[0], modifier = Modifier.weight(1f), fontSize = 18.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, textAlign = androidx.compose.ui.text.style.TextAlign.End, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 21.sp)

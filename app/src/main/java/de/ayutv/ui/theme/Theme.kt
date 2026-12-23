@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.height
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -304,6 +305,15 @@ object AyuColors {
  */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private val PivotScroll = object : androidx.compose.foundation.gestures.BringIntoViewSpec {
+    /**
+     * Schwaches Gerät: Die Liste gleitet je Tastendruck rund 0,13 s statt 0,34 s an ihren Platz. Jedes Bild davon zeichnet
+     * fast den ganzen Bildschirm neu, und genau das schafft der Grafikchip des Sticks nicht rechtzeitig (Kurzbericht
+     * 22.12.) – so sind es je Taste rund 8 Bilder statt 20, und die Auswahl steht eher still.
+     */
+    @Deprecated("Von Compose als veraltet gekennzeichnet, wird aber weiter genommen (geprüft mit 1.12.1)")
+    override val scrollAnimationSpec: androidx.compose.animation.core.AnimationSpec<Float>
+        get() = if (de.ayutv.ui.UiPerformance.reduced) QUICK_SCROLL else NORMAL_SCROLL
+
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
         // Passt der Inhalt ganz in den sichtbaren Bereich nicht (größer als der Container): nur so weit, dass der Anfang zu sehen ist.
         if (size >= containerSize) return offset
@@ -315,6 +325,8 @@ private val PivotScroll = object : androidx.compose.foundation.gestures.BringInt
 }
 
 private const val PIVOT = 0.3f
+private val NORMAL_SCROLL = androidx.compose.animation.core.spring<Float>()
+private val QUICK_SCROLL = androidx.compose.animation.core.spring<Float>(stiffness = androidx.compose.animation.core.Spring.StiffnessHigh)
 
 /** Schrift der App: Manrope (frei, SIL Open Font License), klar und modern, auch aus drei Metern gut lesbar. */
 val AppFont = androidx.compose.ui.text.font.FontFamily(
@@ -448,8 +460,14 @@ private fun androidx.compose.ui.draw.CacheDrawScope.rasterize(
         paint(target)
     }
     // Deckend: Die Grafik kopiert es, statt es bei jedem Bild mit dem Untergrund zu verrechnen.
-    image.asAndroidBitmap().setHasAlpha(false)
-    return image
+    val bitmap = image.asAndroidBitmap()
+    bitmap.setHasAlpha(false)
+    // In den Speicher des Grafikchips legen: Dort bleibt es, statt dass jedes Bild das Original aus dem Arbeitsspeicher
+    // festhalten (und nach dem Aufräumen neu hochladen) muss – spart auf dem Stick zudem rund 5 MB Arbeitsspeicher.
+    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) return image
+    val hardware = runCatching { bitmap.copy(android.graphics.Bitmap.Config.HARDWARE, false) }.getOrNull() ?: return image
+    bitmap.recycle()
+    return hardware.asImageBitmap()
 }
 
 /**

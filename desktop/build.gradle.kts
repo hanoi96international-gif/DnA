@@ -39,6 +39,8 @@ val writeKeys by tasks.registering {
 sourceSets {
     main {
         resources.srcDir(writeKeys)
+        // Gewichte der Spracherkennung (dna/speech.bin), dieselben wie in der App.
+        resources.srcDir("../app/src/main/resources")
         // Leser und Hilfen aus der Fire-TV-App mitbenutzen (reines Kotlin, kein Android).
         kotlin.srcDir("../app/src/main/java")
         kotlin.include(
@@ -86,6 +88,7 @@ sourceSets {
             "de/ayutv/data/net/HttpRangeSource.kt",
             "de/ayutv/data/net/TsSplitter.kt",
             "de/ayutv/player/SpeechSync.kt",
+            "de/ayutv/player/SpeechNet.kt",
             // DNA Engine: Leser für TS, MKV, MP4, HLS (reines Kotlin, gleich auf Android und Windows).
             "de/ayutv/player/HevcSps.kt",
             "de/ayutv/player/dna/engine/Media.kt",

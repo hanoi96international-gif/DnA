@@ -27,6 +27,17 @@ class ArmSelfTest {
             out.appendText(text + "\n")
         }
         val failures = mutableListOf<String>()
+        // Spracherkennung für die Untertitel: Gewichte in der App vorhanden, und wie schnell rechnet das Netz hier?
+        val net = de.ayutv.player.SpeechNet.create()
+        if (net == null) failures += "Spracherkennung: Gewichte fehlen in der App" else {
+            val block = FloatArray(de.ayutv.player.SpeechNet.FRAME)
+            val blocks = 10 * de.ayutv.player.SpeechNet.RATE / de.ayutv.player.SpeechNet.FRAME
+            val started = System.nanoTime()
+            var highest = 0f
+            repeat(blocks) { highest = maxOf(highest, net.process(block)) }
+            log("speech_net: ${(System.nanoTime() - started) / 10_000_000} ms je Sekunde Ton, Stille höchstens $highest")
+            if (highest > 0.5f) failures += "Spracherkennung: Stille als Sprache erkannt ($highest)"
+        }
         log("abis=${Build.SUPPORTED_ABIS.joinToString()} libs=${app.applicationInfo.nativeLibraryDir}")
         // Je Runde ein frischer Übersetzer-Prozess (Speicher-Höchststand je Runde).
         val am = app.getSystemService(android.app.ActivityManager::class.java)

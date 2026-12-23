@@ -268,7 +268,7 @@ class PlayerActivity : ComponentActivity() {
     /** Mitgehörter Ton (nur Filme): zeigt, wann gesprochen wird, wenn der Film keine eigenen Untertitel hat. */
     private val heardSpeech = SpeechActivity()
     /** Ton, den die App nebenbei selbst dekodiert (wenn er als Dolby/DTS an die Soundbar geht), 20–30 s voraus. */
-    private val aheadSpeech = SpeechActivity()
+    private val aheadSpeech = SpeechActivity(detector = SpeechNet::create)
     private val audioAhead = AudioAhead(aheadSpeech)
     /** Nachtmodus / Dialoge verstärken, im Ton des Players. */
     private val enhance = AudioEnhance()
@@ -306,6 +306,22 @@ class PlayerActivity : ComponentActivity() {
     )
     /** Die geladenen Untertitel passen nachweislich zur Datei (OpenSubtitles-Hash): nichts umstellen. */
     private var externalExact = false
+    /** Lage stützt sich auf einen Datei-Hash (eigene Datei oder Zeitvorlage), und der Ton hat sie noch nicht bestätigt. */
+    private val hashUnproven: Boolean get() = !hashProven && !manualSync && (externalExact || syncedByReference && hasHashReference)
+    private var hashProven = false
+    private var hashCheck = SpeechRecheck.HashCheck()
+    private var hashNextCheckMs = 0L
+    /**
+     * Zeitvorlage: Startzeiten einer Untertitel-Datei in anderer Sprache, die per Datei-Hash genau zu diesem Film gehört
+     * ([SubtitleRepository.timingReference]) – Taktgeber wie eine eingebettete Spur. Dazu der Film, für den sie gilt.
+     */
+    private var hashReference: List<Long> = emptyList()
+    private var hashReferenceKey: String? = null
+    private var hashReferenceJob: Job? = null
+    private val hasHashReference: Boolean get() = hashReference.isNotEmpty() && hashReferenceKey == vod?.key
+    /** Taktgeber für geladene Untertitel: die Zeitvorlage, sonst die Einblendungen der eingebetteten Spur. */
+    private fun timingReferences(): List<Long> = if (hasHashReference) hashReference else embedded?.referenceStarts().orEmpty()
+    private val referenceName: String get() = if (hasHashReference) "an einer zeitgenauen Datei zum Film" else "an der Spur des Films"
     /** Was die Ausrichtung am Ton gerade tut, in Worten (steht im Untertitel-Menü). */
     var speechSyncInfo by mutableStateOf<String?>(null); private set
     /** Abbrüche der Verbindung zum Anbieter beim laufenden Sender (DNA Engine und Zeitversatz-Aufzeichnung melden sie). */
@@ -2073,24 +2089,29 @@ class PlayerActivity : ComponentActivity() {
      */
     private fun updateAudioAhead() {
         val format = player?.audioFormat
-        val forSubtitles = vod != null && externalLanguage != null && !externalExact && !syncedByReference
+        val searching = !externalExact && !syncedByReference
+        val forSubtitles = vod != null && externalLanguage != null && (searching || hashUnproven)
         val wanted = (forcedAhead || forSubtitles) && format != null
         audioAhead.untilMs = Long.MAX_VALUE
         // Für die Ausrichtung weit vorausladen: Der Ton von ~2,5 Minuten liegt dann nach wenigen Sekunden ausgewertet
         // vor – Versatz und passende Datei stehen fest, bevor viel vom Film gelaufen ist.
-        dna?.extraReadAheadUs = if (forSubtitles && format != null && !subtitleAutoSynced) SUBTITLE_READ_AHEAD_US else 0L
+        dna?.extraReadAheadUs = if (forSubtitles && searching && format != null && !subtitleAutoSynced) SUBTITLE_READ_AHEAD_US else 0L
         if (wanted != audioAhead.active) {
             audioAhead.active = wanted
             Log.i(TAG, if (wanted) "Ton-Auswertung nebenbei an (${format?.sampleMimeType})" else "Ton-Auswertung nebenbei aus")
         }
     }
 
-    /** Sprachsignal für die Ausrichtung: gehörter Ton, wo nichts gehört wurde der nebenbei dekodierte. */
-    private fun speechSignal(fromMs: Long, toMs: Long): FloatArray {
-        val heard = heardSpeech.signal(fromMs, toMs)
-        if (aheadSpeech.seconds() == 0) return heard
+    /**
+     * Sprachsignal für die Ausrichtung: die erkannte Sprache aus dem nebenbei dekodierten Ton; solange davon zu wenig da
+     * ist, die Lautstärke des gehörten Tons, wo nichts gehört wurde die des nebenbei dekodierten.
+     */
+    private fun speechSignal(fromMs: Long, toMs: Long): SpeechSignal {
+        if (aheadSpeech.seconds() == 0) return heardSpeech.signal(fromMs, toMs)
         val ahead = aheadSpeech.signal(fromMs, toMs)
-        for (i in heard.indices) if (heard[i].isNaN() && i < ahead.size) heard[i] = ahead[i]
+        if (ahead.voice) return ahead
+        val heard = heardSpeech.signal(fromMs, toMs)
+        for (i in heard.values.indices) if (heard.values[i].isNaN() && i < ahead.values.size) heard.values[i] = ahead.values[i]
         return heard
     }
 
@@ -2338,9 +2359,9 @@ class PlayerActivity : ComponentActivity() {
         loadedLanguages = subtitleFiles.keys.toList()
         if (overlay == Overlay.TRACKS) closeOverlay()
         if (!showLoadedNow(language)) return
-        externalExact = result.source == SubtitleRepository.Source.HASH
+        if (result.source == SubtitleRepository.Source.HASH) externalExact = true
         val sinceSearch = if (subtitleSearchStartedAt > 0) SystemClock.elapsedRealtime() - subtitleSearchStartedAt else -1L
-        if (externalExact) subLog("Zeitgenau per Datei-Hash nach ${sinceSearch / 1000} s ab Suche")
+        if (externalExact) subLog(if (result.source == SubtitleRepository.Source.CACHE) "Gespeicherte Datei passt genau (Datei-Hash)" else "Zeitgenau per Datei-Hash nach ${sinceSearch / 1000} s ab Suche")
         watchSubtitleDeadline(language)
         subtitleStatus = when (result.source) {
             SubtitleRepository.Source.HASH -> "Untertitel geladen, passend zur Datei"
@@ -3182,20 +3203,31 @@ class PlayerActivity : ComponentActivity() {
         elasticTiming = null
         elasticFromSpeech = false
         matchPercent = null
-        val saved = vod?.let { container.subtitles.timing(it.key, language) }
+        // Nur, wenn die gespeicherte Lage zu genau dieser Datei gehört (nicht zur Übersetzung in derselben Sprache oder umgekehrt).
+        val saved = vod?.let { container.subtitles.timing(it.key, language) }?.takeIf { it.lines == cues.size || it.lines == 0 && texts == null }
         subtitleTiming = saved?.let { SubtitleTiming(it.ratio, it.offsetMs) } ?: SubtitleTiming()
         subtitleDelayMs = saved?.manualMs ?: 0L
+        // Beim letzten Mal Zeile für Zeile ausgerichtet: gleich wieder so zeigen (wird wie eine Lage am Ton nachgeprüft).
+        if (saved != null && saved.anchors.isNotEmpty()) {
+            elasticTiming = ElasticTiming(saved.anchors, saved.ratio)
+            elasticFromSpeech = true
+        }
         // Nur die Bildrate aus der Filmlänge voreingestellt (Versatz 0): der Versatz muss noch gesucht werden.
-        subtitleAutoSynced = saved != null && (saved.offsetMs != 0L || saved.manualMs != 0L)
+        subtitleAutoSynced = saved != null && (saved.offsetMs != 0L || saved.manualMs != 0L || elasticTiming != null)
         syncedBySpeech = false
         syncedByReference = false
-        externalExact = false
+        // Auch beim nächsten Ansehen (aus dem Speicher) gilt: per Datei-Hash gefunden, passt genau.
+        externalExact = saved?.exact == true
+        hashProven = false
+        hashCheck = SpeechRecheck.HashCheck()
+        hashNextCheckMs = 0L
         speechSyncInfo = if (subtitleAutoSynced) "Gespeicherte Ausrichtung, wird am Ton nachgeprüft" else null
         textDisabled = false
         selectSyncReference()
         startSpeechSync()
         startElasticSync(language, cues)
-        if (!subtitleAutoSynced) adoptTimingFromOtherLanguage(language, cues)
+        if (!externalExact) loadHashReference(language)
+        if (!subtitleAutoSynced && !externalExact) adoptTimingFromOtherLanguage(language, cues)
         externalJob?.cancel()
         externalJob = lifecycleScope.launch {
             while (true) {
@@ -3218,6 +3250,28 @@ class PlayerActivity : ComponentActivity() {
     }
 
     /**
+     * Der Film hat keine eigene vollständige Untertitelspur: eine Zeitvorlage besorgen (Datei in beliebiger Sprache, die per
+     * Datei-Hash genau zu diesem Film gehört). [startElasticSync] richtet die geladene Datei dann sofort an ihr aus.
+     */
+    private fun loadHashReference(language: String) {
+        val request = vod ?: return
+        if (hashReferenceKey == request.key || UhdSelfTest.isTest(request.key)) return
+        if (textTracks().any { (g, i) -> !g.getTrackFormat(i).isForcedSubtitle() }) return
+        hashReferenceKey = request.key
+        hashReference = emptyList()
+        hashReferenceJob?.cancel()
+        hashReferenceJob = lifecycleScope.launch {
+            val starts = withContext(Dispatchers.IO) {
+                runCatching { container.subtitles.timingReference(request.key, request.url, language, settings, filmInfo())?.let { file -> parseCues(file).map { it.start } } }
+                    .onFailure { Log.w(SUBTITLE_TAG, "Zeitvorlage: ${it.message}") }.getOrNull()
+            }.orEmpty()
+            if (vod?.key != request.key || starts.size < HASH_REFERENCE_MIN_LINES) return@launch
+            hashReference = starts
+            subLog("Zeitvorlage zu genau dieser Filmdatei: ${starts.size} Einblendungen")
+        }
+    }
+
+    /**
      * Ist für diesen Film schon eine andere Sprache ausgerichtet (am Ton, an einer Zeile, per Datei-Hash), deren
      * Zeiten als Taktgeber nehmen: Gesprochen wird in jeder Sprache zur selben Zeit. So passt eine Übersetzung oder
      * eine zweite Sprache sofort, ohne erneut zuzuhören. Aus derselben Vorlage übersetzte Dateien passen exakt.
@@ -3228,7 +3282,7 @@ class PlayerActivity : ComponentActivity() {
         lifecycleScope.launch {
             val fit = withContext(Dispatchers.Default) {
                 container.subtitles.cachedAll(request.key).filterKeys { it != language }.firstNotNullOfOrNull { (other, file) ->
-                    val timing = container.subtitles.timing(request.key, other)?.takeIf { it.offsetMs != 0L || it.manualMs != 0L } ?: return@firstNotNullOfOrNull null
+                    val timing = container.subtitles.timing(request.key, other)?.takeIf { it.offsetMs != 0L || it.manualMs != 0L || it.exact } ?: return@firstNotNullOfOrNull null
                     val reference = SubtitleTiming(timing.ratio, timing.offsetMs)
                     val starts = parseCues(file).map { reference.toVideo(it.start) + timing.manualMs }
                     SubtitleSync.estimate(starts, cues.map { it.start })?.let { other to it }
@@ -3244,7 +3298,7 @@ class PlayerActivity : ComponentActivity() {
 
     /** Gibt es beim Zeilen-Abgleich einen Anker in der Nähe von [position]? (Ohne Zeilen-Abgleich immer.) */
     private fun elasticCovers(position: Long): Boolean =
-        elasticFromSpeech || elasticTiming?.let { it.distanceTo(position - subtitleDelayMs) <= ELASTIC_COVER_MS } ?: true
+        elasticFromSpeech || hasHashReference || elasticTiming?.let { it.distanceTo(position - subtitleDelayMs) <= ELASTIC_COVER_MS } ?: true
 
     /** Filmposition → Zeit in der geladenen Datei (automatische und manuelle Verschiebung eingerechnet). */
     private fun subtitleTimeAt(position: Long): Long =
@@ -3266,7 +3320,7 @@ class PlayerActivity : ComponentActivity() {
             var verdict = false
             delay(500)
             while (isActive && externalLanguage == language) {
-                val references = embedded?.referenceStarts().orEmpty()
+                val references = timingReferences()
                 // Schnell: Der Player liest 20–30 s voraus. Schon mit den ersten Einblendungen dort den Versatz bestimmen und
                 // sofort übernehmen, bevor die Zeilen zu sehen sind (nicht erst warten, bis sie gezeigt wurden).
                 if (references.size >= SubtitleSync.MIN_REFERENCES && references.size != lastCount && elasticTiming == null && !manualSync) {
@@ -3294,9 +3348,10 @@ class PlayerActivity : ComponentActivity() {
                         syncedByReference = true
                         syncedBySpeech = false
                         subtitleAutoSynced = true
+                        saveTiming()
                         if (first) {
-                            subLog("Zeile für Zeile ausgerichtet: ${result.matched} von ${result.references} Einblendungen, ${result.percent} %")
-                            subtitleStatus = "Untertitel Zeile für Zeile an der Spur des Films ausgerichtet – passt ${result.percent} %"
+                            subLog("Zeile für Zeile $referenceName ausgerichtet: ${result.matched} von ${result.references} Einblendungen, ${result.percent} %")
+                            subtitleStatus = "Untertitel Zeile für Zeile $referenceName ausgerichtet – passt ${result.percent} %"
                         }
                     }
                     // OpenSubtitles oder Übersetzung der Spur: entscheiden, sobald es sicher ist.
@@ -3428,7 +3483,7 @@ class PlayerActivity : ComponentActivity() {
         val request = vod ?: return false
         val wanted = de.ayutv.data.repo.OpenSubtitlesQuota.candidatesPerFilm - 1
         if (wanted <= 0 || externalLanguage != language || !container.subtitles.hasAlternatives(request.key, language)) return false
-        speechSyncInfo = "Vergleiche weitere Untertitel-Dateien mit der Spur des Films …"
+        speechSyncInfo = "Vergleiche weitere Untertitel-Dateien ${if (hasHashReference) "mit einer zeitgenauen Datei" else "mit der Spur des Films"} …"
         // Alle weiteren Treffer gleichzeitig laden und gleichzeitig vergleichen (früher eine nach der anderen).
         val alternatives = container.subtitles.downloadAlternatives(request.key, language, settings, filmInfo(), wanted)
         if (alternatives.isEmpty()) return false
@@ -3459,6 +3514,7 @@ class PlayerActivity : ComponentActivity() {
         matchPercent = best.percent
         syncedByReference = true
         subtitleAutoSynced = true
+        saveTiming()
         subtitleStatus = "Andere Untertitel-Datei passt besser (${best.percent} % statt $current %) – übernommen und Zeile für Zeile ausgerichtet"
         return true
     }
@@ -3486,8 +3542,8 @@ class PlayerActivity : ComponentActivity() {
         val info = speechSyncInfo
         return when {
             manualSync -> "✓ Untertitel von Hand ausgerichtet ($subtitleShiftLabel)"
-            elasticTiming != null -> "✓ Untertitel Zeile für Zeile an der Spur des Films ausgerichtet" + (matchPercent?.let { " · passt $it %" } ?: "")
-            syncedByReference -> "✓ Untertitel an der Spur des Films ausgerichtet"
+            elasticTiming != null -> "✓ Untertitel Zeile für Zeile ${if (syncedByReference) "$referenceName " else ""}ausgerichtet" + (matchPercent?.let { " · passt $it %" } ?: "")
+            syncedByReference -> "✓ Untertitel $referenceName ausgerichtet"
             externalExact -> "✓ Untertitel passen genau zu dieser Datei"
             subtitleAutoSynced && syncedBySpeech -> "✓ Untertitel am Ton ausgerichtet ($subtitleShiftLabel)"
             subtitleAutoSynced -> "✓ Untertitel: gespeicherte Ausrichtung ($subtitleShiftLabel)"
@@ -3619,7 +3675,9 @@ class PlayerActivity : ComponentActivity() {
     private fun saveTiming() {
         val request = vod ?: return
         val language = externalLanguage ?: return
-        val saved = SubtitleRepository.SavedTiming(subtitleTiming.ratio, subtitleTiming.offsetMs, subtitleDelayMs)
+        val elastic = elasticTiming
+        val saved = SubtitleRepository.SavedTiming(elastic?.ratio ?: subtitleTiming.ratio, subtitleTiming.offsetMs, subtitleDelayMs, externalExact,
+            elastic?.anchors.orEmpty(), externalCues.size)
         container.scope.launch(Dispatchers.IO) { container.subtitles.saveTiming(request.key, language, saved) }
     }
 
@@ -3737,8 +3795,15 @@ class PlayerActivity : ComponentActivity() {
                 val p = player ?: continue
                 if (!p.isPlaying) continue
                 playedMs += step
+                if (hashUnproven) checkHashBySpeech(p.currentPosition, playedMs)
                 if (syncedByReference) {
-                    speechSyncInfo = "An den eingebetteten Untertiteln des Films ausgerichtet"
+                    speechSyncInfo = if (hasHashReference) "An einer Datei ausgerichtet, die genau zu diesem Film gehört" else "An den eingebetteten Untertiteln des Films ausgerichtet"
+                    continue
+                }
+                // Per Datei-Hash genau passend: nicht am Ton ausrichten (nur die Gegenprobe oben). Früher lief die Ausrichtung
+                // trotzdem, fand keinen Takt und verwarf nach 8 Minuten Ton ausgerechnet die eine Datei, die genau passte.
+                if (externalExact) {
+                    speechSyncInfo = "Untertitel passen zur Datei (keine Ausrichtung nötig)"
                     continue
                 }
                 val heard = speechSeconds()
@@ -3746,12 +3811,12 @@ class PlayerActivity : ComponentActivity() {
                 if (!speechStateLogged && playedMs >= 10_000) {
                     speechStateLogged = true
                     subLog("Ausrichtung: nach ${playedMs / 1000} s ${heardSpeech.seconds()} s Ton gehört, ${aheadSpeech.seconds()} s nebenbei ausgewertet" +
-                        " (Ton ${if (dna?.audioPassthrough == true) "an Soundbar/Receiver durchgereicht" else "im Gerät"}, Datei per Hash: $externalExact)")
+                        " (Ton ${if (dna?.audioPassthrough == true) "an Soundbar/Receiver durchgereicht" else "im Gerät"}, ${speechNetDetail()})")
                 }
                 if (heard < 5) {
                     // Ton geht an Soundbar/Receiver: Nur umstellen, wenn die Untertitel nicht schon passen
-                    // (Datei-Hash oder gespeicherte Ausrichtung) – sonst bliebe der Raumklang ohne Not weg.
-                    val needed = !subtitleAutoSynced && !externalExact
+                    // (gespeicherte Ausrichtung) – sonst bliebe der Raumklang ohne Not weg.
+                    val needed = !subtitleAutoSynced
                     // Erst wenn auch die Auswertung nebenbei nichts liefert (Tonformat ohne Decoder im Gerät).
                     if (playedMs >= SPEECH_PCM_FALLBACK_MS && needed && dna?.audioPassthrough == true && textTracks().isEmpty() && !forcePcmActive && !pcmForSpeechTried) {
                         pcmForSpeechTried = true
@@ -3759,11 +3824,8 @@ class PlayerActivity : ComponentActivity() {
                         subtitleStatus = "Ton wird im Gerät dekodiert, damit sich die Untertitel am Gespräch ausrichten …"
                         rebuildPlayer(forcePcm = true)
                     }
-                    speechSyncInfo = when {
-                        externalExact -> "Untertitel passen zur Datei (keine Ausrichtung nötig)"
-                        playedMs < SPEECH_PCM_FALLBACK_MS -> "Ausrichtung am Ton startet …"
-                        else -> "Kein Ton zum Mithören (Ton geht direkt an Soundbar/Receiver)"
-                    }
+                    speechSyncInfo = if (playedMs < SPEECH_PCM_FALLBACK_MS) "Ausrichtung am Ton startet …" else
+                        "Kein Ton zum Mithören (Ton geht direkt an Soundbar/Receiver)"
                     continue
                 }
                 if (heard < SpeechSync.MIN_SECONDS) {
@@ -3783,16 +3845,18 @@ class PlayerActivity : ComponentActivity() {
                 val seekFrom = seekRecheckFrom
                 val afterSeek = seekFrom >= 0 && position - seekFrom >= SEEK_RECHECK_MS
                 if (seekFrom >= 0 && !afterSeek && manualSync) continue
-                val (estimated, window, signal) = speechWork {
-                    // Bis 160 s voraus: Dort liegt der schon geladene, nebenbei dekodierte Ton.
-                    val signal = speechSignal(if (afterSeek) seekFrom else position - SPEECH_WINDOW_MS, position + SPEECH_AHEAD_MS)
-                    Triple(SpeechSync.estimate(signal, cues), signal.count { !it.isNaN() } / 10, signal)
+                val (local, window) = speechWork {
+                    // Auch der schon geladene, nebenbei dekodierte Ton voraus zählt.
+                    val heardNow = speechSignal(if (afterSeek) seekFrom else position - SPEECH_WINDOW_MS, position + SPEECH_AHEAD_MS)
+                    SpeechSync.estimateAt(heardNow, cues, position) to heardNow.seconds
                 }
+                val estimated = local.fit
+                val signal = local.signal
                 // Fraglicher Treffer: wenig Übereinstimmung UND weit verschoben oder andere Bildrate. Kurzbericht 29.11.: Die
                 // Datei eines anderen Films („Obi-Wan Kenobi“ zu „Harry Potter: Return to Hogwarts“) wurde mit Güte 6,6 bei
                 // +499 s, Faktor 0,959 und „passt 33 %“ übernommen. Die richtige Datei erreicht in SpeechSyncTest ≥ 60 %.
                 // Nicht messbare Übereinstimmung (Ton ohne Satzanfänge) bestätigt einen fraglichen Treffer nicht (Rundgang 02.12.).
-                val suspect = estimated?.takeIf { !externalExact && SpeechSync.suspect(it.timing) }
+                val suspect = estimated?.takeIf { SpeechSync.suspect(it.timing) }
                 val suspectPercent = suspect?.let { candidate -> speechWork { SpeechSync.matchPercent(signal, cues, candidate.timing) } }
                 val rejected = suspect != null && !SpeechSync.confirmed(suspectPercent)
                 if (suspect != null && rejected) {
@@ -3812,7 +3876,22 @@ class PlayerActivity : ComponentActivity() {
                     seekRecheckFrom = -1L
                     speechStable = 0
                 }
-                if (afterSeek && fit != null && fit.votes >= SEEK_RECHECK_VOTES) {
+                // Zeile für Zeile (gespeichert oder am Ton), und der Ton zeigt hier klar etwas anderes: Dann gilt der Ton.
+                val here = subtitleTimeAt(position)
+                val off = if (fit == null) 0L else abs(fit.timing.toVideo(here) - (elasticTiming?.toVideo(here) ?: subtitleTiming.toVideo(here)))
+                if (fit != null && signal.voice && elasticTiming != null && !manualSync && off >= ELASTIC_OFF_MS) {
+                    subLog("Gespeicherte Ausrichtung passt hier nicht zum Ton (${fit.timing}) – neu ausgerichtet")
+                    elasticTiming = null
+                    elasticFromSpeech = false
+                    subtitleTiming = fit.timing
+                    subtitleDelayMs = 0L
+                    syncedBySpeech = true
+                    saveTiming()
+                }
+                // Am erkannten Gespräch schwankt die Messung um bis zu 0,3 s: Dafür nicht nachstellen.
+                val tolerance = if (signal.voice) VOICE_TOLERANCE_MS else SpeechRecheck.SAME_MS
+                val sure = if (signal.voice) VOICE_SURE_VOTES else SEEK_RECHECK_VOTES
+                if (afterSeek && fit != null && fit.votes >= sure) {
                     applyFit(fit.timing, bySpeech = true, toleranceMs = 250, afterSeek = true)
                     speechSyncInfo = "Nach dem Spulen am Ton nachgeprüft (${clock(position)})"
                     continue
@@ -3822,16 +3901,13 @@ class PlayerActivity : ComponentActivity() {
                     val percent = speechWork { SpeechSync.matchPercent(signal, cues, fit.timing) }
                     if (percent != null && !syncedByReference) matchPercent = percent
                     // Bestätigt die Runde die jetzige Lage (gleich wie beim Übernehmen gemessen)? Dann seltener nachprüfen.
-                    val here = subtitleTimeAt(position)
-                    speechStable = if (subtitleAutoSynced && syncedBySpeech && elasticTiming == null && !afterSeek &&
-                        abs(fit.timing.toVideo(here) - subtitleTiming.toVideo(here)) < SpeechRecheck.SAME_MS
-                    ) speechStable + 1 else 0
+                    speechStable = if (subtitleAutoSynced && (syncedBySpeech || elasticTiming != null) && !afterSeek && off < tolerance) speechStable + 1 else 0
                     subLog("Am Ton ausgerichtet: ${fit.timing} (Güte ${fit.votes / 10.0}, ${window} s Ton, passt ${percent ?: "?"} %" +
                         (if (speechStable > 1) ", unverändert seit $speechStable Prüfungen, nächste in ${SpeechRecheck.gapMs(true, speechStable, playedMs) / 1000} s" else "") + ")")
-                    applyFit(fit.timing, bySpeech = true, toleranceMs = 250)
+                    if (elasticTiming == null) applyFit(fit.timing, bySpeech = true, toleranceMs = tolerance)
                     val certainty = when {
-                        fit.votes >= 100 -> "sehr sicher"
-                        fit.votes >= 80 -> "sicher"
+                        fit.votes >= sure + 20 -> "sehr sicher"
+                        fit.votes >= sure -> "sicher"
                         else -> "ausreichend sicher"
                     }
                     speechSyncInfo = "Am Ton ausgerichtet ($certainty), zuletzt geprüft bei ${clock(position)}"
@@ -3848,7 +3924,7 @@ class PlayerActivity : ComponentActivity() {
                         val e = speechWork { SpeechSync.evaluate(signal, cues) }
                         subLog("Am Ton noch kein Takt: $window s Ton, ${cues.size} Zeilen, " + (e?.let {
                             "beste Lage ${formatShift(it.timing.offsetMs)} Güte ${"%.1f".format(it.z)} (nötig 6,0), zweitbeste ${"%.1f".format(it.runnerUpZ)}"
-                        } ?: "zu wenig Ton oder Zeilen") + ", Datei per Hash: $externalExact")
+                        } ?: "zu wenig Gespräch im Ton oder zu wenige Zeilen") + ", ${speechNetDetail()}")
                     }
                 }
                 // 1,5 Minuten Gespräch und kein Takt: weitere Treffer der Suche laden und vergleichen; ist noch keine klar
@@ -3886,7 +3962,10 @@ class PlayerActivity : ComponentActivity() {
      * abschnittsweise verschiebt (sonst genügt die einfache Ausrichtung) – oder wenn es gar keine eindeutige Gesamtlage
      * gibt, weil der Versatz mitten im Film springt. true = übernommen.
      */
-    private suspend fun alignBySpeechOnsets(signal: FloatArray, cues: List<Pair<Long, Long>>, fit: SubtitleSync.Fit?): Boolean {
+    private suspend fun alignBySpeechOnsets(signal: SpeechSignal, cues: List<Pair<Long, Long>>, fit: SubtitleSync.Fit?): Boolean {
+        // Mit erkannter Sprache folgt schon [SpeechSync.estimateAt] den Schnitten. Die Anker aus Satzanfängen griffen an echtem
+        // Film nie (Zeilen beginnen bis 0,5 s neben dem Satz, verlangt sind 0,3 s) – nur gerechnet haben sie jedes Mal.
+        if (signal.voice) return false
         val starts = cues.map { it.first }
         val result = speechWork {
             val onsets = SpeechSync.onsets(signal)
@@ -3923,6 +4002,46 @@ class PlayerActivity : ComponentActivity() {
     @Volatile private var speechCpuMs = 0L
 
     /** Rechnung der Ausrichtung am Ton: auf dem Thread für Nebenarbeit, Rechenzeit fürs Wiedergabe-Protokoll mitzählen. */
+    /** Gegenprobe zum Datei-Hash (siehe [SpeechRecheck.HashCheck]): Zeigt der Ton sicher eine andere Lage, gilt der Ton. */
+    private suspend fun checkHashBySpeech(position: Long, playedMs: Long) {
+        if (playedMs >= SpeechRecheck.HASH_GIVE_UP_MS || aheadSpeech.tooSlow) { hashProven = true; return }
+        if (playedMs < hashNextCheckMs || aheadSpeech.seconds() < SpeechSync.MIN_SECONDS) return
+        hashNextCheckMs = playedMs + SpeechRecheck.HASH_GAP_MS
+        speechRounds++
+        val language = externalLanguage
+        val cues = externalCues.map { it.start to it.end }
+        val local = speechWork { SpeechSync.estimateAt(speechSignal(position - SPEECH_WINDOW_MS, position + SPEECH_AHEAD_MS), cues, position) }
+        if (externalLanguage != language || !hashUnproven) return
+        val here = subtitleTimeAt(position)
+        val off = local.fit?.let { it.timing.toVideo(here) - (elasticTiming?.toVideo(here) ?: subtitleTiming.toVideo(here)) } ?: 0L
+        when (hashCheck.judge(local, off)) {
+            SpeechRecheck.Verdict.OPEN -> return
+            SpeechRecheck.Verdict.CONFIRMED -> {
+                hashProven = true
+                subLog("Lage laut Datei-Hash am Ton bestätigt (Abweichung $off ms)")
+            }
+            SpeechRecheck.Verdict.WRONG -> {
+                val timing = local.fit?.timing ?: return
+                subLog("Datei-Hash stimmt nicht: Der Ton liegt $off ms daneben – neu ausgerichtet ($timing)")
+                if (hasHashReference) {
+                    hashReference = emptyList()
+                    vod?.let { film -> withContext(Dispatchers.IO) { container.subtitles.rejectTimingReference(film.key) } }
+                }
+                externalExact = false
+                syncedByReference = false
+                elasticTiming = null
+                elasticFromSpeech = false
+                matchPercent = null
+                subtitleTiming = timing
+                subtitleDelayMs = 0L
+                subtitleAutoSynced = true
+                syncedBySpeech = true
+                subtitleStatus = "Untertitel am Ton ausgerichtet (${formatShift(timing.offsetMs)})"
+                saveTiming()
+            }
+        }
+    }
+
     private suspend fun <T> speechWork(block: () -> T): T = withContext(SideWork.dispatcher) {
         val start = SystemClock.currentThreadTimeMillis()
         try {
@@ -3934,7 +4053,14 @@ class PlayerActivity : ComponentActivity() {
 
     /** Für das Wiedergabe-Protokoll (nur bei verworfenen Bildern zu sehen): Wie viel rechnete die Ausrichtung am Ton nebenbei? */
     private fun speechWorkDetail(): String =
-        if (speechRounds == 0) "" else "Untertitel am Ton geprüft ${speechRounds}× (Ø ${speechCpuMs / speechRounds} ms Rechenzeit)"
+        if (speechRounds == 0) "" else "Untertitel am Ton geprüft ${speechRounds}× (Ø ${speechCpuMs / speechRounds} ms Rechenzeit), ${speechNetDetail()}"
+
+    /** Für den Kurzbericht: Läuft die Spracherkennung, und was kostet sie auf diesem Gerät? */
+    private fun speechNetDetail(): String = when {
+        aheadSpeech.tooSlow -> "Spracherkennung aus: Gerät zu langsam (${aheadSpeech.voiceMillisPerSecond} ms je Sekunde Ton)"
+        aheadSpeech.voiceMillisPerSecond > 0 -> "Spracherkennung ${aheadSpeech.voiceMillisPerSecond} ms je Sekunde Ton"
+        else -> "ohne Spracherkennung"
+    }
 
     /** Gespielte Zeit beim letzten Eintrag „noch kein Takt“ (höchstens einmal je [NO_FIT_LOG_MS]). */
     private var lastNoFitLogMs = -NO_FIT_LOG_MS
@@ -4070,10 +4196,10 @@ class PlayerActivity : ComponentActivity() {
             // gleichzeitig laden und in einem Schritt an ihr messen – die passende steht in Sekunden fest. Bisher wurde
             // die nächste Datei gesucht, geladen, geprüft und erst nach dem Verwerfen die übernächste (Kurzbericht 21.11.,
             // Aquaman: drei Dateien nacheinander, 30 s bis zur passenden, die dann 89 % traf).
-            val references = embedded?.referenceStarts().orEmpty()
+            val references = timingReferences()
             if (references.size >= SubtitleAlign.MIN_REFERENCES && language !in comparedLanguages) {
                 comparedLanguages += language
-                subLog("Vergleiche alle weiteren Dateien gleichzeitig mit der Spur des Films (${references.size} Einblendungen)")
+                subLog("Vergleiche alle weiteren Dateien gleichzeitig $referenceName (${references.size} Einblendungen)")
                 if (compareCandidates(language, references, 0)) return@launch
             }
             var problem: String? = null
@@ -7460,7 +7586,9 @@ class PlayerActivity : ComponentActivity() {
         private const val NO_FIT_LOG_MS = 60_000L
         private const val SPEECH_FIRST_CHECK_MS = 2_000L
         /** So weit lädt der Player voraus, solange geladene Untertitel am Ton ausgerichtet werden (µs). */
-        private const val SUBTITLE_READ_AHEAD_US = 150_000_000L
+        private const val SUBTITLE_READ_AHEAD_US = 240_000_000L
+        /** Zeitvorlage mit weniger Zeilen (nur einzelne Stellen, kaputte Datei) taugt nicht als Taktgeber. */
+        private const val HASH_REFERENCE_MIN_LINES = 100
         /** Film bis auf so viel (ms) geladen: der Rest liegt im Puffer, ein kleiner Vorrat ist dann kein Engpass. */
         private const val END_LOADED_SLACK_MS = 3_000L
         /**
@@ -7470,7 +7598,7 @@ class PlayerActivity : ComponentActivity() {
          */
         private const val SPEECH_PCM_FALLBACK_MS = 15_000L
         // Bis so weit voraus liegt nebenbei ausgewerteter Ton (weites Vorausladen während der Ausrichtung).
-        private const val SPEECH_AHEAD_MS = 160_000L
+        private const val SPEECH_AHEAD_MS = 250_000L
 
         private fun clock(ms: Long): String {
             val s = (ms / 1000).coerceAtLeast(0)
@@ -7485,6 +7613,11 @@ class PlayerActivity : ComponentActivity() {
         private const val SEEK_RECHECK_MS = 90_000L
         /** … und nur ein sicherer Takt (wie „sicher“ in der Anzeige) ändert eine Ausrichtung von Hand. */
         private const val SEEK_RECHECK_VOTES = 80
+        /** Dasselbe mit erkannter Sprache (gemessen: fremde Dateien höchstens 5,6, ab 5 Minuten Ton 5,1). */
+        private const val VOICE_SURE_VOTES = 60
+        /** So weit darf eine gespeicherte Ausrichtung Zeile für Zeile neben dem Ton liegen. */
+        private const val ELASTIC_OFF_MS = 1_500L
+        private const val VOICE_TOLERANCE_MS = 400L
         /** So viel Ton im Fenster ohne Übereinstimmung: falsche Datei. */
         private const val SPEECH_WRONG_FILE_SECONDS = 8 * 60
         /** … und so lange gespielt (vorausgelesener Ton zählt sonst nach Sekunden schon für Minuten). */
