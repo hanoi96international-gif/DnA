@@ -1506,6 +1506,7 @@ class PlayerActivity : ComponentActivity() {
         watchRateSum = 0L
         watchRateSeconds = 0
         watchRateLow = 0L
+        netRateBps = 0L
         watchBytesAtStart = de.ayutv.player.dna.engine.NetRate.total()
         watchRequestsAtStart = de.ayutv.player.dna.engine.NetRate.requests()
         watchPictureSeen = false
@@ -1551,6 +1552,10 @@ class PlayerActivity : ComponentActivity() {
             val pal = fps in 24.5f..25.5f || fps in 49.5f..50.5f
             if (pal && frameRateMatcher.currentRefreshRate() in 59f..61f) frameRateMatcher.match(fps, isLive)
         }
+        // „Fest 50 Hz“ ebenso: Geprüft wurde nur beim Öffnen. Sprang der Fernseher danach, blieb es für den ganzen Abend dabei.
+        if (afrFixed && (watchTicks == 30 || watchTicks % 300 == 0) && !displaySwitching() &&
+            !FrameRatePolicy.fits(frameRateMatcher.currentRefreshRate(), FrameRateMatcher.FIXED_FPS)
+        ) frameRateMatcher.matchFixed(FrameRateMatcher.FIXED_FPS)
         if (watchTicks % 60 == 0) {
             val net = de.ayutv.data.net.NetInfo.sample(this)
             if (net.rssi < 0 && (watchWorstRssi == 0 || net.rssi < watchWorstRssi)) watchWorstRssi = net.rssi
@@ -1576,7 +1581,11 @@ class PlayerActivity : ComponentActivity() {
         watchStartedAt = 0L
         // Datenrate des Senders merken (ab 20 s Schauen ist die Schätzung eingeschwungen): Bei doppelten Sendern gewinnt
         // bei gleicher Auflösung die Fassung, die der Anbieter mit mehr Daten (schärfer) schickt.
-        if (watched >= 20_000 && stats.bandwidth > 0) de.ayutv.data.parse.ChannelQuality.recordBitrate(channel.key, (stats.bandwidth / 1000).toInt())
+        // Das Mittel, nicht der letzte Wert: Der ist der Empfang genau beim Umschalten – nach einer Neuverbindung ein Schub
+        // (Kurzbericht 23.12.: 34,8 statt 14,8 Mbit/s), in einer Lücke fast nichts. So gewann mal die falsche Fassung.
+        if (watched >= 20_000 && watchRateSeconds >= RATE_MIN_SECONDS) {
+            de.ayutv.data.parse.ChannelQuality.recordBitrate(channel.key, (watchRateSum / watchRateSeconds / 1000).toInt())
+        }
         if (watched >= 30_000) logWatch(channel.name, watched, sinceStart)
         if (watched < 60_000) return
         de.ayutv.data.parse.ChannelQuality.recordWatch(channel.key, watched, liveDrops.count + (playerErrors - watchErrorsAtStart))
@@ -1619,16 +1628,7 @@ class PlayerActivity : ComponentActivity() {
             otherDrop = otherReason,
             // Dazu, wie viel die Ausrichtung am Ton nebenbei rechnete (Kurzbericht 05.12.: verworfene Bilder fast nur dort).
             dropDetail = listOf(dna?.dropDetail().orEmpty(), speechWorkDetail()).filter { it.isNotBlank() }.joinToString(", "),
-            afr = run {
-                // Bildrate passt nicht zum Fernseher: Grund mitschreiben (Kurzbericht 29.11.: 29 min DAZN auf 59,9 Hz, ohne Grund).
-                val hz = stats.displayHz.takeIf { it > 0f } ?: frameRateMatcher.currentRefreshRate()
-                val fps = stats.frameRate
-                val pal = fps in 24.5f..25.5f || fps in 49.5f..50.5f
-                if (!pal || hz !in 59f..61f) "" else if (afrFixed) "fest 50 Hz: ${frameRateMatcher.lastEvent.ifEmpty { "nicht versucht" }}"
-                // „Nur Filme und Serien“ ist nicht „aus“.
-                else if (settings.matchFrameRate && isLive && settings.frameRateFilmsOnly) "nur für Filme und Serien an"
-                else if (!afrActive) "in den Einstellungen aus" else frameRateMatcher.lastEvent.ifEmpty { "nicht versucht" }
-            },
+            afr = frameRateReason(),
         )
         val file = java.io.File(filesDir, de.ayutv.data.Diagnostics.WATCH_FILE)
         container.scope.launch(Dispatchers.IO) {
@@ -6363,6 +6363,25 @@ class PlayerActivity : ComponentActivity() {
     /** Bildwiederholrate richtet sich nach dem laufenden Sender/Film (schonend, siehe FrameRatePolicy). */
     private val afrActive: Boolean get() = settings.matchFrameRate && !afrFixed && !(isLive && settings.frameRateFilmsOnly)
 
+    /**
+     * Deutscher Sender (25/50 Bilder/s), aber der Fernseher läuft mit 60 Hz: warum (sonst leer). Für die Stream-Info und den
+     * Kurzbericht (29.11.: 29 min DAZN auf 59,9 Hz, ohne Grund).
+     */
+    fun frameRateReason(): String {
+        if (!::settings.isInitialized) return ""
+        val hz = stats.displayHz.takeIf { it > 0f } ?: frameRateMatcher.currentRefreshRate()
+        val fps = stats.frameRate
+        val pal = fps in 24.5f..25.5f || fps in 49.5f..50.5f
+        return when {
+            !pal || hz !in 59f..61f -> ""
+            afrFixed -> "fest 50 Hz: ${frameRateMatcher.lastEvent.ifEmpty { "nicht versucht" }}"
+            // „Nur Filme und Serien“ ist nicht „aus“.
+            settings.matchFrameRate && isLive && settings.frameRateFilmsOnly -> "nur für Filme und Serien an"
+            !afrActive -> "in den Einstellungen aus"
+            else -> frameRateMatcher.lastEvent.ifEmpty { "nicht versucht" }
+        }
+    }
+
     /** Ton-Bild-Abgleich für das Gerät in ms (positiv: Ton später), aus den Einstellungen – gilt für alle Sender. */
     var avSyncMs by mutableStateOf(0); private set
 
@@ -6622,6 +6641,8 @@ class PlayerActivity : ComponentActivity() {
                 de.ayutv.player.dna.engine.DnaLog.i(TAG, "Anzeige meldet: ${displaySeen.ifEmpty { "?" }} → $line" +
                     if (frameRateMatcher.switching) " (Wechsel der App)" else " (nicht von der App)")
                 displaySeen = line
+                // Stream-Info und Bericht: Stellten die Menüs um, stand hier weiter die Rate vom Öffnen des Senders.
+                frameRateMatcher.currentRefreshRate().takeIf { it > 0f }?.let { stats = stats.copy(displayHz = it) }
             }
         }
         runCatching {
@@ -7071,8 +7092,10 @@ class PlayerActivity : ComponentActivity() {
             // Nach einem Hänger setzt die Engine neu an und hat kurz keinen Decoder: Wer genau dann wegschaltete, bekam „Ton
             // nicht gestartet“ ins Protokoll, obwohl der Ton vorher lief (Kurzbericht 23.12., RTL UHD 17:55).
             if (audioDecoder.isNotBlank()) watchAudioDecoder = audioDecoder
-            if (decoder != stats.decoder || audioDecoder != stats.audioDecoder || d.droppedFrames != stats.droppedFrames) {
-                stats = stats.copy(decoder = decoder, audioDecoder = audioDecoder, droppedFrames = d.droppedFrames)
+            // Live-TV nennt die Kanäle erst im Ton selbst: In der Stream-Info stand „-1ch“, bei Dolby fehlte „5.1“.
+            val channels = d.audioChannels.takeIf { it > 0 } ?: stats.audioChannels
+            if (decoder != stats.decoder || audioDecoder != stats.audioDecoder || d.droppedFrames != stats.droppedFrames || channels != stats.audioChannels) {
+                stats = stats.copy(decoder = decoder, audioDecoder = audioDecoder, droppedFrames = d.droppedFrames, audioChannels = channels)
             }
         }
     }
@@ -7091,7 +7114,7 @@ class PlayerActivity : ComponentActivity() {
             videoCodec = video?.sampleMimeType?.substringAfter('/') ?: "",
             videoBitrate = video?.bitrate ?: 0,
             audioCodec = audio?.sampleMimeType?.substringAfter('/') ?: "",
-            audioChannels = audio?.channelCount ?: 0,
+            audioChannels = audio?.channelCount?.takeIf { it > 0 } ?: dna?.audioChannels ?: 0,
             displayHz = frameRateMatcher.currentRefreshRate(),
             hdr = when {
                 video == null -> ""
@@ -7674,6 +7697,8 @@ class PlayerActivity : ComponentActivity() {
         // Bei 50 Hz bringt 0,985 nur alle ~1,3 s ein doppeltes Bild (0,97 ruckelte bei Schwenks sichtbar).
         private const val CUSHION_SPEED = 0.985f
         private const val VOD_STALL_SECONDS = 20
+        /** So viele Sekunden Messung braucht die gemerkte Datenrate eines Senders. */
+        private const val RATE_MIN_SECONDS = 20
         /** Über die ganze Bildschirmbreite wischen spult so weit. */
         private const val SWIPE_SEEK_MS = 120_000f
         /** Schlaf-Timer bis zum Ende der Sendung / des Films. */

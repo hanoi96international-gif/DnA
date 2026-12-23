@@ -547,7 +547,8 @@ private fun LiveInfoBar(activity: PlayerActivity) {
         }
         if (activity.showTech) {
             Spacer(Modifier.height(12.dp))
-            TechLine(activity.stats, activity.bufferedMs, activity.cushionActive, activity.dropInfo, activity.routeLabel(), activity.bufferLabel(), activity.engineLabel, activity.streamSiLabel())
+            TechLine(activity.stats, activity.bufferedMs, activity.cushionActive, activity.dropInfo, activity.routeLabel(), activity.bufferLabel(), activity.engineLabel, activity.streamSiLabel(),
+                if (activity.isPhoneDevice) "" else activity.frameRateReason())
         }
         activity.syncBadge?.let { badge ->
             Spacer(Modifier.height(8.dp))
@@ -762,7 +763,8 @@ private fun VodControls(activity: PlayerActivity) {
         }
         if (activity.showTech) {
             Spacer(Modifier.height(12.dp))
-            TechLine(activity.stats, activity.bufferedMs, activity.cushionActive, activity.dropInfo, activity.routeLabel(), activity.bufferLabel(), activity.engineLabel, activity.streamSiLabel())
+            TechLine(activity.stats, activity.bufferedMs, activity.cushionActive, activity.dropInfo, activity.routeLabel(), activity.bufferLabel(), activity.engineLabel, activity.streamSiLabel(),
+                if (activity.isPhoneDevice) "" else activity.frameRateReason())
         }
         activity.syncBadge?.let { badge ->
             Spacer(Modifier.height(8.dp))
@@ -806,20 +808,20 @@ private fun StreamShow(now: de.ayutv.player.dna.engine.StreamEvent, next: de.ayu
 }
 
 @Composable
-private fun TechLine(stats: StreamStats, bufferedMs: Long, cushion: Boolean, drops: String, route: String, buffer: String = "", engine: String = "", stream: String = "") {
+private fun TechLine(stats: StreamStats, bufferedMs: Long, cushion: Boolean, drops: String, route: String, buffer: String = "", engine: String = "", stream: String = "", hzReason: String = "") {
     val parts = buildList {
         if (engine.isNotEmpty()) add(engine)
         add("Puffer %.1f s".format(bufferedMs / 1000f) + if (cushion) " (wird aufgefüllt)" else "")
         if (buffer.isNotEmpty()) add(buffer)
         if (stats.width > 0) add("${stats.width}×${stats.height}")
         if (stats.frameRate > 0) add("%.2f fps".format(stats.frameRate) + if (stats.frameRateMeasured) " (gemessen)" else "")
-        if (stats.displayHz > 0) add("Fernseher %.2f Hz".format(stats.displayHz))
+        if (stats.displayHz > 0) add("Fernseher %.2f Hz".format(stats.displayHz) + if (hzReason.isNotEmpty()) " ($hzReason)" else "")
         if (stats.videoCodec.isNotEmpty()) add(stats.videoCodec)
         if (stats.videoBitrate > 0) add("%.1f Mbit/s".format(stats.videoBitrate / 1_000_000f))
-        if (stats.audioCodec.isNotEmpty()) add("${stats.audioCodec} ${stats.audioChannels}ch")
+        if (stats.audioCodec.isNotEmpty()) add(stats.audioCodec + if (stats.audioChannels > 0) " ${stats.audioChannels}ch" else "")
         if (stats.audioDecoder.isNotEmpty()) add("Ton: " + if ("ffmpeg" in stats.audioDecoder.lowercase()) "FFmpeg" else stats.audioDecoder)
         if (stats.decoder.isNotEmpty()) add(stats.decoder)
-        if (stats.bandwidth > 0) add("Datenrate des Senders %.1f Mbit/s".format(stats.bandwidth / 1_000_000f))
+        if (stats.bandwidth > 0) add("Empfang gerade %.1f Mbit/s".format(stats.bandwidth / 1_000_000f))
         add("Verworfene Frames: ${stats.droppedFrames}")
         if (stats.startupMs > 0) add("Start in ${stats.startupMs} ms")
         if (drops.isNotEmpty()) add(drops)

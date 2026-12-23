@@ -194,6 +194,9 @@ class DnaEngineCore(
     @Volatile var audioTap: ((Sample) -> Unit)? = null
 
     /** Name des laufenden Ton-Decoders (Anzeige, Fehlerbericht). */
+    /** Kanäle des laufenden Tons laut Ton-Rahmen (0 = noch unbekannt): Die Spurliste eines TS nennt sie nicht. */
+    @Volatile var audioChannels = 0
+        private set
     @Volatile var audioDecoderName: String? = null
         private set
 
@@ -401,6 +404,7 @@ class DnaEngineCore(
         parameterSetsTrack = null
         // Anzeige: nicht den Decoder des vorigen Senders zeigen, solange für diesen noch keiner läuft.
         videoDecoderName = null
+        audioChannels = 0
         audioDecoderName = null
         videoSetup = ""
         videoNoConfigLogged = 0
@@ -3074,6 +3078,7 @@ class DnaEngineCore(
                         previous?.let { p -> runCatching { p.join(PREVIOUS_AUDIO_WAIT_MS) } }
                         audioPhase = PHASE_OPENING
                         format = f
+                        audioChannels = f.channels
                         codecTrack = sample.track
                         firstPtsUs = Long.MIN_VALUE
                         outRate = 0
