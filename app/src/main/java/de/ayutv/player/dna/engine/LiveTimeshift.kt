@@ -220,6 +220,8 @@ class LiveTimeshift(
                 runCatching { onDrop?.invoke(if (silent) "Zeitüberschreitung (keine Daten)" else "Verbindung unterbrochen: $lastError") }
                 Log.w(TAG, "Aufzeichnung unterbrochen ($failures): $lastError")
             }
+            // Diese Verbindung ist zu Ende: Bis zur nächsten gibt es nichts zu überwachen.
+            receiving = false
             // Erster neuer Versuch sofort, danach kurz steigend: Anbieter mit nur einer Verbindung geben die alte oft
             // erst nach 1–2 s frei (bis dahin HTTP 509/403) – lange Pausen kosten hier nur Vorrat.
             // Lehnt der Anbieter ab (Verbindungslimit, HTTP 460/407/509 …), länger warten: Die vorige Verbindung muss bei ihm
