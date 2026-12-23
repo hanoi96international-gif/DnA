@@ -97,7 +97,7 @@ fun ChannelListItem(
                         overflow = overflow,
                         modifier = Modifier.weight(1f, fill = false).then(running),
                     )
-                    if (favorite) Text("  ★", color = AyuColors.Accent, fontSize = 14.sp)
+                    if (favorite) Text("  ★", color = if (focused) Color.White else AyuColors.Accent, fontSize = 14.sp)
                 }
                 if (now != null) {
                     // Einmal je Sendung berechnen (Texterkennung mit regulären Ausdrücken), nicht bei jedem Neuzeichnen.
@@ -180,6 +180,7 @@ fun CategoryColumn(
     ) {
         items(entries, key = { it.id ?: "\u0000all" }) { entry ->
             val id = entry.id
+            var focused by remember { mutableStateOf(false) }
             Surface(
                 onClick = {
                     if (entry.action && id != null) onAction?.invoke(id)
@@ -191,7 +192,10 @@ fun CategoryColumn(
                 onLongClick = if (onLongClick != null && id != null && entry.removable) ({ onLongClick(id) }) else null,
                 modifier = Modifier.fillMaxWidth()
                     .then(if (entry.id == selected && !entry.action) Modifier.focusRequester(selectedFocus) else Modifier)
-                    .onFocusChanged { if (it.isFocused && !entry.action) focusedId = entry.id },
+                    .onFocusChanged {
+                        focused = it.isFocused
+                        if (it.isFocused && !entry.action) focusedId = entry.id
+                    },
                 shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
                 colors = ClickableSurfaceDefaults.colors(
                     containerColor = if (entry.id == selected) AyuColors.SurfaceRaised else Color.Transparent,
@@ -206,7 +210,8 @@ fun CategoryColumn(
                         modifier = Modifier.weight(1f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        color = if (entry.id == selected) AyuColors.Accent else AyuColors.TextPrimary,
+                        // Gewählt und im Fokus: weiß. Die Akzentfarbe auf ihrer eigenen dunklen Stufe war kaum zu lesen (rot auf rot).
+                        color = if (focused) Color.White else if (entry.id == selected) AyuColors.Accent else AyuColors.TextPrimary,
                         fontSize = 15.sp,
                     )
                     entry.count?.let { Text("$it", color = AyuColors.TextSecondary, fontSize = 13.sp) }

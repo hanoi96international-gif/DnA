@@ -21,6 +21,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -102,9 +104,10 @@ fun CountryScreen(onDone: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             items(list, key = { it.code }) { c ->
+                var focused by remember { mutableStateOf(false) }
                 Surface(
                     onClick = { apply(listOf(c.code to !c.visible)) },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
                     shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
                     colors = ClickableSurfaceDefaults.colors(containerColor = AyuColors.Surface, focusedContainerColor = AyuColors.AccentSoft),
                     border = AyuFocus.border,
@@ -113,7 +116,7 @@ fun CountryScreen(onDone: () -> Unit) {
                     Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             if (c.visible) "● Sichtbar" else "○ Ausgeblendet",
-                            color = if (c.visible) AyuColors.Accent else AyuColors.TextSecondary,
+                            color = if (focused) Color.White else if (c.visible) AyuColors.Accent else AyuColors.TextSecondary,
                             fontSize = 15.sp,
                             modifier = Modifier.width(160.dp),
                         )
