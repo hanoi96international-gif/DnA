@@ -62,7 +62,13 @@ adb shell "run-as de.ayutv mkdir -p cache/update && cat /data/local/tmp/update.a
 adb logcat -c
 timeout 240 adb shell am instrument -w -e class de.ayutv.UpdateInstallTest#installsWithProfile de.ayutv.test/androidx.test.runner.AndroidJUnitRunner | tee ci-out/update_install.txt
 for i in $(seq 1 30); do adb shell dumpsys package de.ayutv | grep -q "flags=.*DEBUGGABLE" || break; sleep 2; done
-sleep 5
+# Android übersetzt nach dem Einspielen noch (auf dem Emulator mal 3, mal 10 s): warten, bis das Ergebnis eingetragen ist, statt
+# nach festen 5 s nachzusehen (Rundgang 23.12.: 3 s zu früh gelesen, der Abschnitt war rot, obwohl alles stimmte).
+for i in $(seq 1 45); do
+  adb shell dumpsys package dexopt | grep -F -A 6 "[de.ayutv]" | grep -q "install-dm" && break
+  sleep 2
+done
+sleep 3
 adb shell dumpsys activity activities | grep -m3 -i "ResumedActivity" > ci-out/update_reopened.txt || true
 adb shell dumpsys package dexopt | grep -F -A 6 "[de.ayutv]" | tee ci-out/update_dexopt.txt
 adb logcat -d -v time DnAUpdate:I PackageManager:I PackageInstaller:I PackageInstallerSession:I dex2oat:I ActivityTaskManager:W AndroidRuntime:E '*:S' > ci-out/update_log.txt 2>&1 || true

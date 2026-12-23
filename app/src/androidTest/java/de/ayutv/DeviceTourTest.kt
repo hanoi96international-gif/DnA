@@ -114,6 +114,27 @@ class DeviceTourTest {
         return false
     }
 
+    /** Beschriftung dessen, was gerade ausgewählt ist (Fokus der Fernbedienung), leer = nichts. */
+    private fun focusedText(): String {
+        fun texts(node: android.view.accessibility.AccessibilityNodeInfo?, into: LinkedHashSet<String>) {
+            node ?: return
+            node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { into += it }
+            node.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { into += it }
+            for (i in 0 until node.childCount) texts(node.getChild(i), into)
+        }
+        fun focused(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
+            node ?: return null
+            // Das innerste ausgewählte Element; die Ansicht, die den ganzen Bildschirm füllt, zählt nicht.
+            for (i in 0 until node.childCount) focused(node.getChild(i))?.let { return it }
+            val area = android.graphics.Rect().also { node.getBoundsInScreen(it) }
+            return node.takeIf { it.isFocused && area.width() < app.resources.displayMetrics.widthPixels * 9 / 10 }
+        }
+        instrumentation.waitForIdleSync()
+        val root = instrumentation.uiAutomation.rootInActiveWindow ?: return ""
+        val node = focused(root) ?: return ""
+        return LinkedHashSet<String>().also { texts(node, it) }.joinToString(" ").take(80)
+    }
+
     @Test
     fun tour() {
         val container = app.container
@@ -960,6 +981,74 @@ class DeviceTourTest {
                 assertTrue("Falsche Untertitel wurden 'ausgerichtet': $history", !alignedBefore)
             }
         }
+        // 4f. Schnell hin und her spulen: Bild und Ton müssen danach an derselben Stelle weiterlaufen. Am 23.12. lagen sie nach einem
+        // Rücksprung 40 s bzw. 108 s auseinander, weil der alte Lese-Thread seine letzte Probe noch in den neuen Vorrat gab.
+        if (movie != null) section("seek_storm") {
+            val request = VodRequest(movie.key, HistoryKind.VOD, movie.name, movie.category, movie.poster, movie.url)
+            launchPlayer(PlayerActivity.vodIntent(app, request)).use { scenario ->
+                waitFor(25_000) { scenario.read { it.player?.playbackState } == Player.STATE_READY }
+                // Die Ton-Auswertung absichtlich langsam: So liegt der Sprung fast immer mitten in einer Probe.
+                scenario.onActivity { a -> (a.player as? de.ayutv.player.dna.engine.DnaEnginePlayer)?.audioSink = { _, _, _ -> Thread.sleep(5) } }
+                val targets = longArrayOf(60_000, 2_000, 110_000, 5_000, 40_000, 0, 90_000, 1_000)
+                var worstMs = 0L
+                repeat(2) { round -> targets.forEachIndexed { i, target ->
+                    scenario.onActivity { it.player?.seekTo(target) }
+                    // Mal sofort weiter, mal erst mitten im Anlauf.
+                    if (i % 4 != 3) return@forEachIndexed Thread.sleep(150L + 130L * ((i + round) % 5))
+                    var state = ""
+                    var apart = Long.MAX_VALUE
+                    val together = waitFor(20_000) {
+                        scenario.read { a ->
+                            val dna = a.player as? de.ayutv.player.dna.engine.DnaEnginePlayer
+                            val shown = dna?.shownMs ?: -1L
+                            val position = dna?.currentPosition ?: -1L
+                            state = "ziel=$target bild=$shown uhr=$position zustand=${dna?.playbackState}"
+                            apart = kotlin.math.abs(shown - position)
+                            shown >= 0 && dna?.playbackState == Player.STATE_READY && dna.isPlaying && apart < 3_000 && position - target in -2_500L..30_000L
+                        }
+                    }
+                    // Und es muss dabei bleiben: Ein altes Tonstück verstellte die Uhr erst, wenn es an der Reihe war.
+                    Thread.sleep(1_500)
+                    val later = scenario.read { a -> (a.player as? de.ayutv.player.dna.engine.DnaEnginePlayer)?.let { kotlin.math.abs(it.shownMs - it.currentPosition) } } ?: Long.MAX_VALUE
+                    worstMs = maxOf(worstMs, minOf(apart, 999_999), minOf(later, 999_999))
+                    if (!together || later >= 3_000) {
+                        log("seek_storm: $state später_auseinander=$later")
+                        de.ayutv.player.dna.engine.DnaEngineCore.journal().takeLast(25).forEach { log("seek_storm journal: $it") }
+                    }
+                    assertTrue("Nach dem Spulen laufen Bild und Ton auseinander ($state, später $later ms)", together && later < 3_000)
+                } }
+                log("seek_storm: ok worst_apart_ms=$worstMs")
+            }
+        }
+
+        // 4g. Zurück aus einer Detailseite: Die Auswahl muss wieder auf dem Poster liegen, nicht in der Leiste links.
+        section("back_focus") { ActivityScenario.launch(MainActivity::class.java).use {
+            Thread.sleep(4_000)
+            fun check(what: String, downs: Int) {
+                key(KeyEvent.KEYCODE_DPAD_LEFT, 4)
+                key(KeyEvent.KEYCODE_DPAD_UP, 9)
+                key(KeyEvent.KEYCODE_DPAD_DOWN, downs); key(KeyEvent.KEYCODE_DPAD_CENTER); Thread.sleep(1_500)
+                val category = focusedText()
+                // Kategorie öffnen: Der Fokus geht ins Raster.
+                key(KeyEvent.KEYCODE_DPAD_CENTER); Thread.sleep(1_500)
+                val poster = focusedText()
+                key(KeyEvent.KEYCODE_DPAD_CENTER); Thread.sleep(2_500)
+                val inside = focusedText()
+                shot("45_back_focus_${what}_detail")
+                key(KeyEvent.KEYCODE_BACK)
+                var after = ""
+                val back = waitFor(6_000) { focusedText().also { after = it } == poster && poster.isNotEmpty() }
+                shot("46_back_focus_$what")
+                log("back_focus $what: kategorie='$category' poster='$poster' detail='$inside' danach='$after'")
+                assertTrue("$what: kein Poster ausgewählt ('$category' → '$poster')", poster.isNotEmpty() && poster != category)
+                assertTrue("$what: Detailseite ohne Auswahl ('$inside')", inside.isNotEmpty() && inside != poster && inside !in de.ayutv.ui.Section.entries.map { it.label })
+                assertTrue("$what: Auswahl nach Zurück auf '$after' statt '$poster'", back)
+                key(KeyEvent.KEYCODE_BACK); Thread.sleep(800)
+            }
+            check("filme", de.ayutv.ui.Section.MOVIES.ordinal)
+            check("serien", de.ayutv.ui.Section.SERIES.ordinal)
+        } }
+
         // 5. Serienfolge über Xtream abspielen
         episodes.firstOrNull()?.let { (episode, url) -> section("episode") {
             val series = seriesList.first()
