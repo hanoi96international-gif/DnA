@@ -38,8 +38,11 @@ class FrameRatePolicy {
         /** Nicht umschalten, der Fernseher bleibt, wie er ist. */
         data class Stay(override val note: String) : Decision
 
-        /** Noch nicht: um [atMs] neu prüfen. */
-        data class Later(val atMs: Long, override val note: String) : Decision
+        /**
+         * Noch nicht: um [atMs] neu prüfen. Bis dahin den laufenden Modus verlangen – oder [holdModeId] (nicht 0), wenn der
+         * Fernseher gerade dorthin unterwegs ist: Den alten zu verlangen bräche die Umstellung ab.
+         */
+        data class Later(val atMs: Long, override val note: String, val holdModeId: Int = 0) : Decision
     }
 
     private val switches = ArrayDeque<Long>()
@@ -60,6 +63,12 @@ class FrameRatePolicy {
     var protection = ""
         private set
 
+    /**
+     * Verlangter Modus, in dem der Fernseher noch nicht angekommen ist (0 = kein Wechsel unterwegs). Player und Menüs haben
+     * jeweils ihr eigenes Fenster: Öffnet das eine, während das andere umschaltet, läuft noch der alte Modus. Das galt als
+     * Rückfall des Fernsehers, und die App hielt die 59,94 Hz fest (Kurzbericht 23.12., 17:58).
+     */
+    private var pendingModeId = 0
     private var reachedModeId = 0
     private var fallbackSeenAt = 0L
     private var fallbackRetried = false
@@ -87,6 +96,8 @@ class FrameRatePolicy {
         if (protection.isNotEmpty()) return Decision.Stay("Schutz aktiv ($protection) – keine Wechsel bis zum Neustart der App")
         // Läuft der Fernseher in einem Modus, den er früher nicht angenommen hat, kann er ihn offenbar doch.
         refused.remove(current.id)
+        observe(current.id)
+        if (underway(now)) return underwayDecision()
         val family = familyOf(fps) ?: return Decision.Stay("Bildrate ${fmt(fps)} fps unbekannt – kein Wechsel")
         if (fits(current.refreshRate, fps)) {
             return Decision.Stay("passt: ${fmt(fps)} fps auf ${fmt(current.refreshRate)} Hz")
@@ -142,6 +153,8 @@ class FrameRatePolicy {
     fun decideMenu(current: Mode, wanted: Int, now: Long, returnedAt: Long): Decision {
         if (protection.isNotEmpty()) return Decision.Stay("Schutz aktiv – Menüs bleiben bei ${fmt(current.refreshRate)} Hz")
         refused.remove(current.id)
+        observe(current.id)
+        if (wanted == pendingModeId && underway(now)) return underwayDecision()
         if (wanted != 0 && wanted in refused) return Decision.Stay("Modus der Menüs nicht angenommen")
         // Fernseher ist von selbst aus dem Modus gesprungen, während die App vorne war: höchstens ein weiterer Versuch.
         val fallback = wanted != 0 && wanted == reachedModeId && lastModeId == reachedModeId
@@ -167,6 +180,15 @@ class FrameRatePolicy {
         return Decision.Switch(wanted, "Menüs zurück")
     }
 
+    private fun underway(now: Long) = pendingModeId != 0 && now - lastSwitchAt < UNDERWAY_MS
+
+    private fun underwayDecision() = Decision.Later(lastSwitchAt + UNDERWAY_MS, "Fernseher schaltet gerade um", pendingModeId)
+
+    /** Der Fernseher läuft jetzt in [modeId]: Ist er damit im verlangten Modus angekommen? */
+    fun observe(modeId: Int) {
+        if (pendingModeId != 0 && modeId == pendingModeId) noteReached(modeId)
+    }
+
     /** Die App verlangt jetzt [modeId] (0 = Standard des Geräts); [player] = für den laufenden Sender/Film. */
     fun noteSwitch(modeId: Int, now: Long, player: Boolean) {
         trim(now)
@@ -178,6 +200,7 @@ class FrameRatePolicy {
             fallbackSeenAt = 0L
         }
         lastModeId = modeId
+        pendingModeId = modeId
         if (player) contentSwitches++
     }
 
@@ -187,6 +210,7 @@ class FrameRatePolicy {
      */
     fun noteBackground() {
         lastModeId = 0
+        pendingModeId = 0
         foreground = false
     }
 
@@ -219,11 +243,15 @@ class FrameRatePolicy {
     /** Der Fernseher läuft im verlangten Modus. */
     fun noteReached(modeId: Int) {
         reachedModeId = modeId
+        pendingModeId = 0
         refused.remove(modeId)
     }
 
     /** Der Fernseher hat [modeId] nicht eingestellt: bis zum Neustart nicht mehr verlangen. true = zum ersten Mal. */
-    fun noteRefused(modeId: Int): Boolean = refused.add(modeId)
+    fun noteRefused(modeId: Int): Boolean {
+        if (modeId == pendingModeId) pendingModeId = 0
+        return refused.add(modeId)
+    }
 
     /**
      * HDMI getrennt oder wieder da ([switching] = die App schaltet gerade um). Liefert den Grund, wenn deswegen jetzt der
@@ -285,6 +313,8 @@ class FrameRatePolicy {
         const val LIVE_STAY_MS = 8_000L
         /** Mindestabstand zwischen zwei Wechseln, damit der Fernseher HDMI in Ruhe fertig aushandeln kann. */
         const val MIN_GAP_MS = 60_000L
+        /** So lange nach einem Wechsel darf der Fernseher noch unterwegs sein (üblich 1–3 s, dazu ein träger Start der App). */
+        const val UNDERWAY_MS = 10_000L
         /** Höchstens so viele Wechsel ... */
         const val MAX_SWITCHES = 4
         /** ... in dieser Zeit. */

@@ -120,7 +120,8 @@ class FrameRateMatcher(private val activity: Activity) {
                 return false
             }
             is Decision.Later -> {
-                demand(activity, current.id, current.refreshRate)
+                val hold = modes.firstOrNull { it.id == decision.holdModeId } ?: current
+                demand(activity, hold.id, hold.refreshRate)
                 note(decision.note)
                 handler.postDelayed(recheck, (decision.atMs - now).coerceAtLeast(500L))
                 return false
@@ -489,18 +490,24 @@ class FrameRateMatcher(private val activity: Activity) {
             watchModes(activity)
             val display = runCatching { activity.windowManager.defaultDisplay }.getOrNull()
             val mode = runCatching { display?.mode }.getOrNull()
+            mode?.let { policy.observe(it.modeId) }
             // „Fest 50 Hz“: die Menüs (und damit die ganze App) laufen mit 50 Hz in der jetzigen Auflösung. Modi aus dem
             // Speicher; fehlen sie noch, im Hintergrund holen und dann hierher zurück (nicht im Hauptthread fragen).
-            val fixedTarget = if (enabled && fixedMode && mode != null && display != null) {
+            val fixedTarget = if (enabled && fixedMode && mode != null && FrameRatePolicy.fits(mode.refreshRate, FIXED_FPS)) {
+                // Steht schon richtig: gleich festhalten, auch ohne Liste (nach „HDMI wieder da“ ist sie kurz leer). Sonst
+                // verlangte das Fenster noch, was vor dem Player galt, und der Fernseher spränge zurück.
+                mode.modeId
+            } else if (enabled && fixedMode && mode != null && display != null) {
                 val cached = modesCache?.takeIf { list -> list.any { it.id == mode.modeId } }
                 if (cached == null) {
                     val ref = java.lang.ref.WeakReference(activity)
+                    // Bis dahin nichts abbrechen: das Ziel eines laufenden Wechsels verlangen (sonst den jetzigen Modus).
+                    holdCurrent(activity)
                     refreshModesInBackground(display) { ref.get()?.takeIf(::resumed)?.let { applyKept(it, enabled = true, returnedAt = returnedAt) } }
                     return
                 }
                 val current = FrameRatePolicy.Mode(mode.modeId, mode.physicalWidth, mode.physicalHeight, mode.refreshRate)
-                if (FrameRatePolicy.fits(current.refreshRate, FIXED_FPS)) current.id
-                else FrameRatePolicy.pickMode(cached, current, FIXED_FPS)?.id ?: 0
+                FrameRatePolicy.pickMode(cached, current, FIXED_FPS)?.id ?: 0
             } else 0
             val wanted = when {
                 !enabled -> 0
@@ -542,7 +549,8 @@ class FrameRateMatcher(private val activity: Activity) {
                 }
                 is Decision.Stay -> demand(activity, current.id, current.refreshRate)
                 is Decision.Later -> {
-                    demand(activity, current.id, current.refreshRate)
+                    if (decision.holdModeId != 0) demand(activity, decision.holdModeId, rateOf(decision.holdModeId))
+                    else demand(activity, current.id, current.refreshRate)
                     val ref = java.lang.ref.WeakReference(activity)
                     val retry = Runnable {
                         menuRetry = null

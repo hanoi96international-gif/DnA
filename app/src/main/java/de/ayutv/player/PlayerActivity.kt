@@ -1551,6 +1551,10 @@ class PlayerActivity : ComponentActivity() {
             val pal = fps in 24.5f..25.5f || fps in 49.5f..50.5f
             if (pal && frameRateMatcher.currentRefreshRate() in 59f..61f) frameRateMatcher.match(fps, isLive)
         }
+        // „Fest 50 Hz“ ebenso: Geprüft wurde nur beim Öffnen. Sprang der Fernseher danach, blieb es für den ganzen Abend dabei.
+        if (afrFixed && (watchTicks == 30 || watchTicks % 300 == 0) && !displaySwitching() &&
+            !FrameRatePolicy.fits(frameRateMatcher.currentRefreshRate(), FrameRateMatcher.FIXED_FPS)
+        ) frameRateMatcher.matchFixed(FrameRateMatcher.FIXED_FPS)
         if (watchTicks % 60 == 0) {
             val net = de.ayutv.data.net.NetInfo.sample(this)
             if (net.rssi < 0 && (watchWorstRssi == 0 || net.rssi < watchWorstRssi)) watchWorstRssi = net.rssi
@@ -1619,16 +1623,7 @@ class PlayerActivity : ComponentActivity() {
             otherDrop = otherReason,
             // Dazu, wie viel die Ausrichtung am Ton nebenbei rechnete (Kurzbericht 05.12.: verworfene Bilder fast nur dort).
             dropDetail = listOf(dna?.dropDetail().orEmpty(), speechWorkDetail()).filter { it.isNotBlank() }.joinToString(", "),
-            afr = run {
-                // Bildrate passt nicht zum Fernseher: Grund mitschreiben (Kurzbericht 29.11.: 29 min DAZN auf 59,9 Hz, ohne Grund).
-                val hz = stats.displayHz.takeIf { it > 0f } ?: frameRateMatcher.currentRefreshRate()
-                val fps = stats.frameRate
-                val pal = fps in 24.5f..25.5f || fps in 49.5f..50.5f
-                if (!pal || hz !in 59f..61f) "" else if (afrFixed) "fest 50 Hz: ${frameRateMatcher.lastEvent.ifEmpty { "nicht versucht" }}"
-                // „Nur Filme und Serien“ ist nicht „aus“.
-                else if (settings.matchFrameRate && isLive && settings.frameRateFilmsOnly) "nur für Filme und Serien an"
-                else if (!afrActive) "in den Einstellungen aus" else frameRateMatcher.lastEvent.ifEmpty { "nicht versucht" }
-            },
+            afr = frameRateReason(),
         )
         val file = java.io.File(filesDir, de.ayutv.data.Diagnostics.WATCH_FILE)
         container.scope.launch(Dispatchers.IO) {
@@ -6363,6 +6358,25 @@ class PlayerActivity : ComponentActivity() {
     /** Bildwiederholrate richtet sich nach dem laufenden Sender/Film (schonend, siehe FrameRatePolicy). */
     private val afrActive: Boolean get() = settings.matchFrameRate && !afrFixed && !(isLive && settings.frameRateFilmsOnly)
 
+    /**
+     * Deutscher Sender (25/50 Bilder/s), aber der Fernseher läuft mit 60 Hz: warum (sonst leer). Für die Stream-Info und den
+     * Kurzbericht (29.11.: 29 min DAZN auf 59,9 Hz, ohne Grund).
+     */
+    fun frameRateReason(): String {
+        if (!::settings.isInitialized) return ""
+        val hz = stats.displayHz.takeIf { it > 0f } ?: frameRateMatcher.currentRefreshRate()
+        val fps = stats.frameRate
+        val pal = fps in 24.5f..25.5f || fps in 49.5f..50.5f
+        return when {
+            !pal || hz !in 59f..61f -> ""
+            afrFixed -> "fest 50 Hz: ${frameRateMatcher.lastEvent.ifEmpty { "nicht versucht" }}"
+            // „Nur Filme und Serien“ ist nicht „aus“.
+            settings.matchFrameRate && isLive && settings.frameRateFilmsOnly -> "nur für Filme und Serien an"
+            !afrActive -> "in den Einstellungen aus"
+            else -> frameRateMatcher.lastEvent.ifEmpty { "nicht versucht" }
+        }
+    }
+
     /** Ton-Bild-Abgleich für das Gerät in ms (positiv: Ton später), aus den Einstellungen – gilt für alle Sender. */
     var avSyncMs by mutableStateOf(0); private set
 
@@ -6622,6 +6636,8 @@ class PlayerActivity : ComponentActivity() {
                 de.ayutv.player.dna.engine.DnaLog.i(TAG, "Anzeige meldet: ${displaySeen.ifEmpty { "?" }} → $line" +
                     if (frameRateMatcher.switching) " (Wechsel der App)" else " (nicht von der App)")
                 displaySeen = line
+                // Stream-Info und Bericht: Stellten die Menüs um, stand hier weiter die Rate vom Öffnen des Senders.
+                frameRateMatcher.currentRefreshRate().takeIf { it > 0f }?.let { stats = stats.copy(displayHz = it) }
             }
         }
         runCatching {

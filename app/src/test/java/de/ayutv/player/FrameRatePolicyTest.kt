@@ -328,6 +328,76 @@ class FrameRatePolicyTest {
         assertTrue(policy.decideMenu(hz23976, hz50.id, back + FrameRatePolicy.MENU_HOLD_MS, back) is Decision.Switch)
     }
 
+    // ---------------------------------------------------------------- Wechsel unterwegs: Menü ↔ Player
+
+    /**
+     * Kurzbericht 23.12., 17:58: Die Menüs stellen auf 50 Hz um, und der Player öffnet, bevor der Fernseher so weit ist. Er
+     * sah noch 59,94 Hz, hielt daran fest und brach die Umstellung damit ab.
+     */
+    @Test
+    fun playerOpenedDuringMenuSwitchKeepsTheNewMode() {
+        val policy = FrameRatePolicy()
+        assertTrue(policy.decideMenu(hz5994, hz50.id, start, start) is Decision.Switch)
+        policy.noteSwitch(hz50.id, start, player = false)
+        policy.onContentStart(live = false, now = start + 2_000)
+        val opening = policy.decide(50f, live = false, current = hz5994, modes = modes, home = Family.PAL, now = start + 2_000)
+        assertEquals("nicht zurück auf 59,94 Hz", hz50.id, (opening as Decision.Later).holdModeId)
+        // Der Fernseher ist angekommen: fertig, kein weiterer Wechsel.
+        assertTrue(policy.decide(50f, live = false, current = hz50, modes = modes, home = Family.PAL, now = opening.atMs) is Decision.Stay)
+        assertEquals(1, policy.switchCount)
+    }
+
+    /** Dasselbe beim zweiten Versuch nach einem Rückfall: Sonst galt er sofort als gescheitert, bis zum Neustart der App. */
+    @Test
+    fun playerOpenedDuringRetryIsNotASecondFallback() {
+        val policy = FrameRatePolicy()
+        policy.noteSwitch(hz50.id, start, player = false)
+        policy.noteReached(hz50.id)
+        val seen = start + 60_000
+        policy.decideMenu(hz5994, hz50.id, seen, seen)
+        val retryAt = seen + FrameRatePolicy.FALLBACK_WAIT_MS
+        assertTrue(policy.decideMenu(hz5994, hz50.id, retryAt, seen) is Decision.Switch)
+        policy.noteSwitch(hz50.id, retryAt, player = false)
+        val opening = policy.decide(50f, live = false, current = hz5994, modes = modes, home = Family.PAL, now = retryAt + 3_000)
+        assertEquals(hz50.id, (opening as Decision.Later).holdModeId)
+        // Springt er danach wirklich zurück, bleibt es dabei: kein dritter Versuch.
+        policy.noteReached(hz50.id)
+        assertTrue(policy.decide(50f, live = false, current = hz5994, modes = modes, home = Family.PAL, now = retryAt + 30_000) is Decision.Stay)
+    }
+
+    /** Umgekehrt: Der Player stellt um und wird gleich wieder geschlossen. */
+    @Test
+    fun menusOpenedDuringPlayerSwitchKeepTheNewMode() {
+        val policy = FrameRatePolicy()
+        policy.onContentStart(live = false, now = start)
+        policy.noteSwitch(hz50.id, start, player = true)
+        val back = policy.decideMenu(hz5994, hz50.id, start + 1_500, start + 1_500)
+        assertEquals(hz50.id, (back as Decision.Later).holdModeId)
+    }
+
+    /** Kommt der Fernseher nicht an, gelten wieder die üblichen Regeln: jetzigen Modus halten, Mindestabstand, neuer Versuch. */
+    @Test
+    fun unfinishedSwitchDoesNotHoldForever() {
+        val policy = FrameRatePolicy()
+        policy.noteSwitch(hz50.id, start, player = false)
+        policy.onContentStart(live = false, now = start + 2_000)
+        val waiting = policy.decide(50f, live = false, current = hz5994, modes = modes, home = Family.PAL, now = start + 2_000) as Decision.Later
+        val late = policy.decide(50f, live = false, current = hz5994, modes = modes, home = Family.PAL, now = waiting.atMs) as Decision.Later
+        assertEquals(0, late.holdModeId)
+        assertEquals(start + MIN_GAP_MS, late.atMs)
+        assertTrue(policy.decide(50f, live = false, current = hz5994, modes = modes, home = Family.PAL, now = late.atMs) is Decision.Switch)
+    }
+
+    /** App verlassen, während umgeschaltet wird: Ab da bestimmt das System, nichts mehr festhalten. */
+    @Test
+    fun leavingTheAppEndsTheWait() {
+        val policy = FrameRatePolicy()
+        policy.noteSwitch(hz50.id, start, player = false)
+        policy.noteBackground()
+        val back = policy.decideMenu(hz5994, hz50.id, start + 5_000, start + 5_000)
+        assertEquals(0, (back as Decision.Later).holdModeId)
+    }
+
     // ---------------------------------------------------------------- Bericht: Modus verlassen, ohne dass die App es wollte
 
     /** Kurzbericht 23.12.: Beim Öffnen des Players sprang der Fernseher von den verlangten 50 auf 59,94 Hz. */
