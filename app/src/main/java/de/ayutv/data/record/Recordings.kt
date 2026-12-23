@@ -62,6 +62,12 @@ class Recordings(private val context: Context) {
     private val _all = MutableStateFlow(load())
     val all: StateFlow<List<Recording>> = _all.asStateFlow()
 
+    /**
+     * Läuft gerade eine Aufnahme oder ein Download? Dann gehört die Verbindung zum Anbieter ihnen: Viele Zugänge erlauben nur
+     * eine, und Hintergrundarbeiten (Sender-Check, Untertitel vorbereiten – beides nachts) ließen die Aufnahme abreißen.
+     */
+    val running: Boolean get() = all.value.any { it.state == Recording.State.RUNNING }
+
     fun file(r: Recording): File = File(dir, r.id + if (r.kind == Recording.Kind.DOWNLOAD) extensionOf(r.url) else ".ts")
 
     fun freeBytes(): Long = dir.usableSpace

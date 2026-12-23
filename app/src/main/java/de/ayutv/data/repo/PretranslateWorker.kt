@@ -139,7 +139,7 @@ class Pretranslation(private val context: Context, private val container: AppCon
         // Konto (Handy, Fernseher) – das zweite Lesen ließe dort das Bild alle paar Sekunden abbrechen.
         fun night() = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) in 1..6
         fun idle() = container.foreground?.get() !is de.ayutv.player.PlayerActivity &&
-            de.ayutv.player.CastService.relay == null && (manual || night())
+            de.ayutv.player.CastService.relay == null && !container.recordings.running && (manual || night())
         for (item in items(settings.subtitleLanguage, settings.subtitlesAutoOn, settings.lastTranslationTarget)) {
             if (timeLeft() < 30_000 || !idle()) break
             // Übersetzt wird in der Ruhezeit nur auf dem Gerät, nie über DeepL ([Translators.background]): Früher gingen

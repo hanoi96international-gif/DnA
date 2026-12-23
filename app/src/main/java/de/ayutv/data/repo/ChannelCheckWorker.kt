@@ -104,6 +104,9 @@ class ChannelCheck(private val context: Context, private val container: AppConta
     /** Ergebnis des letzten Laufs (für die Einstellungen). */
     val lastResult: String? get() = prefs.getString("last", null)
 
+    /** Wird die Verbindung zum Anbieter gerade gebraucht: Player offen, Aufnahme oder Download läuft (auch nachts)? */
+    private fun busy(): Boolean = container.foreground?.get() is PlayerActivity || container.recordings.running
+
     /** [quick]: nur Favoriten, Sportsender und zuletzt geschaute Sender (für „Best of“ gleich nach dem Import). */
     suspend fun run(budgetMs: Long, maxChannels: Int = Int.MAX_VALUE, quick: Boolean = false): String {
         val started = SystemClock.elapsedRealtime()
@@ -125,9 +128,9 @@ class ChannelCheck(private val context: Context, private val container: AppConta
         val weak = de.ayutv.ui.UiPerformance.reduced
         for (channel in candidates) {
             if (checked >= maxChannels || SystemClock.elapsedRealtime() - started > budgetMs) break
-            // Läuft etwas im Player: aufhören, sonst nähme der Check die einzige Verbindung beim Anbieter weg.
+            // Läuft etwas im Player oder eine Aufnahme: aufhören, sonst nähme der Check die einzige Verbindung beim Anbieter weg.
             val shown = container.foreground?.get()
-            if (shown is PlayerActivity || (weak && shown != null)) break
+            if (busy() || (weak && shown != null)) break
             val result = probe(channel, stopWhenWatching = true)
             // Mitten im Test wurde ein Sender gestartet: sofort aufgehört, nichts eintragen.
             if (result.first < 0) break
@@ -155,7 +158,7 @@ class ChannelCheck(private val context: Context, private val container: AppConta
                 val job = async(kotlinx.coroutines.Dispatchers.IO) {
                     runCatching {
                         de.ayutv.player.dna.engine.DnaProbe.videoHeight(container.http, channel.url, channel.userAgent ?: DEFAULT_AGENT) {
-                            stopped.get() || (stopWhenWatching && container.foreground?.get() is PlayerActivity)
+                            stopped.get() || (stopWhenWatching && busy())
                         }
                     }.getOrDefault(0)
                 }
