@@ -107,10 +107,11 @@ object WatchLog {
     /**
      * Letzte Wiedergabe für den Kurzbericht kürzen: Kopf (Titel, Meldungen, Engine, Technik, Abbrüche) und aus dem
      * Engine-Protokoll alles Besondere (Decoder, Start, Warnungen), von den regelmäßigen Bild-Zeilen nur die letzten
-     * [routine]. Früher standen dort schlicht die letzten 40 Zeilen – nach ein paar Minuten nur noch Bild-Zeilen, und
+     * [routine]. Warnungen (⚠) bleiben auch von weiter vorn stehen, die letzten [warnings]: Im Kurzbericht 23.12. 23:20 fehlte
+     * genau die Stelle, an der der Decoder hängen blieb. Früher standen dort schlicht die letzten 40 Zeilen – nach ein paar Minuten nur noch Bild-Zeilen, und
      * welcher Sender mit welchem Decoder lief, fehlte.
      */
-    fun sessionExcerpt(text: String, head: Int = 14, other: Int = 30, routine: Int = 12): String {
+    fun sessionExcerpt(text: String, head: Int = 14, other: Int = 30, routine: Int = 12, warnings: Int = 25): String {
         val lines = text.lines().filter { it.isNotBlank() }
         val split = lines.indexOfFirst { it.trim() == "Engine-Protokoll:" }
         if (split < 0) return lines.takeLast(head + other + routine).joinToString("\n")
@@ -119,7 +120,8 @@ object WatchLog {
         fun isRoutine(line: String) = " Bild: im Mittel " in line
         val keepRoutine = journal.indices.filter { isRoutine(journal[it]) }.takeLast(routine)
         val keepOther = journal.indices.filter { !isRoutine(journal[it]) }.takeLast(other)
-        val kept = (keepRoutine + keepOther).sorted()
+        val keepWarnings = journal.indices.filter { "⚠" in journal[it] }.takeLast(warnings)
+        val kept = (keepRoutine + keepOther + keepWarnings).distinct().sorted()
         val skipped = journal.size - kept.size
         return (top.take(1) + top.drop(1).takeLast(head - 1) +
             listOf("Engine-Protokoll" + (if (skipped > 0) " (gekürzt, $skipped Zeilen ausgelassen):" else ":")) +

@@ -248,7 +248,7 @@ class DnaEnginePlayer(
     private val surfaceCallback = object : SurfaceHolder.Callback {
         override fun surfaceCreated(h: SurfaceHolder) = core.setSurface(h.surface)
         override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
-        override fun surfaceDestroyed(h: SurfaceHolder) = core.setSurface(null)
+        override fun surfaceDestroyed(h: SurfaceHolder) = core.detachSurface()
     }
 
     /** Engine-Name für Anzeige und Fehlerbericht. */
@@ -271,6 +271,8 @@ class DnaEnginePlayer(
     val videoSurfaceView: SurfaceView? get() = videoOutput as? SurfaceView
     /** Bild-Decoder im laufenden Strom frisch anlegen (ab dem nächsten Schlüsselbild). */
     fun restartVideo(reason: String) = core.restartVideo(reason)
+    /** Für diesen Strom selbst dekodieren, weil der Decoder des Geräts nichts Brauchbares liefert; false = geht hier nicht (4K). */
+    fun switchToSoftwareVideo(reason: String): Boolean = core.switchToSoftwareVideo(reason)
     /** Ton geht an Receiver/Soundbar (nicht im Gerät dekodiert). */
     val audioPassthrough: Boolean get() = core.passthrough
 
@@ -606,7 +608,7 @@ class DnaEnginePlayer(
         holder?.removeCallback(surfaceCallback)
         holder = null
         videoOutput = null
-        if (textureSurface != null) dropTextureSurface() else core.setSurface(null)
+        if (textureSurface != null) dropTextureSurface() else core.detachSurface()
     }
 
     /** Eigene Bildfläche erst freigeben, wenn der Decoder nicht mehr hineinschreibt (das geschieht auf dem Bild-Thread). */

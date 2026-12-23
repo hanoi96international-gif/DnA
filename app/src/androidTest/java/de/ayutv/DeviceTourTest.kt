@@ -1615,6 +1615,29 @@ class DeviceTourTest {
                 Thread.sleep(1_000)
             }
         } }
+        // Player immer wieder öffnen und mitten im Bild verlassen: Danach muss der Bild-Decoder jedes Mal frei sein. Auf dem Fire TV
+        // des Nutzers hing er nach dem Verlassen, der nächste Sender war grün, dann das ganze Gerät (Kurzbericht 23.12. 23:20).
+        liveChannels.firstOrNull { it.name == "HD Test 50fps" }?.let { hd -> section("dna_leave") {
+            var slowest = 0L
+            for (round in 1..6) {
+                val scenario = launchPlayer(PlayerActivity.liveIntent(app, hd.key, null))
+                val picture = try {
+                    waitFor(20_000) { dnaPicture() }.also { Thread.sleep(300L * round) }
+                } finally {
+                    runCatching { scenario.close() }
+                }
+                assertTrue("Runde $round: kein Bild", picture)
+                val left = System.nanoTime()
+                val free = waitFor(3_000) { de.ayutv.player.dna.engine.DnaEngineCore.decoderReleaseMs() == 0L }
+                slowest = maxOf(slowest, (System.nanoTime() - left) / 1_000_000)
+                assertTrue("Runde $round: Bild-Decoder nach dem Verlassen nicht frei", free)
+            }
+            val journal = de.ayutv.player.dna.engine.DnaEngineCore.journal()
+            val stuck = journal.filter { "gab die Bildfläche in" in it || "kein neuer daneben" in it }
+            val waits = journal.filter { "Bildfläche nach" in it }
+            log("dna_leave: 6 Runden, Decoder frei spätestens $slowest ms danach, gewartet: ${waits.ifEmpty { listOf("nie über 200 ms") }}")
+            assertTrue("Decoder ließ die Bildfläche nicht los: $stuck", stuck.isEmpty())
+        } }
         liveChannels.firstOrNull { it.name == "HD Test 50fps" }?.let { hd -> section("dna_timeshift") {
             val scenario = launchPlayer(PlayerActivity.liveIntent(app, hd.key, null))
             try {

@@ -185,7 +185,7 @@ class DnaEngineCore(
     /** Frühester Zeitpunkt für den zweiten Versuch (elapsedRealtime). */
     private var createRetryAt = 0L
     private var videoFailures = 0
-    private var videoConfig: VideoConfig? = null
+    @Volatile private var videoConfig: VideoConfig? = null
 
 
     val pcmProcessors = java.util.concurrent.CopyOnWriteArrayList<PcmProcessor>()
@@ -356,6 +356,7 @@ class DnaEngineCore(
             (if (startUs > 0) ", ab ${startUs / 1_000_000} s" else "") + " · Android ${android.os.Build.VERSION.SDK_INT}, ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
         stop()
         streamKey = url
+        emergencySoftware = false
         stalls = if (live) synchronized(stallMemory) { stallMemory[url] ?: 0 } else 0
         highBitrate = false
         resetStreamFps()
@@ -471,6 +472,36 @@ class DnaEngineCore(
             feedVideo()
         }
         if (posted != true) after?.invoke()
+    }
+
+    /**
+     * Die Bildfläche verschwindet gleich (Player verlassen, Gerät schläft ein). Android verlangt, dass danach niemand mehr
+     * hineinschreibt – deshalb hier warten, bis der Decoder sie losgelassen hat (wie Media3), auch auf den eines eben beendeten
+     * Stroms. Bisher ging es sofort weiter: Der Decoder schrieb in eine Fläche, die es nicht mehr gab; auf dem Fire TV kann er
+     * dabei hängen bleiben (Kurzbericht 23.12. 23:20). Höchstens [DETACH_WAIT_MS], und nie auf einen, der schon hängt.
+     */
+    fun detachSurface() {
+        surface = null
+        val start = SystemClock.elapsedRealtime()
+        val released = java.util.concurrent.CountDownLatch(1)
+        val posted = videoHandler?.post {
+            try {
+                releaseVideo()
+            } finally {
+                released.countDown()
+            }
+        }
+        if (posted == true && !decoderReleases.hung) {
+            try {
+                released.await(DETACH_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+        decoderReleases.await((DETACH_WAIT_MS - (SystemClock.elapsedRealtime() - start)).coerceAtLeast(0))
+        val waited = SystemClock.elapsedRealtime() - start
+        if (waited >= DETACH_WAIT_MS) DnaLog.w(TAG, "Bild: Decoder gab die Bildfläche in $waited ms nicht frei")
+        else if (waited >= 200) DnaLog.i(TAG, "Bild: Bildfläche nach $waited ms frei")
     }
 
     fun setPaused(paused: Boolean) {
@@ -936,16 +967,16 @@ class DnaEngineCore(
         val vh = videoHandler
         // Freigabe läuft auf dem alten Video-Thread weiter: zählen, damit der nächste Decoder darauf warten kann.
         if (vh != null) {
-            decoderReleasesPending.incrementAndGet()
+            val ticket = decoderReleases.begin()
             val posted = vh.post {
                 try {
                     releaseVideo()
                 } finally {
-                    decoderReleaseDone()
+                    decoderReleases.done(ticket)
                     vt?.quitSafely()
                 }
             }
-            if (!posted) decoderReleaseDone()
+            if (!posted) decoderReleases.done(ticket)
         } else vt?.quitSafely()
         videoThread = null
         videoHandler = null
@@ -1249,6 +1280,28 @@ class DnaEngineCore(
         }
     }
 
+    /**
+     * Notlösung für diesen Strom: selbst dekodieren (FFmpeg), weil der Decoder des Geräts hängt oder nur leere Bilder liefert.
+     * false: geht hier nicht (Fernseher-Stick, 4K, Format).
+     */
+    fun switchToSoftwareVideo(reason: String): Boolean {
+        val cfg = videoConfig ?: return false
+        if (!emergencySoftwareSupported(cfg)) return false
+        return videoHandler?.post {
+            if (softVideo != null || surface == null) return@post
+            DnaLog.w(TAG, "Bild: eigener Software-Decoder statt des Geräts: $reason")
+            emergencySoftware = true
+            releaseVideo()
+            useSoftwareVideo = true
+            feedVideo()
+        } == true
+    }
+
+    /** Start des Stroms (siehe [generation]), für den der hängende Decoder schon gemeldet ist. */
+    private var hungGeneration = -1
+    /** Gilt für den laufenden Strom, siehe [switchToSoftwareVideo]. */
+    @Volatile private var emergencySoftware = false
+
     /** Auf dem Video-Thread: Proben an den Decoder geben, ihn bei Bedarf anlegen. Wirft nie. */
     private fun feedVideo() {
         try {
@@ -1317,7 +1370,8 @@ class DnaEngineCore(
                 // gleich der eigene – sonst kostet jeder Senderwechsel wieder mehrere Sekunden Fehlversuche.
                 // 10-Bit-H.264, das kein Decoder im Gerät kann: gleich der eigene (die anderen bleiben sonst ~20 s stumm).
                 val noDecoder = cfg.h264HighProfile && videoCandidates.isEmpty()
-                useSoftwareVideo = (noDecoder || hardwareFailedRecently(softwareKey(cfg, live))) && softVideoSupported(cfg)
+                useSoftwareVideo = (noDecoder || hardwareFailedRecently(softwareKey(cfg, live))) && softVideoSupported(cfg) ||
+                    emergencySoftware && emergencySoftwareSupported(cfg)
                 if (noDecoder) DnaLog.i(TAG, "Bild: H.264 mit ${cfg.bitDepth} Bit, Farbformat ${cfg.chroma} – kein Decoder im Gerät" +
                     (if (useSoftwareVideo) ", eigener Software-Decoder" else ""))
                 else if (useSoftwareVideo) DnaLog.i(TAG, "Bild: Decoder des Geräts scheiterten hieran schon – gleich eigener Software-Decoder")
@@ -1346,8 +1400,30 @@ class DnaEngineCore(
             // Der vorige Stream oder Player gibt seinen Decoder noch frei – der 4K-Decoder des Fire TV ist nur einmal da.
             // Kurz darauf warten, statt mit „zu hohe Anforderungen“ zu scheitern: Sonst brach der erste Start eines
             // 4K-Films ab und erst der zweite lief.
-            val waited = awaitDecoderReleases(DECODER_RELEASE_WAIT_MS)
-            if (waited > 0) DnaLog.i(TAG, "Bild: auf die Freigabe des vorigen Decoders gewartet ($waited ms)")
+            val waited = decoderReleases.await(DECODER_RELEASE_WAIT_MS)
+            if (waited > 1) DnaLog.i(TAG, "Bild: auf die Freigabe des vorigen Decoders gewartet ($waited ms)")
+            // Kommt der vorige gar nicht mehr zurück, ist der Decoder des Geräts blockiert. Ein weiterer daneben lieferte nur
+            // leere (grüne) Bilder und riss die ganze Bildausgabe des Fire TV mit. Deshalb nie einen zweiten anlegen: Handys
+            // dekodieren bis Full HD selbst, sonst anhalten und sagen, was hilft.
+            if (isHardwareName(name)) {
+                if (decoderReleases.hung) {
+                    // Jede weitere Probe ruft hier an, bis der Player angehalten hat: einmal melden genügt.
+                    if (hungGeneration == generation) return
+                    hungGeneration = generation
+                    DnaLog.w(TAG, "Bild: Der vorige Decoder hängt seit ${decoderReleases.oldestMs() / 1000} s in der Freigabe – kein neuer daneben")
+                    if (emergencySoftwareSupported(cfg)) {
+                        emergencySoftware = true
+                        useSoftwareVideo = true
+                        startSoftVideo(cfg, target)
+                    } else listener.onError(DECODER_HUNG, fatal = true)
+                    return
+                }
+                // Noch nicht fertig, aber auch noch nicht als hängend erkannt: gleich noch einmal nachsehen.
+                if (decoderReleases.oldestMs() > 0) {
+                    videoHandler?.postDelayed({ feedVideo() }, 100)
+                    return
+                }
+            }
             decoder = try {
                 VideoDecoder(cfg, target, name, generation)
             } catch (e: Exception) {
@@ -3672,30 +3748,17 @@ class DnaEngineCore(
 
     companion object {
         /** Bild-Decoder, deren Freigabe noch läuft (voriger Stream, eben geschlossener Player) – über alle Engines. */
-        private val decoderReleasesPending = java.util.concurrent.atomic.AtomicInteger()
-        private val decoderReleaseLock = Object()
+        private val decoderReleases = DecoderReleases()
+        /** So lange wartet der Hauptthread höchstens, bis der Decoder die Bildfläche losgelassen hat (wie Media3). Üblich: unter 0,3 s. */
+        private const val DETACH_WAIT_MS = 2_000L
+        /** Abbruch, weil der Decoder des Geräts blockiert ist – Wiederholen ändert daran nichts, nur ein Neustart. */
+        const val DECODER_HUNG = "Bild-Decoder des Geräts hängt"
+        /** So lange läuft die Freigabe des vorigen Bild-Decoders schon (ms), 0 = keine (Rundgang, Bericht). */
+        fun decoderReleaseMs(): Long = decoderReleases.oldestMs()
         /** So lange höchstens auf die Freigabe warten, ehe der neue Decoder trotzdem angelegt wird. */
         private const val DECODER_RELEASE_WAIT_MS = 1_500L
         /** Pause vor dem zweiten Versuch, wenn der Gerätedecoder belegt war. */
         private const val DECODER_RETRY_MS = 600L
-
-        private fun decoderReleaseDone() {
-            if (decoderReleasesPending.decrementAndGet() <= 0) synchronized(decoderReleaseLock) { decoderReleaseLock.notifyAll() }
-        }
-
-        /** Warten, bis laufende Freigaben fertig sind (höchstens [maxMs]); gewartete Zeit in ms, 0 = nichts lief. */
-        private fun awaitDecoderReleases(maxMs: Long): Long {
-            if (decoderReleasesPending.get() <= 0) return 0
-            val start = SystemClock.elapsedRealtime()
-            synchronized(decoderReleaseLock) {
-                while (decoderReleasesPending.get() > 0) {
-                    val left = maxMs - (SystemClock.elapsedRealtime() - start)
-                    if (left <= 0) break
-                    try { decoderReleaseLock.wait(left) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
-                }
-            }
-            return (SystemClock.elapsedRealtime() - start).coerceAtLeast(1)
-        }
 
         /** Hauptthread: so alt darf der zuletzt berechnete Uhrwert sein, um ohne Abfrage der Tonausgabe weiterzurechnen. */
         private const val MAIN_CLOCK_MAX_AGE_MS = 2_000L
@@ -3731,6 +3794,13 @@ class DnaEngineCore(
             runCatching { am.getMemoryInfo(info) }
             return (!am.isLowRamDevice && info.totalMem >= 2_560L * 1024 * 1024).also { softVideoKnown = it }
         }
+
+        /**
+         * Notlösung, wenn der Decoder des Geräts hängt oder nur leere Bilder liefert: auf Handys bis Full HD selbst dekodieren.
+         * Nicht auf Fernseher-Sticks: Volle Last auf allen Kernen macht ein Gerät noch wärmer, das ohnehin neu starten muss.
+         */
+        internal fun emergencySoftwareSupported(cfg: VideoConfig): Boolean = !isTv &&
+            (softVideoSupported(cfg) || NativeVideo.supports(cfg.mime) && cfg.width.toLong() * cfg.height <= 1920L * 1088)
 
         /**
          * Auf Fernseher-Sticks nur für H.264 mit 10 Bit bis Full HD: Das kann dort kein Decoder im Gerät (es gäbe gar kein

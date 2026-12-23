@@ -75,6 +75,7 @@ object Diagnostics {
             context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(memory)
             val disk = StatFs(context.filesDir.path)
             out.append("Arbeitsspeicher ${memory.totalMem / MB} MB, frei ${memory.availMem / MB} MB" + (if (memory.lowMemory) " (knapp)" else "") + '\n')
+            DeviceHeat.now(context)?.let { out.append("Wärme des Geräts: ${DeviceHeat.label(it)}\n") }
             // Belege für Speicher-Abstürze („vom System beendet: zu wenig Speicher“): was die App selbst belegt, wie viel
             // Heap sie haben darf und wie groß der Player-Vorrat zuletzt sein durfte (vorher nur geschätzt).
             val am = context.getSystemService(ActivityManager::class.java)

@@ -924,17 +924,16 @@ class PlayerActivity : ComponentActivity() {
      * 12.12.: DAZN 1 lief laut Engine normal, der Fernseher zeigte nur eine lila Fläche. Ins Engine-Protokoll kommt jeder
      * Wechsel (mit Inhalt, schwarz, einfarbig lila …) – so sagt der nächste Bericht, ob das Bild schon im Decoder kaputt
      * war oder erst hinter dem Gerät (HDMI, Fernseher). Bleibt die Fläche lila oder grün, während der Decoder weiter
-     * Bilder liefert, wird er einmal je Stream frisch angelegt.
+     * Bilder liefert, wird er ersetzt (siehe [PictureFault]).
      */
     private var frameProbe: FrameProbe? = null
+    private val heat = de.ayutv.data.DeviceHeat()
     private var probeTick = 0
     /** Beginn des Streams für die Bild-Probe (elapsedRealtime): danach seltener prüfen. */
     private var probeStreamSince = 0L
     private var probeGeneration = -1
     private var probeLast: FrameLook.Kind? = null
-    private var probeFaultSinceMs = 0L
-    private var probeFaultFrames = 0
-    private var probeRestarted = false
+    private var probeFault = PictureFault()
     private var probeErrorLogged = false
     private var probeStuckLogged = false
     /** Letztes Ergebnis mit Uhrzeit, für den Fehlerbericht (Zeile „Bild:“). */
@@ -965,8 +964,9 @@ class PlayerActivity : ComponentActivity() {
         // In der ersten Minute je Stream alle [PROBE_EVERY_S] s, danach seltener, solange das Bild Inhalt zeigt: Jede Probe
         // kopiert die Bildfläche über die Grafik. Auffälliges Bild (schwarz, lila, grün …): wieder im schnellen Takt.
         val calm = probeGeneration == streamGeneration && SystemClock.elapsedRealtime() - probeStreamSince >= PROBE_FAST_MS &&
-            probeFaultSinceMs == 0L && probeLast == FrameLook.Kind.CONTENT
-        if (++probeTick % (if (calm) PROBE_CALM_EVERY_S else PROBE_EVERY_S) != 0) return
+            !probeFault.suspicious && probeLast == FrameLook.Kind.CONTENT
+        // Verdacht auf ein kaputtes Bild: jede Sekunde, damit es nach zwei Sekunden repariert ist und nicht nach zehn.
+        if (++probeTick % (if (probeFault.suspicious) 1 else if (calm) PROBE_CALM_EVERY_S else PROBE_EVERY_S) != 0) return
         val engine = dna ?: return
         // Nur das Bild hier im Fenster, ohne Menü darüber (die Kopie läuft auf dem Grafik-Thread der Oberfläche).
         if (inPip || mirrorDisplay != null || castingRemote || overlay != Overlay.NONE || !p.isPlaying) return
@@ -974,8 +974,7 @@ class PlayerActivity : ComponentActivity() {
             probeGeneration = streamGeneration
             probeStreamSince = SystemClock.elapsedRealtime()
             probeLast = null
-            probeFaultSinceMs = 0L
-            probeRestarted = false
+            probeFault = PictureFault()
         }
         val view = engine.videoSurfaceView ?: return
         val probe = frameProbe ?: FrameProbe().also { frameProbe = it }
@@ -1013,23 +1012,22 @@ class PlayerActivity : ComponentActivity() {
             else de.ayutv.player.dna.engine.DnaLog.i(PROBE_TAG, text)
             probeLast = look.kind
         }
-        if (!look.colorFault) {
-            probeFaultSinceMs = 0L
-            return
+        // Liefert der Decoder weiter Bilder und bleibt die Fläche trotzdem einfarbig: frisch anlegen, dann selbst dekodieren.
+        val step = probeFault.onLook(look, SystemClock.elapsedRealtime(), framesBefore)
+        if (step == PictureFault.Step.NONE) return
+        val what = "Bild am Gerät ${look.describe()} seit ${probeFault.lastedMs / 1000} s, ${probeFault.delivered} Bilder von $decoder"
+        val software = step == PictureFault.Step.SOFTWARE && engine.switchToSoftwareVideo(what)
+        statusHistory += "$time $what – " + when {
+            step == PictureFault.Step.RESTART -> "Bild-Decoder neu"
+            software -> "eigener Software-Decoder"
+            else -> "auch ein neuer Decoder half nicht"
         }
-        val now = SystemClock.elapsedRealtime()
-        if (probeFaultSinceMs == 0L) {
-            probeFaultSinceMs = now
-            probeFaultFrames = framesBefore
-            return
-        }
-        // Liefert der Decoder weiter Bilder und bleibt die Fläche trotzdem einfarbig: Decoder frisch (einmal je Stream).
-        val delivered = engine.renderedFrames - probeFaultFrames
-        if (!probeRestarted && now - probeFaultSinceMs >= PROBE_FAULT_MS && delivered >= PROBE_FAULT_FRAMES) {
-            probeRestarted = true
-            statusHistory += "$time Bild am Gerät ${look.kind.label} seit ${(now - probeFaultSinceMs) / 1000} s, " +
-                "Decoder $decoder lieferte $delivered Bilder – Bild-Decoder neu"
-            engine.restartVideo("Bild am Gerät ${look.describe()} seit ${(now - probeFaultSinceMs) / 1000} s, $delivered Bilder geliefert")
+        if (step == PictureFault.Step.RESTART) engine.restartVideo(what)
+        else if (!software) {
+            // Nicht weiter gegen einen kaputten Decoder anspielen: anhalten, bevor die ganze Bildausgabe hängt.
+            engine.stop()
+            fatalError = true
+            message = DECODER_RESTART_TEXT
         }
     }
 
@@ -6952,6 +6950,12 @@ class PlayerActivity : ComponentActivity() {
                 }
                 return
             }
+            // Der Decoder des Geräts ist blockiert: nicht weiter versuchen (jeder neue Decoder daneben verschlimmert es).
+            if (error.message == de.ayutv.player.dna.engine.DnaEngineCore.DECODER_HUNG) {
+                fatalError = true
+                message = DECODER_RESTART_TEXT
+                return
+            }
             if (decoderStorm(error)) return
             when {
                 // Fehler während des HDMI-Moduswechsels: einfach weiterspielen, nichts umbauen.
@@ -7376,6 +7380,15 @@ class PlayerActivity : ComponentActivity() {
         // Fürs Engine-Protokoll: wann der Player vorn war bzw. verlassen wurde (Kurzbericht 12.12.: Endete die Wiedergabe
         // durch Zurück, durch das System oder weil das Gerät schlafen ging? Das Protokoll hörte einfach auf).
         de.ayutv.player.dna.engine.DnaLog.i(TAG, "Player im Vordergrund")
+        heat.start(this) { level, text ->
+            de.ayutv.player.dna.engine.DnaLog.i(TAG, "Wärme des Geräts: $text")
+            if (level >= de.ayutv.data.DeviceHeat.HOT) {
+                val notice = "Das Gerät ist heiß ($text). Bitte kurz Pause machen und für Luft sorgen."
+                statusHistory += notice
+                message = notice
+                handler.postDelayed({ if (message == notice) message = null }, 15_000)
+            }
+        }
         de.ayutv.data.PlaybackBeacon.start(this)
         watchPresence()
         // Läuft es auf dem Fernseher, bleibt das Handy die Fernbedienung (kein Neustart hier).
@@ -7409,6 +7422,7 @@ class PlayerActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         de.ayutv.player.dna.engine.DnaLog.i(TAG, "Player nicht mehr sichtbar (verlassen, Startseite oder Gerät schläft)")
+        heat.stop()
         val stopped: Any = this
         val stopContext = applicationContext
         container.scope.launch(Dispatchers.IO) { de.ayutv.data.PlaybackBeacon.stop(stopContext, stopped) }
@@ -7699,10 +7713,8 @@ class PlayerActivity : ComponentActivity() {
         /** Bild-Probe, wenn das Bild seit [PROBE_FAST_MS] in Ordnung ist: alle so viele Sekunden. */
         private const val PROBE_CALM_EVERY_S = 30
         private const val PROBE_FAST_MS = 60_000L
-        /** So lange (ms) einfarbig lila/grün bei laufendem Decoder, dann wird er frisch angelegt. */
-        private const val PROBE_FAULT_MS = 9_000L
-        /** … und mindestens so viele Bilder hat der Decoder in der Zeit geliefert (sonst steht er, das fängt der Watchdog). */
-        private const val PROBE_FAULT_FRAMES = 100
+        private const val DECODER_RESTART_TEXT = "Der Bild-Decoder dieses Geräts hängt. Bitte das Gerät neu starten – beim Fire TV den " +
+            "Stecker kurz ziehen. Danach läuft alles wieder."
         /** Kopie länger unterwegs: einmal ins Protokoll (Grafik des Geräts hängt). */
         private const val PROBE_STUCK_MS = 15_000L
         private const val PROBE_TAG = "AyuProbe"

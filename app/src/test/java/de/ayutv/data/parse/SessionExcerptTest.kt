@@ -31,4 +31,15 @@ class SessionExcerptTest {
         assertEquals("15.11. 16:16 · Film\nEngine: DNA Engine\nEngine-Protokoll:\n  16:00:00.000 Video: decoder-a", WatchLog.sessionExcerpt(text))
         assertEquals("a\nb", WatchLog.sessionExcerpt("a\n\nb"))
     }
+
+    @Test
+    fun warningsStayEvenFromFarBack() {
+        // Kurzbericht 23.12. 23:20: Der Decoder hing um 23:14, der Bericht zeigte nur Bild-Zeilen und den nächsten Sender.
+        val journal = listOf("  23:14:05.000 ⚠ Bild-Decoder gestört") + (1..60).map { "  23:15:%02d.000 Spulen".format(it % 60) } +
+            (1..60).map { "  23:16:%02d.000 Bild: im Mittel -37 ms spät".format(it % 60) }
+        val out = WatchLog.sessionExcerpt((listOf("23.12. 23:16 · Sender", "Engine-Protokoll:") + journal).joinToString("\n")).lines()
+        assertEquals("  23:14:05.000 ⚠ Bild-Decoder gestört", out[2])
+        assertEquals("Engine-Protokoll (gekürzt, 78 Zeilen ausgelassen):", out[1])
+        assertEquals(2 + 1 + 30 + 12, out.size)
+    }
 }
