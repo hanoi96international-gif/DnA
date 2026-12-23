@@ -255,8 +255,10 @@ fun LiveScreen(app: AppState) {
                         val at = shown.indexOfFirst { it.key == restoreKey }
                         if (at < 0) return@LaunchedEffect
                         listState.scrollToItem((at - 3).coerceAtLeast(0))
-                        withFrameNanos { }
-                        runCatching { restore.requestFocus() }
+                        repeat(20) {
+                            withFrameNanos { }
+                            if (restore.focusNow()) return@LaunchedEffect
+                        }
                     }
                     LazyColumn(state = listState, modifier = Modifier.fillMaxSize().appear(group, 32.dp, 220).onPreviewKeyEvent { e ->
                         val list = moving

@@ -4,6 +4,7 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 
 /**
@@ -20,3 +21,10 @@ fun Modifier.keepVerticalFocus(): Modifier = this
     }
     // Eigene Gruppe außen herum, damit ein focusRestorer innen sein eigenes onExit behält.
     .focusGroup()
+
+/**
+ * Fokus auf dieses Element setzen; true nur, wenn er danach wirklich dort liegt. `requestFocus()` meldet ein Ziel, das
+ * noch nicht auf dem Bildschirm ist, inzwischen nur noch im Protokoll und wirft nichts mehr: Alle „versuche es, bis es
+ * klappt“-Schleifen hielten deshalb schon den ersten Versuch für gelungen, und der Fokus blieb irgendwo anders.
+ */
+fun FocusRequester.focusNow(): Boolean = runCatching { requestFocus(FocusDirection.Enter) }.getOrDefault(false)

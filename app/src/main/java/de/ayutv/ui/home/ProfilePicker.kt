@@ -1,5 +1,6 @@
 package de.ayutv.ui.home
 
+import de.ayutv.ui.components.focusNow
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -50,10 +51,11 @@ import kotlinx.coroutines.launch
 
 /** Kleiner Knopf oben auf der Startseite: aktives Profil, öffnet die Auswahl. */
 @Composable
-fun ProfileChip(onClick: () -> Unit) {
+fun ProfileChip(modifier: Modifier = Modifier, onClick: () -> Unit) {
     val profile by LocalContainer.current.profiles.active.collectAsStateWithLifecycle()
     Surface(
         onClick = onClick,
+        modifier = modifier,
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(20.dp)),
         colors = ClickableSurfaceDefaults.colors(containerColor = AyuColors.Surface, focusedContainerColor = AyuColors.AccentSoft),
     ) {
@@ -73,6 +75,8 @@ fun ProfilePicker(onClose: () -> Unit) {
     var adding by remember { mutableStateOf(false) }
     var pinFor by remember { mutableStateOf<Profile?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
+    // Löschen erst beim zweiten langen Druck: Favoriten und Verlauf des Profils sind danach weg.
+    var pendingDelete by remember { mutableStateOf<String?>(null) }
     val first = remember { FocusRequester() }
 
     fun choose(p: Profile) {
@@ -94,7 +98,21 @@ fun ProfilePicker(onClose: () -> Unit) {
                     Surface(
                         onClick = { choose(p) },
                         onLongClick = {
-                            info = if (profiles.remove(p)) "„${p.name}“ gelöscht" else "Das aktive Profil lässt sich nicht löschen"
+                            scope.launch {
+                                info = when {
+                                    p.id == active.id -> "Das aktive Profil lässt sich nicht löschen"
+                                    // Aus einem Kinderprofil heraus nichts löschen (sonst wären die Favoriten der Eltern weg).
+                                    profiles.needsPin() -> "Im Kinderprofil lassen sich keine Profile löschen"
+                                    pendingDelete != p.id -> {
+                                        pendingDelete = p.id
+                                        "Nochmal lange OK: „${p.name}“ mit Favoriten und Verlauf löschen"
+                                    }
+                                    else -> {
+                                        pendingDelete = null
+                                        if (profiles.remove(p)) "„${p.name}“ gelöscht" else "Das Profil lässt sich nicht löschen"
+                                    }
+                                }
+                            }
                         },
                         modifier = if (p.id == active.id) Modifier.focusRequester(first) else Modifier,
                         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(18.dp)),
@@ -127,7 +145,7 @@ fun ProfilePicker(onClose: () -> Unit) {
             Spacer(Modifier.height(16.dp))
             Text(
                 "Jedes Profil hat eigene Favoriten und „Weiter schauen“. Kinderprofile halten die Kindersicherung gesperrt " +
-                    "(PIN unter Einstellungen → Kindersicherung). Lange OK löscht ein Profil.",
+                    "(PIN unter Einstellungen → Kindersicherung). Zweimal lange OK löscht ein Profil.",
                 color = AyuColors.TextSecondary,
                 fontSize = 13.sp,
             )
@@ -174,8 +192,8 @@ fun ProfilePicker(onClose: () -> Unit) {
         }
     }
     LaunchedEffect(Unit) {
-        repeat(5) {
-            if (runCatching { first.requestFocus() }.isSuccess) return@LaunchedEffect
+        repeat(20) {
+            if (first.focusNow()) return@LaunchedEffect
             delay(16)
         }
     }

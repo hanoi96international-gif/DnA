@@ -2,6 +2,7 @@
 
 package de.ayutv.player
 
+import de.ayutv.ui.components.focusNow
 import de.ayutv.data.parse.headlineWithBadge
 import de.ayutv.data.parse.headline
 import android.graphics.Color as AndroidColor
@@ -892,8 +893,8 @@ private fun ChannelListOverlay(activity: PlayerActivity) {
                 }
             }
             LaunchedEffect(activity.groupChoices.size) {
-                repeat(5) {
-                    if (runCatching { groupFocus.requestFocus() }.isSuccess) return@LaunchedEffect
+                repeat(20) {
+                    if (groupFocus.focusNow()) return@LaunchedEffect
                     delay(16)
                 }
             }
@@ -919,8 +920,8 @@ private fun ChannelListOverlay(activity: PlayerActivity) {
     LaunchedEffect(channels, activity.groupMode) {
         if (activity.groupMode) return@LaunchedEffect
         // Warten, bis die Zeile komponiert ist, dann den aktuellen Sender fokussieren.
-        repeat(5) {
-            if (runCatching { focusRequester.requestFocus() }.isSuccess) return@LaunchedEffect
+        repeat(20) {
+            if (focusRequester.focusNow()) return@LaunchedEffect
             delay(16)
         }
     }
@@ -1045,8 +1046,8 @@ internal fun FocusOnOpen(requester: FocusRequester) {
     // Fernbedienung/Tasten (auch auf Geräten mit Touchscreen) braucht es den Fokus, sonst gehen die Tasten ins Leere.
     if (usingTouch && !isTvDevice) return
     LaunchedEffect(requester) {
-        repeat(8) {
-            if (runCatching { requester.requestFocus() }.isSuccess) return@LaunchedEffect
+        repeat(20) {
+            if (requester.focusNow()) return@LaunchedEffect
             delay(16)
         }
     }
@@ -1349,8 +1350,8 @@ private fun LanguagePicker(activity: PlayerActivity) {
         }
     }
     LaunchedEffect(Unit) {
-        repeat(5) {
-            if (runCatching { firstItem.requestFocus() }.isSuccess) return@LaunchedEffect
+        repeat(20) {
+            if (firstItem.focusNow()) return@LaunchedEffect
             delay(16)
         }
     }
@@ -1398,8 +1399,8 @@ private fun EpgPicker(activity: PlayerActivity) {
         }
     }
     LaunchedEffect(choices.isNotEmpty()) {
-        repeat(5) {
-            if (runCatching { firstItem.requestFocus() }.isSuccess) return@LaunchedEffect
+        repeat(20) {
+            if (firstItem.focusNow()) return@LaunchedEffect
             delay(16)
         }
     }
@@ -1426,8 +1427,8 @@ private fun PipPicker(activity: PlayerActivity, choices: List<Pair<de.ayutv.data
         }
     }
     LaunchedEffect(choices.isNotEmpty()) {
-        repeat(5) {
-            if (runCatching { firstItem.requestFocus() }.isSuccess) return@LaunchedEffect
+        repeat(20) {
+            if (firstItem.focusNow()) return@LaunchedEffect
             delay(16)
         }
     }

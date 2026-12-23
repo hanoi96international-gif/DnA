@@ -148,8 +148,8 @@ private fun MenuTitle(text: String, back: (() -> Unit)? = null) {
 @Composable
 private fun FocusOnOpen(requester: FocusRequester) {
     LaunchedEffect(requester) {
-        repeat(8) {
-            if (runCatching { requester.requestFocus() }.isSuccess) return@LaunchedEffect
+        repeat(20) {
+            if (requester.focusNow()) return@LaunchedEffect
             delay(16)
         }
     }
@@ -398,8 +398,8 @@ fun SubtitleLanguagePanel(app: AppState, modifier: Modifier = Modifier, onPick: 
         }
     }
     LaunchedEffect(Unit) {
-        repeat(5) {
-            if (runCatching { first.requestFocus() }.isSuccess) return@LaunchedEffect
+        repeat(20) {
+            if (first.focusNow()) return@LaunchedEffect
             delay(16)
         }
     }

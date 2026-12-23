@@ -682,8 +682,10 @@ private fun ChannelPanel(app: AppState, live: Playback.Live, modifier: Modifier,
 
     LaunchedEffect(groupIndex) {
         state.scrollToItem((at - 4).coerceAtLeast(0))
-        withFrameNanos { }
-        runCatching { current.requestFocus() }
+        repeat(20) {
+            withFrameNanos { }
+            if (current.focusNow()) return@LaunchedEffect
+        }
     }
 
     fun switchGroup(delta: Int) {

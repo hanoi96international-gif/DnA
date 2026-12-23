@@ -1,5 +1,6 @@
 package de.ayutv.ui.vod
 
+import de.ayutv.ui.components.focusNow
 import de.ayutv.data.parse.Hid
 
 import de.ayutv.ui.components.appear
@@ -54,6 +55,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,10 +90,13 @@ fun MoviesScreen() {
     // vorzeitigen Rückgaben, damit es nach der Detailseite eines Films beim geöffneten Raster bleibt.
     val drill = de.ayutv.ui.components.rememberDrillDown()
     val context = LocalContext.current
-    val categories by content.vodCategories.collectAsStateWithLifecycle(emptyList())
+    // null = lädt noch: sonst blitzte beim Öffnen kurz „Keine Filme“ auf.
+    val loadedCategories by content.vodCategories.collectAsStateWithLifecycle(null)
+    val categories = loadedCategories.orEmpty()
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    val active = selected ?: categories.firstOrNull()?.name
+    val active = shownCategory(selected, categories.map { it.name })
 
+    if (loadedCategories == null) return
     if (categories.isEmpty()) {
         EmptyHint("Keine Filme", "Diese Playlist enthält keine Filme. Xtream-Zugänge laden Filme automatisch.")
         return
@@ -100,9 +105,11 @@ fun MoviesScreen() {
     val scope = rememberCoroutineScope()
     // Detailseite eines Films; das Raster behält seine Stelle für die Rückkehr.
     var openMovie by remember { mutableStateOf<VodEntity?>(null) }
-    val gridState = rememberLazyGridState()
+    // Je Kategorie eine eigene Stelle: Eine andere Kategorie begann sonst mitten in der Liste.
+    val gridState = androidx.compose.runtime.key(active) { rememberLazyGridState() }
+    val back = remember { PosterReturn() }
     openMovie?.let { movie ->
-        BackHandler { openMovie = null }
+        BackHandler { openMovie = null; back.key = movie.key }
         // Detailseite gleitet von rechts herein (Zurück: das Raster erscheint wieder, siehe unten).
         androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().appear(movie.key, 72.dp)) { MovieDetail(movie) }
         return
@@ -135,6 +142,7 @@ fun MoviesScreen() {
         ) {
             items(movies, key = { it.key }) { movie ->
                 PosterCard(
+                    modifier = back.on(movie.key),
                     title = movie.name,
                     image = movie.poster,
                     subtitle = movie.rating?.let { "★ $it" },
@@ -144,6 +152,35 @@ fun MoviesScreen() {
         }
         }
     }
+    back.Focus(movies.isNotEmpty())
+}
+
+/** Gewählte Kategorie; gibt es sie nach dem Aktualisieren nicht mehr (umbenannt, ausgeblendet), die erste. */
+private fun shownCategory(selected: String?, names: List<String>): String? = selected?.takeIf { it in names } ?: names.firstOrNull()
+
+/** Zurück aus einer Detailseite: Der Fokus kommt wieder auf das Poster, von dem man kam (sonst fiel er in die Seitenleiste). */
+private class PosterReturn {
+    var key by mutableStateOf<String?>(null)
+    private val requester = FocusRequester()
+
+    fun on(poster: String): Modifier = if (poster == key) Modifier.focusRequester(requester) else Modifier
+
+    @Composable
+    fun Focus(loaded: Boolean) {
+        val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+        LaunchedEffect(key, loaded) {
+            if (key == null || !loaded) return@LaunchedEffect
+            var there = false
+            for (i in 0 until 40) {
+                there = requester.focusNow()
+                if (there) break
+                kotlinx.coroutines.delay(16)
+            }
+            // Das Poster steht nicht in dieser Kategorie (Serie von der Startseite oder aus der Suche geöffnet): in den Inhalt.
+            if (!there) focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Right)
+            key = null
+        }
+    }
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -151,17 +188,22 @@ fun MoviesScreen() {
 fun SeriesScreen(openSeries: SeriesEntity?, onOpenSeries: (SeriesEntity?) -> Unit) {
     // Wie bei Filmen: geöffnete Kategorie ohne Kategorienspalte, auch nach der Detailseite einer Serie.
     val drill = de.ayutv.ui.components.rememberDrillDown()
+    val content = LocalContainer.current.content
+    val loadedCategories by content.seriesCategories.collectAsStateWithLifecycle(null)
+    val categories = loadedCategories.orEmpty()
+    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    val active = shownCategory(selected, categories.map { it.name })
+    // Vor der Rückgabe für die Detailseite: Kategorie und Stelle im Raster bleiben, solange eine Serie offen ist (bisher
+    // stand man nach Zurück wieder ganz oben in der ersten Kategorie).
+    val gridState = androidx.compose.runtime.key(active) { rememberLazyGridState() }
+    val back = remember { PosterReturn() }
     if (openSeries != null) {
-        BackHandler { onOpenSeries(null) }
+        BackHandler { onOpenSeries(null); back.key = openSeries.key }
         androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().appear(openSeries.key, 72.dp)) { SeriesDetail(openSeries) }
         return
     }
 
-    val content = LocalContainer.current.content
-    val categories by content.seriesCategories.collectAsStateWithLifecycle(emptyList())
-    var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    val active = selected ?: categories.firstOrNull()?.name
-
+    if (loadedCategories == null) return
     if (categories.isEmpty()) {
         EmptyHint("Keine Serien", "Serien werden über Xtream-Zugänge geladen.")
         return
@@ -188,6 +230,7 @@ fun SeriesScreen(openSeries: SeriesEntity?, onOpenSeries: (SeriesEntity?) -> Uni
         if (drill.isOpen) de.ayutv.ui.components.DrillTitle(active.orEmpty(), onBack = { drill.close() })
         LazyVerticalGrid(
             columns = GridCells.Adaptive(150.dp),
+            state = gridState,
             modifier = Modifier.weight(1f).fillMaxWidth().drillContent(drill).focusRestorer(),
             contentPadding = PaddingValues(24.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -195,6 +238,7 @@ fun SeriesScreen(openSeries: SeriesEntity?, onOpenSeries: (SeriesEntity?) -> Uni
         ) {
             items(series, key = { it.key }) { item ->
                 PosterCard(
+                    modifier = back.on(item.key),
                     title = item.name,
                     image = item.cover,
                     subtitle = item.rating?.let { "★ $it" },
@@ -204,6 +248,7 @@ fun SeriesScreen(openSeries: SeriesEntity?, onOpenSeries: (SeriesEntity?) -> Uni
         }
         }
     }
+    back.Focus(series.isNotEmpty())
 }
 
 private fun VodEntity.request() = VodRequest(key, HistoryKind.VOD, name, category, poster, url)
@@ -226,9 +271,9 @@ private fun MovieDetail(movie: VodEntity) {
     }
     val i = info
     val resumeMs = history?.let { h ->
-        h.positionMs.takeIf { it > 60_000 && (h.durationMs == 0L || it < h.durationMs * 0.95) }
+        h.positionMs.takeIf { it > 60_000 && !de.ayutv.data.repo.ContinueWatching.isFinished(h) }
     }
-    val watched = history?.let { it.durationMs > 0 && it.positionMs >= it.durationMs * 0.95 } == true
+    val watched = history?.let { SeriesProgress.watched(it.positionMs, it.durationMs) } == true
 
     Box(Modifier.fillMaxSize()) {
         de.ayutv.ui.components.PosterGlow(movie.poster ?: i?.poster)
@@ -308,8 +353,8 @@ private fun MovieDetail(movie: VodEntity) {
         }
     }
     LaunchedEffect(Unit) {
-        repeat(5) {
-            if (runCatching { playFocus.requestFocus() }.isSuccess) return@LaunchedEffect
+        repeat(20) {
+            if (playFocus.focusNow()) return@LaunchedEffect
             kotlinx.coroutines.delay(16)
         }
     }
@@ -331,6 +376,9 @@ private fun clockText(ms: Long): String {
     return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
 }
 
+/** So oft wird die Folgenliste geladen, bevor eine Meldung kommt. */
+private const val EPISODE_TRIES = 3
+
 @Composable
 private fun SeriesDetail(series: SeriesEntity) {
     val container = LocalContainer.current
@@ -344,9 +392,15 @@ private fun SeriesDetail(series: SeriesEntity) {
     val progress = remember(history) { history.associateBy { de.ayutv.data.parse.Episodes.episodeIdOf(it.key).orEmpty() } }
 
     LaunchedEffect(series.key) {
-        runCatching { content.episodes(series) }
-            .onSuccess { episodes = it }
-            .onFailure { error = it.message ?: "Episoden konnten nicht geladen werden" }
+        // Kurze Störung beim Anbieter oder im Proxy: von selbst noch einmal versuchen, statt mit einer Meldung aufzuhören.
+        for (attempt in 1..EPISODE_TRIES) {
+            val result = runCatching { content.episodes(series) }
+            result.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+            result.onSuccess { episodes = it; error = null }
+            if (result.isSuccess) break
+            if (attempt == EPISODE_TRIES) error = "Die Folgen ließen sich nicht laden (${result.exceptionOrNull()?.message ?: "keine Antwort"}). Zurück und Serie neu öffnen versucht es noch einmal."
+            else kotlinx.coroutines.delay(attempt * 2_000L)
+        }
     }
 
     val list = episodes
@@ -354,6 +408,28 @@ private fun SeriesDetail(series: SeriesEntity) {
     // Weiter mit der angefangenen Folge oder der nach der zuletzt gesehenen.
     val upNext = remember(list, progress) { list?.let { SeriesProgress.upNext(it.map { e -> e.first }, progress.mapValues { (_, h) -> h.positionMs to h.durationMs }) } }
     val activeSeason = if (season in seasons) season else upNext?.season ?: seasons.firstOrNull() ?: 1
+    // Fokus: gleich auf „Merken“ (ist sofort da), sobald die Folgen geladen sind auf „Weiter mit …“ bzw. die Staffel –
+    // aber nur, wenn er noch dort steht. Ohne das lag er nach dem Öffnen in der Seitenleiste.
+    val markFocus = remember(series.key) { FocusRequester() }
+    val startFocus = remember(series.key) { FocusRequester() }
+    var onMark by remember(series.key) { mutableStateOf(false) }
+    // Per Touch keine Markierung (die hervorgehobene Schaltfläche sähe aus wie gedrückt).
+    val byTouch = de.ayutv.ui.components.usingTouch && !de.ayutv.ui.components.isTvDevice
+    LaunchedEffect(series.key) {
+        if (!byTouch) for (i in 0 until 20) {
+            if (markFocus.focusNow()) break
+            kotlinx.coroutines.delay(16)
+        }
+    }
+    LaunchedEffect(series.key, list.isNullOrEmpty()) {
+        if (list.isNullOrEmpty()) return@LaunchedEffect
+        // Der Verlauf kommt einen Augenblick nach den Folgen: kurz warten, sonst stünde der Fokus auf der Staffel.
+        kotlinx.coroutines.delay(150)
+        for (i in 0 until 20) {
+            if (!onMark || startFocus.focusNow()) break
+            kotlinx.coroutines.delay(16)
+        }
+    }
     fun play(episode: XtreamEpisode, url: String) = PlayerActivity.startVod(
         context,
         VodRequest(
@@ -384,7 +460,10 @@ private fun SeriesDetail(series: SeriesEntity) {
             series.rating?.let { Text("★ $it", color = AyuColors.Accent) }
             val marked by content.favoriteKeys.collectAsStateWithLifecycle(emptyList())
             Spacer(Modifier.height(8.dp))
-            OutlinedButton(onClick = { scope.launch { content.toggleFavorite(series.key) } }) {
+            OutlinedButton(
+                onClick = { scope.launch { content.toggleFavorite(series.key) } },
+                modifier = Modifier.focusRequester(markFocus).onFocusChanged { onMark = it.hasFocus },
+            ) {
                 Text(if (series.key in marked) "★ Auf meiner Liste" else "☆ Merken")
             }
             series.plot?.let {
@@ -403,6 +482,7 @@ private fun SeriesDetail(series: SeriesEntity) {
                         items(seasons) { s ->
                             Surface(
                                 onClick = { season = s },
+                                modifier = if (upNext == null && s == activeSeason) Modifier.focusRequester(startFocus) else Modifier,
                                 shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(20.dp)),
                                 colors = ClickableSurfaceDefaults.colors(
                                     containerColor = if (s == activeSeason) AyuColors.AccentSoft else AyuColors.Surface,
@@ -418,7 +498,7 @@ private fun SeriesDetail(series: SeriesEntity) {
                         val url = list.firstOrNull { it.first.id == next.id }?.second
                         if (url != null) {
                             val started = progress[next.id]?.positionMs?.let { it > 60_000 } == true
-                            Button(onClick = { play(next, url) }) {
+                            Button(onClick = { play(next, url) }, modifier = Modifier.focusRequester(startFocus)) {
                                 Text("▶ ${if (started) "Weiterschauen" else "Weiter mit"}: S${next.season} E${next.episode}")
                             }
                         }

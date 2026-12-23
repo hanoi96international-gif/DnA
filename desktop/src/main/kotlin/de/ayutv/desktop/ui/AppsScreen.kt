@@ -48,8 +48,8 @@ fun AppsScreen(app: AppState) {
         dialog = {
             MenuDialog(app, a.name, listOf(
                 MenuItem("▶ Öffnen") { open(a) },
-                MenuItem("◀ Nach vorn") { app.store.updateUser { u -> u.copy(appsOrder = StreamingApps.move(u.appsOrder, a.id, -1)) } },
-                MenuItem("▶ Nach hinten") { app.store.updateUser { u -> u.copy(appsOrder = StreamingApps.move(u.appsOrder, a.id, 1)) } },
+                MenuItem("◀ Nach vorn") { app.store.updateUser { u -> u.copy(appsOrder = StreamingApps.move(u.appsOrder, a.id, -1, u.appsHidden.toSet())) } },
+                MenuItem("▶ Nach hinten") { app.store.updateUser { u -> u.copy(appsOrder = StreamingApps.move(u.appsOrder, a.id, 1, u.appsHidden.toSet())) } },
                 MenuItem("Ausblenden") { app.store.updateUser { u -> u.copy(appsHidden = u.appsHidden + a.id) } },
             ), onDismiss = { dialog = null })
         }

@@ -11,12 +11,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -30,6 +28,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -44,6 +43,8 @@ import androidx.tv.material3.Text
 import de.ayutv.data.parse.StreamingApps
 import de.ayutv.ui.LocalContainer
 import de.ayutv.ui.components.Surface
+import de.ayutv.ui.live.MenuDialog
+import de.ayutv.ui.live.MenuRow
 import de.ayutv.ui.theme.AyuColors
 import de.ayutv.ui.theme.AyuFocus
 import kotlinx.coroutines.delay
@@ -177,8 +178,10 @@ fun AppsScreen() {
     LaunchedEffect(apps, refresh) {
         val found = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { apps.associate { it.id to AppLauncher.installed(context, it) } }
         if (found != installed) {
+            // Erst beides ermitteln, dann übernehmen: Kam dazwischen eine neue Prüfung, fehlten die Bilder für immer.
+            val pictures = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { found.mapValues { (_, pkg) -> pkg?.let { AppLauncher.icon(context, it) } } }
             installed = found
-            icons = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { found.mapValues { (_, pkg) -> pkg?.let { AppLauncher.icon(context, it) } } }
+            icons = pictures
         }
     }
     // Neu prüfen beim Zurückkommen (z. B. nach einer Installation im Store) und wenn das System eine App meldet – nicht
@@ -264,7 +267,7 @@ fun AppsScreen() {
     menu?.let { app ->
         AppMenu(
             app,
-            onMove = { step -> save(StreamingApps.move(order, app.id, step), hidden); menu = null },
+            onMove = { step -> save(StreamingApps.move(order, app.id, step, hidden), hidden); menu = null },
             onHide = { save(order, hidden + app.id); menu = null },
             onDismiss = { menu = null },
         )
@@ -306,34 +309,13 @@ private fun AppTile(app: StreamingApps.App, icon: ImageBitmap?, installed: Boole
     }
 }
 
+/** Menü zu einer App (OK gedrückt halten): eigenes Fenster wie in Live TV, damit Tasten nicht dahinter in den Kacheln landen. */
 @Composable
 private fun AppMenu(app: StreamingApps.App, onMove: (Int) -> Unit, onHide: () -> Unit, onDismiss: () -> Unit) {
-    androidx.activity.compose.BackHandler { onDismiss() }
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)), contentAlignment = Alignment.Center) {
-        Column(
-            Modifier.background(AyuColors.Surface, RoundedCornerShape(16.dp)).padding(24.dp).size(width = 380.dp, height = 300.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(app.name, style = MaterialTheme.typography.titleLarge)
-            Spacer(Modifier.height(4.dp))
-            MenuButton("◀ Nach vorn", first = true) { onMove(-1) }
-            MenuButton("▶ Nach hinten") { onMove(1) }
-            MenuButton("Ausblenden") { onHide() }
-            MenuButton("Abbrechen") { onDismiss() }
-        }
-    }
-}
-
-@Composable
-private fun MenuButton(label: String, first: Boolean = false, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        focusFirst = first,
-        modifier = Modifier.fillMaxWidth(),
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(10.dp)),
-        colors = ClickableSurfaceDefaults.colors(containerColor = AyuColors.SurfaceRaised, focusedContainerColor = AyuColors.AccentSoft),
-        border = AyuFocus.border,
-    ) {
-        Text(label, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
+    MenuDialog(app.name, onDismiss) { first ->
+        MenuRow("◀ Nach vorn", Modifier.focusRequester(first)) { onMove(-1) }
+        MenuRow("▶ Nach hinten") { onMove(1) }
+        MenuRow("Ausblenden") { onHide() }
+        MenuRow("Abbrechen") { onDismiss() }
     }
 }

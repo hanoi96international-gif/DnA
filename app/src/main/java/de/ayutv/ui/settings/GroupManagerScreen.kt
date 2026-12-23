@@ -1,5 +1,6 @@
 package de.ayutv.ui.settings
 
+import de.ayutv.ui.components.focusNow
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -82,13 +83,15 @@ fun GroupManagerScreen(playlist: PlaylistEntity, onBack: () -> Unit) {
     val vod by remember(playlist.id) { content.groupToggles(playlist.id, GroupKind.VOD) }.collectAsStateWithLifecycle(emptyList())
     val series by remember(playlist.id) { content.groupToggles(playlist.id, GroupKind.SERIES) }.collectAsStateWithLifecycle(emptyList())
 
-    var kind by remember { mutableStateOf(GroupKind.LIVE) }
+    // Ohne eigene Wahl der erste Bereich mit Gruppen: Bei einer Playlist nur mit Filmen stand hier sonst „Keine Gruppen“.
+    var picked by remember { mutableStateOf<GroupKind?>(null) }
+    val kind = picked ?: GroupKind.entries.firstOrNull { it.hasGroups(live, vod, series) } ?: GroupKind.LIVE
     val firstButton = remember { FocusRequester() }
     // Beim Öffnen gleich auf den ersten Bereich, sobald die Gruppen geladen sind.
     val anyLoaded = live.isNotEmpty() || vod.isNotEmpty() || series.isNotEmpty()
     LaunchedEffect(anyLoaded) {
-        if (anyLoaded) repeat(5) {
-            if (runCatching { firstButton.requestFocus() }.isSuccess) return@LaunchedEffect
+        if (anyLoaded) repeat(20) {
+            if (firstButton.focusNow()) return@LaunchedEffect
             delay(16)
         }
     }
@@ -130,7 +133,7 @@ fun GroupManagerScreen(playlist: PlaylistEntity, onBack: () -> Unit) {
                     // Immer derselbe Knopf-Typ (nur die Farbe wechselt): sonst würde der fokussierte Knopf ersetzt
                     // und der Fokus ginge beim Umschalten verloren.
                     OutlinedButton(
-                        onClick = { kind = k },
+                        onClick = { picked = k },
                         modifier = if (k == GroupKind.entries.first { kk -> kk.hasGroups(live, vod, series) }) Modifier.focusRequester(firstButton) else Modifier,
                         colors = if (k == kind) {
                             OutlinedButtonDefaults.colors(containerColor = AyuColors.AccentSoft, contentColor = Color.White)

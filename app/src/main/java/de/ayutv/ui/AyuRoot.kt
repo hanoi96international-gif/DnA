@@ -1,5 +1,6 @@
 package de.ayutv.ui
 
+import de.ayutv.ui.components.focusNow
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.togetherWith
@@ -427,8 +428,8 @@ private fun SideNav(sections: List<Section>, selected: Section, settled: Section
     }
 
     LaunchedEffect(refocusTick) {
-        repeat(5) {
-            if (runCatching { initialFocus.requestFocus() }.isSuccess) return@LaunchedEffect
+        repeat(20) {
+            if (initialFocus.focusNow()) return@LaunchedEffect
             delay(16)
         }
     }

@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -75,12 +76,15 @@ fun SearchScreen(onOpenSeries: (SeriesEntity) -> Unit) {
     val fieldFocus = remember { FocusRequester() }
     /** Der Begriff wurde gesprochen: Passt ein Sender oder Titel genau, startet er direkt. */
     var spoken by remember { mutableStateOf(false) }
+    // Zählt jede gesprochene Suche: Derselbe Begriff ein zweites Mal (Sender lief schon einmal) startet ihn wieder.
+    var asked by remember { mutableIntStateOf(0) }
     val canSpeak = remember { VoiceInput.available(context) }
     val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val text = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
         if (!text.isNullOrBlank()) {
             query = SpokenQuery.normalize(text)
             spoken = true
+            asked++
         }
     }
 
@@ -92,18 +96,22 @@ fun SearchScreen(onOpenSeries: (SeriesEntity) -> Unit) {
         if (term.isNotBlank()) {
             query = SpokenQuery.normalize(term)
             spoken = true
+            asked++
         } else {
             runCatching { fieldFocus.requestFocus() }
         }
     }
 
-    LaunchedEffect(query) {
+    LaunchedEffect(query, asked) {
         if (query.trim().length < 2) {
             results = SearchResults()
+            searching = false
+            spoken = false
             return@LaunchedEffect
         }
-        delay(300)
+        // Vor der Tipp-Pause: Sonst blitzte bei jedem neuen Buchstaben kurz „Nichts gefunden“ auf.
         searching = true
+        delay(300)
         results = content.search(query)
         searching = false
         if (spoken) {
