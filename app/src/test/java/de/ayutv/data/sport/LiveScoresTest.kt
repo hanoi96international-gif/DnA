@@ -117,4 +117,34 @@ class LiveScoresTest {
         // Ohne Liga im Titel: nichts
         assertEquals(emptyMap<Int, LiveScores.Match>(), scores.byElimination(matches, listOf(LiveScores.Open(Hid.s("AhuCsjY3ezbjZS0YJA=="), null, start, stop)), setOf(hannover, fuerth)))
     }
+
+    /** Fällt beim Auffrischen nur eine Liga aus, behält sie ihren Spielplan und wird bald wieder gefragt. */
+    @Test
+    fun oneFailingLeagueKeepsItsMatches() {
+        var broken = ""
+        val asked = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0)
+        server.createContext("/") { ex ->
+            val league = ex.requestURI.path.substringAfterLast('/')
+            asked.merge(league, 1, Int::plus)
+            if (league == broken) ex.sendResponseHeaders(500, -1)
+            else body.toByteArray().let { ex.sendResponseHeaders(200, it.size.toLong()); ex.responseBody.write(it) }
+            ex.close()
+        }
+        server.start()
+        try {
+            val scores = LiveScores(okhttp3.OkHttpClient(), base = "http://127.0.0.1:${server.address.port}")
+            val now = 1_800_000_000_000L
+            val first = kotlinx.coroutines.runBlocking { scores.current(now) }
+            broken = first.first().league
+            val second = kotlinx.coroutines.runBlocking { scores.current(now + 2 * 3_600_000L) }
+            assertEquals(first.size, second.size)
+            assertEquals(2, second.count { it.league == broken })
+            assertEquals(2, asked[broken])
+            kotlinx.coroutines.runBlocking { scores.current(now + 2 * 3_600_000L + 11 * 60_000L) }
+            assertEquals(3, asked[broken])
+        } finally {
+            server.stop(0)
+        }
+    }
 }

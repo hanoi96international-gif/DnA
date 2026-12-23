@@ -73,7 +73,8 @@ class Crests(
             // Deutscher Name („Inter Mailand“, „SSC Neapel“) → Name in der Datenbank, sonst ohne Kürzel davor.
             searchNames(team).firstNotNullOfOrNull { fromSportsDb(it, team) }
         }
-        remember(key, found.orEmpty())
+        // Ohne Netz ist „keins gefunden“ keine Auskunft: später wieder fragen, nicht bis zum Neustart merken.
+        if (found != null || intlTeams.isNotEmpty() || german.isNotEmpty()) remember(key, found.orEmpty())
         return found
     }
 
@@ -96,7 +97,7 @@ class Crests(
                         }.getOrDefault(emptyList())
                     }
                 }
-                if (loaded.isNotEmpty()) intlTeams = loaded
+                if (loaded.isNotEmpty()) intlTeams = loaded else intlAt -= DAY_MS - RETRY_MS
             }
         }
         return match(team, intlTeams)
@@ -116,7 +117,7 @@ class Crests(
                         }.getOrDefault(emptyList())
                     }
                 }
-                if (loaded.isNotEmpty()) german = loaded
+                if (loaded.isNotEmpty()) german = loaded else germanAt -= DAY_MS - RETRY_MS
             }
         }
         return match(team, german)
@@ -126,13 +127,16 @@ class Crests(
         runCatching {
             val url = "$sportsDb${Hid.s("ax0kTCY1fy6maCkdb108Jg==")}".toHttpUrl().newBuilder().addQueryParameter("t", query.trim()).build()
             http.newCall(Request.Builder().url(url).header(Hid.s("ER0kX3kXcD+tfQ=="), Hid.s("AAAAAAAA")).build()).execute().use { r ->
-                if (r.isSuccessful) parseSportsDb(r.body.string(), query) ?: parseSportsDb(r.body.string(), team) else null
+                // Der Inhalt lässt sich nur einmal lesen.
+                if (r.isSuccessful) r.body.string().let { parseSportsDb(it, query) ?: parseSportsDb(it, team) } else null
             }
         }.getOrNull()
     }
 
     companion object {
         private const val DAY_MS = 24 * 3_600_000L
+        /** Vereinslisten nicht bekommen (kein Netz): so bald wieder versuchen. */
+        private const val RETRY_MS = 10 * 60_000L
 
         /** Ligen, deren Vereinswappen von Dienst kommen (Deutschland 1–3, England 1–2, Top-Ligen Europas). */
         val INTL_LEAGUES = listOf(

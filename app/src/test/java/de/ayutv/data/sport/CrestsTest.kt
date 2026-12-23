@@ -34,4 +34,26 @@ class CrestsTest {
         assertEquals(emptyList<Pair<String, String>>(), Crests.parseIntlTeams(Hid.s("eAY1QDho")))
         assertEquals(emptyList<Pair<String, String>>(), Crests.parseIntlTeams(Hid.s("P0wyXTskYynhMx8zPA==")))
     }
+
+    /** Ohne Netz gefragt: Das darf nicht bis zum Neustart als „hat kein Wappen“ gelten. */
+    @Test
+    fun missingNetworkIsNoAnswer() {
+        var online = false
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0)
+        server.createContext("/") { ex ->
+            val answer = """{"${Hid.s("MAsgQCc=")}":[{"${Hid.s("NxozeTE3eg==")}":"Waldheim Testverein","${Hid.s("NxozbzUycD8=")}":"http://x/wappen.png"}]}""".toByteArray()
+            if (!online) ex.sendResponseHeaders(500, -1) else { ex.sendResponseHeaders(200, answer.size.toLong()); ex.responseBody.write(answer) }
+            ex.close()
+        }
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val crests = Crests(okhttp3.OkHttpClient(), openLigaDb = base, sportsDb = base, intl = base)
+            assertNull(kotlinx.coroutines.runBlocking { crests.of("Waldheim Testverein") })
+            online = true
+            assertEquals("http://x/wappen.png", kotlinx.coroutines.runBlocking { crests.of("Waldheim Testverein") })
+        } finally {
+            server.stop(0)
+        }
+    }
 }
