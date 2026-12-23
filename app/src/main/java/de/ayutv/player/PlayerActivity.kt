@@ -413,6 +413,11 @@ class PlayerActivity : ComponentActivity() {
         }
         vod = intent.getVodRequest()
         isLive = vod == null
+        intent.getStringExtra(EXTRA_RESTARTED)?.let {
+            val text = "App neu gestartet, weil der Bild-Decoder hing ($it)"
+            statusHistory += text
+            de.ayutv.player.dna.engine.DnaLog.w(TAG, text)
+        }
 
         if (hasTouchscreen()) hideSystemBars()
         // LocalContainer auch hier: Teile aus dem Menü (Vereinswappen in der Senderliste) brauchen ihn – ohne stürzte
@@ -1025,9 +1030,66 @@ class PlayerActivity : ComponentActivity() {
         if (step == PictureFault.Step.RESTART) engine.restartVideo(what)
         else if (!software) {
             // Nicht weiter gegen einen kaputten Decoder anspielen: anhalten, bevor die ganze Bildausgabe hängt.
-            engine.stop()
-            fatalError = true
-            message = DECODER_RESTART_TEXT
+            onDecoderHung("liefert nur leere Bilder")
+        }
+    }
+
+    /**
+     * Der Bild-Decoder des Geräts ist blockiert: Wiedergabe anhalten und die App einmal komplett neu starten – mit ihrem Prozess
+     * räumt Android auch den hängenden Decoder ab, danach läuft dasselbe weiter. Geht das nicht oder half es eben schon nicht,
+     * bleibt sie angehalten und sagt, dass das Gerät einen Neustart braucht.
+     */
+    internal fun onDecoderHung(what: String) {
+        val again = resumeIntent()
+        saveProgress()
+        dna?.stop()
+        fatalError = true
+        val now = System.currentTimeMillis()
+        val decision = AppRestart.decide(
+            now, AppRestart.lastMs(this), recording = container.recordings.running,
+            visible = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && !inPip && castTarget == null && castingTo == null &&
+                !UhdSelfTest.isTest(vod?.key),
+        )
+        de.ayutv.player.dna.engine.DnaLog.w(TAG, "Bild-Decoder $what – " + when (decision) {
+            AppRestart.Decision.RESTART -> "App startet neu"
+            AppRestart.Decision.TRIED -> "Neustart der App half eben nicht, Gerät braucht einen Neustart"
+            AppRestart.Decision.BUSY -> "kein Neustart der App, eine Aufnahme läuft"
+            AppRestart.Decision.NOT_VISIBLE -> "angehalten"
+        })
+        // Das Engine-Protokoll geht mit dem Prozess verloren; die Ursache steht aber genau darin.
+        val appContext = applicationContext
+        val lines = de.ayutv.player.dna.engine.DnaEngineCore.journal().takeLast(120)
+        container.scope.launch(Dispatchers.IO) { de.ayutv.data.Diagnostics.saveDecoderHang(appContext, lines) }
+        if (decision != AppRestart.Decision.RESTART) {
+            message = if (decision == AppRestart.Decision.BUSY) {
+                "Der Bild-Decoder dieses Geräts hängt. Damit die Aufnahme nicht abbricht, startet DnA-TV nicht von selbst neu. " +
+                    "Bitte danach das Gerät neu starten."
+            } else RestartActivity.DECODER_RESTART_TEXT
+            return
+        }
+        AppRestart.mark(this, now)
+        AppRestart.open(this, RestartActivity.intent(this, again.putExtra(EXTRA_RESTARTED, what)))
+        finish()
+    }
+
+    /** Aufruf, mit dem ein neuer Player genau hier weitermacht: derselbe Sender oder Film an derselben Stelle. */
+    private fun resumeIntent(): Intent {
+        val request = vod
+        if (request != null) {
+            val again = vodIntent(this, request)
+            val at = player?.currentPosition ?: 0L
+            if (at >= 5_000) again.putExtra(EXTRA_START_AT, at)
+            else if (request.key == intent.getStringExtra(EXTRA_VOD_KEY)) {
+                again.putExtra(EXTRA_START_AT, intent.getLongExtra(EXTRA_START_AT, 0L))
+                    .putExtra(EXTRA_FROM_START, intent.getBooleanExtra(EXTRA_FROM_START, false))
+            }
+            return again
+        }
+        val key = playing?.key ?: initialChannelKey
+        return Intent(intent).putExtra(EXTRA_CHANNEL_KEY, key).apply {
+            removeExtra(EXTRA_CAST_ON_START)
+            // Andere Fassungen gehören zum zuerst geöffneten Sender.
+            if (key != initialChannelKey) removeExtra(EXTRA_ALTERNATIVES)
         }
     }
 
@@ -6941,6 +7003,11 @@ class PlayerActivity : ComponentActivity() {
             watchLastError = error.errorCodeName.removePrefix("ERROR_CODE_") +
                 ((error.cause?.message ?: error.message)?.takeIf { it.isNotBlank() }?.let { ": ${it.take(180)}" } ?: "")
             if (watchFirstError.isEmpty()) watchFirstError = watchLastError
+            // Der Decoder des Geräts ist blockiert: nicht weiter versuchen (jeder neue Decoder daneben verschlimmert es).
+            if (error.message == de.ayutv.player.dna.engine.DnaEngineCore.DECODER_HUNG) {
+                handler.post { if (!isFinishing) onDecoderHung("hängt in der Freigabe") }
+                return
+            }
             if (timeshifted) {
                 if (++timeshiftErrors <= 2) {
                     handler.postDelayed({ if (timeshifted) dna?.let { dnaReopenAt(it, dnaShownRealtime(it)) } }, 500)
@@ -6948,12 +7015,6 @@ class PlayerActivity : ComponentActivity() {
                     message = "Zeitversatz gestört – zurück zu Live"
                     goLive()
                 }
-                return
-            }
-            // Der Decoder des Geräts ist blockiert: nicht weiter versuchen (jeder neue Decoder daneben verschlimmert es).
-            if (error.message == de.ayutv.player.dna.engine.DnaEngineCore.DECODER_HUNG) {
-                fatalError = true
-                message = DECODER_RESTART_TEXT
                 return
             }
             if (decoderStorm(error)) return
@@ -7713,8 +7774,6 @@ class PlayerActivity : ComponentActivity() {
         /** Bild-Probe, wenn das Bild seit [PROBE_FAST_MS] in Ordnung ist: alle so viele Sekunden. */
         private const val PROBE_CALM_EVERY_S = 30
         private const val PROBE_FAST_MS = 60_000L
-        private const val DECODER_RESTART_TEXT = "Der Bild-Decoder dieses Geräts hängt. Bitte das Gerät neu starten – beim Fire TV den " +
-            "Stecker kurz ziehen. Danach läuft alles wieder."
         /** Kopie länger unterwegs: einmal ins Protokoll (Grafik des Geräts hängt). */
         private const val PROBE_STUCK_MS = 15_000L
         private const val PROBE_TAG = "AyuProbe"
@@ -7751,6 +7810,8 @@ class PlayerActivity : ComponentActivity() {
         /** Andere Sender mit derselben Übertragung (Sport-Guide): Ausweichen, wenn alle Fassungen ausfallen. */
         private const val EXTRA_ALTERNATIVES = "alternatives"
         private const val EXTRA_FROM_START = "from_start"
+        /** Nach dem Neustart der App wegen eines hängenden Decoders: was der Decoder tat (siehe [onDecoderHung]). */
+        private const val EXTRA_RESTARTED = "restarted_because"
         /** Startposition in ms (vom Handy übergeben). */
         const val EXTRA_START_AT = "start_at"
         private const val EXTRA_LIVE_URL = "live_url"

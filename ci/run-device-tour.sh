@@ -32,6 +32,28 @@ adb logcat -d -v time '*:W' AyuSubtitles:I AyuTour:I DnaEngine:I DnaReader:I Dna
 adb exec-out run-as de.ayutv tar c -C files ci | tar x -C ci-out --strip-components=1 || true
 adb logcat -d -v time AyuTour:I ActivityTaskManager:I ActivityManager:I PlayerActivity:I ExoPlayerImpl:W MediaCodec:W AndroidRuntime:E PlaylistRepository:W Subtitles:I '*:E' > ci-out/logcat.txt 2>&1 || true
 
+# App startet sich selbst neu, wenn der Bild-Decoder hängt (RestartActivity im eigenen Prozess): Der alte Prozess muss enden und
+# derselbe Sender in einem neuen wieder ein Bild zeigen. Von außen, weil das Ende der App auch den Rundgang beendet.
+adb shell am force-stop de.ayutv
+adb shell am start -W -n de.ayutv/.MainActivity
+sleep 8
+adb logcat -c
+OLD_PID=$(adb shell pidof de.ayutv | tr -d '\r')
+adb shell su 0 am start -n de.ayutv/.player.RestartActivity --ei restart_pid "${OLD_PID:-0}" --es live_url http://10.0.2.2:8000/hd50.ts --es live_name Neustart-Test --es restarted_because Rundgang | tee ci-out/restart.txt
+for i in $(seq 1 30); do
+  adb logcat -d -v threadtime DnaEngine:I '*:S' | grep -q "erstes Bild gezeigt" && break
+  sleep 2
+done
+NEW_PID=$(adb shell pidof de.ayutv | tr -d '\r')
+adb exec-out screencap -p > ci-out/restart.png
+echo "alt=$OLD_PID neu=$NEW_PID" >> ci-out/restart.txt
+adb shell dumpsys activity activities | grep -m3 -i "ResumedActivity" >> ci-out/restart.txt || true
+adb logcat -d -v threadtime AyuPlayer:I DnaEngine:I DnaEnginePlayer:I ActivityTaskManager:I ActivityManager:I AndroidRuntime:E '*:S' > ci-out/restart_log.txt 2>&1 || true
+# Zurück muss ins Menü führen (die App wurde mit ihm darunter geöffnet), nicht aus der App.
+adb shell input keyevent KEYCODE_BACK; sleep 2; adb shell input keyevent KEYCODE_BACK; sleep 6
+adb shell dumpsys activity activities | grep -m3 -i "ResumedActivity" > ci-out/restart_back.txt || true
+adb shell am force-stop de.ayutv
+
 # Update aus der App heraus: Die Release-APK als Sitzung mit Profil über die Debug-Version installieren, wie es der Updater auf
 # dem Fire TV tut (Android 11). Das beendet den Test mitten im Lauf – geprüft wird, was Android danach daraus gemacht hat.
 adb shell appops set de.ayutv REQUEST_INSTALL_PACKAGES allow
@@ -87,6 +109,10 @@ adb logcat -d -v time AndroidRuntime:E '*:S' > ci-out/release_crash.txt 2>&1 || 
 # Release-APK ohne Absturz gestartet (vorher stand ein Fehler nur in results.txt).
 status=0
 grep -q "^OK (" ci-out/instrument.txt || { echo "::error::Rundgang im Emulator fehlgeschlagen (siehe results.txt)"; status=1; }
+[ -n "$OLD_PID" ] && [ -n "$NEW_PID" ] && [ "$OLD_PID" != "$NEW_PID" ] && grep -q "ResumedActivity.*PlayerActivity" ci-out/restart.txt && \
+  grep "erstes Bild gezeigt" ci-out/restart_log.txt | grep -q " $NEW_PID " && ! grep -q "FATAL EXCEPTION" ci-out/restart_log.txt && \
+  grep -q "ResumedActivity.*MainActivity" ci-out/restart_back.txt || \
+  { echo "::error::Neustart der App bei hängendem Bild-Decoder klappt nicht (siehe restart.txt, restart_log.txt, restart_back.txt)"; status=1; }
 grep -q "speed-profile" ci-out/update_dexopt.txt && grep -q "install-dm" ci-out/update_dexopt.txt || { echo "::error::Update aus der App: nicht installiert oder nicht übersetzt (siehe update_dexopt.txt, update_log.txt)"; status=1; }
 grep -q "^OK (" ci-out/update_status.txt || { echo "::error::Kurzbericht erkennt die Übersetzung nicht (siehe update_status.txt)"; status=1; }
 grep -q "FATAL EXCEPTION" ci-out/release_crash.txt && { echo "::error::Release-APK abgestürzt"; status=1; }

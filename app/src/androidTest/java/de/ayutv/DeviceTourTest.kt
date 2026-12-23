@@ -1638,6 +1638,48 @@ class DeviceTourTest {
             log("dna_leave: 6 Runden, Decoder frei spätestens $slowest ms danach, gewartet: ${waits.ifEmpty { listOf("nie über 200 ms") }}")
             assertTrue("Decoder ließ die Bildfläche nicht los: $stuck", stuck.isEmpty())
         } }
+        // Hängt der Bild-Decoder in der Freigabe: App neu starten und denselben Sender wieder öffnen, aber nicht im Kreis. Den
+        // Prozess wirklich beenden kann nur das Skript (sonst endete dieser Test mit), hier zählt, was der Player verlangt.
+        liveChannels.firstOrNull { it.name == "HD Test 50fps" }?.let { hd -> section("dna_hang") {
+            val restart = de.ayutv.player.AppRestart
+            val open = restart.open
+            val asked = java.util.concurrent.LinkedBlockingQueue<android.content.Intent>()
+            val ticket = de.ayutv.player.dna.engine.DnaEngineCore.decoderReleases.begin()
+            try {
+                restart.open = { _, intent -> asked.add(intent) }
+                restart.mark(app, 0)
+                Thread.sleep(4_500)
+                fun play(): Pair<android.content.Intent?, String?> {
+                    val scenario = launchPlayer(PlayerActivity.liveIntent(app, hd.key, null))
+                    try {
+                        var intent = asked.poll(10, java.util.concurrent.TimeUnit.SECONDS)
+                        val byEngine = intent != null || scenario.read { it.fatalError }
+                        // Der Software-Decoder des Emulators kann nicht hängen, dafür fragt die Engine nicht nach.
+                        if (!byEngine) {
+                            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                                (container.foreground?.get() as? PlayerActivity)?.onDecoderHung("Rundgang")
+                            }
+                            intent = asked.poll(2, java.util.concurrent.TimeUnit.SECONDS)
+                        }
+                        log("dna_hang: erkannt von ${if (byEngine) "der Engine" else "Hand"}, Neustart ${intent != null}")
+                        return intent to if (intent == null) scenario.read { it.message } else null
+                    } finally {
+                        runCatching { scenario.close() }
+                    }
+                }
+                val first = play().first
+                assertEquals("de.ayutv.player.RestartActivity", first?.component?.className)
+                assertEquals(hd.key, first?.getStringExtra("channel_key"))
+                assertEquals(android.os.Process.myPid(), first?.getIntExtra(de.ayutv.player.RestartActivity.EXTRA_PID, 0))
+                val (second, message) = play()
+                assertTrue("Neustart im Kreis", second == null)
+                assertEquals(de.ayutv.player.RestartActivity.DECODER_RESTART_TEXT, message)
+            } finally {
+                de.ayutv.player.dna.engine.DnaEngineCore.decoderReleases.done(ticket)
+                restart.open = open
+                restart.mark(app, 0)
+            }
+        } }
         liveChannels.firstOrNull { it.name == "HD Test 50fps" }?.let { hd -> section("dna_timeshift") {
             val scenario = launchPlayer(PlayerActivity.liveIntent(app, hd.key, null))
             try {

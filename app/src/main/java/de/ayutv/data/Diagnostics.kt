@@ -26,6 +26,7 @@ object Diagnostics {
     private const val PLAYER_FILE = "player_session.txt"
     private const val SELFTEST_FILE = "last_selftest.txt"
     private const val CRASH_FILE = "last_crash_report.txt"
+    private const val HANG_FILE = "decoder_hang.txt"
     private const val CAST_FILE = "cast_session.txt"
     /** Wiedergabe-Protokoll ([de.ayutv.data.parse.WatchLog]), vom Player geschrieben. */
     const val WATCH_FILE = "watch_log.tsv"
@@ -44,6 +45,11 @@ object Diagnostics {
 
     fun saveSelfTest(context: Context, result: String) {
         runCatching { File(context.filesDir, SELFTEST_FILE).writeText(result) }
+    }
+
+    /** Der Bild-Decoder des Geräts hing: was die Engine bis dahin sah (die App startet danach neu und verliert es sonst). */
+    fun saveDecoderHang(context: Context, lines: List<String>) {
+        runCatching { File(context.filesDir, HANG_FILE).writeText(lines.joinToString("\n")) }
     }
 
     /** Absturzmeldung aufheben, damit sie auch nach dem Anzeigen im Bericht steht. */
@@ -251,6 +257,10 @@ object Diagnostics {
             val text = runCatching { crash.readText() }.getOrNull() ?: return@let
             section("Letzter Absturz (${SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY).format(Date(crash.lastModified()))})")
             out.append(if (short) text.take(2_000) else text).append('\n')
+        }
+        File(context.filesDir, HANG_FILE).takeIf { it.isFile && System.currentTimeMillis() - it.lastModified() <= 48 * 3_600_000L }?.let { hang ->
+            section("Bild-Decoder hing (${SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY).format(Date(hang.lastModified()))})")
+            file(HANG_FILE)?.let { out.append(if (short) de.ayutv.data.parse.WatchLog.sessionExcerpt(it) else it).append('\n') }
         }
         file(CAST_FILE)?.let { section("Letzte Übertragung"); out.append(it).append('\n') }
         file(PLAYER_FILE)?.let { section("Letzte Wiedergabe"); out.append(if (short) de.ayutv.data.parse.WatchLog.sessionExcerpt(it) else it).append('\n') }

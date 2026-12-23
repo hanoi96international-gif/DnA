@@ -3748,7 +3748,7 @@ class DnaEngineCore(
 
     companion object {
         /** Bild-Decoder, deren Freigabe noch läuft (voriger Stream, eben geschlossener Player) – über alle Engines. */
-        private val decoderReleases = DecoderReleases()
+        internal val decoderReleases = DecoderReleases()
         /** So lange wartet der Hauptthread höchstens, bis der Decoder die Bildfläche losgelassen hat (wie Media3). Üblich: unter 0,3 s. */
         private const val DETACH_WAIT_MS = 2_000L
         /** Abbruch, weil der Decoder des Geräts blockiert ist – Wiederholen ändert daran nichts, nur ein Neustart. */

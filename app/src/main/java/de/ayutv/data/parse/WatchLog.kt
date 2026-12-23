@@ -108,8 +108,8 @@ object WatchLog {
      * Letzte Wiedergabe für den Kurzbericht kürzen: Kopf (Titel, Meldungen, Engine, Technik, Abbrüche) und aus dem
      * Engine-Protokoll alles Besondere (Decoder, Start, Warnungen), von den regelmäßigen Bild-Zeilen nur die letzten
      * [routine]. Warnungen (⚠) bleiben auch von weiter vorn stehen, die letzten [warnings]: Im Kurzbericht 23.12. 23:20 fehlte
-     * genau die Stelle, an der der Decoder hängen blieb. Früher standen dort schlicht die letzten 40 Zeilen – nach ein paar Minuten nur noch Bild-Zeilen, und
-     * welcher Sender mit welchem Decoder lief, fehlte.
+     * genau die Stelle, an der der Decoder hängen blieb. Früher standen dort schlicht die letzten 40 Zeilen – nach ein paar
+     * Minuten nur noch Bild-Zeilen, und welcher Sender mit welchem Decoder lief, fehlte.
      */
     fun sessionExcerpt(text: String, head: Int = 14, other: Int = 30, routine: Int = 12, warnings: Int = 25): String {
         val lines = text.lines().filter { it.isNotBlank() }
