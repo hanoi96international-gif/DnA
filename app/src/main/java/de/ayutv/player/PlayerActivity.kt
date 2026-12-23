@@ -1460,6 +1460,11 @@ class PlayerActivity : ComponentActivity() {
     private var watchRateSum = 0L
     private var watchRateSeconds = 0
     private var watchRateLow = 0L
+    /** Zähler beim Start: Läuft ein Film gar nicht an, steht im Kurzbericht, wie viel trotzdem ankam. */
+    private var watchBytesAtStart = 0L
+    private var watchRequestsAtStart = 0L
+    /** Seit dem Start wurde ein Bild gezeigt. */
+    private var watchPictureSeen = false
     private var watchNet = ""
     private var watchWorstRssi = 0
     private var watchTicks = 0
@@ -1481,6 +1486,9 @@ class PlayerActivity : ComponentActivity() {
         watchRateSum = 0L
         watchRateSeconds = 0
         watchRateLow = 0L
+        watchBytesAtStart = de.ayutv.player.dna.engine.NetRate.total()
+        watchRequestsAtStart = de.ayutv.player.dna.engine.NetRate.requests()
+        watchPictureSeen = false
         watchTicks = 0
         watchLastError = ""
         watchFirstError = ""
@@ -1582,6 +1590,11 @@ class PlayerActivity : ComponentActivity() {
             ).joinToString(" "),
             lastError = watchLastError,
             firstError = watchFirstError,
+            // Ohne Start fehlte bisher jede Zahl (Kurzbericht 23.12.: Film mit 0,4 Mbit/s auf dem Schirm, im Bericht nichts davon).
+            notStarted = if (isLive || watchPictureSeen) "" else de.ayutv.data.parse.WatchLog.arrived(
+                de.ayutv.player.dna.engine.NetRate.total() - watchBytesAtStart,
+                de.ayutv.player.dna.engine.NetRate.requests() - watchRequestsAtStart, sinceStartMs,
+            ),
             otherDrop = otherReason,
             // Dazu, wie viel die Ausrichtung am Ton nebenbei rechnete (Kurzbericht 05.12.: verworfene Bilder fast nur dort).
             dropDetail = listOf(dna?.dropDetail().orEmpty(), speechWorkDetail()).filter { it.isNotBlank() }.joinToString(", "),
@@ -6679,6 +6692,7 @@ class PlayerActivity : ComponentActivity() {
         }
 
         override fun onRenderedFirstFrame() {
+            watchPictureSeen = true
             if (zapStartedAt > 0) {
                 stats = stats.copy(startupMs = SystemClock.elapsedRealtime() - zapStartedAt)
                 zapStartedAt = 0

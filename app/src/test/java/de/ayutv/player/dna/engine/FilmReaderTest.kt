@@ -218,6 +218,44 @@ class FilmReaderTest {
         assertTrue("zu viele Sprünge: $switches", switches in 1..12)
     }
 
+    /** Zählt, wie oft an eine andere Stelle gesprungen wird (jeder Sprung kann eine neue Anfrage beim Anbieter sein). */
+    private class JumpCounter(data: ByteArray) : ByteSource {
+        private val inner = ArrayByteSource(data)
+        var jumps = 0
+        override val length get() = inner.length
+        override val position get() = inner.position
+        override fun read(buffer: ByteArray, offset: Int, len: Int) = inner.read(buffer, offset, len)
+        override fun seek(position: Long) {
+            if (position != inner.position) jumps++
+            inner.seek(position)
+        }
+        override fun close() = inner.close()
+    }
+
+    /**
+     * Ton in der Datei durchweg 12 s hinter dem Bild (Kurzbericht 23.12.: Film mit 0,4 Mbit/s, nie im Vorrat): Früher war fast
+     * jedes Tonstück ein eigener Sprung über die Bilddaten. Passt der Versatz in den Vorrat, wird der Reihe nach gelesen.
+     */
+    @Test
+    fun soundFarBehindIsReadInOneGo() {
+        fun read(reachBytes: Long, reachUs: Long): Pair<Int, List<Sample>> {
+            val source = JumpCounter(resource("sound_behind.mp4"))
+            val demuxer = Mp4Demuxer(SourceReader(source, bufferSize = 1024), reachBytes, reachUs)
+            demuxer.init()
+            val before = source.jumps
+            return generateSequence { demuxer.read() }.toList().let { source.jumps - before to it }
+        }
+        val (jumps, samples) = read(1L shl 20, 30_000_000)
+        val (jumpsBefore, same) = read(0, 0)
+        assertTrue("Sprünge: $jumps", jumps <= 1)
+        assertTrue("Sprünge ohne Reichweite: $jumpsBefore", jumpsBefore >= 20)
+        assertEquals(300, samples.count { it.track.codec.kind == Kind.VIDEO })
+        assertEquals(same.size, samples.size)
+        // Zu weit auseinander für den Vorrat (Zeit oder Bytes): wie bisher holt die späte Spur auf.
+        assertEquals(jumpsBefore, read(1L shl 20, 5_000_000).first)
+        assertEquals(jumpsBefore, read(2_000, 30_000_000).first)
+    }
+
     /** Versetzter Ton (leerer Abschnitt in der Edit-List): beginnt 1,5 s nach dem Bild. */
     @Test
     fun emptyEditDelaysTheTrack() {

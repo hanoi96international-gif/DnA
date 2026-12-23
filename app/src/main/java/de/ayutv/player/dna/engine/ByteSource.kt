@@ -104,6 +104,7 @@ class HttpByteSource(
     private fun open(at: Long) {
         closeInput()
         if (closed) throw IOException("geschlossen")
+        noteRequest(at)
         val request = Request.Builder().url(url)
             .apply { userAgent?.let { header("User-Agent", it) } }
             .apply { if (at > 0) header("Range", "bytes=$at-") }
@@ -144,6 +145,22 @@ class HttpByteSource(
         if (closed) {
             closeInput()
             throw IOException("geschlossen")
+        }
+    }
+
+    private var manySince = 0L
+    private var manyCount = 0
+
+    /** Viele Anfragen kurz hintereinander drücken die Datenrate auf fast nichts – dann soll es im Protokoll stehen. */
+    private fun noteRequest(at: Long) {
+        if (countRate) NetRate.addRequest()
+        val now = System.nanoTime() / 1_000_000
+        if (manyCount == 0 || now - manySince > MANY_WINDOW_MS) {
+            manySince = now
+            manyCount = 0
+        }
+        if (++manyCount == MANY_REQUESTS) {
+            DnaLog.w(TAG, "Film: $MANY_REQUESTS neue Anfragen in ${(now - manySince) / 1000} s (jetzt bei ${at / (1024 * 1024)} MB) – Datei ungünstig gepackt, lädt langsam")
         }
     }
 
@@ -255,6 +272,8 @@ class HttpByteSource(
         private const val TAG = "DnaHttp"
         /** Erste Anfrage eines Films: so oft neu (Ablehnungen: 1,5 + 3 + 5 + 8 s, sonst kürzer). */
         private const val CONNECT_RETRIES = 4
+        private const val MANY_WINDOW_MS = 20_000L
+        private const val MANY_REQUESTS = 15
         /** Bis so weit nach vorn wird überlesen statt neu angefragt. */
         private const val SKIP_FORWARD = 512L * 1024
     }
