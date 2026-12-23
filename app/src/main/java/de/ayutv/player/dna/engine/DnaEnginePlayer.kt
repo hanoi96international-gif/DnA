@@ -119,6 +119,8 @@ class DnaEnginePlayer(
 
     /** Name des laufenden Ton-Decoders. */
     val audioDecoderName: String? get() = core.audioDecoderName
+    /** Kanäle des laufenden Tons (0 = unbekannt). */
+    val audioChannels: Int get() = core.audioChannels
 
     /** Verbindung zum Anbieter abgerissen (die Engine verbindet selbst neu) – für Stream-Info und Fehlerbericht. */
     var onDrop: ((reason: String) -> Unit)? = null

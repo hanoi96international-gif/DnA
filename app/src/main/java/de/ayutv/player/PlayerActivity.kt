@@ -1506,6 +1506,7 @@ class PlayerActivity : ComponentActivity() {
         watchRateSum = 0L
         watchRateSeconds = 0
         watchRateLow = 0L
+        netRateBps = 0L
         watchBytesAtStart = de.ayutv.player.dna.engine.NetRate.total()
         watchRequestsAtStart = de.ayutv.player.dna.engine.NetRate.requests()
         watchPictureSeen = false
@@ -1580,7 +1581,11 @@ class PlayerActivity : ComponentActivity() {
         watchStartedAt = 0L
         // Datenrate des Senders merken (ab 20 s Schauen ist die Schätzung eingeschwungen): Bei doppelten Sendern gewinnt
         // bei gleicher Auflösung die Fassung, die der Anbieter mit mehr Daten (schärfer) schickt.
-        if (watched >= 20_000 && stats.bandwidth > 0) de.ayutv.data.parse.ChannelQuality.recordBitrate(channel.key, (stats.bandwidth / 1000).toInt())
+        // Das Mittel, nicht der letzte Wert: Der ist der Empfang genau beim Umschalten – nach einer Neuverbindung ein Schub
+        // (Kurzbericht 23.12.: 34,8 statt 14,8 Mbit/s), in einer Lücke fast nichts. So gewann mal die falsche Fassung.
+        if (watched >= 20_000 && watchRateSeconds >= RATE_MIN_SECONDS) {
+            de.ayutv.data.parse.ChannelQuality.recordBitrate(channel.key, (watchRateSum / watchRateSeconds / 1000).toInt())
+        }
         if (watched >= 30_000) logWatch(channel.name, watched, sinceStart)
         if (watched < 60_000) return
         de.ayutv.data.parse.ChannelQuality.recordWatch(channel.key, watched, liveDrops.count + (playerErrors - watchErrorsAtStart))
@@ -7087,8 +7092,10 @@ class PlayerActivity : ComponentActivity() {
             // Nach einem Hänger setzt die Engine neu an und hat kurz keinen Decoder: Wer genau dann wegschaltete, bekam „Ton
             // nicht gestartet“ ins Protokoll, obwohl der Ton vorher lief (Kurzbericht 23.12., RTL UHD 17:55).
             if (audioDecoder.isNotBlank()) watchAudioDecoder = audioDecoder
-            if (decoder != stats.decoder || audioDecoder != stats.audioDecoder || d.droppedFrames != stats.droppedFrames) {
-                stats = stats.copy(decoder = decoder, audioDecoder = audioDecoder, droppedFrames = d.droppedFrames)
+            // Live-TV nennt die Kanäle erst im Ton selbst: In der Stream-Info stand „-1ch“, bei Dolby fehlte „5.1“.
+            val channels = d.audioChannels.takeIf { it > 0 } ?: stats.audioChannels
+            if (decoder != stats.decoder || audioDecoder != stats.audioDecoder || d.droppedFrames != stats.droppedFrames || channels != stats.audioChannels) {
+                stats = stats.copy(decoder = decoder, audioDecoder = audioDecoder, droppedFrames = d.droppedFrames, audioChannels = channels)
             }
         }
     }
@@ -7107,7 +7114,7 @@ class PlayerActivity : ComponentActivity() {
             videoCodec = video?.sampleMimeType?.substringAfter('/') ?: "",
             videoBitrate = video?.bitrate ?: 0,
             audioCodec = audio?.sampleMimeType?.substringAfter('/') ?: "",
-            audioChannels = audio?.channelCount ?: 0,
+            audioChannels = audio?.channelCount?.takeIf { it > 0 } ?: dna?.audioChannels ?: 0,
             displayHz = frameRateMatcher.currentRefreshRate(),
             hdr = when {
                 video == null -> ""
@@ -7690,6 +7697,8 @@ class PlayerActivity : ComponentActivity() {
         // Bei 50 Hz bringt 0,985 nur alle ~1,3 s ein doppeltes Bild (0,97 ruckelte bei Schwenks sichtbar).
         private const val CUSHION_SPEED = 0.985f
         private const val VOD_STALL_SECONDS = 20
+        /** So viele Sekunden Messung braucht die gemerkte Datenrate eines Senders. */
+        private const val RATE_MIN_SECONDS = 20
         /** Über die ganze Bildschirmbreite wischen spult so weit. */
         private const val SWIPE_SEEK_MS = 120_000f
         /** Schlaf-Timer bis zum Ende der Sendung / des Films. */
