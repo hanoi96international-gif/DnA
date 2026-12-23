@@ -316,6 +316,12 @@ object AppProxy {
     /** Verbindungen, die gerade über die Kette laufen (für die Stream-Info); null = Kette nicht in Betrieb. */
     fun chainTunnels(): Int? = relay?.takeIf { it.isOpen && current.chained }?.tunnels
 
+    /** Eingetippte Proxy-Adresse zerlegen: „host:port“, auch mit „http://“ oder „socks5://“ davor; Port null = nicht genannt. */
+    fun hostAndPort(typed: String): Pair<String, Int?> {
+        val address = typed.trim().substringAfter("://").trimEnd('/')
+        return address.substringBeforeLast(':').trim() to address.substringAfterLast(':', "").trim().toIntOrNull()
+    }
+
     /** Server einer Adresse (ohne Port und Zugangsdaten), klein geschrieben; null bei Unsinn. */
     fun hostOf(url: String?): String? {
         val text = url?.trim().orEmpty()

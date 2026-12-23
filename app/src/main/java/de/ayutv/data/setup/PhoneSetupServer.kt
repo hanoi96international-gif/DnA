@@ -188,8 +188,8 @@ class PhoneSetupServer(private val container: AppContainer) {
             val new1 = field("proxy_host").isNotEmpty()
             val new2 = field("proxy2_host").isNotEmpty()
             field("proxy_host").takeIf { it.isNotEmpty() }?.let { hostPort ->
-                val host = hostPort.substringBeforeLast(':').removePrefix("http://").removePrefix("socks5://").trim()
-                val port = hostPort.substringAfterLast(':', "").toIntOrNull() ?: field("proxy_port").toIntOrNull() ?: next.proxyPort
+                val (host, typed) = de.ayutv.data.net.AppProxy.hostAndPort(hostPort)
+                val port = typed ?: field("proxy_port").toIntOrNull() ?: next.proxyPort
                 next = next.copy(
                     proxyHost = host,
                     proxyPort = port,
@@ -199,8 +199,8 @@ class PhoneSetupServer(private val container: AppContainer) {
             field("proxy_user").takeIf { it.isNotEmpty() }?.let { next = next.copy(proxyUser = it) }
             form["proxy_password"]?.takeIf { it.isNotEmpty() }?.let { next = next.copy(proxyPassword = it) }
             field("proxy2_host").takeIf { it.isNotEmpty() }?.let { hostPort ->
-                val host = hostPort.substringBeforeLast(':').removePrefix("http://").removePrefix("socks5://").trim()
-                val port = hostPort.substringAfterLast(':', "").toIntOrNull() ?: next.proxy2Port
+                val (host, typed) = de.ayutv.data.net.AppProxy.hostAndPort(hostPort)
+                val port = typed ?: next.proxy2Port
                 next = next.copy(
                     proxy2Host = host,
                     proxy2Port = port,

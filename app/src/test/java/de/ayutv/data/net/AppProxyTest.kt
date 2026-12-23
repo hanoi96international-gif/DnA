@@ -28,6 +28,15 @@ class AppProxyTest {
         assertNull(AppProxy.hostOf(null))
     }
 
+    /** Auf der Handy-Seite eingetippt: „http://1.2.3.4“ ohne Port ergab früher den Rechner „http“. */
+    @Test
+    fun typedProxyAddress() {
+        assertEquals("1.2.3.4" to 1080, AppProxy.hostAndPort("1.2.3.4:1080"))
+        assertEquals("1.2.3.4" to 1080, AppProxy.hostAndPort(" socks5://1.2.3.4:1080/ "))
+        assertEquals("proxy.example" to null, AppProxy.hostAndPort("http://proxy.example"))
+        assertEquals("proxy.example" to null, AppProxy.hostAndPort("proxy.example"))
+    }
+
     @Test
     fun homeNetworkNeverProxied() {
         listOf("192.168.1.20", "10.0.0.5", "172.20.1.1", "127.0.0.1", "localhost", "firetv.local", "nas.fritz.box", "::1")
