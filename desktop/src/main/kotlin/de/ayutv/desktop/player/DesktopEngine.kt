@@ -142,14 +142,17 @@ class DesktopEngine(
         }
         override fun onTracks(tracks: List<Track>) = handleTracks(tracks)
         override fun onSample(sample: Sample, gen: Int) = handleSample(sample, gen)
-        override fun onEnded() {
-            inputEnded = true
-            synchronized(lock) { (lock as Object).notifyAll() }
+        override fun onEnded(gen: Int) = synchronized(lock) {
+            // Unter der Sperre prüfen: Wurde inzwischen gespult, ist nicht der neue Abruf am Ende.
+            if (gen == generation) {
+                inputEnded = true
+                (lock as Object).notifyAll()
+            }
         }
         /** Verbindung mitten im Film weg: den Vorrat noch zeigen, dann als Fehler melden – nicht als Filmende (gesehen, nächste Folge). */
-        override fun onBroken(message: String) {
-            brokenReason = message
-            onEnded()
+        override fun onBroken(message: String, gen: Int) = synchronized(lock) {
+            if (gen == generation) brokenReason = message
+            onEnded(gen)
         }
         override fun onError(message: String, fatal: Boolean) = if (fatal) output.onError(message) else output.onInfo(message)
         override fun onInfo(text: String) = output.onInfo(text)
@@ -244,8 +247,8 @@ class DesktopEngine(
 
     fun stop() {
         if (!running.getAndSet(false)) return
-        generation++
         synchronized(lock) {
+            generation++
             videoQueue.clear()
             audioQueue.clear()
             queuedBytes = 0
@@ -299,6 +302,8 @@ class DesktopEngine(
             Kind.AUDIO -> if (track != audioTrack) return
         }
         synchronized(lock) {
+            // Erst hier entscheidet sich, ob die Probe noch gilt (gerade gespult): sonst läge ein altes Tonstück im neuen Vorrat.
+            if (gen != generation) return
             if (track.codec.kind == Kind.VIDEO) videoQueue.addLast(sample) else audioQueue.addLast(sample)
             queuedBytes += sample.data.size
             val end = sample.timeUs + sample.durationUs

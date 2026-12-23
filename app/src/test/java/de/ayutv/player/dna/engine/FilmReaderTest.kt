@@ -35,8 +35,8 @@ class FilmReaderTest {
         override fun onPrepared(durationUs: Long, seekable: Boolean, live: Boolean) { this.seekable = seekable }
         override fun onTracks(tracks: List<Track>) = Unit
         override fun onSample(sample: Sample, gen: Int) { samples += sample }
-        override fun onEnded() { ended = true; finished.countDown() }
-        override fun onBroken(message: String) { broken = message; finished.countDown() }
+        override fun onEnded(gen: Int) { ended = true; finished.countDown() }
+        override fun onBroken(message: String, gen: Int) { broken = message; finished.countDown() }
         override fun onError(message: String, fatal: Boolean) { error = message; finished.countDown() }
         override fun onInfo(text: String) = Unit
         override fun onReconnect() = Unit
