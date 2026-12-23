@@ -316,6 +316,81 @@ class FilmReaderTest {
         assertTrue("${video.size} von ${whole.size}", video.size >= whole.size / 2)
     }
 
+    /**
+     * Baut eine MKV so um, wie manche Programme sie schreiben: jeder Block in einer Blockgruppe, ob Schlüsselbild oder nicht
+     * steht erst dahinter. Die Bilder werden mit Füll-Einheiten auf [frameBytes] gebracht (1080p: 25–30 KB je Bild).
+     */
+    private fun asBlockGroups(data: ByteArray, frameBytes: Int, videoTrack: Int): ByteArray {
+        fun vint(at: Int): Pair<Long, Int> {
+            val first = data[at].toInt() and 0xFF
+            val length = Integer.numberOfLeadingZeros(first) - 23
+            var v = (first and ((1 shl (8 - length)) - 1)).toLong()
+            for (i in 1 until length) v = (v shl 8) or (data[at + i].toLong() and 0xFF)
+            return v to length
+        }
+        fun idAt(at: Int): Pair<Int, Int> {
+            val length = Integer.numberOfLeadingZeros(data[at].toInt() and 0xFF) - 23
+            var v = 0
+            for (i in 0 until length) v = (v shl 8) or (data[at + i].toInt() and 0xFF)
+            return v to length
+        }
+        fun element(id: String, body: ByteArray): ByteArray {
+            val head = id.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+            val size = java.nio.ByteBuffer.allocate(8).putLong(body.size.toLong() or (1L shl 56)).array()
+            return head + size + body
+        }
+        /** Elemente zwischen [from] und [to]: Kennung, Anfang samt Kopf, Anfang und Ende des Inhalts. */
+        fun children(from: Int, to: Int) = buildList {
+            var at = from
+            while (at < to) {
+                val (id, idLength) = idAt(at)
+                val (size, sizeLength) = vint(at + idLength)
+                val body = at + idLength + sizeLength
+                val end = minOf(to.toLong(), body + size).toInt()
+                add(listOf(id, at, body, end))
+                at = end
+            }
+        }
+        val out = java.io.ByteArrayOutputStream()
+        val (header, segment) = children(0, data.size)
+        out.write(data, header[1], header[3] - header[1])
+        val body = java.io.ByteArrayOutputStream()
+        for ((id, at, start, end) in children(segment[2], segment[3])) when (id) {
+            // Info, Spuren: unverändert. Verzeichnisse mit Stellenangaben stimmen nicht mehr: weglassen.
+            0x1549A966, 0x1654AE6B -> body.write(data, at, end - at)
+            0x1F43B675 -> body.write(element("1F43B675", children(start, end).fold(ByteArray(0)) { all, (child, childAt, from, to) ->
+                all + if (child != 0xA3) data.copyOfRange(childAt, to) else {
+                    val block = data.copyOfRange(from, to)
+                    val key = block[3].toInt() and 0x80 != 0
+                    block[3] = (block[3].toInt() and 0x7F).toByte()
+                    val video = vint(from).first.toInt() == videoTrack
+                    val fill = if (video) frameBytes - block.size else 0
+                    val filler = if (fill <= 5) ByteArray(0) else
+                        java.nio.ByteBuffer.allocate(fill).putInt(fill - 4).put(12).array().also { it.fill(-1, 5) }
+                    element("A0", element("A1", block + filler) + if (key || !video) ByteArray(0) else element("FB", byteArrayOf(-1)))
+                }
+            }))
+        }
+        out.write(element("18538067", body.toByteArray()))
+        return out.toByteArray()
+    }
+
+    /** Bilder in Blockgruppen (Kurzbericht 23.12.: 0,3 Mbit/s, eine Anfrage je Bild): Der Film kommt mit einer Anfrage aus. */
+    @Test
+    fun blockGroupsAreReadInOneGo() {
+        val clean = resource("h264_aac_srt.mkv")
+        val track = readAll(clean).first { it.track.codec.kind == Kind.VIDEO }.track.id
+        val film = asBlockGroups(clean, frameBytes = 28_000, videoTrack = track)
+        assertTrue("${film.size} Bytes", film.size > 1_000_000)
+        val expected = readAll(clean)
+        FileServer { ex, _, at -> ex.part(film, at) }.use { server ->
+            val sink = play(server.url("film.mkv"))
+            assertTrue(sink.broken ?: sink.error ?: "nicht am Ende", sink.ended)
+            assertEquals("Anfragen", 1, server.requests.get())
+            assertEquals(expected.map { Triple(it.track.id, it.timeUs, it.keyframe) }, sink.samples.map { Triple(it.track.id, it.timeUs, it.keyframe) })
+        }
+    }
+
     /** H.264 mit 10 Bit wird erkannt (das kann kaum ein Decoder im Gerät). */
     @Test
     fun h264HighTenIsRecognised() {

@@ -208,7 +208,11 @@ class Mp4Demuxer(
             val (type, size, header) = (try { readBoxHeader() } catch (e: EOFException) { null }) ?: return null
             val start = nextBoxPosition
             val end = if (size == 0L) Long.MAX_VALUE else start + size
-            if (type == "moof") parseMoof(start, start + header, end)
+            if (type == "moof") {
+                // Wie beim Verzeichnis am Stück: Die Tabellen darin werden nicht der Reihe nach gebraucht.
+                reader = loadMoov(start + header, end) ?: file
+                try { parseMoof(start, start + header, end) } finally { reader = file }
+            }
             if (end == Long.MAX_VALUE) return null
             nextBoxPosition = end
         }

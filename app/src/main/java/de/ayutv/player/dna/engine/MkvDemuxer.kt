@@ -120,7 +120,7 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
             when (id) {
                 ID_CLUSTER -> clusterTimecode = 0 // Inhalt folgt (bekannte oder unbekannte Größe)
                 ID_TIMECODE -> clusterTimecode = readUInt(checked(size, 8))
-                ID_SIMPLE_BLOCK -> readBlock(checked(size), simple = true, durationTicks = -1, reference = false)
+                ID_SIMPLE_BLOCK -> readBlock(checked(size))?.let { deliver(it, it.keyframe, durationTicks = -1) }
                 ID_BLOCK_GROUP -> readBlockGroup(reader.position + checked(size))
                 ID_SEGMENT -> Unit // verschachtelt (verkettete Dateien): weiterlesen
                 else -> {
@@ -444,59 +444,71 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
 
     // ---------------------------------------------------------------- Blöcke
 
+    /** Gelesener Block. Ob es ein Schlüsselbild ist und wie lange er dauert, steht bei einer Blockgruppe erst dahinter. */
+    private class Block(val state: TrackState, val timeUs: Long, val frameUs: Long, val keyframe: Boolean, val frames: List<ByteArray>)
+
+    /**
+     * Blockgruppe der Reihe nach lesen. Früher wurde der Block erst übersprungen und nach den Angaben dahinter noch einmal
+     * angesprungen: Aus dem Netz war das für jedes einzelne Bild eine neue Anfrage beim Anbieter. Ein Film, dessen Bilder so
+     * verpackt sind, kam über den Proxy auf 0,3 Mbit/s und lief nie an (Kurzbericht 23.12.: 29 Anfragen in 22 s, je ein Bild).
+     */
     private fun readBlockGroup(end: Long) {
-        var blockAt = -1L
-        var blockSize = 0
+        var block: Block? = null
         var duration = -1L
         var reference = false
         while (reader.position < end) {
             val id = readId()
             val size = readSize()
             when (id) {
-                ID_BLOCK -> { blockAt = reader.position; blockSize = checked(size); reader.skip(size) }
+                ID_BLOCK -> block = readBlock(checked(size)) ?: block
                 ID_BLOCK_DURATION -> duration = readUInt(checked(size, 8))
                 ID_REFERENCE_BLOCK -> { reference = true; reader.skip(size) }
                 else -> reader.skip(size)
             }
         }
-        if (blockAt < 0) return
-        reader.seek(blockAt)
-        readBlock(blockSize, simple = false, durationTicks = duration, reference = reference)
+        block?.let { deliver(it, keyframe = !reference, durationTicks = duration) }
         reader.seek(end)
     }
 
-    private fun readBlock(size: Int, simple: Boolean, durationTicks: Long, reference: Boolean) {
+    /** Liest einen Block ganz (danach steht der Leser dahinter); null = Spur unbekannt oder leer. */
+    private fun readBlock(size: Int): Block? {
         val start = reader.position
         val trackNumber = readVint(keepMarker = false).toInt()
         val state = tracks[trackNumber]
         if (state == null) {
             reader.seek(start + size)
-            return
+            return null
         }
         val relative = (reader.u16().toShort()).toLong()
         val flags = reader.u8()
-        val keyframe = if (simple) (flags and 0x80) != 0 else !reference
         val timeUs = (clusterTimecode + relative) * timecodeScale / 1000
         val lacing = (flags shr 1) and 3
         val headerLength = (reader.position - start).toInt()
         val payload = size - headerLength
         if (payload < 0) {
             reader.seek(start + size)
-            return
+            return null
         }
         val sizes: IntArray = if (lacing == 0) intArrayOf(payload) else readLaces(lacing, payload)
-        val durationUs = if (durationTicks > 0) durationTicks * timecodeScale / 1000 else 0
-        val frameUs = if (state.defaultDurationNs > 0) state.defaultDurationNs / 1000 else 0
-        var t = timeUs
+        val frames = ArrayList<ByteArray>(sizes.size)
         for (frameSize in sizes) {
             if (frameSize < 0) break
             if (frameSize > payload) throw Malformed("Bild $frameSize Bytes")
-            var data = reader.readBytes(frameSize)
-            data = unpack(state, data) ?: continue
-            pending.addLast(makeSample(state.track, data, t, keyframe || state.track.codec.kind == Kind.AUDIO, durationUs))
-            t += frameUs
+            frames += unpack(state, reader.readBytes(frameSize)) ?: continue
         }
         reader.seek(start + size)
+        val frameUs = if (state.defaultDurationNs > 0) state.defaultDurationNs / 1000 else 0
+        return Block(state, timeUs, frameUs, keyframe = (flags and 0x80) != 0, frames)
+    }
+
+    private fun deliver(block: Block, keyframe: Boolean, durationTicks: Long) {
+        val track = block.state.track
+        val durationUs = if (durationTicks > 0) durationTicks * timecodeScale / 1000 else 0
+        var t = block.timeUs
+        for (data in block.frames) {
+            pending.addLast(makeSample(track, data, t, keyframe || track.codec.kind == Kind.AUDIO, durationUs))
+            t += block.frameUs
+        }
     }
 
     private fun readLaces(lacing: Int, payload: Int): IntArray {
