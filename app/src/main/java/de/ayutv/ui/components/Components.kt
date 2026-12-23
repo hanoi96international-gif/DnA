@@ -242,7 +242,9 @@ fun PosterCard(
             // Leuchten um das gewählte Poster: drei weiche Ringe in der Akzentfarbe (nur Linien, kein Schatten –
             // auch auf dem Stick flüssig).
             modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).onFocusChanged { focused = it.hasFocus }.focusGlow(focused),
-            colors = CardDefaults.colors(containerColor = AyuColors.Surface),
+            // Ohne eigene Fläche: Platzhalter oder Poster decken alles ab. Sie wurde sonst unter jedem Poster bei jedem Bild
+            // mitgezeichnet (im Raster zusammen mehr als ein halber Bildschirm).
+            colors = CardDefaults.colors(containerColor = Color.Transparent),
             border = CardHairline,
         ) {
             Box(Modifier.fillMaxSize()) {
@@ -409,8 +411,10 @@ fun EveningCard(
         border = CardHairline,
     ) {
         Column {
-            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(AyuColors.SurfaceRaised)) {
-                if (programme.icon.isNullOrBlank()) {
+            // Mit Sendungsbild bringt [ProgrammeImage] die Fläche schon mit.
+            val plain = programme.icon.isNullOrBlank()
+            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).then(if (plain) Modifier.background(AyuColors.SurfaceRaised) else Modifier)) {
+                if (plain) {
                     ChannelLogo(channel.logo, channel.name, Modifier.align(Alignment.Center).size(width = 120.dp, height = 72.dp))
                 } else {
                     ProgrammeImage(programme.icon, Modifier.fillMaxSize())

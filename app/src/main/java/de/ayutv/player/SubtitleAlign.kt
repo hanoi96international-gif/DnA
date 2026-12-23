@@ -16,6 +16,9 @@ class ElasticTiming(anchors: List<Pair<Long, Long>>, val ratio: Double) {
 
     val size: Int get() = file.size
 
+    /** Alle Anker (Zeit in der Datei, Filmzeit), zum Speichern. */
+    val anchors: List<Pair<Long, Long>> get() = file.indices.map { file[it] to video[it] }
+
     /** Zeit in der Datei → Filmzeit (Versatz des nächstgelegenen Ankers). */
     fun toVideo(fileMs: Long): Long = (fileMs * ratio).toLong() + offsets[nearest(file, fileMs)]
 

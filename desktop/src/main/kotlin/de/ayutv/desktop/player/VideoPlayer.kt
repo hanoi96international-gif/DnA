@@ -46,7 +46,7 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
     fun osd(@Suppress("UNUSED_PARAMETER") text: String) = Unit
 
     /** Sprechpausen aus dem Ton (nur, solange [tapAudio] an ist). */
-    val speech = SpeechActivity()
+    val speech = SpeechActivity(detector = de.ayutv.player.SpeechNet::create)
     /** Ton für die Auswertung mitlesen (gilt ab dem nächsten [play]; der Ton läuft dabei unverändert). */
     var tapAudio = false
 

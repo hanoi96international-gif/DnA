@@ -46,11 +46,11 @@ class SpeechRecheckTest {
         activity.restart(0, 8_000)
         val tone = FloatArray(8_000) { kotlin.math.sin(it * 0.3).toFloat() * 0.2f }
         repeat(20) { activity.add(tone, tone.size) }
-        val signal = activity.signal(5_000, 15_000)
+        val signal = activity.signal(5_000, 15_000).values
         assertEquals(150, signal.size)
         assertTrue(signal.take(50).all { it.isNaN() })
         assertTrue(signal.drop(50).count { !it.isNaN() } > 90)
         // Ohne Ende: wie bisher bis zum Ende des Speichers (5 Stunden).
-        assertEquals(300 * 60 * 10, activity.signal().size)
+        assertEquals(300 * 60 * 10, activity.signal().values.size)
     }
 }

@@ -1417,7 +1417,7 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                     item {
                         Text(
                             "DnA-TV ${BuildConfig.VERSION_NAME} · Übersetzung: OPUS-MT (Universität Helsinki, CC BY 4.0) · " +
-                                "Untertitel: OpenSubtitles.com · Wiedergabe: AndroidX Media3, FFmpeg",
+                                "Untertitel: OpenSubtitles.com · Spracherkennung: Silero VAD (MIT) · Wiedergabe: AndroidX Media3, FFmpeg",
                             color = AyuColors.TextSecondary,
                             fontSize = 13.sp,
                             modifier = Modifier.padding(top = 20.dp),

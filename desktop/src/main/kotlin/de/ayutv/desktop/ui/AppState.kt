@@ -1128,7 +1128,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                 lastHeard = heard
                 val position = player.positionMs
                 val fit = withContext(Dispatchers.Default) {
-                    SpeechSync.estimate(player.speech.signal(position - WINDOW_MS, position + 5_000), cues)
+                    SpeechSync.estimateAt(player.speech.signal(position - WINDOW_MS, position + 5_000), cues, position).fit
                 }
                 if (fit == null) {
                     if (applied == null) subtitleSync = "${heard / 60} min Ton geprüft, noch kein eindeutiger Takt – prüft weiter"
@@ -1137,7 +1137,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                 val timing = fit.timing
                 // Nur neu einblenden, wenn sich an der aktuellen Stelle wirklich etwas ändert.
                 val now = applied
-                if (now != null && kotlin.math.abs(timing.toVideo(position) - now.toVideo(position)) < 250) continue
+                if (now != null && kotlin.math.abs(timing.toVideo(position) - now.toVideo(position)) < 400) continue
                 showSubtitles(vod, language, file, text, timing)
                 applied = timing
                 store.updateUser { it.copy(subtitleTimings = it.subtitleTimings + (vod.key to TimingMark(timing.ratio, timing.offsetMs))) }

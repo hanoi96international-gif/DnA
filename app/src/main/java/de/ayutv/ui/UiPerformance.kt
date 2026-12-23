@@ -89,6 +89,9 @@ object UiPerformance {
             fun ms(v: AtomicLong) = String.format(java.util.Locale.GERMAN, "%.1f", v.get() / 1000.0 / n)
             return "langsame Bilder im Mittel: vorher belegt (Hauptthread) ${ms(waiting)} ms, Eingabe/Animation ${ms(input)} ms, Aufbau/Anordnung ${ms(layout)} ms, " +
                 "Zeichnen ${ms(draw)} ms, Übergabe ${ms(sync)} ms" +
+                // Ab Android 10 holt das System hier auch den nächsten freien Bildspeicher: Eine lange Übergabe heißt dann
+                // meist, dass der Grafikchip mit dem vorigen Bild noch nicht fertig ist.
+                (if (Build.VERSION.SDK_INT >= 29) " (mit Warten auf den Grafikchip)" else "") +
                 (if (gpu.get() > 0) ", Grafikchip ${ms(gpu)} ms" else "") +
                 ", Rest (Warten auf Grafik/Bildschirm) " + String.format(java.util.Locale.GERMAN, "%.1f",
                     (total.get() - waiting.get() - input.get() - layout.get() - draw.get() - sync.get()).coerceAtLeast(0) / 1000.0 / n) + " ms"

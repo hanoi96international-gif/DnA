@@ -605,20 +605,21 @@ private fun SpotlightCard(spot: Spotlight) {
                     )
                 }
             }
-            // Lesbarkeit: von links dunkel, nach rechts frei; unten ein Hauch dunkler.
+            // Lesbarkeit: von links dunkel, nach rechts frei; unten ein Hauch dunkler. Jeder Verlauf nur so groß, wie er zu
+            // sehen ist: Auch durchsichtige Fläche muss der Grafikchip bei jedem Bild verrechnen.
             androidx.compose.foundation.layout.Box(
-                Modifier.fillMaxSize().background(
+                Modifier.fillMaxHeight().fillMaxWidth(0.8f).background(
                     androidx.compose.ui.graphics.Brush.horizontalGradient(
                         0f to AyuColors.Background.copy(alpha = 0.96f),
-                        0.45f to AyuColors.Background.copy(alpha = 0.72f),
-                        0.8f to androidx.compose.ui.graphics.Color.Transparent,
+                        0.5625f to AyuColors.Background.copy(alpha = 0.72f),
+                        1f to androidx.compose.ui.graphics.Color.Transparent,
                     ),
                 ),
             )
             androidx.compose.foundation.layout.Box(
-                Modifier.fillMaxSize().background(
+                Modifier.align(androidx.compose.ui.Alignment.BottomStart).fillMaxWidth().fillMaxHeight(0.45f).background(
                     androidx.compose.ui.graphics.Brush.verticalGradient(
-                        0.55f to androidx.compose.ui.graphics.Color.Transparent,
+                        0f to androidx.compose.ui.graphics.Color.Transparent,
                         1f to AyuColors.Background.copy(alpha = 0.55f),
                     ),
                 ),
