@@ -6352,7 +6352,7 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
-    /** Laufende Sendung aufnehmen (ohne Programmdaten: die nächste Stunde); nochmal = Aufnahme entfernen. */
+    /** Laufende Sendung aufnehmen (ohne Programmdaten: die nächste Stunde); nochmal = Aufnahme beenden. */
     fun recordCurrent() {
         val channel = playing ?: return
         val now = System.currentTimeMillis()
@@ -6361,11 +6361,18 @@ class PlayerActivity : ComponentActivity() {
         val stop = programme?.stop ?: (start + 60 * 60_000)
         val title = programme?.headline()?.ifEmpty { null } ?: channel.name
         lifecycleScope.launch {
-            val on = container.recordings.toggleRecording(
+            // Läuft von diesem Sender schon eine: beenden. Ohne Programmdaten (Beginn = jetzt) käme sonst eine zweite dazu.
+            container.recordings.runningOn(channel.key)?.takeIf { it.bytes > 0 }?.let {
+                container.recordings.end(it)
+                message = de.ayutv.data.record.Recordings.Toggled.ENDED.text
+                return@launch
+            }
+            val done = container.recordings.toggleRecording(
                 channel.key, channel.name, title, channel.url, channel.userAgent ?: settings.userAgent, start, stop, programme?.icon ?: channel.logo,
             )
-            val warning = if (on) de.ayutv.data.AccountLimits.recordingWarning(container.accountLimits.maxConnections(channel.playlistId)) else null
-            message = (if (on) "⏺ Wird aufgenommen bis ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(stop))}: $title" else "Aufnahme entfernt") +
+            val added = done == de.ayutv.data.record.Recordings.Toggled.ADDED
+            val warning = if (added) de.ayutv.data.AccountLimits.recordingWarning(container.accountLimits.maxConnections(channel.playlistId)) else null
+            message = (if (added) "⏺ Wird aufgenommen bis ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(stop))}: $title" else done.text) +
                 warning?.let { "\n$it" }.orEmpty()
         }
     }

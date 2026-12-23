@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
@@ -66,18 +67,41 @@ class RemoteServer(private val context: Context, private val container: AppConta
         scope = newScope
         newScope.launch {
             // Nach dem Einschalten ist das WLAN oft noch nicht da: warten statt aufgeben.
-            var ip = localAddress()
-            while (ip == null) {
-                delay(10_000)
-                ip = localAddress()
+            while (true) {
+                val ip = localAddress()
+                // Port noch belegt (App eben erst neu gestartet): ebenfalls gleich noch einmal, nicht bis zum Neustart aufgeben.
+                val server = ip?.let {
+                    runCatching { ServerSocket(PORT, 8, InetAddress.getByName(it)) }.onFailure { e -> Log.w(TAG, "Port $PORT belegt", e) }.getOrNull()
+                }
+                if (server == null) {
+                    delay(10_000)
+                    continue
+                }
+                socket = server
+                // Gerade in diesem Moment beendet: Der Anschluss bliebe sonst belegt.
+                if (!isActive) {
+                    runCatching { server.close() }
+                    return@launch
+                }
+                address = "http://$ip:$PORT"
+                announce()
+                // Neue Adresse vom Router (WLAN kurz weg): Der alte Anschluss hört dann auf niemanden mehr – neu öffnen.
+                val guard = launch {
+                    while (localAddress().let { it == null || it == ip }) delay(30_000)
+                    runCatching { server.close() }
+                }
+                serve(server)
+                guard.cancel()
+                runCatching { server.close() }
+                withdraw()
+                address = null
+                delay(1_000)
             }
-            val server = runCatching { ServerSocket(PORT, 8, InetAddress.getByName(ip)) }.getOrElse {
-                Log.w(TAG, "Port $PORT belegt", it)
-                return@launch
-            }
-            socket = server
-            address = "http://$ip:$PORT"
-            announce()
+        }
+    }
+
+    /** Anfragen annehmen, bis [server] geschlossen wird. */
+    private suspend fun serve(server: ServerSocket) = kotlinx.coroutines.supervisorScope {
             while (true) {
                 val client = runCatching { server.accept() }.getOrNull() ?: break
                 if (!clients.tryAcquire()) {
@@ -96,12 +120,16 @@ class RemoteServer(private val context: Context, private val container: AppConta
                     }
                 }
             }
-        }
+    }
+
+    /** Ankündigung im Heimnetz zurücknehmen. */
+    private fun withdraw() {
+        registration?.let { r -> runCatching { context.getSystemService(NsdManager::class.java)?.unregisterService(r) } }
+        registration = null
     }
 
     fun stop() {
-        registration?.let { r -> runCatching { context.getSystemService(NsdManager::class.java)?.unregisterService(r) } }
-        registration = null
+        withdraw()
         runCatching { socket?.close() }
         socket = null
         address = null
@@ -158,6 +186,8 @@ class RemoteServer(private val context: Context, private val container: AppConta
             val sealed = channel.reply(request, "${reply.code}\n" + reply.bytes.toString(Charsets.UTF_8))
             return respond(client, 200, "text/plain", sealed.toByteArray())
         }
+        // Das Symbol der Seite fragt jeder Browser von selbst ab: kein Versuch, die PIN zu erraten.
+        if (route == "/favicon.ico") return respond(client, 404, "text/plain", ByteArray(0))
         val prefix = "/$pin"
         if (route != prefix && !route.startsWith("$prefix/")) {
             delay(1_000)

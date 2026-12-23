@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -54,10 +55,20 @@ class RemoteClient(private val context: Context, private val container: AppConta
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
             override fun onServiceLost(info: NsdServiceInfo) = Unit
             override fun onServiceFound(info: NsdServiceInfo) {
-                @Suppress("DEPRECATION")
+                resolve(info, tries = 5)
+            }
+
+            @Suppress("DEPRECATION")
+            private fun resolve(info: NsdServiceInfo, tries: Int) {
                 runCatching {
                     nsd.resolveService(info, object : NsdManager.ResolveListener {
-                        override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = Unit
+                        // Android löst nur einen Namen zugleich auf: Bei zwei Fernsehern fehlte sonst der zweite.
+                        override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
+                            if (errorCode == NsdManager.FAILURE_ALREADY_ACTIVE && tries > 1) launch {
+                                kotlinx.coroutines.delay(400)
+                                resolve(info, tries - 1)
+                            }
+                        }
                         override fun onServiceResolved(info: NsdServiceInfo) {
                             val host = info.host?.hostAddress ?: return
                             if (':' in host) return

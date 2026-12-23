@@ -20,4 +20,27 @@ class RecordingTest {
         assertEquals(".mp4", Recordings.extensionOf("http://h/series/u/p/12.mp4?token=1"))
         assertEquals(".mp4", Recordings.extensionOf("http://h/play/12"))
     }
+
+    /** Ein Druck zu viel auf „Aufnehmen“ löschte bisher auch die fertige Aufnahme. */
+    @Test
+    fun secondPressNeverDeletesWhatIsRecorded() {
+        val r = Recording("rec-1", Recording.Kind.RECORDING, "Tatort", url = "http://x/1.ts", userAgent = "ua", start = 1_000_000, stop = 2_000_000)
+        assertEquals(Recordings.Toggled.ADDED, Recordings.toggled(null))
+        assertEquals(Recordings.Toggled.ADDED, Recordings.toggled(r.copy(state = Recording.State.FAILED)))
+        assertEquals(Recordings.Toggled.REMOVED, Recordings.toggled(r.copy(state = Recording.State.SCHEDULED)))
+        assertEquals(Recordings.Toggled.REMOVED, Recordings.toggled(r.copy(state = Recording.State.RUNNING, bytes = 0)))
+        assertEquals(Recordings.Toggled.ENDED, Recordings.toggled(r.copy(state = Recording.State.RUNNING, bytes = 5_000)))
+        assertEquals(Recordings.Toggled.KEPT, Recordings.toggled(r.copy(state = Recording.State.DONE, bytes = 5_000)))
+    }
+
+    /** Ein Sender, der erst kurz nach dem Anstoß einschaltet, darf die Aufnahme nicht vorher verlieren. */
+    @Test
+    fun waitsForLateChannels() {
+        val start = 10_000_000L
+        assertEquals(false, Recordings.givesUp(Recordings.MAX_FAILURES + 5, empty = true, start, now = start + 5 * 60_000))
+        assertEquals(true, Recordings.givesUp(Recordings.MAX_FAILURES + 5, empty = true, start, now = start + 21 * 60_000))
+        assertEquals(false, Recordings.givesUp(3, empty = true, start, now = start + 60 * 60_000))
+        // Läuft die Aufnahme schon, wird nie aufgegeben.
+        assertEquals(false, Recordings.givesUp(500, empty = false, start, now = start + 60 * 60_000))
+    }
 }
