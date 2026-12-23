@@ -212,6 +212,12 @@ object LgWebOs {
                 }
             }
 
+            /** Der Fernseher legt auf (ausgeschaltet, Anfrage weggedrückt): nicht die volle Zeit auf „Zulassen“ warten. */
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                registered.complete("Fernseher hat die Verbindung beendet")
+                replies.values.forEach { it.completeExceptionally(java.io.IOException("Verbindung beendet")) }
+            }
+
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 val reason = "keine Verbindung (${t.javaClass.simpleName})"
                 opened.complete(reason)

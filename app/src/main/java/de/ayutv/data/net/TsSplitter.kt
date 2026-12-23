@@ -10,7 +10,8 @@ package de.ayutv.data.net
  * kann. Reines Kotlin, ohne Umkodieren.
  */
 object TsSplitter {
-    class Part(val data: ByteArray, val seconds: Double)
+    /** [jump]: Vor diesem Teil springen die Zeitstempel des Senders – er gehört mit einer Bruchstelle in die Liste. */
+    class Part(val data: ByteArray, val seconds: Double, val jump: Boolean = false)
 
     const val TARGET_SECONDS = 1.0
     /** Progressive: ab so vielen herausgegebenen Paketen wird der Puffer verkleinert (~ 2 MB). */
@@ -18,6 +19,13 @@ object TsSplitter {
     /** Ohne Schlüsselbild-Kennung so lange höchstens warten, dann an einem beliebigen Bildanfang teilen. */
     private const val MAX_SECONDS = 2.0
     private const val PACKET = 188
+    /** So weit springen Zeitstempel im laufenden Strom nie von selbst (vertauschte Bilder: Bruchteile einer Sekunde). */
+    private const val JUMP_BACK_SECONDS = 2.0
+    private const val JUMP_AHEAD_SECONDS = 10.0
+    /** So viele Paketanfänge im richtigen Abstand müssen nach einem Aussetzer aufeinander folgen. */
+    private const val RESYNC_PACKETS = 3
+    /** So viel ohne Schnittstelle: Der Strom lässt sich nicht teilen (siehe [Progressive.unusable]). */
+    private const val MAX_HELD = 48 * 1024 * 1024
 
     /**
      * [data] in Teile zerlegen; [seconds] ist die Länge des ganzen Stücks laut Wiedergabeliste. Ist es kein TS (oder
@@ -108,6 +116,12 @@ object TsSplitter {
         private var used = 0.0
         /** Kein TS: am Ende unverändert als ein Teil (bzw. der Rest als letzter). */
         private var plain = false
+        /** Größter Abstand eines Bildes zur letzten Schnittstelle (so lang ist der Teil bei einem Zeitsprung). */
+        private var reached = 0.0
+        private var jumped = false
+
+        /** Durchgehender Strom, aus dem nie ein Teil käme (kein TS, keine Zeitstempel): Der Puffer wüchse nur noch. */
+        val unusable: Boolean get() = plain || size - partStart * PACKET > MAX_HELD
 
         fun feed(chunk: ByteArray, offset: Int = 0, length: Int = chunk.size): List<Part> {
             // Durchgehender Strom (Live-TS): Herausgegebenes vorn abschneiden, sonst wüchse der Puffer ohne Ende.
@@ -123,12 +137,18 @@ object TsSplitter {
             size += length
             if (plain) return emptyList()
             val out = ArrayList<Part>()
-            val packets = size / PACKET
+            var packets = size / PACKET
             while (scanned < packets) {
                 val o = scanned * PACKET
                 if (data[o] != 0x47.toByte()) {
-                    plain = true
-                    return out
+                    // Aus dem Tritt (Aussetzer beim Anbieter): bis zum nächsten Paketanfang weglassen. Früher galt der Strom
+                    // ab hier nicht mehr als TS, und es kam kein Teil mehr heraus.
+                    if (!resync(o)) {
+                        if (scanned == 0 && emitted == 0) plain = true
+                        return out
+                    }
+                    packets = size / PACKET
+                    continue
                 }
                 val pid = pid(data, o)
                 val collecting = prefix == null && !(videoPid >= 0 && psi.size >= 2)
@@ -137,7 +157,15 @@ object TsSplitter {
                     if (pmtPid < 0) pmtPid = patPmtPid(data, o)
                 } else if (pid == pmtPid) {
                     if (collecting && psi.size < 4) psi += scanned
-                    if (videoPid < 0) videoPid = pmtVideoPid(data, o)
+                    val found = pmtVideoPid(data, o)
+                    if (found >= 0 && found != videoPid) {
+                        // Der Sender hat die Spuren gewechselt: ab hier an der neuen teilen, mit der neuen Tabelle davor.
+                        prefix = prefix?.let { old ->
+                            (0 until old.size / PACKET).filter { pid(old, it * PACKET) == 0 }
+                                .fold(ByteArray(0)) { all, i -> all + old.copyOfRange(i * PACKET, (i + 1) * PACKET) } + data.copyOfRange(o, o + PACKET)
+                        }
+                        videoPid = found
+                    }
                 }
                 if (videoPid >= 0 && pid == videoPid && data[o + 1].toInt() and 0x40 != 0) {
                     val pts = pesPts(data, o)
@@ -145,10 +173,22 @@ object TsSplitter {
                         if (lastCutPts < 0) lastCutPts = pts
                         else {
                             val since = ptsSeconds(pts - lastCutPts)
+                            // Zeitstempel springen (Sender neu gestartet, Werbung): hier teilen, mit Bruchstelle. Früher kam
+                            // nach einem Sprung zurück kein Teil mehr und nach einem nach vorn einer von Stunden Länge.
+                            if (since < -JUMP_BACK_SECONDS || since > JUMP_AHEAD_SECONDS) {
+                                if (scanned > partStart) out += cut(scanned, reached.coerceIn(0.2, MAX_SECONDS))
+                                jumped = true
+                                reached = 0.0
+                                lastCutPts = pts
+                                scanned++
+                                continue
+                            }
+                            reached = maxOf(reached, since)
                             val adaptation = (data[o + 3].toInt() shr 4) and 0x3
                             val key = adaptation >= 2 && (data[o + 4].toInt() and 0xff) > 0 && (data[o + 5].toInt() and 0x40) != 0
                             if (since >= TARGET_SECONDS && (key || since >= MAX_SECONDS)) {
                                 out += cut(scanned, since)
+                                reached = 0.0
                                 lastCutPts = pts
                             }
                         }
@@ -159,10 +199,22 @@ object TsSplitter {
             return out
         }
 
+        /** Ab [from] bis zum nächsten Paketanfang alles weglassen; false = in dem, was da ist, keiner zu finden. */
+        private fun resync(from: Int): Boolean {
+            val last = size - RESYNC_PACKETS * PACKET
+            var at = from + 1
+            while (at < last && !(0..RESYNC_PACKETS).all { data[at + it * PACKET] == 0x47.toByte() }) at++
+            if (at >= last) return false
+            System.arraycopy(data, at, data, from, size - at)
+            size -= at - from
+            return true
+        }
+
         private fun cut(at: Int, duration: Double): Part {
             val pre = prefix ?: psi.flatMap { p -> (p * PACKET until p * PACKET + PACKET).map { data[it] } }.toByteArray().also { prefix = it }
             val body = data.copyOfRange(partStart * PACKET, at * PACKET)
-            val part = Part(if (emitted == 0) body else pre + body, duration)
+            val part = Part(if (emitted == 0) body else pre + body, duration, jumped)
+            jumped = false
             emitted++
             used += duration
             partStart = at
@@ -176,7 +228,7 @@ object TsSplitter {
             val end = if (plain) size else size / PACKET * PACKET
             if (end <= partStart * PACKET) return emptyList()
             val body = data.copyOfRange(partStart * PACKET, end)
-            return listOf(Part((prefix ?: ByteArray(0)) + body, (seconds - used).coerceAtLeast(0.2)))
+            return listOf(Part((prefix ?: ByteArray(0)) + body, (seconds - used).coerceAtLeast(0.2), jumped))
         }
     }
 
@@ -231,7 +283,7 @@ object TsSplitter {
         return -1
     }
 
-    /** PID der ersten Bildspur aus einer PMT (MPEG-2, H.264, HEVC). */
+    /** PID der ersten Bildspur aus einer PMT (MPEG-2, H.264, HEVC); ohne Bild (Radio) die der ersten Tonspur. */
     private fun pmtVideoPid(d: ByteArray, o: Int): Int {
         if (d[o + 1].toInt() and 0x40 == 0) return -1
         var p = payload(d, o)
@@ -240,15 +292,18 @@ object TsSplitter {
         if (p + 12 >= o + PACKET || d[p].toInt() != 0x02) return -1
         val length = ((d[p + 1].toInt() and 0x0f) shl 8) or (d[p + 2].toInt() and 0xff)
         val infoLength = ((d[p + 10].toInt() and 0x0f) shl 8) or (d[p + 11].toInt() and 0xff)
+        var audio = -1
         var e = p + 12 + infoLength
         val end = minOf(p + 3 + length - 4, o + PACKET)
         while (e + 5 <= end) {
             val type = d[e].toInt() and 0xff
             val pid = ((d[e + 1].toInt() and 0x1f) shl 8) or (d[e + 2].toInt() and 0xff)
             if (type == 0x01 || type == 0x02 || type == 0x1b || type == 0x24 || type == 0x10) return pid
+            if (audio < 0 && (type == 0x03 || type == 0x04 || type == 0x0f || type == 0x11 || type == 0x81)) audio = pid
             e += 5 + (((d[e + 3].toInt() and 0x0f) shl 8) or (d[e + 4].toInt() and 0xff))
         }
-        return -1
+        // Nur wenn die Tabelle ganz in diesem Paket steht: Sonst folgt die Bildspur vielleicht erst im nächsten.
+        return if (p + 3 + length <= o + PACKET) audio else -1
     }
 
     /** Anzeigezeit (90 kHz) aus dem PES-Kopf am Anfang des Pakets. */

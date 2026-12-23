@@ -130,6 +130,7 @@ class RemuxSession(
     private fun load(gen: Int, index: Int): CompletableFuture<ByteArray?> {
         val key = "$gen/$index"
         synchronized(cache) {
+            if (closed) return CompletableFuture.completedFuture(null)
             cache[key]?.let { return CompletableFuture.completedFuture(it) }
             loading[key]?.let { return it }
             val future = CompletableFuture<ByteArray?>()
@@ -244,8 +245,14 @@ class RemuxSession(
     }
 
     override fun close() {
-        closed = true
-        worker.shutdownNow()
+        // Unter derselben Sperre wie [load]: danach kommt kein Auftrag mehr dazu.
+        val waiting = synchronized(cache) {
+            closed = true
+            worker.shutdownNow()
+            loading.values.toList()
+        }
+        // Aufträge in der Warteschlange laufen nicht mehr: Wer auf sie wartet, hinge sonst bis zu 90 s.
+        waiting.forEach { it.complete(null) }
         runCatching { source.close() }
         // Der Film wird erst geschlossen, wenn kein Stück mehr entsteht (sonst liefe nativer Code auf freigegebenem Speicher).
         Thread({

@@ -9,7 +9,7 @@ import java.io.ByteArrayOutputStream
 /** Teilen von Live-Stücken für LG webOS (kurze Teile, schnelles Umschalten). */
 class TsSplitterTest {
     /** Kleiner TS-Strom: PAT, PMT (H.264 auf PID 0x100), je Bild ein PES mit Zeitstempel, Schlüsselbild alle [gop] Bilder. */
-    private fun stream(frames: Int, gop: Int, fps: Int = 25): ByteArray {
+    private fun stream(frames: Int, gop: Int, fps: Int = 25, startPts: Long = 900_000L, type: Int = 0x1b): ByteArray {
         val out = ByteArrayOutputStream()
         fun packet(pid: Int, start: Boolean, cc: Int, adaptation: ByteArray?, payload: ByteArray) {
             val p = ByteArray(188) { 0xff.toByte() }
@@ -28,12 +28,12 @@ class TsSplitterTest {
         }
         val pat = byteArrayOf(0, 0x00, 0xb0.toByte(), 13, 0, 1, 0xc1.toByte(), 0, 0, 0, 1, 0xf0.toByte(), 0x00, 0, 0, 0, 0)
         val pmt = byteArrayOf(0, 0x02, 0xb0.toByte(), 18, 0, 1, 0xc1.toByte(), 0, 0, 0xe1.toByte(), 0x00, 0xf0.toByte(), 0,
-            0x1b, 0xe1.toByte(), 0x00, 0xf0.toByte(), 0, 0, 0, 0, 0)
+            type.toByte(), 0xe1.toByte(), 0x00, 0xf0.toByte(), 0, 0, 0, 0, 0)
         packet(0, true, 0, null, pat)
         packet(0x1000, true, 0, null, pmt)
         var cc = 0
         for (i in 0 until frames) {
-            val pts = 900_000L + i * 90_000L / fps
+            val pts = startPts + i * 90_000L / fps
             val pes = byteArrayOf(0, 0, 1, 0xe0.toByte(), 0, 0, 0x80.toByte(), 0x80.toByte(), 5,
                 (0x21 or ((pts shr 29) and 0x0e).toInt()).toByte(), (pts shr 22).toByte(), (((pts shr 14) and 0xfe) or 1).toByte(),
                 (pts shr 7).toByte(), (((pts shl 1) and 0xfe) or 1).toByte(), 0, 0, 0, 1, 0x65)
@@ -124,5 +124,53 @@ class TsSplitterTest {
             }
         }
         assertEquals((0 until seen.size).toList(), seen)
+    }
+
+    private fun feedAll(splitter: TsSplitter.Progressive, data: ByteArray): List<TsSplitter.Part> {
+        val parts = ArrayList<TsSplitter.Part>()
+        var offset = 0
+        while (offset < data.size) {
+            val n = minOf(1_000, data.size - offset)
+            parts += splitter.feed(data, offset, n)
+            offset += n
+        }
+        return parts
+    }
+
+    /** Sender startet neu: Die Zeitstempel springen zurück oder weit nach vorn. Früher kam danach kein Teil mehr bzw. einer von Stunden Länge. */
+    @Test
+    fun timestampJumpStartsNewPartsWithDiscontinuity() {
+        for (next in listOf(90_000L * 5, 90_000L * 7_200)) {
+            val splitter = TsSplitter.Progressive(1.0)
+            val parts = feedAll(splitter, stream(frames = 60, gop = 25, startPts = 90_000L * 3_600) + stream(frames = 100, gop = 25, startPts = next))
+            assertTrue("${parts.size} Teile", parts.size >= 5)
+            assertTrue(parts.toString(), parts.all { it.seconds in 0.1..2.1 })
+            assertEquals(1, parts.count { it.jump })
+            assertTrue(!splitter.unusable)
+        }
+    }
+
+    @Test
+    fun lostSyncContinuesAtTheNextPacket() {
+        val data = stream(frames = 150, gop = 25)
+        val at = 188 * 101 + 40
+        // Mitten im Strom fehlen 77 Byte.
+        val parts = feedAll(TsSplitter.Progressive(6.0), data.copyOfRange(0, at) + data.copyOfRange(at + 77, data.size))
+        assertTrue("${parts.size} Teile", parts.size >= 4)
+        for (p in parts) for (o in p.data.indices step 188) assertEquals(0x47.toByte(), p.data[o])
+    }
+
+    /** Radio (nur Ton): wird an den Tonpaketen geteilt. */
+    @Test
+    fun audioOnlyIsSplitToo() {
+        val parts = feedAll(TsSplitter.Progressive(6.0), stream(frames = 150, gop = 25, type = 0x0f))
+        assertEquals(5, parts.size)
+    }
+
+    @Test
+    fun junkIsReportedAsUnusable() {
+        val splitter = TsSplitter.Progressive(1.0)
+        feedAll(splitter, ByteArray(20_000) { 1 })
+        assertTrue(splitter.unusable)
     }
 }
