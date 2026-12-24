@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import androidx.profileinstaller.ProfileInstaller
 import de.ayutv.BuildConfig
+import de.ayutv.data.DeviceInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -86,6 +87,7 @@ class SelfCompile internal constructor(
         private const val VERSION = "version"
         private const val TRIES = "tries"
         private const val ANSWER = "answer"
+        private const val LIKE_TV = "like_tv"
         private const val QUIET_MS = 60_000L
         private const val SOON_MS = 5_000L
         private const val MAX_TRIES = 3
@@ -96,6 +98,19 @@ class SelfCompile internal constructor(
 
         /** Für Tests. */
         internal fun reset() { fresh = false }
+
+        /**
+         * Nur ein Fernseher beendet den alten Prozess von selbst. Handys übersetzen im Hintergrund vielleicht gerade für den Fernseher,
+         * und wer dort kurz die App wechselt, füllt vielleicht gerade etwas aus; ihre Apps beendet Android ohnehin oft genug.
+         */
+        fun endsItself(context: Context): Boolean = !DeviceInfo.isPhone(context) ||
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(LIKE_TV, false)
+
+        /** Für den Test im Emulator, der als Handy zählt: Nach dem Update verhält sich die App hier wie auf dem Fernseher. */
+        @androidx.annotation.VisibleForTesting
+        fun behaveLikeTv(context: Context) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(LIKE_TV, true).commit()
+        }
 
         /** Für den Kurzbericht: Antwort des Geräts, wenn es das Übersetzen dieser Fassung abgelehnt hat. */
         fun refusal(context: Context): String? = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

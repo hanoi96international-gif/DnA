@@ -99,7 +99,8 @@ adb shell dumpsys activity activities | grep -m3 -i "ResumedActivity" > ci-out/u
 OLD_CODE_PID=$(adb shell pidof de.ayutv | tr -d '\r')
 sleep 3
 adb shell input keyevent KEYCODE_HOME
-for i in $(seq 1 30); do
+# Lädt gerade noch eine Playlist, wartet die App damit, bis sie fertig ist.
+for i in $(seq 1 60); do
   adb logcat -d -v time DnASelfCompile:I '*:S' > ci-out/update_compiled.txt 2>&1 || true
   grep -q "Neustart im Hintergrund" ci-out/update_compiled.txt && break
   sleep 1

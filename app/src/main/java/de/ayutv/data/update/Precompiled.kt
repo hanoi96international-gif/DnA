@@ -19,7 +19,11 @@ object Precompiled {
     fun status(context: Context): String? = read(context)?.let { (filter, reason) ->
         describe(filter, reason) + when {
             // Wichtig beim Lesen der Messwerte: Dieser Prozess läuft noch mit dem langsamen Code.
-            isTranslated(filter, reason) -> if (SelfCompile.fresh) ", gilt nach dem nächsten Verlassen der App" else ""
+            isTranslated(filter, reason) -> when {
+                !SelfCompile.fresh -> ""
+                SelfCompile.endsItself(context) -> ", gilt nach dem nächsten Verlassen der App"
+                else -> ", gilt nach dem nächsten Neustart der App"
+            }
             else -> SelfCompile.refusal(context)?.let { ", selbst angefragt: „$it“" }.orEmpty()
         }
     }

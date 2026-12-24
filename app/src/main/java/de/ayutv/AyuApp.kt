@@ -150,9 +150,8 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
                 !visible && !container.recordings.running && de.ayutv.player.CastService.relay == null &&
                     container.playlists.state.value !is de.ayutv.data.repo.SyncState.Running
             },
-            // Ein angehaltener Film im Hintergrund bliebe sonst nicht an seiner Stelle stehen. Handys übersetzen im Hintergrund
-            // vielleicht gerade für den Fernseher; dort endet die App ohnehin oft genug.
-            canEnd = { openPlayers == 0 && !de.ayutv.data.DeviceInfo.isPhone(this) },
+            // Ein angehaltener Film im Hintergrund bliebe sonst nicht an seiner Stelle stehen.
+            canEnd = { openPlayers == 0 && de.ayutv.data.update.SelfCompile.endsItself(this) },
             end = { de.ayutv.player.AppRestart.end() },
         ).also { it.onHidden() }
         registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {

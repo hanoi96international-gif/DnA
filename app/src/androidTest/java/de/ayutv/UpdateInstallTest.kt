@@ -6,6 +6,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import de.ayutv.data.update.Precompiled
+import de.ayutv.data.update.SelfCompile
 import de.ayutv.data.update.Updater
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -33,6 +34,8 @@ class UpdateInstallTest {
         val app = instrumentation.targetContext.applicationContext as AyuApp
         val apk = File(app.cacheDir, "update/test.apk")
         assumeTrue("keine APK bereitgelegt", apk.isFile)
+        // Bleibt über das Update erhalten: Die neue Fassung soll den alten Prozess wie auf dem Fire TV selbst beenden.
+        SelfCompile.behaveLikeTv(app)
         val automation = instrumentation.uiAutomation
         automation.serviceInfo = automation.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
         ActivityScenario.launch(MainActivity::class.java)
