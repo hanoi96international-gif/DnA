@@ -1,7 +1,5 @@
 package de.ayutv.ui.components
 
-import de.ayutv.data.parse.headlineWithBadge
-import de.ayutv.data.parse.headline
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,6 +45,8 @@ import de.ayutv.data.repo.SyncState
 import de.ayutv.ui.theme.AyuColors
 import de.ayutv.ui.theme.AyuFocus
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
 /** Zeile in Senderlisten (Live-TV-Ansicht und Senderliste im Player). */
 @Composable
@@ -59,19 +59,32 @@ fun ChannelListItem(
     favorite: Boolean = false,
     onLongClick: (() -> Unit)? = null,
     onFocused: (() -> Unit)? = null,
+    /** „Jetzt läuft“ wird noch gelesen: Platz dafür freihalten, sonst wächst jede Zeile kurz darauf und die Liste springt. */
+    awaitsNow: Boolean = false,
 ) {
-    // Ausgewählt: zu lange Namen und Sendungstitel laufen durch, statt mit „…“ abgeschnitten zu bleiben.
-    var focused by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-    val scroll = focused || selected
-    val running = if (scroll) Modifier.marqueeWhenLong() else Modifier
+    // Der Fokus wird nur beim Zeichnen gelesen: Beim Blättern ändert sich je Taste nur die Markierung, die Zeilen bauen sich nicht
+    // neu auf (vorher setzte jede Taste die Texte zweier Zeilen neu).
+    val focused = remember { mutableStateOf(false) }
+    // Ausgewählt: zu lange Namen und Sendungstitel laufen durch, statt mit „…“ abgeschnitten zu bleiben. Im Fokus erst, wenn er
+    // eine Weile auf der Zeile ruht.
+    val rests = remember { mutableStateOf(false) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val resting = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+    val scroll = rests.value || selected
+    val running = if (scroll) Modifier.marqueeWhenLong(initialDelayMs = if (rests.value) 300 else 1_000) else Modifier
     val overflow = if (scroll) TextOverflow.Clip else TextOverflow.Ellipsis
+    val label = rememberLabel(now)
     Surface(
         onClick = onClick,
         onLongClick = onLongClick,
         modifier = modifier
             .fillMaxWidth()
             .onFocusChanged {
-                focused = it.isFocused
+                if (focused.value != it.isFocused) {
+                    focused.value = it.isFocused
+                    resting[0]?.cancel()
+                    if (it.isFocused) resting[0] = scope.launch { delay(REST_MS); rests.value = true } else rests.value = false
+                }
                 if (it.isFocused) onFocused?.invoke()
             },
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
@@ -96,18 +109,25 @@ fun ChannelListItem(
                         overflow = overflow,
                         modifier = Modifier.weight(1f, fill = false).then(running),
                     )
-                    if (favorite) Text("  ★", color = if (focused) Color.White else AyuColors.Accent, fontSize = 14.sp)
+                    if (favorite) {
+                        val accent = AyuColors.Accent
+                        androidx.compose.foundation.text.BasicText(
+                            "  ★", style = androidx.tv.material3.LocalTextStyle.current.copy(fontSize = 14.sp),
+                            color = { if (focused.value) Color.White else accent },
+                        )
+                    }
                 }
                 if (now != null) {
-                    // Einmal je Sendung berechnen (Texterkennung mit regulären Ausdrücken), nicht bei jedem Neuzeichnen.
-                    val headline = androidx.compose.runtime.remember(now) { now.headlineWithBadge() }
-                    Text(headline, color = AyuColors.TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = overflow, modifier = running)
+                    Text(label?.headline ?: now.title, color = AyuColors.TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = overflow, modifier = running)
                     Spacer(Modifier.height(3.dp))
-                    ProgressLine(now.progress())
+                    RunningProgress(now)
+                } else if (awaitsNow) {
+                    Text("", fontSize = 13.sp, maxLines = 1)
+                    Spacer(Modifier.height(6.dp))
                 }
             }
             // Läuft ein Spiel: die Wappen beider Vereine (wie in der Vorschau), soweit bekannt.
-            val sides = androidx.compose.runtime.remember(now) { now?.let { teamsOf(it) } }
+            val sides = label?.teams
             if (sides != null) {
                 Spacer(Modifier.width(8.dp))
                 TeamCrest(sides[0], 26.dp)
@@ -118,11 +138,14 @@ fun ChannelListItem(
     }
 }
 
+/** So lange ruht der Fokus auf einer Zeile, bevor lange Namen durchlaufen. */
+private const val REST_MS = 700L
+
 /** Text, der nicht in die Zeile passt, läuft langsam durch (nach einer Sekunde, dann in Schleife mit Pause). */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-fun Modifier.marqueeWhenLong(): Modifier = basicMarquee(
+fun Modifier.marqueeWhenLong(initialDelayMs: Int = 1_000): Modifier = basicMarquee(
     iterations = Int.MAX_VALUE,
-    initialDelayMillis = 1_000,
+    initialDelayMillis = initialDelayMs,
     repeatDelayMillis = 1_500,
     velocity = 40.dp,
 )
@@ -150,7 +173,7 @@ fun CategoryColumn(
     /** Ändert sich der Wert, kommt der Fokus auf die gewählte Gruppe (nach Zurück aus dem Inhalt). */
     focusSelectedTick: Int = 0,
 ) {
-    var focusedId by remember { mutableStateOf<Any?>(Unset) }
+    val focusedId = remember { mutableStateOf<Any?>(Unset) }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState(
         initialFirstVisibleItemIndex = if (focusSelectedTick > 0) (entries.indexOfFirst { it.id == selected } - 3).coerceAtLeast(0) else 0,
     )
@@ -165,11 +188,16 @@ fun CategoryColumn(
             delay(16)
         }
     }
-    LaunchedEffect(focusedId) {
-        val id = focusedId
-        if (id === Unset) return@LaunchedEffect
-        delay(250)
-        onSelect(id as String?)
+    // Gelesen wird die Auswahl nur hier im Hintergrund, nicht beim Aufbau: Sonst entstünde die ganze Spalte je Taste neu.
+    val select = androidx.compose.runtime.rememberUpdatedState(onSelect)
+    LaunchedEffect(Unit) {
+        androidx.compose.runtime.snapshotFlow { focusedId.value }.collectLatest { id ->
+            if (id === Unset) return@collectLatest
+            // Schwaches Gerät: etwas länger warten. Die neue Senderliste aufzubauen dauert dort spürbar, das soll nicht mitten in
+            // den nächsten Tastendruck fallen.
+            delay(if (de.ayutv.ui.UiPerformance.reduced) 350 else 250)
+            select.value(id as String?)
+        }
     }
     LazyColumn(
         state = listState,
@@ -193,7 +221,7 @@ fun CategoryColumn(
                     .then(if (entry.id == selected && !entry.action) Modifier.focusRequester(selectedFocus) else Modifier)
                     .onFocusChanged {
                         focused = it.isFocused
-                        if (it.isFocused && !entry.action) focusedId = entry.id
+                        if (it.isFocused && !entry.action) focusedId.value = entry.id
                     },
                 shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
                 colors = ClickableSurfaceDefaults.colors(
@@ -256,20 +284,25 @@ fun NoticeBar(text: String) {
     }
 }
 
-/** Beide Vereine der laufenden Sendung („Mainz 05 – Bayern“, auch über den Spielplan erkannt), sonst null. */
-private fun teamsOf(p: ProgrammeEntity): List<String>? {
-    val text = p.headline().substringBefore(" (")
-    val pairing = de.ayutv.data.parse.ProgrammeText.pairing(text, null) ?: return null
-    return de.ayutv.data.parse.Teams.ofPairing(pairing).takeIf { it.size == 2 }
+/**
+ * Fertige Texte einer Sendung ([de.ayutv.data.parse.ProgrammeLabels]). Fast immer sind sie schon vorbereitet; sonst entstehen sie im
+ * Hintergrund (null, bis sie da sind) – nie hier im Hauptthread.
+ */
+@Composable
+fun rememberLabel(p: ProgrammeEntity?): de.ayutv.data.parse.ProgrammeLabel? {
+    val label = remember(p) { mutableStateOf(p?.let { de.ayutv.data.parse.ProgrammeLabels.cached(it) }) }
+    if (p != null && label.value == null) LaunchedEffect(p) {
+        label.value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { de.ayutv.data.parse.ProgrammeLabels.of(p) }
+    }
+    return label.value
 }
 
 /** Vereinswappen: gemerkt oder (einmal je Verein) nachgeschlagen; ohne Bild bleibt der Platz leer. */
 @Composable
 fun TeamCrest(team: String, size: Dp) {
     val container = de.ayutv.ui.LocalContainer.current
-    val url by androidx.compose.runtime.produceState(container.crests.cached(team), team) {
-        if (value == null) value = runCatching { container.crests.of(team) }.getOrNull()
-    }
+    var url by remember(team) { mutableStateOf(container.crests.cached(team)) }
+    if (url == null) LaunchedEffect(team) { url = runCatching { container.crests.of(team) }.getOrNull() }
     androidx.compose.foundation.layout.Box(Modifier.size(size), contentAlignment = Alignment.Center) {
         url?.let {
             coil3.compose.AsyncImage(

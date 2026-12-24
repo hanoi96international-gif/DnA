@@ -6,8 +6,6 @@ import de.ayutv.ui.components.isPortrait
 import de.ayutv.ui.components.keepVerticalFocus
 import androidx.compose.runtime.produceState
 import de.ayutv.ui.components.ProgrammeImage
-import de.ayutv.data.parse.headlineWithBadge
-import de.ayutv.data.parse.headline
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -64,9 +62,8 @@ import de.ayutv.ui.components.ChannelListItem
 import de.ayutv.ui.components.ChannelLogo
 import de.ayutv.ui.components.EmptyHint
 import de.ayutv.ui.components.NoticeBar
-import de.ayutv.ui.components.ProgressLine
+import de.ayutv.ui.components.RunningProgress
 import de.ayutv.ui.components.formatTime
-import de.ayutv.ui.components.progress
 import de.ayutv.ui.components.rememberMinuteTicker
 import de.ayutv.ui.theme.AyuColors
 import kotlinx.coroutines.delay
@@ -80,6 +77,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 
 const val FAVORITES_GROUP = "\u0000favoriten"
 private const val NOW_PAGE = 30
+/** So viele Zeilen sind höchstens auf einmal zu sehen. */
+private const val ROWS_IN_SIGHT = 16
+/** So lange ruht die Auswahl auf einem Sender, bevor die Infospalte ihn zeigt (schwaches Gerät). */
+private const val DETAILS_REST_MS = 200L
 /** Knopf „Neue Gruppe“ in der Gruppenspalte. */
 private const val NEW_GROUP = "\u0000neue-gruppe"
 
@@ -156,14 +157,26 @@ fun LiveScreen() {
 
     // „Jetzt läuft“ nur für den sichtbaren Ausschnitt (plus Vorlauf) laden: Bei 20.000 Sendern
     // würde sonst jede Minute das ganze Programm aller Sender gelesen.
-    var nowMap by remember { mutableStateOf<Map<String, ProgrammeEntity>>(emptyMap()) }
+    // Eintrag mit null = gelesen, aber nichts im TV-Guide.
+    var nowMap by remember { mutableStateOf<Map<String, ProgrammeEntity?>>(emptyMap()) }
+    var nowMinute by remember { mutableStateOf(0L) }
     LaunchedEffect(channels, minute) {
         snapshotFlow { listState.firstVisibleItemIndex / NOW_PAGE }
             .distinctUntilChanged()
             .collectLatest { page ->
                 val from = ((page - 1) * NOW_PAGE).coerceAtLeast(0)
                 val to = ((page + 3) * NOW_PAGE).coerceAtMost(channels.size)
-                if (from < to) nowMap = nowMap + content.nowPlaying(channels.subList(from, to))
+                if (from >= to) return@collectLatest
+                val loaded = content.nowPlaying(channels.subList(from, to))
+                // Titel und Partien entstehen im Hintergrund: zuerst die der sichtbaren Zeilen, dann erscheinen sie alle auf einmal;
+                // die übrigen folgen, bevor man hinblättert (siehe ProgrammeLabels).
+                val first = listState.firstVisibleItemIndex.coerceIn(from, to)
+                val inSight = channels.subList(first, (first + ROWS_IN_SIGHT).coerceAtMost(to)).mapNotNull { loaded[it.epgId] }
+                de.ayutv.data.parse.ProgrammeLabels.prepare(inSight)
+                nowMap = nowMap + channels.subList(from, to).mapNotNull { it.epgId }.associateWith { loaded[it] }
+                nowMinute = minute
+                val order = channels.subList(first, to) + channels.subList(from, first).asReversed()
+                de.ayutv.data.parse.ProgrammeLabels.prepare(order.mapNotNull { loaded[it.epgId] })
             }
     }
 
@@ -295,10 +308,12 @@ fun LiveScreen() {
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 items(channels, key = { it.key }, contentType = { "channel" }) { channel ->
+                    val running = channel.epgId?.let { nowMap[it] }
                     ChannelListItem(
                         channel = channel,
                         // Schon vorbei und danach nichts im TV-Guide: nicht weiter als „läuft gerade“ zeigen.
-                        now = channel.epgId?.let { nowMap[it] }?.takeIf { it.stop > minute },
+                        now = running?.takeIf { it.stop > minute },
+                        awaitsNow = !channel.epgId.isNullOrEmpty() && (channel.epgId !in nowMap || running != null && nowMinute != minute),
                         favorite = channel.key in favoriteSet,
                         selected = movingKeys?.contains(channel.key) == true || selecting && channel.key in picked,
                         onFocused = { focusedState.value = channel },
@@ -659,18 +674,26 @@ internal fun MenuRow(label: String, modifier: Modifier = Modifier, onClick: () -
 @Composable
 private fun ChannelDetails(focusedState: State<ChannelEntity?>, modifier: Modifier) {
     val content = LocalContainer.current.content
-    val channel = focusedState.value
-    var programmes by remember { mutableStateOf<List<ProgrammeEntity>>(emptyList()) }
+    // Sender und Programm zusammen, fertig vorbereitet: Beim Blättern bleibt die Spalte stehen und wechselt erst, wenn die Auswahl
+    // ruht – dann einmal. Vorher baute sie sich bei jeder Taste neu auf und nach dem Lesen des Programms noch einmal.
+    var details by remember { mutableStateOf<Details?>(null) }
     // Jede Minute neu: Bleibt man länger auf einem Sender, standen sonst weiter die alte Sendung und ihr Balken da.
     val minute by rememberMinuteTicker()
-    LaunchedEffect(channel, minute) {
-        val target = channel ?: return@LaunchedEffect
-        delay(150) // schnelles Durchscrollen löst keine Abfragen aus
-        programmes = content.upcoming(target, 6)
+    LaunchedEffect(minute) {
+        androidx.compose.runtime.snapshotFlow { focusedState.value }.collectLatest { target ->
+            if (target == null) return@collectLatest
+            if (details != null && details?.channel?.key != target.key) delay(if (de.ayutv.ui.UiPerformance.reduced) DETAILS_REST_MS else 150)
+            val programmes = content.upcoming(target, 6)
+            details = Details(target, kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                programmes.map { it to de.ayutv.data.parse.ProgrammeLabels.of(it) }
+            })
+        }
     }
-    val preview = rememberLivePreview(channel)
+    val preview = rememberLivePreview(focusedState)
     Column(modifier.background(AyuColors.Surface).padding(24.dp)) {
-        if (channel == null) return@Column
+        val shown = details ?: return@Column
+        val channel = shown.channel
+        val programmes = shown.programmes
         val player = preview.player
         if (player != null && preview.key == channel.key) {
             // Mini-Vorschau: der ausgewählte Sender stumm, wie ein kleines Bild. TextureView statt SurfaceView: Eine
@@ -702,28 +725,28 @@ private fun ChannelDetails(focusedState: State<ChannelEntity?>, modifier: Modifi
         if (programmes.isEmpty()) {
             Text("Keine Programminformationen", color = AyuColors.TextSecondary, fontSize = 14.sp)
         }
-        programmes.forEachIndexed { index, p ->
+        programmes.forEachIndexed { index, (p, label) ->
             Text(
                 "${formatTime(p.start)} – ${formatTime(p.stop)}",
                 color = if (index == 0) AyuColors.Accent else AyuColors.TextSecondary,
                 fontSize = 13.sp,
             )
             Text(
-                p.headlineWithBadge(),
+                label.headline,
                 style = if (index == 0) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (index == 0) {
                 Spacer(Modifier.height(4.dp))
-                ProgressLine(p.progress())
+                RunningProgress(p)
                 // Spiel: Wappen beider Vereine (nur für den gewählten Sender, kostet beim Blättern nichts).
-                MatchCrests(p)
+                MatchCrests(label.pairing)
                 if (!p.icon.isNullOrBlank()) {
                     Spacer(Modifier.height(8.dp))
                     ProgrammeImage(p.icon, Modifier.width(242.dp).height(136.dp))
                 }
-                de.ayutv.data.parse.ProgrammeText.description(p.description)?.let {
+                label.description?.let {
                     Spacer(Modifier.height(6.dp))
                     Text(it, fontSize = 13.sp, color = AyuColors.TextSecondary, maxLines = 5, overflow = TextOverflow.Ellipsis)
                 }
@@ -735,6 +758,9 @@ private fun ChannelDetails(focusedState: State<ChannelEntity?>, modifier: Modifi
         Text("OK halten auf Gruppe = ausblenden bzw. bearbeiten", fontSize = 13.sp, color = AyuColors.TextSecondary)
     }
 }
+
+/** Inhalt der Infospalte: Sender und seine nächsten Sendungen mit fertigen Texten (jede Minute neu, für den Balken). */
+private class Details(val channel: ChannelEntity, val programmes: List<Pair<ProgrammeEntity, de.ayutv.data.parse.ProgrammeLabel>>)
 
 /** Laufende Mini-Vorschau: Player und Sender, für den er gerade läuft. */
 private class LivePreview {
@@ -765,7 +791,7 @@ private class LivePreview {
  * Puffer). Sobald die Liste verlassen oder ein Sender gestartet wird (Activity pausiert), ist sie sofort weg.
  */
 @Composable
-private fun rememberLivePreview(channel: ChannelEntity?): LivePreview {
+private fun rememberLivePreview(focused: State<ChannelEntity?>): LivePreview {
     val container = LocalContainer.current
     val context = LocalContext.current
     val settings by container.settings.settings.collectAsStateWithLifecycle(initialValue = null)
@@ -785,12 +811,14 @@ private fun rememberLivePreview(channel: ChannelEntity?): LivePreview {
         }
     }
     val enabled = settings?.livePreview == true
-    LaunchedEffect(channel?.key, resumed, enabled) {
+    LaunchedEffect(resumed, enabled) {
+        // Nur hier gelesen, nicht beim Aufbau: Ein Tastendruck in der Liste baut die Infospalte dafür nicht neu auf.
+        androidx.compose.runtime.snapshotFlow { focused.value }.collectLatest { channel ->
         if (channel == null || !resumed || !enabled) {
             preview.stop()
-            return@LaunchedEffect
+            return@collectLatest
         }
-        if (preview.key == channel.key) return@LaunchedEffect
+        if (preview.key == channel.key) return@collectLatest
         // Weitergeblättert: die alte Vorschau sofort anhalten statt bis zum nächsten Sender weiterlaufen zu lassen. Sie
         // zeichnete beim Blättern jedes Videobild ins Menü (TextureView, 50 Bilder/s) und hielt die Verbindung beim
         // Anbieter belegt (Kurzbericht 28.11.: Live TV 36 % der Bilder über 25 ms, Anbieter mit nur 1 Verbindung).
@@ -803,9 +831,9 @@ private fun rememberLivePreview(channel: ChannelEntity?): LivePreview {
         // gestartet, er lief einfach weiter: Die Vorschau startete hinter dem Player und nahm Anbietern mit nur einer
         // Verbindung diese weg (Neuverbinden, Abbrüche) und dem Decoder die halbe Leistung (Rundgang: zweiter Strom
         // neben dem Player).
-        if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@LaunchedEffect
+        if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@collectLatest
         // Läuft eine Aufnahme und erlaubt das Konto nur eine Verbindung, risse die Vorschau die Aufnahme ab.
-        if (container.recordings.running && container.accountLimits.maxConnections(channel.playlistId) == 1) return@LaunchedEffect
+        if (container.recordings.running && container.accountLimits.maxConnections(channel.playlistId) == 1) return@collectLatest
         preview.agent = channel.userAgent ?: settings?.userAgent ?: de.ayutv.data.AppSettings().userAgent
         val player = preview.player ?: de.ayutv.player.dna.engine.DnaEnginePlayer.preview(container.http) { preview.agent }.also { created ->
             created.addListener(object : androidx.media3.common.Player.Listener {
@@ -816,23 +844,21 @@ private fun rememberLivePreview(channel: ChannelEntity?): LivePreview {
         }
         if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
             preview.stop()
-            return@LaunchedEffect
+            return@collectLatest
         }
         player.setMediaItem(androidx.media3.common.MediaItem.fromUri(channel.url))
         player.prepare()
         player.play()
         preview.key = channel.key
+        }
     }
     return preview
 }
 
 /** Wappen der beiden Vereine, wenn die laufende Sendung ein Spiel ist (Paarung aus TV-Guide oder Spielplan). */
 @Composable
-private fun MatchCrests(p: ProgrammeEntity) {
-    val pairing = remember(p.id) {
-        de.ayutv.data.parse.ProgrammeText.pairing(p.title, p.subtitle, p.description)
-            ?: de.ayutv.data.parse.ProgrammeText.scheduleHint?.invoke(p.title, p.subtitle, p.description, p.start, p.stop)
-    } ?: return
+private fun MatchCrests(pairing: String?) {
+    if (pairing == null) return
     val sides = remember(pairing) { de.ayutv.data.parse.Teams.ofPairing(pairing) }
     if (sides.size != 2) return
     val crests = LocalContainer.current.crests
@@ -841,9 +867,8 @@ private fun MatchCrests(p: ProgrammeEntity) {
         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
     ) {
         sides.forEachIndexed { i, team ->
-            val url by androidx.compose.runtime.produceState(crests.cached(team), team) {
-                if (value == null) value = runCatching { crests.of(team) }.getOrNull()
-            }
+            var url by remember(team) { mutableStateOf(crests.cached(team)) }
+            if (url == null) LaunchedEffect(team) { url = runCatching { crests.of(team) }.getOrNull() }
             androidx.compose.foundation.layout.Box(Modifier.size(40.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
                 url?.let { coil3.compose.AsyncImage(model = it, contentDescription = team, modifier = Modifier.size(40.dp)) }
             }

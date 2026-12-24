@@ -101,7 +101,9 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
         recommendations = content.recommendations()
     }
     LaunchedEffect(recentChannels, favorites, recommendations, minute) {
+        // Titel und Partien entstehen im Hintergrund, bevor die Kacheln sie zeigen (siehe ProgrammeLabels).
         nowMap = content.nowPlaying(recentChannels + favorites + recommendations.flatMap { it.channels })
+            .also { de.ayutv.data.parse.ProgrammeLabels.prepare(it.values) }
     }
 
     // „Jetzt live im Sport“: laufende Spiele aller Sender (auch Event-Sender mit Spiel im Namen). Abseits der
@@ -113,6 +115,7 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
             .filter { it.programme.start <= now && it.programme.stop > now }
             .distinctBy { it.channel.key } // Schlüssel der Reihe müssen eindeutig sein
             .take(20)
+            .also { list -> de.ayutv.data.parse.ProgrammeLabels.prepare(list.map { it.programme }) }
     }
 
     // „Heute um 20:15“: was am Abend auf den eigenen Sendern (Favoriten, zuletzt gesehen, Vorschläge) beginnt.
@@ -132,6 +135,7 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
                 .filter { (_, p) -> p.start in (evening - 20 * 60_000)..(evening + 15 * 60_000) && p.stop - p.start >= 25 * 60_000 }
                 .distinctBy { (_, p) -> p.title to p.start }
                 .take(20)
+                .also { list -> de.ayutv.data.parse.ProgrammeLabels.prepare(list.map { it.second }) }
         }.getOrDefault(emptyList())
     }
     val reminderSet = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }

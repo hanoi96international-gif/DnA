@@ -47,6 +47,38 @@ object UiPerformance {
         val lowRam = runCatching { context.getSystemService(ActivityManager::class.java).isLowRamDevice }.getOrDefault(false)
         automatic = lowRam || de.ayutv.data.DeviceInfo.isWeak(context)
         reduced = automatic || chosen
+        prefs = context.getSharedPreferences("ui_performance", Context.MODE_PRIVATE)
+        glides = prefs?.getInt(KEY_NO_GLIDE, 0) != de.ayutv.BuildConfig.VERSION_CODE
+    }
+
+    // ------------------------------------------------------------------ Gleiten oder springen
+
+    private var prefs: android.content.SharedPreferences? = null
+    /**
+     * Gleiten Listen beim Blättern an ihren Platz? Auf einem schwachen Gerät nur, solange es das ohne Auslassen schafft (gemessen,
+     * siehe [GlideJudge]); sonst springen sie, bis zur nächsten Version.
+     */
+    @Volatile var glides = true
+        private set
+    private val judge = GlideJudge()
+    /** Bis dahin (System.nanoTime) gleitet gerade eine Liste. */
+    @Volatile private var glidingUntil = 0L
+
+    /** Eine Liste setzt sich in Bewegung. */
+    fun glideStarted() {
+        glidingUntil = System.nanoTime() + GLIDE_MS * 1_000_000
+    }
+
+    private fun judgeGlide(startNs: Long, skipped: Int) {
+        if (!reduced || !glides || startNs > glidingUntil || !judge.frame(skipped)) return
+        glides = false
+        prefs?.edit()?.putInt(KEY_NO_GLIDE, de.ayutv.BuildConfig.VERSION_CODE)?.apply()
+    }
+
+    /** Nur für Tests. */
+    @androidx.annotation.VisibleForTesting
+    fun forceGlide(value: Boolean) {
+        glides = value
     }
 
     /**
@@ -107,6 +139,32 @@ object UiPerformance {
                     (total.get() - waiting.get() - input.get() - layout.get() - draw.get() - sync.get()).coerceAtLeast(0) / 1000.0 / n) + " ms"
         }
     }
+    /**
+     * Wie flüssig es wirklich aussah: Bilder, die der Bildschirm ausließ, weil der Hauptthread das nächste zu spät begann. Die Dauer
+     * eines Bildes (oben) sagt das nicht: Bei 50 Hz stehen oft zwei Bilder in der Warteschlange, jedes braucht dann 40 ms bis zum
+     * Bildschirm und trotzdem fehlt keins.
+     */
+    private class Flow {
+        val drawn = AtomicLong()
+        val missed = AtomicLong()
+        fun add(skipped: Int) {
+            drawn.incrementAndGet()
+            missed.addAndGet(skipped.toLong())
+        }
+        fun share() = missed.get() * 100.0 / (missed.get() + drawn.get()).coerceAtLeast(1)
+    }
+    private val flow = Flow()
+    private val flowBySection = java.util.concurrent.ConcurrentHashMap<String, Flow>()
+    @Volatile private var refreshNs = 1_000_000_000L / 60
+
+    private fun flowText(): String? {
+        if (flow.drawn.get() == 0L) return null
+        fun text(f: Flow) = "${f.missed.get()} von ${f.missed.get() + f.drawn.get()} (" + String.format(java.util.Locale.GERMAN, "%.0f %%", f.share()) + ")"
+        val worst = flowBySection.entries.filter { it.value.drawn.get() >= 60 }.sortedByDescending { it.value.share() }.take(3)
+        return "ausgelassene Bilder: ${text(flow)}" + (if (worst.isEmpty()) "" else ", " + worst.joinToString(", ") { "${it.key} ${text(it.value)}" }) +
+            (if (reduced && !glides) ", Listen springen statt zu gleiten" else "")
+    }
+
     private val calm = Counter()
     private val loading = Counter()
     /**
@@ -179,11 +237,15 @@ object UiPerformance {
         val manager = context.getSystemService(DisplayManager::class.java) ?: return
         fun mode() = runCatching { manager.getDisplay(Display.DEFAULT_DISPLAY)?.mode?.modeId ?: 0 }.getOrDefault(0)
         displayModeId = mode()
+        fun readRate() = runCatching { manager.getDisplay(Display.DEFAULT_DISPLAY)?.refreshRate }.getOrNull()
+            ?.takeIf { it in 20f..240f }?.let { refreshNs = (1_000_000_000L / it).toLong() }
+        readRate()
         val listener = object : DisplayManager.DisplayListener {
             override fun onDisplayAdded(displayId: Int) = Unit
             override fun onDisplayRemoved(displayId: Int) = Unit
             override fun onDisplayChanged(displayId: Int) {
                 if (displayId != Display.DEFAULT_DISPLAY) return
+                readRate()
                 val now = mode()
                 if (now == 0 || now == displayModeId) return
                 displayModeId = now
@@ -480,7 +542,14 @@ object UiPerformance {
                 switching.add(ms)
                 return@OnFrameMetricsAvailableListener
             }
+            val skipped = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                ((metrics.getMetric(FrameMetrics.VSYNC_TIMESTAMP) - startNs + refreshNs / 4) / refreshNs).toInt().coerceAtLeast(0) else 0
             val busyNow = busyNow()
+            if (!busyNow && !previewPlaying) {
+                flow.add(skipped)
+                if (section.isNotEmpty()) flowBySection.getOrPut(area()) { Flow() }.add(skipped)
+                judgeGlide(startNs, skipped)
+            }
             (if (busyNow) loading else calm).add(ms)
             if (!busyNow && ms > SLOW_MS) {
                 fun part(id: Int) = runCatching { metrics.getMetric(id) / 1000 }.getOrDefault(0L)
@@ -521,13 +590,17 @@ object UiPerformance {
                     " über ${SLOW_MS} ms (${c.frames.get()} Bilder)"
             }
         val modeChanges = displayModeChanges.get().takeIf { it > 0 }?.let { "Fernseher schaltete ${it}× die Bildwiederholrate um" }
-        return parts.joinToString(" · ") + (if (worst.isNotEmpty()) " · am langsamsten: $worst" else "") +
+        return parts.joinToString(" · ") + (flowText()?.let { " · $it" } ?: "") + (if (worst.isNotEmpty()) " · am langsamsten: $worst" else "") +
             (if (reduced) " (weniger Bewegung aktiv)" else "") + (SlowParts.text()?.let { " · $it" } ?: "") +
             (keysText()?.let { " · $it" } ?: "") + (modeChanges?.let { " · $it" } ?: "") +
             (freezeText()?.let { " · $it" } ?: "") + (longTasksText()?.let { " · $it" } ?: "")
     }
 
     private const val SLOW_MS = 25L
+    /** In dieser App-Version gleiten Listen nicht mehr (zu langsam). */
+    private const val KEY_NO_GLIDE = "no_glide_version"
+    /** So lange nach einem Tastendruck gehört ein Bild zum Gleiten der Liste. */
+    private const val GLIDE_MS = 160L
     private const val LONG_TASK_MS = 30L
     private const val SAMPLE_AFTER_MS = 35L
     private const val SAMPLE_EVERY_MS = 20L

@@ -1,6 +1,5 @@
 package de.ayutv.ui.components
 
-import de.ayutv.data.parse.headlineWithBadge
 import de.ayutv.data.parse.headline
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -90,14 +89,25 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier) {
     }
 }
 
+/** Balken einer laufenden Sendung: rückt jede Minute von selbst weiter. Neu gezeichnet wird nur er, die Zeile baut sich nicht neu auf. */
 @Composable
-fun ProgressLine(progress: Float, modifier: Modifier = Modifier, color: Color = AyuColors.Progress) {
+fun RunningProgress(p: ProgrammeEntity?) {
+    val minute = rememberMinuteTicker()
+    ProgressLine({ p?.progress(minute.value) ?: 0f })
+}
+
+@Composable
+fun ProgressLine(progress: Float, modifier: Modifier = Modifier, color: Color = AyuColors.Progress) = ProgressLine({ progress }, modifier, color)
+
+/** [progress] wird erst beim Zeichnen gelesen. */
+@Composable
+fun ProgressLine(progress: () -> Float, modifier: Modifier = Modifier, color: Color = AyuColors.Progress) {
     // Zwei gerundete Striche ohne Zuschnitt: Ein Zuschnitt je Balken kostet den Grafikchip einen eigenen Auftrag je Kachel.
     Box(
         modifier.fillMaxWidth().height(3.dp).drawBehind {
             val round = androidx.compose.ui.geometry.CornerRadius(size.height / 2)
             drawRoundRect(Color.White.copy(alpha = 0.15f), cornerRadius = round)
-            val done = size.width * progress.coerceIn(0f, 1f)
+            val done = size.width * progress().coerceIn(0f, 1f)
             if (done > 0f) drawRoundRect(color, size = androidx.compose.ui.geometry.Size(done.coerceAtLeast(size.height), size.height), cornerRadius = round)
         },
     )
@@ -193,7 +203,7 @@ fun ChannelCard(
                 )
             }
             Spacer(Modifier.height(10.dp))
-            val headline = androidx.compose.runtime.remember(now) { now?.headlineWithBadge()?.ifEmpty { null } ?: "Keine Programminfo" }
+            val headline = if (now == null) "Keine Programminfo" else (rememberLabel(now)?.headline ?: now.title).ifEmpty { "Keine Programminfo" }
             Text(
                 headline,
                 style = MaterialTheme.typography.bodySmall,
@@ -202,7 +212,7 @@ fun ChannelCard(
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.height(6.dp))
-            ProgressLine(now?.progress() ?: 0f)
+            RunningProgress(now)
         }
     }
 }

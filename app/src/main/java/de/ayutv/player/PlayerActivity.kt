@@ -2005,7 +2005,8 @@ class PlayerActivity : ComponentActivity() {
     private fun loadChannelInfo(channel: ChannelEntity) {
         infoJob?.cancel()
         infoJob = lifecycleScope.launch {
-            nowNext = container.content.upcoming(channel, 3)
+            // Titel und Partie gleich im Hintergrund bestimmen (siehe ProgrammeLabels): In der Infoleiste sperrte das die Bedienung.
+            nowNext = container.content.upcoming(channel, 3).also { de.ayutv.data.parse.ProgrammeLabels.prepare(it) }
             isFavorite = container.db.favorites().isFavorite(channel.key)
         }
     }
@@ -2117,13 +2118,21 @@ class PlayerActivity : ComponentActivity() {
                 else -> "Alle Sender"
             }
             channels = list
-            nowPlayingMap = container.content.nowPlaying(list)
+            nowPlayingMap = nowPlayingOf(list)
         }
+    }
+
+    /** Laufende Sendungen; die Texte rund um den laufenden Sender (dort öffnet sich die Liste) sind schon fertig. */
+    private suspend fun nowPlayingOf(list: List<ChannelEntity>): Map<String, ProgrammeEntity> {
+        val running = container.content.nowPlaying(list)
+        val at = list.indexOfFirst { it.key == current?.key }.coerceAtLeast(0)
+        de.ayutv.data.parse.ProgrammeLabels.prepare(list.subList((at - 8).coerceAtLeast(0), (at + 16).coerceAtMost(list.size)).mapNotNull { running[it.epgId] })
+        return running
     }
 
     fun openChannelList() {
         showOverlay(Overlay.CHANNELS)
-        lifecycleScope.launch { nowPlayingMap = container.content.nowPlaying(channels) }
+        lifecycleScope.launch { nowPlayingMap = nowPlayingOf(channels) }
     }
 
     fun closeOverlay() {

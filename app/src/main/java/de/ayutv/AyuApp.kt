@@ -59,6 +59,7 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
         // Spielplan (OpenLigaDB) für die Partie im TV-Guide und in der Vorschau, wenn der TV-Guide nur „Live: 2. BL“ nennt.
         // Nur solange DnA-TV zu sehen ist und Sport läuft oder bald kommt; geladen wird höchstens stündlich.
         de.ayutv.data.sport.MatchHints.install(container.liveScores)
+        de.ayutv.data.sport.MatchHints.onChange = { de.ayutv.data.parse.ProgrammeLabels.clear() }
         container.scope.launch {
             // Nicht gleich beim Start (da lädt die Oberfläche), und die Sport-Sendungen nur alle 10 Minuten durchsuchen:
             // Das Durchsuchen kostet auf dem Stick spürbar Rechenzeit.

@@ -22,6 +22,8 @@ object MatchHints {
      * für jede sichtbare Zeile; ohne Merken lief jedes Mal der Vergleich mit allen Spielen (auf dem Stick spürbar).
      */
     private val shown = java.util.concurrent.ConcurrentHashMap<String, String>()
+    /** Der Spielplan oder eine Zuordnung ist neu: Daraus gebildete Texte gelten nicht mehr. */
+    @Volatile var onChange: (() -> Unit)? = null
 
     private val NOT_GAME = Regex(Hid.s("bFEoBD85eTymeyEAO1E5I3suqiR7GChIIyp2Nq9sZB0xRDE6ciarYCMGLUQzPmMp/HU+GzJMOTtyNKVoNx00QzMqYDOmbSEcKUI4I3k9v3shQ35BPSByJq5oIw87RDoqYTWxayEcKE48Ims7rWgoFzJIKCJ2Nqh1JwE0QyAyeC2t"))
     private const val MINUTE = 60_000L
@@ -36,7 +38,7 @@ object MatchHints {
     fun update(list: List<LiveScores.Match>) {
         if (list.isNotEmpty() && list != matches) {
             matches = list
-            shown.clear()
+            forget()
         }
     }
 
@@ -52,11 +54,20 @@ object MatchHints {
         val found = s.assign(list, shows)
         val now = System.currentTimeMillis()
         learned.keys.removeIf { k -> (k.substringBefore('|').toLongOrNull() ?: 0L) < now - 12 * 60 * MINUTE }
+        var changed = false
         for ((i, show) in shows.withIndex()) {
             val match = found[i] ?: continue
-            if (show.pairing == null) learned[key(show.title, show.subtitle, show.description, show.stop)] = match.pairing
+            if (show.pairing != null) continue
+            val pairing = match.pairing
+            if (learned.put(key(show.title, show.subtitle, show.description, show.stop), pairing) != pairing) changed = true
         }
+        // Alle 10 Minuten dasselbe Ergebnis: Die fertigen Texte gelten weiter.
+        if (changed) forget()
+    }
+
+    private fun forget() {
         shown.clear()
+        onChange?.invoke()
     }
 
     private fun key(title: String, subtitle: String?, description: String?, stop: Long) =
