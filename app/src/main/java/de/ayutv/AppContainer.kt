@@ -145,9 +145,11 @@ class AppContainer(val context: Context) {
         scope.launch {
             runCatching { settings.settings.map { it.proxyConfig }.distinctUntilChanged().collect { applyProxy(it) } }
                 .onFailure { android.util.Log.w("AyuProxy", "Einstellungen", it) }
-            // Nie hängen lassen: Ohne lesbare Einstellungen bleibt es beim letzten Stand (oder „kein Proxy“).
-            AppProxy.configure(AppProxy.current, emptySet())
+            // Einstellungen nicht lesbar: Was schon gilt, bleibt. Kam noch nichts, gilt die zweite Fassung – vorher ging dann alles
+            // ohne Proxy hinaus. Nie hängen lassen: Gibt es auch die nicht, ist es „kein Proxy“.
+            if (!AppProxy.configured) applyProxy(runCatching { settings.fromBackup()?.proxyConfig }.getOrNull() ?: ProxyConfig())
         }
+        scope.launch { runCatching { settings.keepBackup() }.onFailure { android.util.Log.w("AyuSettings", "Zweite Fassung", it) } }
         Translators.onDevice = OnDeviceTranslator(context.filesDir, http)
         Translators.http = http
         Translators.remote = de.ayutv.data.translate.RemoteTranslator(context.applicationContext)

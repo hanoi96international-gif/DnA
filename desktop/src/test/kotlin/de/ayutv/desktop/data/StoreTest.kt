@@ -300,6 +300,18 @@ class StoreTest {
     }
 
     @Test
+    fun unreadableSettingsComeBackFromTheLastStart() {
+        val dir = Files.createTempDirectory("dna-store").toFile()
+        Store(dir).toggleFavorite("1:c:1")
+        // Beim nächsten Start gelesen: Dieser Stand ist gesichert.
+        Store(dir).toggleFavorite("1:c:2")
+        for (broken in listOf("", "\u0000\u0000\u0000", "{\"favorites\":[")) {
+            java.io.File(dir, "user.json").writeText(broken)
+            assertEquals(listOf("1:c:1"), Store(dir).user.value.favorites)
+        }
+    }
+
+    @Test
     fun fileThatCouldNotBeReplacedIsReadFromItsCopy() {
         val dir = Files.createTempDirectory("dna-store").toFile()
         val s = Store(dir)

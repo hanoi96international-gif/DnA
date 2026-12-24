@@ -14,10 +14,14 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 
 /** Pufferprofile: kurz = schnelles Umschalten, lang = stabil bei 4K und wackeliger Leitung. */
 enum class BufferProfile(val label: String) {
@@ -313,17 +317,15 @@ data class AppSettings(
     }
 }
 
-/** Eine einzige DataStore-Instanz für die Datei "settings" (zwei Instanzen derselben Datei sind nicht erlaubt). */
 /**
- * Datei beschädigt (Strom weg beim Schreiben): mit leeren Einstellungen weiter. Ohne das warf jedes Lesen einen Fehler, und
- * die App ließ sich gar nicht mehr öffnen.
+ * Eine einzige DataStore-Instanz für die Datei "settings" (zwei Instanzen derselben Datei sind nicht erlaubt).
+ * Datei beschädigt: weiter mit der zweiten Fassung ([SettingsBackup]). Ohne das warf jedes Lesen einen Fehler, und die App
+ * ließ sich gar nicht mehr öffnen.
  */
 val Context.settingsDataStore by preferencesDataStore(
     name = "settings",
-    corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler {
-        android.util.Log.e("AyuSettings", "Einstellungen beschädigt, fange neu an", it)
-        androidx.datastore.preferences.core.emptyPreferences()
-    },
+    corruptionHandler = SettingsBackup.onCorruption,
+    produceMigrations = { context -> listOf(SettingsBackup.restore(SettingsBackup.file(context))) },
 )
 
 private const val SEARCH_HISTORY_SIZE = 12
@@ -449,6 +451,17 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun current(): AppSettings = settings.first()
+
+    /** Jede Änderung in die zweite Fassung übernehmen (läuft dauernd, siehe [SettingsBackup]). */
+    suspend fun keepBackup() = context.settingsDataStore.data.collectLatest { prefs ->
+        // Mehrere Änderungen hintereinander nur einmal schreiben.
+        delay(2_000)
+        attempt { withContext(Dispatchers.IO) { SettingsBackup.save(prefs, SettingsBackup.file(context)) } }
+            .onFailure { android.util.Log.w("AyuSettings", "Zweite Fassung", it) }
+    }
+
+    /** Die Einstellungen aus der zweiten Fassung (falls sich die eigentlichen gar nicht lesen lassen). */
+    suspend fun fromBackup(): AppSettings? = SettingsBackup.read(SettingsBackup.file(context))?.toSettings()
 
     /** Alle gespeicherten Einstellungen nach Typ (für die Sicherung). */
     suspend fun export(): Map<String, Map<String, Any>> {

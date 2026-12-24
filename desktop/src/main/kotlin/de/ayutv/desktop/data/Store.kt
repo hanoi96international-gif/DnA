@@ -561,6 +561,7 @@ class Store(val dir: File) {
         save(PROFILES, ListSerializer(Profile.serializer()), _profiles.value)
         File(dir, userFile(id)).delete()
         File(dir, userFile(id) + ".tmp").delete()
+        File(dir, userFile(id) + ".sicher").delete()
     }
 
     /** Zu Profil [id] wechseln; false bei falscher PIN. */
@@ -596,7 +597,8 @@ class Store(val dir: File) {
     /**
      * Datei lesen. Liegt daneben noch eine fertige „.tmp“, ließ sich die Datei beim letzten Speichern nicht ersetzen
      * (Virenscanner, Absturz): Dann gilt sie. Eine unlesbare Datei bleibt als „.defekt“ liegen, statt beim nächsten Speichern
-     * mit leeren Einstellungen überschrieben zu werden.
+     * mit leeren Einstellungen überschrieben zu werden, und es gilt der Stand vom letzten Start („.sicher“): Sonst liefe die App
+     * ohne Proxy und ohne Kindersicherung weiter, und niemand merkte es.
      */
     private fun <T> read(name: String, serializer: KSerializer<T>): T? {
         fun decode(file: File): T? = runCatching {
@@ -607,11 +609,16 @@ class Store(val dir: File) {
         val temp = File(dir, "$name.tmp")
         if (temp.isFile && (!file.isFile || temp.lastModified() >= file.lastModified())) decode(temp)?.let { return it }
         if (!file.isFile) return null
-        return decode(file) ?: run {
-            runCatching { file.copyTo(File(dir, "$name.defekt"), overwrite = true) }
-            de.ayutv.desktop.Log.warn("$name ist unlesbar (Kopie: $name.defekt)")
-            null
+        val safe = File(dir, "$name.sicher")
+        decode(file)?.let { value ->
+            // Sender und TV-Guide (.gz) kommen ohnehin neu vom Anbieter.
+            if (!name.endsWith(".gz")) runCatching { file.copyTo(safe, overwrite = true) }
+            return value
         }
+        runCatching { file.copyTo(File(dir, "$name.defekt"), overwrite = true) }
+        val last = if (safe.isFile) decode(safe) else null
+        de.ayutv.desktop.Log.warn("$name ist unlesbar (Kopie: $name.defekt)" + if (last != null) ", es gilt der Stand vom letzten Start" else "")
+        return last
     }
 
     @Synchronized
@@ -619,7 +626,12 @@ class Store(val dir: File) {
         val target = File(dir, name)
         val temp = File(dir, "$name.tmp")
         val text = JSON.encodeToString(serializer, value)
-        if (name.endsWith(".gz")) GZIPOutputStream(temp.outputStream()).bufferedWriter().use { it.write(text) } else temp.writeText(text)
+        if (name.endsWith(".gz")) GZIPOutputStream(temp.outputStream()).bufferedWriter().use { it.write(text) }
+        else temp.outputStream().use {
+            it.write(text.toByteArray())
+            // Erst auf der Platte, dann tauschen: Nach einem Stromausfall stand sonst eine leere Datei da.
+            it.fd.sync()
+        }
         // Unteilbar ersetzen. Hält ein Virenscanner die Datei kurz fest, noch einmal; bleibt es dabei, liest [read] die
         // „.tmp“. Früher wurde die alte Datei dann erst gelöscht – ging auch das Umbenennen schief, war alles weg.
         repeat(REPLACE_TRIES) { n ->

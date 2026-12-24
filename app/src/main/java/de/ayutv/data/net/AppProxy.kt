@@ -137,6 +137,9 @@ object AppProxy {
 
     val current: ProxyConfig get() = config ?: ProxyConfig()
 
+    /** Die Einstellungen sind da (auch „kein Proxy“ ist eine). */
+    val configured: Boolean get() = config != null
+
     /** Neue Einstellungen; [playlistHosts] = Server der gewählten Playlists (nur bei [ProxyMode.SELECTED]). */
     fun configure(next: ProxyConfig, playlistHosts: Set<String>) {
         val changed = next != config
