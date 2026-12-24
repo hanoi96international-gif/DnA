@@ -47,8 +47,18 @@ class RandomKeysTest {
         if (args.getString("schwach") != null) de.ayutv.ui.UiPerformance.force(true)
         val random = Random(seed)
         fun open() = app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        // Hat die App das Bild und nimmt Tasten an? Während eines Seitenwechsels kurz nicht.
+        fun focused(waitMs: Long): Boolean {
+            val end = System.currentTimeMillis() + waitMs
+            while (true) {
+                if (container.foreground?.get()?.let { !it.isFinishing && it.hasWindowFocus() } == true) return true
+                if (System.currentTimeMillis() > end) return false
+                Thread.sleep(100)
+            }
+        }
         open()
-        Thread.sleep(8_000)
+        assertTrue("App geht nicht auf", focused(60_000))
+        Thread.sleep(5_000)
         watchHangs()
         val until = System.currentTimeMillis() + seconds * 1000
         var pressed = 0
@@ -59,14 +69,15 @@ class RandomKeysTest {
         var reported = 0
         while (System.currentTimeMillis() < until) {
             val top = container.foreground?.get()
-            // Zurück auf der Startseite, eine andere App oder ein Fenster des Systems: wieder hinein.
-            if (top == null || top.isFinishing || !top.hasWindowFocus()) {
-                Thread.sleep(700)
-                val now = container.foreground?.get()
-                if (now == null || now.isFinishing || !now.hasWindowFocus()) {
+            // Startseite des Geräts, eine andere App oder ein Fenster des Systems: erst zurück, sonst neu öffnen.
+            if (top == null || !focused(4_000)) {
+                if (container.foreground?.get()?.isFinishing == false) {
                     inst.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
-                    Thread.sleep(700)
-                    if (container.foreground?.get()?.hasWindowFocus() != true) { open(); reopened++; Thread.sleep(2_000) }
+                }
+                if (!focused(1_500)) {
+                    open()
+                    reopened++
+                    focused(15_000)
                 }
                 continue
             }
