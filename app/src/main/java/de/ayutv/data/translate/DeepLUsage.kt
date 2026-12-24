@@ -120,7 +120,9 @@ object DeepLUsage {
     }
 
     /** Kontingent gerade als leer gemerkt (bis [holdEnds]). */
-    @Synchronized fun onHold(now: Long = System.currentTimeMillis()): Boolean = now < holdUntil
+    @Synchronized fun onHold(now: Long = System.currentTimeMillis()): Boolean =
+        // Weiter weg als eine Sperre lang sein kann: Die Uhr ging damals vor, sonst käme DeepL erst an dem Tag wieder.
+        now < holdUntil && holdUntil - now <= HOLD_MS
 
     /** Ende der Sperre (0 = keine). */
     @Synchronized fun holdEnds(): Long = holdUntil
@@ -129,14 +131,14 @@ object DeepLUsage {
     @Synchronized fun lastUsage(): Usage? = last
 
     /** Stand bei DeepL ist älter als [REFRESH_MS] (oder unbekannt): vor der nächsten Anfrage nachsehen. */
-    @Synchronized fun stale(now: Long = System.currentTimeMillis()): Boolean = last.let { it == null || now - it.at > REFRESH_MS }
+    @Synchronized fun stale(now: Long = System.currentTimeMillis()): Boolean = last.let { it == null || now - it.at > REFRESH_MS || it.at > now + HOLD_MS }
 
     /** Geschätzt noch frei: letzter Stand minus seither Gesendetes; null = unbekannt (oder ohne Grenze). */
     @Synchronized fun remaining(): Long? = last?.takeIf { it.limit > 0 }?.let { (it.limit - it.used - sinceLast).coerceAtLeast(0L) }
 
     /** Darf [purpose] jetzt DeepL nehmen? Nicht bei leerem Kontingent; Sender nur über der Reserve für Filme. */
     @Synchronized fun allows(purpose: Purpose, now: Long = System.currentTimeMillis()): Boolean {
-        if (now < holdUntil) return false
+        if (onHold(now)) return false
         if (purpose != Purpose.LIVE) return true
         val limit = last?.limit?.takeIf { it > 0 } ?: return true
         val left = remaining() ?: return true
@@ -144,7 +146,7 @@ object DeepLUsage {
     }
 
     /** Für Sender gerade gesperrt, weil der Rest für Filme bleibt (nicht wegen leerem Kontingent). */
-    @Synchronized fun liveReserved(now: Long = System.currentTimeMillis()): Boolean = now >= holdUntil && !allows(Purpose.LIVE, now)
+    @Synchronized fun liveReserved(now: Long = System.currentTimeMillis()): Boolean = !onHold(now) && !allows(Purpose.LIVE, now)
 
     /** Zeichen je Bereich im laufenden Monat. */
     @Synchronized fun counts(now: Long = System.currentTimeMillis()): Map<Purpose, Long> {
@@ -165,7 +167,7 @@ object DeepLUsage {
             parts += if (u.limit > 0) "${number.format(u.used)} von ${number.format(u.limit)} Zeichen verbraucht (Stand ${time.format(Date(u.at))})"
             else "${number.format(u.used)} Zeichen verbraucht (Stand ${time.format(Date(u.at))})"
         }
-        if (now < holdUntil) parts += "Kontingent leer – übersetzt wird auf dem Gerät, nächste Prüfung ${time.format(Date(holdUntil))}"
+        if (onHold(now)) parts += "Kontingent leer – übersetzt wird auf dem Gerät, nächste Prüfung ${time.format(Date(holdUntil))}"
         else if (!allows(Purpose.LIVE, now)) parts += "Sender ohne DeepL (Rest bleibt für Filme)"
         parts += sent(now)
         return parts.joinToString(" · ")

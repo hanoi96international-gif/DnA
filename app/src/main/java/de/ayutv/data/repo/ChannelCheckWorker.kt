@@ -114,7 +114,7 @@ class ChannelCheck(private val context: Context, private val container: AppConta
         val variants = if (quick) emptyList() else ChannelVariants.groups(all, { it.name }, { it.playlistId }).flatten()
         val sportChannels = if (quick) all.filter(::sport).let { list -> ContentPicks.onePerName(list) } else emptyList()
         val candidates = (all.filter { it.key in favorites } + all.filter { it.key in recent } + sportChannels + variants).distinctBy { it.key }
-            .filter { ChannelQuality.info(it.key)?.let { info -> now - info.checkedAt > RECHECK_MS } ?: true }
+            .filter { ChannelQuality.info(it.key)?.let { info -> de.ayutv.data.parse.SparseSync.due(info.checkedAt, RECHECK_MS, now) } ?: true }
             .sortedBy { if (it.key in favorites) 0 else if (it.key in recent) 1 else 2 }
         var checked = 0
         var working = 0
