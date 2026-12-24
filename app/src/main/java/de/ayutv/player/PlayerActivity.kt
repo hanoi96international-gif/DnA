@@ -357,7 +357,7 @@ class PlayerActivity : ComponentActivity() {
                     url = next.url,
                 ),
             )
-            finish()
+            finishNow()
         }
     })
     val nextEpisode get() = episodes.nextEpisode
@@ -437,6 +437,7 @@ class PlayerActivity : ComponentActivity() {
                 AyuTheme { FitToScreen { PlayerScreen(this) } }
             }
         }
+        watchFirstPicture()
 
         // Anstoß eines gefolgten Vereins (oder andere Erinnerung), während hier etwas läuft: einblenden.
         lifecycleScope.launch {
@@ -1107,7 +1108,7 @@ class PlayerActivity : ComponentActivity() {
         }
         AppRestart.mark(this, now)
         AppRestart.open(this, RestartActivity.intent(this, again.putExtra(EXTRA_RESTARTED, what)))
-        finish()
+        finishNow()
     }
 
     /**
@@ -1236,7 +1237,7 @@ class PlayerActivity : ComponentActivity() {
             // Umschalten. Im Wiedergabe-Protokoll stand dann „50 fps auf 59,9 Hz“, obwohl der Fernseher längst 50 Hz hatte.
             frameRateMatcher.currentRefreshRate().takeIf { it > 0f }?.let { stats = stats.copy(displayHz = it) }
             // Fernseher aus: nicht wieder anlaufen lassen, das macht [tvOn].
-            if (p != null && !isFinishing && !stoppedForTvOff && (resumeAfterSwitch || isLive && !timeshifted) && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            if (p != null && !isFinishing && !handover.leaving && !stoppedForTvOff && (resumeAfterSwitch || isLive && !timeshifted) && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                 if (p.playbackState == Player.STATE_IDLE) p.prepare()
                 p.playWhenReady = true
             }
@@ -4911,7 +4912,7 @@ class PlayerActivity : ComponentActivity() {
                     val channel = container.content.channel(reminder.channelKey) ?: return@launch
                     if (isLive) playChannel(channel) else {
                         startActivity(liveIntent(this@PlayerActivity, channel.key, null))
-                        finish()
+                        finishNow()
                     }
                 }
             }
@@ -7374,6 +7375,8 @@ class PlayerActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
+        // Schon verlassen, wartet nur noch auf die Menüs dahinter.
+        if (handover.leaving) return true
         if (notePresence(event)) return true
         // Fernbedienung: Lautstärketasten des Handys regeln den Fernseher (DLNA).
         if (castTarget != null && remoteHasVolume && (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN)) {
@@ -7609,12 +7612,51 @@ class PlayerActivity : ComponentActivity() {
      */
     override fun onPause() {
         super.onPause()
-        if (!isFinishing || inPip || castingRemote) return
+        if (isFinishing) quietForLeaving()
+    }
+
+    private fun quietForLeaving() {
+        if (inPip || castingRemote) return
         val p = player ?: return
         if (!p.playWhenReady) return
         de.ayutv.player.dna.engine.DnaLog.i(TAG, "Player wird verlassen – Wiedergabe sofort angehalten")
         p.playWhenReady = false
     }
+
+    // ---------------------------------------------------------------- Seitenwechsel ohne Sprung auf 59,94 Hz
+
+    private val handover = ScreenHandover(object : ScreenHandover.Screen {
+        override fun seeThrough(on: Boolean): Boolean =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && runCatching { setTranslucent(on) }.getOrDefault(false)
+
+        override fun after(ms: Long, block: () -> Unit) { handler.postDelayed(block, ms) }
+    })
+
+    /** Nur wenn die App dem Fernseher einen Modus vorgibt, muss immer eines ihrer Fenster sichtbar sein. */
+    private val overMenus: Boolean
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !hasTouchscreen() && window.attributes.preferredDisplayModeId != 0 &&
+            FrameRateMatcher.menusBehind(this)
+
+    /** In onCreate nach dem Aufbau der Oberfläche: Sobald das erste Bild steht, dürfen die Menüs dahinter anhalten. */
+    private fun watchFirstPicture() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        if (!overMenus) return handover.nothingBehind()
+        window.decorView.viewTreeObserver.registerFrameCommitCallback { handler.post(handover::drawn) }
+        // Kommt die Meldung nicht, halten die Menüs trotzdem bald an.
+        handler.postDelayed(handover::drawn, 4_000)
+    }
+
+    /**
+     * Verlassen. Liegen die Menüs dahinter, wartet der Player, bis sie gezeichnet sind (meist 0,2–0,4 s): Schlösse er sofort, wäre
+     * so lange kein Fenster der App zu sehen, und der Fernseher spränge auf seinen Standard (siehe [ScreenHandover]).
+     */
+    override fun finish() {
+        handover.leave(menusBehind = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && overMenus) { super.finish() }
+        if (!isFinishing) quietForLeaving()
+    }
+
+    /** Sofort schließen: Der nächste Player (oder der Neustart) ist schon unterwegs und bleibt nicht lange ohne Bild. */
+    private fun finishNow() = handover.leave(menusBehind = false) { super.finish() }
 
     override fun onStop() {
         super.onStop()
@@ -8007,6 +8049,13 @@ class PlayerActivity : ComponentActivity() {
                 .putExtra(EXTRA_VOD_SUBTITLE, request.subtitle)
                 .putExtra(EXTRA_VOD_IMAGE, request.image)
                 .putExtra(EXTRA_VOD_URL, request.url)
+
+        /** Die Menüs hinter einem Player, der gerade verlassen wird, sind wieder sichtbar: Er schließt nach ihrem ersten Bild. */
+        fun menusStarted(menus: android.app.Activity) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+            val player = FrameRateMatcher.playerInFront()?.takeIf { it.handover.leaving } ?: return
+            menus.window.decorView.viewTreeObserver.registerFrameCommitCallback { player.handler.post(player.handover::menusDrawn) }
+        }
 
         fun startLive(
             context: Context, channelKey: String, group: String?, favoritesOnly: Boolean = false, alternatives: List<String> = emptyList(),

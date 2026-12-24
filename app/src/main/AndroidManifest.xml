@@ -87,7 +87,7 @@
             android:resizeableActivity="true"
             android:screenOrientation="fullUser"
             android:supportsPictureInPicture="true"
-            android:theme="@style/Theme.AyuTV.Player" />
+            android:theme="@style/Theme.AyuTV.Player.OverMenus" />
         <!-- Startet die App neu, wenn der Bild-Decoder des Geräts hängt. Eigener Prozess: überlebt das Ende der App. -->
         <activity
             android:name=".player.RestartActivity"

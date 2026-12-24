@@ -37,7 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.tv.material3.ClickableSurfaceDefaults
+import de.ayutv.ui.components.ClickableSurfaceDefaults
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import de.ayutv.data.parse.StreamingApps
@@ -291,6 +291,7 @@ private fun AppTile(app: StreamingApps.App, icon: ImageBitmap?, installed: Boole
         colors = ClickableSurfaceDefaults.colors(containerColor = Color(app.color), focusedContainerColor = Color(app.color)),
         border = AyuFocus.border,
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f),
+        fillsCorners = true,
     ) {
         if (icon != null) {
             // Banner bzw. Symbol der installierten App (so, wie es auch der Fire-TV-Startbildschirm zeigt).

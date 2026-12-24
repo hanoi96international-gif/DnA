@@ -645,12 +645,12 @@ internal fun MenuRow(label: String, modifier: Modifier = Modifier, onClick: () -
     de.ayutv.ui.components.Surface(
         onClick = onClick,
         modifier = modifier.fillMaxWidth(),
-        shape = androidx.tv.material3.ClickableSurfaceDefaults.shape(androidx.compose.foundation.shape.RoundedCornerShape(8.dp)),
-        colors = androidx.tv.material3.ClickableSurfaceDefaults.colors(
+        shape = de.ayutv.ui.components.ClickableSurfaceDefaults.shape(androidx.compose.foundation.shape.RoundedCornerShape(8.dp)),
+        colors = de.ayutv.ui.components.ClickableSurfaceDefaults.colors(
             containerColor = AyuColors.Surface,
             focusedContainerColor = AyuColors.AccentSoft,
         ),
-        scale = androidx.tv.material3.ClickableSurfaceDefaults.scale(focusedScale = 1f),
+        scale = de.ayutv.ui.components.ClickableSurfaceDefaults.scale(focusedScale = 1f),
     ) {
         Text(label, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }

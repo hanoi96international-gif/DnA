@@ -404,6 +404,42 @@ class DeviceTourTest {
             }
         }
 
+        // Ein Tastendruck in einer Liste zeichnet auf schwachen Geräten höchstens ein paar Bilder. Bis 0.74.4 baute die Bibliothek
+        // die alte und die neue Zeile rund neun Bilder lang neu auf (Kurzbericht 24.12.: Start und Live-TV ruckeln).
+        section("ui_row_frames") {
+            fun shell(command: String) = instrumentation.uiAutomation.executeShellCommand(command).let { fd ->
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(fd).use { it.readBytes().decodeToString().trim() }
+            }
+            val scale = shell("settings get global animator_duration_scale")
+            // Der Rundgang läuft ohne Animationen; hier zählen sie gerade.
+            shell("settings put global animator_duration_scale 1")
+            de.ayutv.ui.UiPerformance.force(true)
+            val frames = java.util.concurrent.atomic.AtomicInteger()
+            val listener = android.view.Window.OnFrameMetricsAvailableListener { _, _, dropped -> frames.addAndGet(1 + dropped) }
+            try {
+                ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                    Thread.sleep(3_000)
+                    key(KeyEvent.KEYCODE_DPAD_LEFT, 4)
+                    Thread.sleep(1_500)
+                    scenario.onActivity { it.window.addOnFrameMetricsAvailableListener(listener, android.os.Handler(it.mainLooper)) }
+                    Thread.sleep(1_000)
+                    val idle = frames.getAndSet(0)
+                    repeat(2) {
+                        key(KeyEvent.KEYCODE_DPAD_DOWN); Thread.sleep(700)
+                        key(KeyEvent.KEYCODE_DPAD_UP); Thread.sleep(700)
+                    }
+                    val drawn = frames.get()
+                    shot("01r_nav_focus")
+                    log("ui_row_frames: $drawn Bilder für 4 Tasten (ohne Taste $idle in 1 s)")
+                    assertTrue("kein Bild für 4 Tasten: Die Seitenleiste reagiert nicht", drawn >= 4)
+                    assertTrue("$drawn Bilder für 4 Tasten", drawn <= 20 + 3 * idle)
+                }
+            } finally {
+                de.ayutv.ui.UiPerformance.force(false)
+                shell(if (scale.isEmpty() || scale == "null") "settings delete global animator_duration_scale" else "settings put global animator_duration_scale $scale")
+            }
+        }
+
         // 3. Live: Start, Zappen, Senderliste, Menü
         val live = channels.filter { "/movie/" !in it.url }
         live.forEachIndexed { index, channel -> section("live[$index]") {

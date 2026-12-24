@@ -348,9 +348,10 @@ class FrameRateMatcher(private val activity: Activity) {
         private fun rateOf(modeId: Int): Float = modesCache?.firstOrNull { it.id == modeId }?.refreshRate ?: 0f
 
         /**
-         * Fernseher: Player ohne Fensteranimation öffnen und schließen. Zweite Sicherung neben [demand]: Neuere Android-Fassungen
+         * Fernseher: Menüs und Player ohne Fensteranimation wechseln. Zweite Sicherung neben [demand]: Neuere Android-Fassungen
          * beachten während einer Animation auch die Bildwiederholrate nicht. Welche Animation ein Seitenwechsel bekommt, bestimmt
-         * das oberste Fenster, beim Öffnen wie beim Schließen also der Player. In onCreate aufrufen.
+         * das oberste undurchsichtige Fenster: beim Schließen des durchsichtigen Players ([ScreenHandover]) also das der Menüs.
+         * In onCreate aufrufen.
          */
         fun withoutTransitionAnimation(activity: Activity) {
             if (!isPhone(activity)) activity.window.setWindowAnimations(de.ayutv.R.style.AyuActivityAnimationNone)
@@ -384,7 +385,8 @@ class FrameRateMatcher(private val activity: Activity) {
                     menuHandler.postDelayed({
                         if (!policy.noteLeft(at)) return@postDelayed
                         de.ayutv.player.dna.engine.DnaLog.w(TAG,
-                            "Anzeige: um $at auf ${"%.2f".format(java.util.Locale.GERMANY, now.refreshRate)} Hz gesprungen, ohne dass die App es verlangt hat")
+                            "Anzeige: um $at auf ${now.physicalWidth}×${now.physicalHeight} ${"%.2f".format(java.util.Locale.GERMANY, now.refreshRate)} Hz " +
+                                "gesprungen, ohne dass die App es verlangt hat (Modus ${now.modeId})")
                         // Immer noch falsch: gleich zurückstellen. Bis 0.74.3 fiel es erst beim nächsten Nachsehen auf (alle 5 min).
                         // („Fest 50 Hz“: darum kümmert sich [keepFixed].)
                         if (fixedMode || !policy.isOff(mode()?.modeId ?: return@postDelayed)) return@postDelayed
@@ -563,6 +565,15 @@ class FrameRateMatcher(private val activity: Activity) {
             windows.removeAll { ref -> ref.get().let { it == null || it === activity || it.isDestroyed } }
             windows += java.lang.ref.WeakReference(activity)
         }
+
+        /** Direkt hinter [activity] liegen die Menüs in derselben Aufgabe (nicht: ein anderer Player, die Startseite des Geräts). */
+        fun menusBehind(activity: Activity): Boolean {
+            val behind = windows.mapNotNull { it.get() }.lastOrNull { it !== activity && !it.isDestroyed }
+            return behind is de.ayutv.MainActivity && !behind.isFinishing && behind.taskId == activity.taskId
+        }
+
+        /** Der Player, der zuletzt geöffnet wurde und noch offen ist. */
+        fun playerInFront(): PlayerActivity? = openWindows().lastOrNull { it is PlayerActivity } as? PlayerActivity
 
         private fun openWindows() = windows.mapNotNull { it.get() }.filter { !it.isDestroyed && !it.isFinishing }
 

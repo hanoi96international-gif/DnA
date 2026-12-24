@@ -25,11 +25,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        de.ayutv.player.FrameRateMatcher.withoutTransitionAnimation(this)
         val container = (application as AyuApp).container
         if (hasTouchscreen()) hideSystemBars()
         // Kurzes Intro nur beim echten Start (nicht nach Drehen o. Ä.), passend zum Design (Standard: keins).
         // Schwaches Gerät: kein Intro, die Zeit gehört dem Laden der App.
         var intro by androidx.compose.runtime.mutableStateOf(savedInstanceState == null && !de.ayutv.ui.UiPerformance.reduced)
+        // Die Oberfläche malt ihren Hintergrund selbst über den ganzen Bildschirm (AppBackground). Den des Fensters zeichnete der
+        // Grafikchip bei jedem Bild unsichtbar darunter mit. Handys behalten ihn (Ränder neben Kamera und Leisten).
+        if (!hasTouchscreen()) window.decorView.post { window.setBackgroundDrawable(null) }
         setContent {
             CompositionLocalProvider(LocalContainer provides container) {
                 AyuTheme {
@@ -63,6 +67,12 @@ class MainActivity : ComponentActivity() {
                 .setPositiveButton("OK", null)
                 .show()
         }
+    }
+
+    /** Der Player darüber schließt erst, wenn die Menüs gezeichnet sind (siehe [de.ayutv.player.ScreenHandover]). */
+    override fun onStart() {
+        super.onStart()
+        de.ayutv.player.PlayerActivity.menusStarted(this)
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -90,7 +90,7 @@ import de.ayutv.data.SubtitlePosition
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
 import androidx.media3.ui.PlayerView
-import androidx.tv.material3.ClickableSurfaceDefaults
+import de.ayutv.ui.components.ClickableSurfaceDefaults
 import androidx.tv.material3.MaterialTheme
 import de.ayutv.ui.components.Surface
 import androidx.tv.material3.Text

@@ -39,4 +39,9 @@
         <item name="android:windowBackground">@android:color/black</item>
         <item name="android:windowDisablePreview">true</item>
     </style>
+
+    <!-- Der Player selbst. Auf Fernsehern ab Android 11 öffnet er durchsichtig (values-television-v30, values-notouch-v30): So
+         bleiben die Menüs sichtbar, bis sein erstes Bild steht, und der Fernseher springt beim Seitenwechsel nicht auf
+         59,94 Hz (siehe ScreenHandover). -->
+    <style name="Theme.AyuTV.Player.OverMenus" />
 </resources>

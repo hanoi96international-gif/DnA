@@ -49,7 +49,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.tv.material3.ClickableSurfaceDefaults
+import de.ayutv.ui.components.ClickableSurfaceDefaults
 import androidx.tv.material3.MaterialTheme
 import de.ayutv.ui.components.Surface
 import de.ayutv.ui.components.isTouchDevice
@@ -586,7 +586,11 @@ private fun GuideCell(
     ) {
         // Farbstreifen links nach Art der Sendung (Sport grün, Film lila, Serie blau, Nachrichten gelb, Kinder pink …).
         if (genre != de.ayutv.data.parse.ProgrammeGenre.OTHER) {
-            Box(Modifier.fillMaxHeight().width(4.dp).background(Color(genre.argb).copy(alpha = if (live || focused) 1f else 0.7f)))
+            Box(Modifier.fillMaxHeight().width(4.dp).background(
+                Color(genre.argb).copy(alpha = if (live || focused) 1f else 0.7f),
+                // Rund wie die Zelle: Schwache Geräte schneiden sie nicht eigens zu.
+                RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp),
+            ))
         }
         Box(Modifier.fillMaxSize().padding(start = if (genre != de.ayutv.data.parse.ProgrammeGenre.OTHER) 12.dp else 8.dp, end = 8.dp), contentAlignment = Alignment.CenterStart) {
             Column {
