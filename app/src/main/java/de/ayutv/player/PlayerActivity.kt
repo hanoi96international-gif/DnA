@@ -7616,10 +7616,17 @@ class PlayerActivity : ComponentActivity() {
 
     private fun quietForLeaving() {
         if (inPip || castingRemote) return
+        // Wie in onStop: Ab hier beginnt nichts mehr von selbst.
+        hidden = true
+        streamGeneration++
         val p = player ?: return
-        if (!p.playWhenReady) return
-        de.ayutv.player.dna.engine.DnaLog.i(TAG, "Player wird verlassen – Wiedergabe sofort angehalten")
-        p.playWhenReady = false
+        if (p.playWhenReady) {
+            de.ayutv.player.dna.engine.DnaLog.i(TAG, "Player wird verlassen – Wiedergabe sofort angehalten")
+            p.playWhenReady = false
+        }
+        // Noch kein Bild: gleich beenden. Sonst legte er während des Schließens noch einen Decoder an und hielte die (oft einzige)
+        // Verbindung zum Anbieter. Ist schon ein Bild da, bleibt es stehen, bis die Menüs zu sehen sind.
+        if (isLive && dna?.renderedFrames == 0) p.stop()
     }
 
     // ---------------------------------------------------------------- Seitenwechsel ohne Sprung auf 59,94 Hz

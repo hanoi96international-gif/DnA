@@ -498,7 +498,9 @@ class DeviceTourTest {
                         instrumentation.runOnMainSync { player.finish() }
                         val closed = waitFor(12_000) { player.isFinishing && container.foreground?.get() === menus }
                         val ms = android.os.SystemClock.elapsedRealtime() - from
-                        log("player_handover: nach $stayMs ms verlassen, zu=$closed in $ms ms")
+                        // Vor dem ersten Bild verlassen: Danach soll kein Decoder mehr entstehen (höchstens einer, der gerade begonnen hat).
+                        val after = de.ayutv.player.dna.engine.DnaEngineCore.journal().takeLastWhile { "Player wird verlassen" !in it }
+                        log("player_handover: nach $stayMs ms verlassen, zu=$closed in $ms ms, danach angelegte Decoder: ${after.count { " Video: " in it }}")
                         assertTrue("Player nach $stayMs ms verlassen: schließt nicht", closed)
                         assertTrue("Player nach $stayMs ms verlassen: schließt erst nach $ms ms", ms < 9_000)
                     }
