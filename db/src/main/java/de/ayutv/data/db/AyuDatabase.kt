@@ -115,8 +115,8 @@ abstract class AyuDatabase : RoomDatabase() {
          * [key]: Schlüssel der verschlüsselten Datenbank (32 Byte, siehe [EncryptedOpenHelperFactory]). [keyLost]: Der
          * bisherige Schlüssel ist verloren (Keystore zurückgesetzt) – eine damit verschlüsselte Datei wird beiseitegelegt.
          */
-        fun build(context: Context, key: ByteArray, keyLost: Boolean = false): AyuDatabase =
-            Room.databaseBuilder(context, AyuDatabase::class.java, "ayu.db")
+        fun build(context: Context, key: ByteArray, keyLost: Boolean = false, name: String = "ayu.db"): AyuDatabase =
+            Room.databaseBuilder(context, AyuDatabase::class.java, name)
                 .openHelperFactory(EncryptedOpenHelperFactory(context, key, keyLost))
                 // WAL erzwingen: Die Oberfläche kann lesen, während im Hintergrund EPG geschrieben wird.
                 // Fire TV Sticks melden sich oft als "low RAM", dann würde Room sonst TRUNCATE wählen.
