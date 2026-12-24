@@ -50,8 +50,14 @@ echo "alt=$OLD_PID neu=$NEW_PID" >> ci-out/restart.txt
 adb shell dumpsys activity activities | grep -m3 -i "ResumedActivity" >> ci-out/restart.txt || true
 adb logcat -d -v threadtime AyuPlayer:I DnaEngine:I DnaEnginePlayer:I ActivityTaskManager:I ActivityManager:I AndroidRuntime:E '*:S' > ci-out/restart_log.txt 2>&1 || true
 # Zurück muss ins Menü führen (die App wurde mit ihm darunter geöffnet), nicht aus der App.
-adb shell input keyevent KEYCODE_BACK; sleep 2; adb shell input keyevent KEYCODE_BACK; sleep 6
-adb shell dumpsys activity activities | grep -m3 -i "ResumedActivity" > ci-out/restart_back.txt || true
+# Höchstens viermal: Kurz nach dem Start schließt das erste noch die Senderinfo, das nächste öffnet die Senderliste neben dem Bild.
+for i in 1 2 3 4; do
+  adb shell input keyevent KEYCODE_BACK
+  sleep 4
+  adb shell dumpsys activity activities | grep -m3 -i "ResumedActivity" > ci-out/restart_back.txt || true
+  echo "Zurück $i" >> ci-out/restart_back.txt
+  grep -q "ResumedActivity.*PlayerActivity" ci-out/restart_back.txt || break
+done
 adb shell am force-stop de.ayutv
 
 # Update aus der App heraus: Die Release-APK als Sitzung mit Profil über die Debug-Version installieren, wie es der Updater auf

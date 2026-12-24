@@ -152,13 +152,14 @@ class ReminderReceiver : BroadcastReceiver() {
         when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> {
                 if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) de.ayutv.data.update.Updater.reopen(app)
-                val pending = goAsync()
+                // Nicht von Android zugestellt (direkt aufgerufen): dann gibt es nichts abzumelden.
+                val pending: PendingResult? = goAsync()
                 app.container.scope.launch {
                     try {
                         app.container.reminders.rescheduleAll()
                         app.container.recordings.rescheduleAll()
                     } finally {
-                        pending.finish()
+                        pending?.finish()
                     }
                 }
             }
@@ -173,12 +174,13 @@ class ReminderReceiver : BroadcastReceiver() {
                     intent.getStringExtra(Reminders.EXTRA_TITLE).orEmpty(),
                     start,
                 )
-                val pending = goAsync()
+                // Nicht von Android zugestellt (direkt aufgerufen): dann gibt es nichts abzumelden.
+                val pending: PendingResult? = goAsync()
                 app.container.scope.launch {
                     try {
                         app.container.reminders.markShown(channel, start)
                     } finally {
-                        pending.finish()
+                        pending?.finish()
                     }
                 }
                 if (app.container.foreground?.get() is de.ayutv.MainActivity) {
