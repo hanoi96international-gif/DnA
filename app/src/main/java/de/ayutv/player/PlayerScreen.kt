@@ -1388,7 +1388,8 @@ private fun EpgPicker(activity: PlayerActivity) {
             activity.epgChoices.isEmpty() -> item { MenuHint("Noch kein TV-Guide geladen.") }
         }
         choices.forEachIndexed { index, c ->
-            item(key = c.id) {
+            // Dieselbe Kennung kommt mit verschiedenen Namen vor (mehrere Quellen): Allein als Schlüssel stürzte der Player ab.
+            item(key = "${c.id}\u0000${c.name}") {
                 OptionRow(
                     "${c.name}  ·  ${c.source}",
                     selected = c.id == (activity.epgOverride ?: channel.epgId),

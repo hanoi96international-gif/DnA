@@ -1,5 +1,6 @@
 package de.ayutv.data.net
 
+import de.ayutv.player.dna.engine.HlsCopy
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedInputStream
@@ -464,13 +465,14 @@ class DlnaRelay(
             }
             missed = 0
             val parsed = Hls.parse(text, playlist)
+            // Ton in eigenen Teilen, verschlüsselt oder fMP4: Einfach durchreichen ergäbe ein Bild ohne Ton oder gar nichts.
+            if (!headerSent && (parsed.unsupported != null || Hls.soundApart(text))) return relayParts(out)
             if (parsed.variant != null) {
                 playlist = parsed.variant
                 continue
             }
             if (parsed.unsupported != null) {
                 lastError = parsed.unsupported
-                if (!headerSent) respond(out, "415 Unsupported Media Type", mapOf("Content-Length" to "0", "Connection" to "close"))
                 return
             }
             if (!headerSent) {
@@ -489,6 +491,44 @@ class DlnaRelay(
             out.flush()
             if (!parsed.live) return
             if (fresh.isEmpty()) Thread.sleep((parsed.targetSeconds * 500L).coerceIn(500L, 5_000L))
+        }
+    }
+
+    /** HLS, das erst zu einem Strom zusammengesetzt werden muss (siehe [HlsCopy]). */
+    private fun relayParts(out: OutputStream) {
+        val parts = HlsCopy(http, userAgent, running = { !closed })
+        var headerSent = false
+        var writing = false
+        var failures = 0
+        while (!closed) {
+            try {
+                try {
+                    parts.open(source) { b, o, l ->
+                        writing = true
+                        if (!headerSent) respond(out, "200 OK", headers(null, seekable = false))
+                        headerSent = true
+                        out.write(b, o, l)
+                        writing = false
+                        bytes.addAndGet(l.toLong())
+                    }
+                    while (parts.step()) {
+                        failures = 0
+                        writing = true
+                        out.flush()
+                        writing = false
+                    }
+                } finally {
+                    if (!writing) parts.close()
+                }
+                if (parts.finished) return
+            } catch (e: java.io.IOException) {
+                // Der Fernseher ist weg, oder die Übertragung ist beendet.
+                if (writing || closed) throw e
+                lastError = e.message ?: "Anbieter nicht erreichbar"
+                if (!headerSent) return respond(out, "502 Bad Gateway", mapOf("Content-Length" to "0", "Connection" to "close"))
+                if (++failures > 5) return
+                Thread.sleep(1_000L * failures)
+            }
         }
     }
 
@@ -1446,9 +1486,13 @@ class DlnaRelay(
             val segments: List<String>,
             val targetSeconds: Int,
             val live: Boolean,
-            /** Grund, warum diese Liste nicht als TS weitergegeben werden kann (verschlüsselt, fMP4). */
+            /** Grund, warum die Teile dieser Liste nicht einfach durchgereicht werden können (verschlüsselt, fMP4). */
             val unsupported: String?,
         )
+
+        /** Übersicht, in der der Ton in einer eigenen Liste steht. */
+        fun soundApart(text: String): Boolean = text.contains("#EXT-X-STREAM-INF") &&
+            text.lines().any { it.startsWith("#EXT-X-MEDIA:") && it.contains("TYPE=AUDIO") && it.contains("URI=") }
 
         fun parse(text: String, base: String): Parsed {
             val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }

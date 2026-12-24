@@ -4,8 +4,12 @@ import android.content.Context
 import android.util.Log
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
+import android.database.sqlite.SQLiteDatabaseCorruptException
+import android.database.sqlite.SQLiteException
+import net.zetetic.database.DatabaseErrorHandler
 import net.zetetic.database.sqlcipher.SQLiteDatabase
-import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
+import net.zetetic.database.sqlcipher.SQLiteNotADatabaseException
+import net.zetetic.database.sqlcipher.SQLiteOpenHelper
 import java.io.File
 
 /**
@@ -19,24 +23,37 @@ import java.io.File
  *
  * [rawKey]: 32 Byte. [keyLost]: Der bisherige Schlüssel ließ sich nicht mehr entschlüsseln (Keystore zurückgesetzt);
  * eine damit verschlüsselte Datei ist unlesbar und wird beiseitegelegt (nicht gelöscht), statt bei jedem Start abzustürzen.
+ *
+ * Beschädigte Datei (Stecker gezogen, Speicherfehler): Beim Öffnen fällt es gleich auf, mitten in der Datei erst bei einer Abfrage
+ * – dann merkt es sich eine Markierung, und der nächste Start behebt es. Gerettet wird, was sich noch lesen lässt, der Rest kommt
+ * aus der zweiten Fassung ([safeCopy]).
  */
 class EncryptedOpenHelperFactory(
     private val context: Context,
     private val rawKey: ByteArray,
     private val keyLost: Boolean = false,
+    private val safeCopy: SafeCopy? = null,
 ) : SupportSQLiteOpenHelper.Factory {
     override fun create(configuration: SupportSQLiteOpenHelper.Configuration): SupportSQLiteOpenHelper {
         val name = configuration.name
         val key = keyLiteral(rawKey)
-        val encrypted by lazy { SupportOpenHelperFactory(key).create(configuration) }
-        val plain by lazy { SupportOpenHelperFactory(ByteArray(0)).create(configuration) }
+        val file = name?.let { context.getDatabasePath(it) }
+        val mark = file?.let { File(it.path + DAMAGED) }
+        fun open(key: ByteArray): SupportSQLiteOpenHelper = Helper(configuration, key) { error ->
+            Log.e(TAG, "Datenbank beschädigt – der nächste Start legt sie neu an", error)
+            mark?.let { runCatching { it.createNewFile() } }
+        }
+        /**
+         * Was in die neu angelegte Datenbank muss, sobald sie offen ist. Die Markierung bleibt bis dahin stehen: Endet die App
+         * dazwischen, beginnt der nächste Start noch einmal, statt mit einer leeren Datenbank weiterzumachen.
+         */
+        var refill: Map<String, SafeCopy.Table>? = null
         var chosen: SupportSQLiteOpenHelper? = null
         // Room stellt WAL schon beim Anlegen ein (auf dem Haupt-Thread): erst merken, beim ersten Öffnen anwenden – das
         // Umkopieren einer alten Datenbank darf den Start nicht aufhalten.
         var wal: Boolean? = null
         fun helper(): SupportSQLiteOpenHelper = synchronized(this) {
             chosen ?: run {
-                val file = name?.let { context.getDatabasePath(it) }
                 // Abbruch mitten im Tausch (siehe encryptExisting): die beiseitegelegte alte Datei zurückholen.
                 val backup = file?.let { File(it.path + "-plain") }
                 if (file != null && backup != null && !file.exists() && backup.exists()) backup.renameTo(file)
@@ -44,22 +61,57 @@ class EncryptedOpenHelperFactory(
                     Log.w(TAG, "Schlüssel der Datenbank verloren – sie wird neu angelegt (alte Datei beiseitegelegt)")
                     listOf("", "-wal", "-shm").forEach { File(file.path + it).renameTo(File(file.path + ".unlesbar" + it)) }
                 }
+                // Nur einmal: Hat [database] sie eben beiseitegelegt, steht die Markierung noch, das Gerettete aber schon in refill.
+                if (file != null && refill == null && mark?.exists() == true) refill = setAside(file, key)
+                // Verschwunden oder leer, obwohl es sie schon gab: aus der zweiten Fassung füllen.
+                if (file != null && refill == null && (!file.exists() || file.length() == 0L)) {
+                    refill = safeCopy?.read()?.let { SafeCopy.merge(emptyMap(), it) }?.also { runCatching { mark?.createNewFile() } }
+                }
                 val useEncrypted = when {
                     file == null -> true
                     !file.exists() -> true
                     !isPlain(file) -> true
                     else -> encryptExisting(file, key)
                 }
-                (if (useEncrypted) encrypted else plain).also { h ->
+                open(if (useEncrypted) key else ByteArray(0)).also { h ->
                     wal?.let { h.setWriteAheadLoggingEnabled(it) }
                     chosen = h
                 }
             }
         }
+        /** Öffnen; ist die Datei beschädigt, einmal neu anlegen und füllen. */
+        fun database(writable: Boolean): SupportSQLiteDatabase = synchronized(this) {
+            fun get() = helper().let { if (writable) it.writableDatabase else it.readableDatabase }
+            val db = try {
+                get()
+            } catch (e: SQLiteException) {
+                if (file == null || !isDamage(e)) throw e
+                Log.e(TAG, "Datenbank lässt sich nicht öffnen – sie wird neu angelegt", e)
+                runCatching { chosen?.close() }
+                chosen = null
+                refill = setAside(file, key)
+                get()
+            }
+            refill?.let { tables ->
+                refill = null
+                runCatching { write(helper().writableDatabase, tables); mark?.delete() }
+                    .onSuccess {
+                        recovered = "Datenbank war beschädigt und wurde neu angelegt: " +
+                            tables.entries.joinToString { "${it.key} ${it.value.rows.size}" }.ifEmpty { "nichts zu retten" }
+                    }
+                    .onFailure {
+                        recovered = "Datenbank war beschädigt, die zweite Fassung ließ sich nicht einspielen: $it"
+                        // Nur bei vollem Speicher lohnt ein neuer Versuch; sonst finge jeder Start wieder von vorn an.
+                        if (it !is android.database.sqlite.SQLiteFullException) mark?.delete()
+                    }
+                Log.w(TAG, recovered.orEmpty())
+            }
+            db
+        }
         return object : SupportSQLiteOpenHelper {
             override val databaseName: String? get() = name
-            override val writableDatabase: SupportSQLiteDatabase get() = helper().writableDatabase
-            override val readableDatabase: SupportSQLiteDatabase get() = helper().readableDatabase
+            override val writableDatabase: SupportSQLiteDatabase get() = database(writable = true)
+            override val readableDatabase: SupportSQLiteDatabase get() = database(writable = false)
             override fun setWriteAheadLoggingEnabled(enabled: Boolean) {
                 synchronized(this@EncryptedOpenHelperFactory) {
                     chosen?.setWriteAheadLoggingEnabled(enabled) ?: run { wal = enabled }
@@ -69,6 +121,48 @@ class EncryptedOpenHelperFactory(
                 synchronized(this@EncryptedOpenHelperFactory) { chosen?.close() }
             }
         }
+    }
+
+    /**
+     * Beschädigte Datenbank aus dem Weg räumen; liefert, was davon wieder in die neue kommt. Ließ sich gar nichts retten, bleibt
+     * die alte Datei liegen („.unlesbar“), sonst wird sie gelöscht: Auf dem kleinen Speicher kostet sie nur Platz.
+     */
+    private fun setAside(file: File, key: ByteArray): Map<String, SafeCopy.Table> {
+        File(file.path + DAMAGED).createNewFile()
+        val tables = SafeCopy.merge(salvage(file, if (isPlain(file)) ByteArray(0) else key), safeCopy?.read())
+        // Erst das Gerettete sichern, dann die alte Datei löschen.
+        runCatching { safeCopy?.save(tables) }.onFailure { Log.w(TAG, "Gerettetes ließ sich nicht sichern", it) }
+        val old = File(file.path + ".unlesbar")
+        val saved = !tables["playlists"]?.rows.isNullOrEmpty()
+        if (saved) deleteFiles(old)
+        // Eine schon aufgehobene nicht ersetzen: Nach einer abgebrochenen Reparatur wäre die neue nur leer.
+        else if (!old.isFile) listOf("", "-wal", "-shm").forEach { File(file.path + it).renameTo(File(old.path + it)) }
+        deleteFiles(file)
+        return tables
+    }
+
+    /** Tabellen aus der beschädigten Datei, die sich noch vollständig lesen lassen. */
+    private fun salvage(file: File, key: ByteArray): Map<String, SafeCopy.Table> = runCatching {
+        val db = SQLiteDatabase.openDatabase(file.path, key, null, SQLiteDatabase.OPEN_READWRITE, DatabaseErrorHandler { _, _ -> }, null)
+        try {
+            SafeCopy.TABLES.mapNotNull { name -> runCatching { name to read(db, name) }.getOrNull() }.toMap()
+        } finally {
+            db.close()
+        }
+    }.getOrDefault(emptyMap())
+
+    /** Wie der Öffner von SQLCipher, meldet aber eine Beschädigung ([damaged]): Dessen eigener tut bei verschlüsselten Dateien nichts. */
+    private class Helper(private val configuration: SupportSQLiteOpenHelper.Configuration, key: ByteArray, damaged: (SQLiteException) -> Unit) :
+        SQLiteOpenHelper(
+            configuration.context, configuration.name, key, null, configuration.callback.version, 0,
+            DatabaseErrorHandler { _, error -> damaged(error) }, null, false,
+        ) {
+        private val callback = configuration.callback
+        override fun onConfigure(db: SQLiteDatabase) = callback.onConfigure(db)
+        override fun onCreate(db: SQLiteDatabase) = callback.onCreate(db)
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = callback.onUpgrade(db, oldVersion, newVersion)
+        override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = callback.onDowngrade(db, oldVersion, newVersion)
+        override fun onOpen(db: SQLiteDatabase) = callback.onOpen(db)
     }
 
     /** Unverschlüsselte Datenbank verschlüsselt umkopieren; true, wenn das geklappt hat. */
@@ -124,6 +218,51 @@ class EncryptedOpenHelperFactory(
 
     companion object {
         private const val TAG = "AyuDatabase"
+        private const val DAMAGED = ".beschaedigt"
+
+        /** Was beim letzten Öffnen repariert wurde (für den Bericht), null = nichts. */
+        @Volatile var recovered: String? = null
+            private set
+
+        /** Beschädigte Datei, erkennbar an der Prüfsumme je Seite oder am Aufbau (nicht: Speicher voll, gerade belegt). */
+        internal fun isDamage(e: Throwable): Boolean =
+            generateSequence(e) { it.cause }.take(8).any { it is SQLiteDatabaseCorruptException || it is SQLiteNotADatabaseException }
+
+        /** Eine kleine Tabelle ganz lesen. */
+        internal fun read(db: SupportSQLiteDatabase, table: String): SafeCopy.Table = db.query("SELECT * FROM `$table`").use { c ->
+            val rows = ArrayList<List<Any?>>(c.count)
+            while (c.moveToNext()) rows += List(c.columnCount) { i ->
+                when (c.getType(i)) {
+                    android.database.Cursor.FIELD_TYPE_NULL -> null
+                    android.database.Cursor.FIELD_TYPE_INTEGER -> c.getLong(i)
+                    android.database.Cursor.FIELD_TYPE_FLOAT -> c.getDouble(i)
+                    else -> c.getString(i)
+                }
+            }
+            SafeCopy.Table(c.columnNames.toList(), rows)
+        }
+
+        /** Tabellen eintragen; Spalten, die es nicht (mehr) gibt, bleiben weg. */
+        private fun write(db: SupportSQLiteDatabase, tables: Map<String, SafeCopy.Table>) {
+            db.beginTransaction()
+            try {
+                for ((name, table) in tables) {
+                    val known = db.query("SELECT * FROM `$name` LIMIT 0").use { it.columnNames.toSet() }
+                    val use = table.columns.indices.filter { table.columns[it] in known }
+                    if (use.isEmpty()) continue
+                    val sql = "INSERT OR REPLACE INTO `$name` (" + use.joinToString { "`${table.columns[it]}`" } + ") VALUES (" + use.joinToString { "?" } + ")"
+                    for (row in table.rows) try {
+                        db.execSQL(sql, Array(use.size) { row[use[it]] })
+                    } catch (e: android.database.sqlite.SQLiteConstraintException) {
+                        // Eine Zeile passt nicht mehr (Fassung einer älteren App): Die übrigen sollen trotzdem hinein.
+                        Log.w(TAG, "$name: eine Zeile passt nicht", e)
+                    }
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        }
         private val HEADER = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
 
         init {

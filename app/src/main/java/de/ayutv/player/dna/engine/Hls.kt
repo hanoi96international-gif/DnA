@@ -343,6 +343,16 @@ internal class HlsLoader(
         return null
     }
 
+    /** So oft hintereinander ließ sich die Liste nicht mehr nachladen (Zugang abgelaufen, Störung). */
+    @Volatile var listFailures = 0
+        private set
+
+    /** Nach dem erneuten [open] dort weiter, wo Nummer [sequence] endete. */
+    fun resumeAfter(sequence: Long) {
+        lastSequence = sequence
+        catchUp()
+    }
+
     /** Neue Uhr im Bild: Was in dieser Liste noch davor liegt, überspringen (falls sie den Wechsel auch kennt). */
     fun skipToDiscontinuity() {
         media?.segments?.firstOrNull { it.sequence > lastSequence && it.discontinuity }?.let { lastSequence = it.sequence - 1 }
@@ -352,7 +362,15 @@ internal class HlsLoader(
         m.segments.firstOrNull { it.sequence > lastSequence }?.also { lastSequence = it.sequence }
 
     private fun refresh() {
-        runCatching { reload() }.onFailure { DnaLog.i(TAG, "HLS-Liste: ${it.message}") }
+        runCatching { reload() }.onSuccess { listFailures = 0 }.onFailure {
+            listFailures++
+            DnaLog.i(TAG, "HLS-Liste: ${it.message}")
+        }
+        catchUp()
+    }
+
+    /** Passt [lastSequence] nicht mehr zur Liste, dorthin gehen, wo es weitergeht. */
+    private fun catchUp() {
         val now = media?.segments?.takeIf { it.isNotEmpty() } ?: return
         when {
             // Zu weit zurückgefallen (Liste ist weitergerückt): beim ältesten noch vorhandenen weiter.

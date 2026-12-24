@@ -47,7 +47,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -102,7 +101,7 @@ fun MoviesScreen() {
         return
     }
     val movies by remember(active) { content.moviesIn(active.orEmpty()) }.collectAsStateWithLifecycle(emptyList())
-    val scope = rememberCoroutineScope()
+    val scope = de.ayutv.ui.components.rememberTaskScope()
     // Detailseite eines Films; das Raster behält seine Stelle für die Rückkehr.
     var openMovie by remember { mutableStateOf<VodEntity?>(null) }
     // Je Kategorie eine eigene Stelle: Eine andere Kategorie begann sonst mitten in der Liste.
@@ -209,7 +208,7 @@ fun SeriesScreen(openSeries: SeriesEntity?, onOpenSeries: (SeriesEntity?) -> Uni
         return
     }
     val series by remember(active) { content.seriesIn(active.orEmpty()) }.collectAsStateWithLifecycle(emptyList())
-    val scope = rememberCoroutineScope()
+    val scope = de.ayutv.ui.components.rememberTaskScope()
 
     Row(Modifier.fillMaxSize()) {
         if (!drill.isOpen) CategoryColumn(
@@ -259,7 +258,7 @@ private fun MovieDetail(movie: VodEntity) {
     val container = LocalContainer.current
     val content = container.content
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val scope = de.ayutv.ui.components.rememberTaskScope()
     var info by remember(movie.key) { mutableStateOf<XtreamMovieInfo?>(null) }
     var loading by remember(movie.key) { mutableStateOf(true) }
     val history by remember(movie.key) { content.historyOf(movie.key) }.collectAsStateWithLifecycle(null)
@@ -387,7 +386,7 @@ private fun SeriesDetail(series: SeriesEntity) {
     var episodes by remember(series.key) { mutableStateOf<List<Pair<XtreamEpisode, String>>?>(null) }
     var error by remember(series.key) { mutableStateOf<String?>(null) }
     var season by remember(series.key) { mutableIntStateOf(-1) }
-    val scope = rememberCoroutineScope()
+    val scope = de.ayutv.ui.components.rememberTaskScope()
     val history by remember(series.key) { content.episodeHistory(series.key) }.collectAsStateWithLifecycle(emptyList())
     val progress = remember(history) { history.associateBy { de.ayutv.data.parse.Episodes.episodeIdOf(it.key).orEmpty() } }
 

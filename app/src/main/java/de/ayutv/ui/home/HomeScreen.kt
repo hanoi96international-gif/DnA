@@ -30,7 +30,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -65,7 +64,7 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
     val container = LocalContainer.current
     val content = container.content
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val scope = de.ayutv.ui.components.rememberTaskScope()
 
     val continueWatching by content.continueWatching.collectAsStateWithLifecycle(emptyList())
     val recentLive by content.recentLive.collectAsStateWithLifecycle(emptyList())

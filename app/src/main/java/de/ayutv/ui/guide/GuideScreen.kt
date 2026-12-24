@@ -77,7 +77,6 @@ import de.ayutv.data.db.PlaylistEntity
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.State
-import androidx.compose.runtime.rememberCoroutineScope
 
 private const val MINUTE = 60_000L
 private const val HALF_HOUR = 30 * MINUTE
@@ -103,7 +102,7 @@ fun GuideScreen() {
     val container = LocalContainer.current
     val content = container.content
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val scope = de.ayutv.ui.components.rememberTaskScope()
     val groups by content.groups.collectAsStateWithLifecycle(emptyList())
     val favorites by content.favoriteChannels.collectAsStateWithLifecycle(emptyList())
     val customGroups by content.customGroups.collectAsStateWithLifecycle(emptyList())

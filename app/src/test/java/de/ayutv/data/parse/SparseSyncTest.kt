@@ -90,4 +90,16 @@ class SparseSyncTest {
         SparseSync.requireNotLost(0, 0, "Sender")
         SparseSync.requireNotLost(3, 1200, "Sender")
     }
+
+    @Test
+    fun aClockThatWasAheadDoesNotStopUpdates() {
+        val hour = 3_600_000L
+        val now = 1_000 * 24 * hour
+        assertTrue(SparseSync.due(0L, 12 * hour, now))
+        assertTrue(SparseSync.due(now - 13 * hour, 12 * hour, now))
+        assertFalse(SparseSync.due(now - 11 * hour, 12 * hour, now))
+        // Uhr minimal zurückgestellt (Zeitabgleich): kein Grund, alles neu zu laden. Wochen voraus: doch.
+        assertFalse(SparseSync.due(now + hour, 12 * hour, now))
+        assertTrue(SparseSync.due(now + 30 * 24 * hour, 12 * hour, now))
+    }
 }

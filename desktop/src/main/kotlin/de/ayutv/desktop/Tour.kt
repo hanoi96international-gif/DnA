@@ -48,7 +48,7 @@ object Tour {
         application {
             val window = rememberWindowState(size = DpSize(1000.dp, 700.dp), placement = WindowPlacement.Floating)
             val scope = rememberCoroutineScope()
-            val app = remember { AppState(store, Sync(store), scope, input) }
+            val app = remember { AppState(store, Sync(store), scope.guarded(), input) }
             Window(onCloseRequest = { exitApplication() }, state = window, title = "DnA-TV") {
                 val awt = this.window
                 DisposableEffect(awt) {

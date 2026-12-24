@@ -66,4 +66,13 @@ class DeepLUsageTest {
         assertTrue(DeepLUsage.allows(DeepLUsage.Purpose.LIVE))
         assertTrue(DeepLUsage.stale())
     }
+
+    /** Die Uhr ging vor, als das Kontingent leer war: Danach darf DeepL nicht bis zu diesem Tag gesperrt bleiben. */
+    @Test
+    fun aClockThatWasAheadDoesNotBlockDeepL() {
+        DeepLUsage.exhausted(day(2027, 6, 1))
+        val now = day(2026, 12, 24)
+        assertFalse(DeepLUsage.onHold(now))
+        assertTrue(DeepLUsage.stale(now))
+    }
 }

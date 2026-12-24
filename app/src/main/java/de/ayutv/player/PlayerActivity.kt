@@ -25,7 +25,8 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.lifecycleScope as pageScope
+import de.ayutv.guarded
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -390,6 +391,9 @@ class PlayerActivity : ComponentActivity() {
     override fun setTaskDescription(description: android.app.ActivityManager.TaskDescription?) {
         if (de.ayutv.ui.UiPerformance.describesTask(this)) super.setTaskDescription(description)
     }
+
+    /** Scheitert eine Aufgabe des Players (Verlauf schreiben, Untertitel laden …), läuft das Bild weiter. */
+    private val lifecycleScope: kotlinx.coroutines.CoroutineScope by lazy { pageScope.guarded() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -838,7 +842,7 @@ class PlayerActivity : ComponentActivity() {
         watchdogJob?.cancel()
         watchdogJob = lifecycleScope.launch {
             // Nur im Vordergrund: Im Hintergrund ist der Live-Stream ohnehin gestoppt.
-            repeatOnLifecycle(Lifecycle.State.STARTED) { watch() }
+            repeatOnLifecycle(Lifecycle.State.STARTED) { de.ayutv.BackgroundErrors.restarting { watch() } }
         }
     }
 
@@ -2256,15 +2260,17 @@ class PlayerActivity : ComponentActivity() {
         progressJob?.cancel()
         progressJob = lifecycleScope.launch {
             var tick = 0
-            while (isActive) {
-                if (pendingSeekMs == C.TIME_UNSET) positionMs = p.currentPosition
-                durationMs = p.duration.takeIf { it != C.TIME_UNSET } ?: 0L
-                if (request.kind == HistoryKind.EPISODE) {
-                    episodes.update(request)
-                    prefetchNextSubtitles()
+            de.ayutv.BackgroundErrors.restarting {
+                while (true) {
+                    if (pendingSeekMs == C.TIME_UNSET) positionMs = p.currentPosition
+                    durationMs = p.duration.takeIf { it != C.TIME_UNSET } ?: 0L
+                    if (request.kind == HistoryKind.EPISODE) {
+                        episodes.update(request)
+                        prefetchNextSubtitles()
+                    }
+                    if (++tick % 15 == 0) saveProgress()
+                    delay(1_000)
                 }
-                if (++tick % 15 == 0) saveProgress()
-                delay(1_000)
             }
         }
     }
@@ -6077,7 +6083,8 @@ class PlayerActivity : ComponentActivity() {
             val favorites = runCatching { container.content.zapList(null, favoritesOnly = true, merge = settings.mergeVariants) }.getOrDefault(emptyList())
                 .filter { f -> f.key != playing?.key && games.none { it.first.key == f.key } && previous.none { it.first.key == f.key } }
                 .take(12).map { it to "★ ${it.name}" }
-            pipChoices = games + previous + favorites
+            // Jeder Sender nur einmal: Überschneiden sich im TV-Guide zwei Spiele auf einem Sender, stürzte die Auswahl ab.
+            pipChoices = (games + previous + favorites).distinctBy { it.first.key }
             overlayToken++
         }
     }

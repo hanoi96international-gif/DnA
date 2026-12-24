@@ -2,7 +2,9 @@ package de.ayutv.desktop.player
 
 import de.ayutv.desktop.Log
 import de.ayutv.desktop.data.Network
-import de.ayutv.player.dna.engine.HlsLoader
+import de.ayutv.player.TsContinuity
+import de.ayutv.player.TsReplayFilter
+import de.ayutv.player.dna.engine.HlsCopy
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
@@ -12,8 +14,7 @@ import java.time.format.DateTimeFormatter
 
 /**
  * Aufnahmen: Der Stream wird im Hintergrund unverändert in eine Datei geschrieben (ohne Neukodieren), während man
- * weiter schaut – direkte Streams (TS) als Byte-Kopie, HLS Abschnitt für Abschnitt (entschlüsselt, bei fMP4 mit
- * Kopfteil). Bricht die Leitung ab, verbindet die Aufnahme neu und schreibt weiter. Jede laufende Aufnahme ist beim
+ * weiter schaut – direkte Streams (TS) als Byte-Kopie, HLS Abschnitt für Abschnitt ([HlsCopy]). Bricht die Leitung ab, verbindet die Aufnahme neu und schreibt weiter. Jede laufende Aufnahme ist beim
  * Anbieter eine zweite Verbindung.
  */
 class Recorder(val folder: File = defaultFolder(), private val minFreeBytes: Long = MIN_FREE_BYTES) {
@@ -23,6 +24,7 @@ class Recorder(val folder: File = defaultFolder(), private val minFreeBytes: Lon
         val running: Boolean get() = !stopped && System.currentTimeMillis() < until
         @Volatile var thread: Thread? = null
         @Volatile var call: okhttp3.Call? = null
+        @Volatile var parts: HlsCopy? = null
     }
 
     private val running = HashMap<Long, Job>()
@@ -69,12 +71,15 @@ class Recorder(val folder: File = defaultFolder(), private val minFreeBytes: Lon
     }
 
     private fun record(job: Job, url: String, userAgent: String, file: File) {
+        val source = Source(job, url, userAgent)
+        // Nach einem Neustart des Programms läuft die Uhr der Datei weiter, statt von vorn zu beginnen.
+        runCatching { source.continuity.resume(file) }
         FileOutputStream(file, true).use { out ->
             var failures = 0
             while (job.running) {
-                val ok = runCatching {
-                    if (isHls(url)) copyHls(job, url, userAgent, out) else copyStream(job, url, userAgent, out)
-                }.onFailure { if (job.running) Log.warn("Aufnahme: ${it.message}") }.getOrDefault(false)
+                val before = file.length()
+                runCatching { source.copy(out) }.onFailure { if (job.running) Log.warn("Aufnahme: ${it.message}") }
+                val ok = file.length() > before
                 if (!job.running) break
                 // Laufwerk voll: Neu verbinden hilft nicht, es hielte nur die Leitung beim Anbieter besetzt.
                 if (!ok && full(file)) {
@@ -85,51 +90,70 @@ class Recorder(val folder: File = defaultFolder(), private val minFreeBytes: Lon
                 // Leitung weg oder Ende: kurz warten und neu verbinden (Live läuft weiter).
                 runCatching { Thread.sleep(minOf(1_000L * (failures + 1), 10_000L)) }
             }
+            source.finish(out)
         }
     }
 
-    /** Direkter Stream: Bytes unverändert anhängen. True = es kam etwas an. */
-    private fun copyStream(job: Job, url: String, userAgent: String, out: FileOutputStream): Boolean {
-        val call = Network.http.newCall(Request.Builder().url(url).header("User-Agent", userAgent).build())
-        job.call = call
-        var got = false
-        call.execute().use { r ->
-            if (!r.isSuccessful) throw java.io.IOException("HTTP ${r.code}")
-            val input = r.body.byteStream()
-            val buffer = ByteArray(256 * 1024)
-            while (job.running) {
-                val n = input.read(buffer)
-                if (n < 0) break
-                out.write(buffer, 0, n)
-                got = true
+    /** Ein Sender über alle Verbindungen einer Aufnahme hinweg: nichts doppelt, und die Uhr der Datei läuft durch. */
+    private class Source(private val job: Job, private val url: String, private val userAgent: String) {
+        val continuity = TsContinuity()
+        private val replay = TsReplayFilter()
+        private var parts: HlsCopy? = if (isHls(url)) newParts() else null
+
+        private fun newParts() = HlsCopy(Network.http, userAgent, continuity) { job.running }
+
+        private fun clocked(b: ByteArray, o: Int, l: Int, write: (ByteArray, Int, Int) -> Unit) =
+            if (replay.isTs) continuity.process(b, o, l, write) else write(b, o, l)
+
+        /** Ende der Aufnahme: Das letzte Bild wartete noch auf seine Fortsetzung. */
+        fun finish(out: FileOutputStream) {
+            val write: (ByteArray, Int, Int) -> Unit = { b, o, l -> out.write(b, o, l) }
+            replay.flush { b, o, l -> clocked(b, o, l, write) }
+            continuity.flush(write)
+        }
+
+        /** Bis die Verbindung endet oder die Aufnahme fertig ist. */
+        fun copy(out: FileOutputStream) {
+            val write: (ByteArray, Int, Int) -> Unit = { b, o, l -> out.write(b, o, l) }
+            parts?.let { return copyParts(it, write) }
+            val call = Network.http.newCall(Request.Builder().url(url).header("User-Agent", userAgent).build())
+            job.call = call
+            replay.reconnected()
+            call.execute().use { r ->
+                if (!r.isSuccessful) throw java.io.IOException("HTTP ${r.code}")
+                val input = r.body.byteStream()
+                val buffer = ByteArray(256 * 1024)
+                var first = true
+                while (job.running) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    // Die Adresse verrät es nicht immer: Es kommt nur die Liste der Teile.
+                    if (first && HlsCopy.isList(buffer, n)) {
+                        parts = newParts()
+                        return
+                    }
+                    first = false
+                    replay.process(buffer, 0, n) { b, o, l -> clocked(b, o, l, write) }
+                }
+                continuity.flush(write)
             }
         }
-        return got
-    }
 
-    /** HLS: jeden neuen Abschnitt laden und anhängen (bei fMP4 einmal den Kopfteil davor). */
-    private fun copyHls(job: Job, url: String, userAgent: String, out: FileOutputStream): Boolean {
-        val loader = HlsLoader(Network.http, userAgent, { job.running }, maxHeight = 2160, maxBandwidth = 0)
-        loader.open(url)
-        var segment = loader.firstSegment(0)
-        var lastInit: ByteArray? = null
-        var got = false
-        while (segment != null && job.running) {
-            val init = loader.init(segment)
-            if (init != null && init !== lastInit) {
-                if (lastInit == null && out.channel.size() == 0L) out.write(init)
-                lastInit = init
+        /** HLS: Teil für Teil, entschlüsselt; Ton in eigenen Teilen kommt mit hinein. */
+        private fun copyParts(parts: HlsCopy, write: (ByteArray, Int, Int) -> Unit) {
+            job.parts = parts
+            try {
+                parts.open(url, write)
+                while (parts.step()) Unit
+            } finally {
+                parts.close()
             }
-            out.write(loader.load(segment))
-            got = true
-            segment = loader.nextSegment()
         }
-        return got
-    }
 
-    private fun isHls(url: String): Boolean {
-        val path = url.substringBefore('?').lowercase()
-        return path.endsWith(".m3u8") || path.endsWith(".m3u")
+        private fun isHls(url: String): Boolean {
+            val path = url.substringBefore('?').lowercase()
+            return path.endsWith(".m3u8") || path.endsWith(".m3u")
+        }
     }
 
     @Synchronized
@@ -137,6 +161,7 @@ class Recorder(val folder: File = defaultFolder(), private val minFreeBytes: Lon
         val job = running.remove(id) ?: return
         job.stopped = true
         runCatching { job.call?.cancel() }
+        runCatching { job.parts?.abort() }
         job.thread?.interrupt()
         Log.info("Aufnahme beendet: $id")
     }

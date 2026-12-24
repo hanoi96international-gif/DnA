@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit
  * System nur diesen Prozess. Der Film läuft weiter, der Player meldet den Grund.
  */
 class TranslationService : Service() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + de.ayutv.BackgroundErrors.handler)
     private lateinit var translator: OnDeviceTranslator
     private lateinit var ocr: SubtitleOcr
 

@@ -298,11 +298,12 @@ class Mp4Demuxer(
         }
         val ft = fragmentTracks[trackId] ?: return
         var dts = if (decodeTime >= 0) decodeTime else fragmentDecodeTime[trackId] ?: 0L
-        for ((s, _) in runs) {
+        for ((s, e) in runs) {
             reader.seek(s)
             val version = reader.u8()
             val flags = reader.u24()
-            val count = reader.u32().toInt()
+            val fields = Integer.bitCount(flags and 0xF00)
+            val count = if (fields > 0) entries(e, 32 * fields) else minOf(reader.u32(), MAX_RUN).toInt()
             var dataOffset = baseOffset
             if (flags and 0x01 != 0) dataOffset = baseOffset + reader.u32().toInt()
             val firstFlags = if (flags and 0x04 != 0) reader.u32().toInt() else -1
@@ -362,7 +363,7 @@ class Mp4Demuxer(
         reader = if (size <= INDEX_TAIL) tail else loadMoov(start, length) ?: return
         try {
             forEachBox(start, length) { box, bodyStart, end ->
-                if (box == "mfra") forEachBox(bodyStart, end) { type, s, _ -> if (type == "tfra") parseTfra(s) }
+                if (box == "mfra") forEachBox(bodyStart, end) { type, s, e -> if (type == "tfra") parseTfra(s, e) }
             }
         } finally { reader = file }
         val times = segmentIndex.map { it.first }
@@ -370,14 +371,14 @@ class Mp4Demuxer(
         if (durationUs <= 0 && times.size > 1) durationUs = times.last() + (times.last() - times.first()) / (times.size - 1)
     }
 
-    private fun parseTfra(start: Long) {
+    private fun parseTfra(start: Long, end: Long) {
         reader.seek(start)
         val version = reader.u8()
         reader.u24()
         val ft = fragmentTracks[reader.u32().toInt()]
         val lengths = reader.u32().toInt()
         val skip = ((lengths shr 4) and 3) + ((lengths shr 2) and 3) + (lengths and 3) + 3
-        repeat(reader.u32().toInt()) {
+        repeat(entries(end, 8 * (skip + if (version == 1) 16 else 8))) {
             val time = if (version == 1) reader.u64() else reader.u32()
             val offset = if (version == 1) reader.u64() else reader.u32()
             reader.skip(skip.toLong())
@@ -472,12 +473,12 @@ class Mp4Demuxer(
                     if (version == 1) { reader.u64(); reader.u64() } else { reader.u32(); reader.u32() }
                     trackId = reader.u32().toInt()
                 }
-                "edts" -> forEachBox(s, e) { t, es, _ ->
+                "edts" -> forEachBox(s, e) { t, es, ee ->
                     if (t == "elst") {
                         reader.seek(es)
                         val version = reader.u8()
                         reader.u24()
-                        val count = reader.u32().toInt()
+                        val count = entries(ee, if (version == 1) 160 else 96)
                         for (i in 0 until count) {
                             val segmentDuration = if (version == 1) reader.u64() else reader.u32()
                             val mediaTime = if (version == 1) reader.u64() else reader.u32().toInt().toLong()
@@ -526,18 +527,28 @@ class Mp4Demuxer(
         buildTable(track, timescale, shiftUs, stbl)?.let { tables += it }
     }
 
+    /**
+     * Zahl der Einträge einer Tabelle, höchstens so viele, wie bis [end] hineinpassen ([bits] je Eintrag). In einer kaputten Datei
+     * steht dort irgendetwas bis vier Milliarden: Der Leser zählte minutenlang oder verlangte mehr Speicher, als das Gerät hat.
+     */
+    private fun entries(end: Long, bits: Int): Int {
+        val n = reader.u32()
+        return minOf(n, ((end - reader.position).coerceAtLeast(0) * 8 / bits), MAX_SAMPLES).toInt()
+    }
+
     private fun buildTable(track: Track, timescale: Long, shiftUs: Long, stbl: Map<String, Pair<Long, Long>>): Table? {
         // Größen
-        val sizes: IntArray = stbl["stsz"]?.let { (s, _) ->
+        val sizes: IntArray = stbl["stsz"]?.let { (s, e) ->
             reader.seek(s + 4)
             val fixed = reader.u32().toInt()
-            val count = reader.u32().toInt()
-            if (fixed != 0) IntArray(count) { fixed } else IntArray(count) { reader.u32().toInt() }
-        } ?: stbl["stz2"]?.let { (s, _) ->
+            // Alle gleich groß: Dann steht nur die Anzahl da, keine Liste.
+            if (fixed != 0) reader.u32().let { n -> if (n > MAX_SAMPLES) return null else IntArray(n.toInt()) { fixed } }
+            else IntArray(entries(e, 32)) { reader.u32().toInt() }
+        } ?: stbl["stz2"]?.let { (s, e) ->
             reader.seek(s + 4)
             reader.u24()
             val fieldSize = reader.u8()
-            val count = reader.u32().toInt()
+            val count = entries(e, if (fieldSize == 4 || fieldSize == 8) fieldSize else 16)
             var nibble = -1
             IntArray(count) {
                 when (fieldSize) {
@@ -550,19 +561,16 @@ class Mp4Demuxer(
         val count = sizes.size
         if (count == 0) return null
         // Abschnitte (chunks)
-        val chunkOffsets: LongArray = stbl["stco"]?.let { (s, _) ->
+        val chunkOffsets: LongArray = stbl["stco"]?.let { (s, e) ->
             reader.seek(s + 4)
-            val n = reader.u32().toInt()
-            LongArray(n) { reader.u32() }
-        } ?: stbl["co64"]?.let { (s, _) ->
+            LongArray(entries(e, 32)) { reader.u32() }
+        } ?: stbl["co64"]?.let { (s, e) ->
             reader.seek(s + 4)
-            val n = reader.u32().toInt()
-            LongArray(n) { reader.u64() }
+            LongArray(entries(e, 64)) { reader.u64() }
         } ?: return null
-        val stsc = stbl["stsc"]?.let { (s, _) ->
+        val stsc = stbl["stsc"]?.let { (s, e) ->
             reader.seek(s + 4)
-            val n = reader.u32().toInt()
-            Array(n) { longArrayOf(reader.u32(), reader.u32(), reader.u32()) }
+            Array(entries(e, 96)) { longArrayOf(reader.u32(), reader.u32(), reader.u32()) }
         } ?: return null
         val offsets = LongArray(count)
         var sample = 0
@@ -573,50 +581,43 @@ class Mp4Demuxer(
             for (chunk in firstChunk until lastChunk) {
                 if (chunk >= chunkOffsets.size) break
                 var offset = chunkOffsets[chunk]
-                repeat(perChunk) {
-                    if (sample < count) {
-                        offsets[sample] = offset
-                        offset += sizes[sample]
-                        sample++
-                    }
+                repeat(minOf(perChunk, count - sample)) {
+                    offsets[sample] = offset
+                    offset += sizes[sample]
+                    sample++
                 }
             }
         }
         // Zeiten
         val dts = LongArray(count)
-        stbl["stts"]?.let { (s, _) ->
+        stbl["stts"]?.let { (s, e) ->
             reader.seek(s + 4)
-            val n = reader.u32().toInt()
             var i = 0
             var t = 0L
-            repeat(n) {
-                val c = reader.u32().toInt()
+            repeat(entries(e, 64)) {
+                val c = reader.u32()
                 val delta = reader.u32()
-                repeat(c) {
-                    if (i < count) { dts[i++] = t; t += delta }
-                }
+                repeat(minOf(c, (count - i).toLong()).toInt()) { dts[i++] = t; t += delta }
             }
         }
         val times = LongArray(count)
         val ctts = LongArray(count)
-        stbl["ctts"]?.let { (s, _) ->
+        stbl["ctts"]?.let { (s, e) ->
             reader.seek(s)
             val version = reader.u8()
             reader.u24()
-            val n = reader.u32().toInt()
             var i = 0
-            repeat(n) {
-                val c = reader.u32().toInt()
+            repeat(entries(e, 64)) {
+                val c = reader.u32()
                 val raw = reader.u32()
                 val offset = if (version == 1) raw.toInt().toLong() else raw
-                repeat(c) { if (i < count) ctts[i++] = offset }
+                repeat(minOf(c, (count - i).toLong()).toInt()) { ctts[i++] = offset }
             }
         }
         for (i in 0 until count) times[i] = (dts[i] + ctts[i]) * 1_000_000 / timescale - shiftUs
-        val keyframes: BooleanArray? = stbl["stss"]?.let { (s, _) ->
+        val keyframes: BooleanArray? = stbl["stss"]?.let { (s, e) ->
             reader.seek(s + 4)
-            val n = reader.u32().toInt()
-            BooleanArray(count).also { k -> repeat(n) { val idx = reader.u32().toInt() - 1; if (idx in 0 until count) k[idx] = true } }
+            BooleanArray(count).also { k -> repeat(entries(e, 32)) { val idx = reader.u32().toInt() - 1; if (idx in 0 until count) k[idx] = true } }
         }
         if (track.codec.kind == Kind.VIDEO) {
             val end = times.lastOrNull() ?: 0
@@ -764,6 +765,10 @@ class Mp4Demuxer(
 
     companion object {
         private const val TAG = "DnaMp4"
+        /** Mehr Bilder oder Tonstücke hat keine Datei (24 h Ton sind 4 Millionen); das Verzeichnis braucht je Stück 36 Byte. */
+        private const val MAX_SAMPLES = 5_000_000L
+        /** … und so viele in einem einzelnen Fragment, wenn alle gleich groß sind (dann steht nur die Anzahl da). */
+        private const val MAX_RUN = 1_000_000L
         /** Größtes Verzeichnis, das im Speicher ausgewertet wird. */
         private const val MOOV_IN_MEMORY = 32L * 1024 * 1024
         /** So viel vom Dateiende auf einmal, um das Verzeichnis der Fragmente zu finden. */

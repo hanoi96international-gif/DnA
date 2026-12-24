@@ -92,6 +92,7 @@ fun main(args: Array<String>) {
     if (args.firstOrNull() == "--tour") return Tour.run(args.getOrNull(1))
     val store = Store(Store.defaultDir())
     Log.init(store.dir)
+    de.ayutv.DispatcherNudge.start { 2_000 }
     // Proxy vor der ersten Verbindung festlegen (sonst wartet jede Verbindung kurz auf die Einstellungen).
     Network.apply(store)
     // Mit 0.47 einmal für alle das neue Design Prestige (wer danach ein anderes wählt, behält es).
@@ -106,7 +107,7 @@ fun main(args: Array<String>) {
             placement = if (store.user.value.fullscreen || store.user.value.tvMode || "--tv" in args) WindowPlacement.Fullscreen else WindowPlacement.Floating,
         )
         val scope = rememberCoroutineScope()
-        val app = remember { AppState(store, Sync(store), scope, input) }
+        val app = remember { AppState(store, Sync(store), scope.guarded(), input) }
         Window(
             onCloseRequest = { app.close(); exitApplication() },
             state = window,

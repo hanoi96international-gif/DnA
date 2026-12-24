@@ -50,10 +50,10 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
     suspend fun refreshDue(now: Long = System.currentTimeMillis()): List<String> {
         val problems = ArrayList<String>()
         var loaded = false
-        for (p in store.playlists.value.filter { it.enabled && now - it.lastSync > PLAYLIST_EVERY }) {
+        for (p in store.playlists.value.filter { it.enabled && de.ayutv.data.parse.SparseSync.due(it.lastSync, PLAYLIST_EVERY, now) }) {
             runCatching { syncPlaylist(p.id); loaded = true }.onFailure { problems += "${p.name}: ${it.message}" }
         }
-        val guideDue = now - store.user.value.guideSyncedAt > GUIDE_EVERY || store.guide.value.isEmpty()
+        val guideDue = de.ayutv.data.parse.SparseSync.due(store.user.value.guideSyncedAt, GUIDE_EVERY, now) || store.guide.value.isEmpty()
         if (store.playlists.value.any { it.enabled } && (loaded || guideDue)) {
             runCatching { syncGuide() }.onFailure { problems += "TV-Guide: ${it.message}" }
         }

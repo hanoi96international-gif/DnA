@@ -4,8 +4,9 @@ package de.ayutv.player
  * Nach dem Neuverbinden schicken viele IPTV-Server zuerst noch einmal die letzten Sekunden aus ihrem
  * Puffer. Im Bild ist das ein Sprung zurück. Der Filter merkt sich je Elementarstrom (PID) den
  * Zeitstempel (PTS) der zuletzt begonnenen Einheit. Nach [reconnected] lässt er jeden Strom erst ab
- * genau dieser Einheit wieder durch (sie war vor dem Abbruch womöglich nur halb angekommen), die
- * Wiederholung davor fällt weg. Tabellen (PAT, PMT …) gehen immer durch. Sind es keine TS-Daten,
+ * genau dieser Einheit wieder durch, die Wiederholung davor fällt weg. Die zuletzt begonnene Einheit wartet hier, bis die
+ * nächste anfängt: Riss die Verbindung mitten im Bild, stünde sonst erst das halbe und dann noch einmal das ganze in der
+ * Aufnahme, und das Bild wäre bis zum nächsten Vollbild gestört. Tabellen (PAT, PMT …) gehen immer durch. Sind es keine TS-Daten,
  * bleibt alles unverändert.
  *
  * Eine ältere Zeit allein ist noch keine Wiederholung: Beginnt der Umrechner des Anbieters neu, startet auch die Uhr wieder
@@ -22,6 +23,9 @@ class TsReplayFilter(private val clock: () -> Long = { System.nanoTime() / 1_000
         var lastStart = -1L
         var maxPts = -1L
         var passing = true
+        /** Wo in [tail] die zuletzt begonnene Einheit anfängt (laufende Zählung, -1 = keine) und ihr Zeitstempel. */
+        var openAt = -1L
+        var openPts = -1L
         /** Zeitstempel → Prüfsumme des Anfangs der zuletzt begonnenen Einheiten. */
         val prints = object : LinkedHashMap<Long, Int>() {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Int>?) = size > PRINTS_MAX
@@ -45,26 +49,16 @@ class TsReplayFilter(private val clock: () -> Long = { System.nanoTime() / 1_000
     private var other = 0
     /** Doch neuer Inhalt: [pending] geht vor dem nächsten Paket hinaus. */
     private var release = false
+    /** Fertig geprüfte Pakete ab der ältesten noch nicht vollständigen Einheit; [tailBase] zählt, was schon hinaus ist. */
+    private var tail = ByteArray(64 * 1024)
+    private var tailLen = 0
+    private var tailBase = 0L
 
     /** Bytes, die als Wiederholung weggefallen sind (seit Beginn). */
     var skippedBytes = 0L
         private set
 
     val isTs: Boolean get() = mode == Mode.TS
-
-    /**
-     * Eigener Filter mit demselben Stand, für eine zweite Verbindung zum selben Sender (Live-Pause:
-     * der Zwischenspeicher lädt weiter, wo der Player aufgehört hat).
-     */
-    @Synchronized fun copy(): TsReplayFilter = TsReplayFilter(clock).also { c ->
-        if (mode != Mode.TS) return@also
-        c.mode = Mode.TS
-        for ((pid, s) in streams) c.streams[pid] = Stream().apply {
-            lastStart = s.lastStart
-            maxPts = s.maxPts
-            prints.putAll(s.prints)
-        }
-    }
 
     /** Neue Verbindung zum selben Stream: Rest der alten verwerfen, Wiederholung überspringen. */
     @Synchronized fun reconnected() {
@@ -108,11 +102,8 @@ class TsReplayFilter(private val clock: () -> Long = { System.nanoTime() / 1_000
             }
         }
         var i = 0
-        var run = -1
         while (i + PACKET <= workLen) {
             if (work[i] != SYNC) {
-                if (run >= 0) out(work, run, i - run)
-                run = -1
                 val next = findSync(i + 1, strict = false)
                 if (next < 0) {
                     i = maxOf(i, workLen - (PACKET - 1))
@@ -124,26 +115,72 @@ class TsReplayFilter(private val clock: () -> Long = { System.nanoTime() / 1_000
             val keep = keep(i)
             if (release) {
                 release = false
-                if (run >= 0) out(work, run, i - run)
-                run = -1
                 val packets = pending.toByteArray()
                 pending.reset()
                 skippedBytes -= packets.size
-                if (packets.isNotEmpty()) out(packets, 0, packets.size)
+                for (k in packets.indices step PACKET) append(packets, k)
             }
-            if (keep) {
-                if (run < 0) run = i
-            } else {
-                if (run >= 0) out(work, run, i - run)
-                run = -1
-                skippedBytes += PACKET
-            }
+            if (keep) append(work, i) else skippedBytes += PACKET
             i += PACKET
         }
-        if (run >= 0) out(work, run, i - run)
         val rest = workLen - i
         if (rest > 0) System.arraycopy(work, i, work, 0, rest)
         workLen = rest
+        emit(out)
+    }
+
+    private fun append(b: ByteArray, i: Int) {
+        if (tail.size < tailLen + PACKET) tail = tail.copyOf(tail.size * 2)
+        System.arraycopy(b, i, tail, tailLen, PACKET)
+        if (b[i + 1].toInt() and 0x80 == 0) pesPts(b, i)?.let { pts ->
+            // Nur Bild und Ton: Untertitel kommen selten, auf ihre nächste Einheit wartete sonst alles.
+            if (b[pesStart(b, i) + 3].toInt() and 0xFF in 0xC0..0xEF) streams[pid(b, i)]?.let {
+                it.openAt = tailBase + tailLen
+                it.openPts = pts
+            }
+        }
+        tailLen += PACKET
+    }
+
+    /** Alles vor der ältesten noch nicht vollständigen Einheit ausgeben. */
+    private fun emit(out: (ByteArray, Int, Int) -> Unit) {
+        // Setzt ein Strom aus (Sender ohne Ton), wartet der Rest nicht ewig auf ihn.
+        while (tailLen > TAIL_MAX) {
+            val oldest = oldestOpen() ?: break
+            if (oldest.openAt > tailBase) break
+            oldest.openAt = -1
+        }
+        val ready = oldestOpen()?.let { (it.openAt - tailBase).toInt() } ?: tailLen
+        if (ready <= 0) return
+        out(tail, 0, ready)
+        System.arraycopy(tail, ready, tail, 0, tailLen - ready)
+        tailLen -= ready
+        tailBase += ready
+    }
+
+    private fun oldestOpen(): Stream? = streams.values.filter { it.openAt >= 0 }.minByOrNull { it.openAt }
+
+    /** Die Einheit, bei der die Verbindung riss, kommt gerade noch einmal ganz: ihr altes Stück fällt weg. */
+    private fun dropOpen(pid: Int, s: Stream) {
+        val from = (s.openAt - tailBase).toInt()
+        s.openAt = -1
+        if (from < 0) return
+        var to = from
+        // Auch die Anfänge der anderen Ströme rücken nach vorn.
+        val others = streams.values.filter { it.openAt > tailBase + from }
+        var removed = 0
+        for (k in from until tailLen step PACKET) {
+            val at = tailBase + k
+            if (pid(tail, k) == pid) {
+                removed += PACKET
+                continue
+            }
+            for (o in others) if (o.openAt == at) o.openAt = at - removed
+            if (to != k) System.arraycopy(tail, k, tail, to, PACKET)
+            to += PACKET
+        }
+        tailLen = to
+        skippedBytes += removed
     }
 
     /**
@@ -153,16 +190,18 @@ class TsReplayFilter(private val clock: () -> Long = { System.nanoTime() / 1_000
      */
     @Synchronized fun takeNewTimeBase(): Boolean = newTimeBase.also { newTimeBase = false }
 
-    /** Ende des Streams: noch nicht erkannte Daten unverändert ausgeben. */
+    /** Ende des Streams (nicht nur der Verbindung): Zurückgehaltenes und noch nicht erkannte Daten ausgeben. */
     @Synchronized fun flush(out: (ByteArray, Int, Int) -> Unit) {
         if (mode == Mode.DETECT && workLen > 0) out(work, 0, workLen)
         if (mode != Mode.TS) workLen = 0
+        for (s in streams.values) s.openAt = -1
+        emit(out)
     }
 
     private fun keep(i: Int): Boolean {
         // Fehlerhafte Pakete (Transport-Error-Bit) nicht auswerten, aber weitergeben.
         if (work[i + 1].toInt() and 0x80 != 0) return true
-        val pid = ((work[i + 1].toInt() and 0x1F) shl 8) or (work[i + 2].toInt() and 0xFF)
+        val pid = pid(work, i)
         val pts = pesPts(work, i)
         if (!skipping) {
             if (pts != null) track(pid, pts, i)
@@ -183,7 +222,10 @@ class TsReplayFilter(private val clock: () -> Long = { System.nanoTime() / 1_000
             undecided && other >= OTHER_MIN -> passAll(newBase = true)
             // Genau die zuletzt begonnene Einheit oder etwas Neueres: nahtlos weiter.
             pts == s.lastStart || ahead > 0 -> {
-                if (undecided && other > same) passAll(newBase = true) else confirmed()
+                if (undecided && other > same) passAll(newBase = true) else {
+                    confirmed()
+                    if (s.openAt >= 0 && s.openPts == pts) dropOpen(pid, s)
+                }
                 s.passing = true
             }
             // Ganz andere Zeitbasis (Sender neu gestartet) oder keine schnelle Wiederholung: nicht verwerfen.
@@ -290,6 +332,11 @@ class TsReplayFilter(private val clock: () -> Long = { System.nanoTime() / 1_000
         private const val OTHER_MIN = 8
         private const val SAME_MIN = 24
         private const val PENDING_MAX = 24 * 1024 * 1024
+
+        /** So viel wartet höchstens auf das Ende einer Einheit (ein 4K-Vollbild bleibt weit darunter). */
+        private const val TAIL_MAX = 4 * 1024 * 1024
+
+        private fun pid(b: ByteArray, i: Int): Int = ((b[i + 1].toInt() and 0x1F) shl 8) or (b[i + 2].toInt() and 0xFF)
 
         /** Beginn des PES-Kopfs in diesem Paket (nur gültig, wenn [pesPts] eine Zeit liefert). */
         internal fun pesStart(b: ByteArray, i: Int): Int =

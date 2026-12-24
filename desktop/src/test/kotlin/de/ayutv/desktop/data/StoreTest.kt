@@ -330,6 +330,21 @@ class StoreTest {
         assertEquals(listOf("1:c:1", "1:c:9"), Store(dir).user.value.favorites)
     }
 
+    /** Platte voll oder Ordner gesperrt: Der Klick wirkt trotzdem, und gespeichert bleibt der letzte Stand. */
+    @Test
+    fun savingMayFail() {
+        val dir = Files.createTempDirectory("dna-store").toFile()
+        val s = Store(dir)
+        s.toggleFavorite("1:c:1")
+        val blocked = java.io.File(dir, "user.json.tmp/belegt").apply { mkdirs() }
+        s.toggleFavorite("1:c:2")
+        assertEquals(listOf("1:c:1", "1:c:2"), s.user.value.favorites)
+        assertEquals(listOf("1:c:1"), Store(dir).user.value.favorites)
+        blocked.parentFile.deleteRecursively()
+        s.toggleFavorite("1:c:3")
+        assertEquals(listOf("1:c:1", "1:c:2", "1:c:3"), Store(dir).user.value.favorites)
+    }
+
     @Test
     fun reorderPutsShownKeysFirst() {
         assertEquals(listOf("c", "a", "b", "d"), Ordering.reorder(listOf("a", "b", "c", "d"), listOf("c", "a", "b")))

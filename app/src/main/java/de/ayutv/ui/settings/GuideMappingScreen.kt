@@ -19,7 +19,6 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,7 +47,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun GuideMappingScreen(playlist: PlaylistEntity, onClose: () -> Unit) {
     val container = LocalContainer.current
-    val scope = rememberCoroutineScope()
+    val scope = de.ayutv.ui.components.rememberTaskScope()
     val assigned = remember { mutableStateMapOf<PlaylistRepository.MissingChannel, String>() }
     fun close() {
         if (assigned.isNotEmpty()) container.scope.launch { container.playlists.syncEpg(playlist.id) }

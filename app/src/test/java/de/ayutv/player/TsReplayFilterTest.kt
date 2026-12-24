@@ -56,6 +56,11 @@ class TsReplayFilterTest {
         }
     }
 
+    private fun finish(filter: TsReplayFilter, out: ByteArrayOutputStream) = filter.flush { b, o, l -> out.write(b, o, l) }
+
+    private fun count(data: ByteArray, pid: Int) =
+        (data.indices step TsReplayFilter.PACKET).count { ((data[it + 1].toInt() and 0x1F) shl 8) or (data[it + 2].toInt() and 0xFF) == pid }
+
     private fun starts(data: ByteArray, pid: Int): List<Long> {
         assertEquals("nur ganze Pakete", 0, data.size % TsReplayFilter.PACKET)
         val result = ArrayList<Long>()
@@ -80,12 +85,15 @@ class TsReplayFilterTest {
         filter.reconnected()
         // Der Server schickt ab Bild 40 noch einmal, dann neu.
         feed(filter, stream(40..120), out, random)
+        finish(filter, out)
 
         val frames = starts(out.toByteArray(), video).map { ((it - 900_000) / 3600).toInt() }
-        // Bild 60 war nur halb da und kommt ganz noch einmal, sonst nichts doppelt und nichts fehlt.
-        assertEquals((0..60).toList() + (60..120).toList(), frames)
+        // Bild 60 war nur halb da und kommt ganz noch einmal: Das halbe fällt weg, nichts ist doppelt und nichts fehlt.
+        assertEquals((0..120).toList(), frames)
         val sounds = starts(out.toByteArray(), audio).map { ((it - 900_100) / 3600).toInt() }
-        assertEquals((0..120).toList(), sounds.distinct())
+        assertEquals((0..120).toList(), sounds)
+        // Zu jedem Bild gehören genau 3 Pakete, auch zu dem an der Bruchstelle.
+        assertEquals(121 * 3, count(out.toByteArray(), video))
         assertTrue(filter.skippedBytes > 0)
     }
 
@@ -97,6 +105,7 @@ class TsReplayFilterTest {
         feed(filter, stream(0..50, base = 5_000_000_000), out, random)
         filter.reconnected()
         feed(filter, stream(0..20, base = 90_000), out, random)
+        finish(filter, out)
         assertEquals(51 + 21, starts(out.toByteArray(), video).size)
     }
 
@@ -106,6 +115,7 @@ class TsReplayFilterTest {
         val out = ByteArrayOutputStream()
         val data = stream(0..30)
         feed(filter, data, out, Random(1))
+        finish(filter, out)
         assertEquals(data.toList(), out.toByteArray().toList())
 
         val text = "#EXTM3U\n#EXT-X-VERSION:3\nsegment1.ts\n".toByteArray()
@@ -123,6 +133,7 @@ class TsReplayFilterTest {
         feed(filter, stream(0..50, base = 9_000_000), out, Random(4))
         filter.reconnected()
         feed(filter, stream(0..20, base = 90_000), out, Random(4))
+        finish(filter, out)
         assertEquals(51 + 21, starts(out.toByteArray(), video).size)
         assertTrue(filter.takeNewTimeBase())
         assertFalse(filter.takeNewTimeBase())
@@ -158,11 +169,55 @@ class TsReplayFilterTest {
         feed(filter, stream(0..500), out, Random(6))
         filter.reconnected()
         feed(filter, stream(0..200, content = 0x55), out, Random(6))
+        finish(filter, out)
         val frames = starts(out.toByteArray(), video).map { ((it - 900_000) / 3600).toInt() }
         assertEquals((0..500).toList() + (0..200).toList(), frames)
         assertEquals(501 + 201, starts(out.toByteArray(), audio).size)
         assertTrue(filter.takeNewTimeBase())
         assertEquals(0L, filter.skippedBytes)
+    }
+
+    /** Viele Abbrüche an zufälligen Stellen, auch mitten im Paket: am Ende steht jedes Bild genau einmal vollständig da. */
+    @Test
+    fun breaksAnywhereLeaveEveryPictureOnce() {
+        for (seed in 1..40) {
+            val random = Random(seed)
+            cc.clear()
+            val filter = TsReplayFilter()
+            val out = ByteArrayOutputStream()
+            var from = 0
+            for (last in listOf(70, 140, 210)) {
+                if (from > 0) filter.reconnected()
+                val part = stream(from..last)
+                feed(filter, part.copyOf(part.size - 1 - random.nextInt(5 * TsReplayFilter.PACKET)), out, random)
+                from = last - 5 - random.nextInt(35)
+            }
+            filter.reconnected()
+            feed(filter, stream(from..280), out, random)
+            finish(filter, out)
+            val data = out.toByteArray()
+            assertEquals("Lauf $seed", (0..280).toList(), starts(data, video).map { ((it - 900_000) / 3600).toInt() })
+            assertEquals("Lauf $seed", (0..280).toList(), starts(data, audio).map { ((it - 900_100) / 3600).toInt() })
+            assertEquals("Lauf $seed", 281 * 3, count(data, video))
+        }
+    }
+
+    /** Setzt der Ton aus, darf die Aufnahme nicht auf ihn warten, und verloren geht nichts. */
+    @Test
+    fun missingSoundDoesNotHoldEverythingBack() {
+        val filter = TsReplayFilter()
+        val out = ByteArrayOutputStream()
+        feed(filter, stream(0..5), out, Random(8))
+        val rest = ByteArrayOutputStream()
+        for (f in 6..9_000) {
+            rest.write(packet(video, 900_000 + f * 3600L))
+            rest.write(packet(video, null))
+            rest.write(packet(video, null))
+        }
+        feed(filter, rest.toByteArray(), out, Random(8))
+        assertTrue("noch ${9_000 * 3 * 188 - out.size()} Bytes zurückgehalten", 9_000 * 3 * 188 - out.size() < 4_300_000)
+        finish(filter, out)
+        assertEquals((0..9_000).toList(), starts(out.toByteArray(), video).map { ((it - 900_000) / 3600).toInt() })
     }
 
     @Test

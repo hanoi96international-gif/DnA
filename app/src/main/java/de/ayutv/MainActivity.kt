@@ -55,7 +55,7 @@ class MainActivity : ComponentActivity() {
         handleSearchIntent(intent)
         // Ist beim letzten Mal etwas abgestürzt, den Grund zeigen (zum Fotografieren und Melden). Ermittelt abseits des
         // Hauptthreads: Dafür liest die App das Systemprotokoll bzw. die Stapel aller Threads – auf dem Fire TV teils Sekunden.
-        if (savedInstanceState == null) lifecycleScope.launch {
+        if (savedInstanceState == null) lifecycleScope.launch(BackgroundErrors.handler) {
             val app = applicationContext
             val report = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 CrashReport.takePending(app)?.also { de.ayutv.data.Diagnostics.saveCrash(app, it) }
@@ -138,7 +138,7 @@ class MainActivity : ComponentActivity() {
         if (!de.ayutv.data.translate.OnDeviceTranslator.hasPendingPreparation(filesDir)) return
         val container = (application as AyuApp).container
         prepareJob?.cancel()
-        prepareJob = lifecycleScope.launch {
+        prepareJob = lifecycleScope.launch(BackgroundErrors.handler) {
             // Nicht gleich beim Zurückkommen aus dem Player: Das Laden der Modelle (gut 200 MB, alle Kerne) fiel genau in
             // die ersten Bilder der Startseite (Kurzbericht 12.12.: 92 % der Bilder auf „Start“ über 25 ms). Erst, wenn
             // eine Weile keine Taste gedrückt wurde; wer vorher einen Film startet, schiebt es aufs nächste Mal.

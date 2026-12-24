@@ -122,7 +122,8 @@ fun AyuRoot() {
         if (appSettings?.countryChoiceDone != false || channelCount == 0) return@LaunchedEffect
         val countries = container.content.countryChoices().count { it.code.isNotEmpty() }
         if (countries >= 2) choosingCountries = true
-        else container.settings.update { it.copy(countryChoiceDone = true) }
+        // Speicher des Geräts voll: Dann fragt der nächste Start noch einmal (unbehandelt endete die App bei jedem Start).
+        else de.ayutv.data.attempt { container.settings.update { it.copy(countryChoiceDone = true) } }.onFailure(de.ayutv.BackgroundErrors::record)
     }
     // Nach „Zurück“ verschwindet der fokussierte Inhalt: dann den Fokus gezielt in die Navigation setzen.
     var navTick by remember { mutableIntStateOf(0) }

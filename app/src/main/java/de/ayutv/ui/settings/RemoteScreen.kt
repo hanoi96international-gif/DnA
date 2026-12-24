@@ -20,7 +20,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,7 +51,7 @@ fun RemoteScreen(onClose: () -> Unit) {
     val container = LocalContainer.current
     val context = androidx.compose.ui.platform.LocalContext.current
     val client = remember { RemoteClient(context.applicationContext, container) }
-    val scope = rememberCoroutineScope()
+    val scope = de.ayutv.ui.components.rememberTaskScope()
     var paired by remember { mutableStateOf(client.paired) }
     var status by remember { mutableStateOf<String?>(null) }
     var tvName by remember { mutableStateOf<String?>(null) }
@@ -143,7 +142,7 @@ fun RemoteScreen(onClose: () -> Unit) {
 
 @Composable
 private fun Pairing(client: RemoteClient, onPaired: (String) -> Unit) {
-    val scope = rememberCoroutineScope()
+    val scope = de.ayutv.ui.components.rememberTaskScope()
     val found by remember { client.discover() }.collectAsState(emptyList())
     var address by remember { mutableStateOf(client.address.orEmpty()) }
     var pin by remember { mutableStateOf("") }

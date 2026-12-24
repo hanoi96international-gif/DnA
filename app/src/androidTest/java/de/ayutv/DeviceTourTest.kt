@@ -70,13 +70,17 @@ class DeviceTourTest {
     /** Jeder Abschnitt läuft für sich: ein Fehler wird protokolliert, der Rundgang geht weiter. */
     private var failures = 0
 
+    private val watch = HangWatch(File(out, "haenger.txt"), ::log)
     private fun section(name: String, block: () -> Unit) {
         try {
+            watch.enter(name)
             block()
         } catch (t: Throwable) {
             failures++
             log("FEHLER in $name: ${t.javaClass.simpleName}: ${t.message}")
             android.util.Log.e("AyuTour", "Fehler in $name", t)
+        } finally {
+            watch.leave()
         }
     }
 
@@ -2189,6 +2193,94 @@ class DeviceTourTest {
                 Thread.sleep(1_000)
             }
         } }
+
+        // Aufnahmen und Downloads mit dem echten Dienst: Sender als Strom, als HLS und als HLS mit dem Ton in eigenen Teilen.
+        section("recording") {
+            val rec = container.recordings
+            fun one(key: String) = rec.all.value.firstOrNull { it.channelKey == key || it.sourceKey == key }
+            /** Bilder und Ton-Rahmen in der fertigen Datei; doppelte Bilder zählen als Fehler. */
+            fun check(name: String, key: String, pictures: Int) {
+                val r = one(key)
+                val file = r?.let { rec.file(it) }
+                assertTrue("$name: ${r?.state} ${r?.error}", r?.state == de.ayutv.data.record.Recording.State.DONE && file?.isFile == true)
+                val times = ArrayList<Long>()
+                var sound = 0
+                de.ayutv.player.dna.engine.TsDemuxer(object : de.ayutv.player.dna.engine.TsDemuxer.Output {
+                    override fun onTracks(tracks: List<de.ayutv.player.dna.engine.Track>) = Unit
+                    override fun onSample(sample: de.ayutv.player.dna.engine.Sample) {
+                        if (sample.track.codec.kind == de.ayutv.player.dna.engine.Kind.VIDEO) times += sample.timeUs else sound++
+                    }
+                }).run {
+                    file!!.inputStream().use { input ->
+                        val buffer = ByteArray(188 * 1_000)
+                        while (true) { val n = input.read(buffer); if (n < 0) break; feed(buffer, 0, n) }
+                    }
+                    flush()
+                }
+                log("recording $name: ${file!!.length() / 1024} KB, ${times.size} Bilder, $sound Ton-Rahmen, doppelt ${times.size - times.toSet().size}")
+                assertTrue("$name: nur ${times.size} Bilder", times.size >= pictures)
+                assertTrue("$name: Bilder doppelt", times.toSet().size == times.size)
+                assertTrue("$name: ohne Ton ($sound)", sound > times.size / 2)
+            }
+            try {
+                val now = System.currentTimeMillis()
+                for ((name, url) in listOf("Strom" to "$base/flaky.ts", "HLS" to "$base/hls/index.m3u8", "HLS mit Ton getrennt" to "$base/hls_ton/master.m3u8")) {
+                    val key = "tour:$name"
+                    runBlocking { rec.toggleRecording(key, name, "Aufnahme $name", url, "test", now, now + 3_600_000, null) }
+                    val running = waitFor(60_000) { one(key)?.let { rec.file(it).length() > 1_000_000 } == true }
+                    assertTrue("$name: nimmt nicht auf (${one(key)?.state} ${one(key)?.error})", running)
+                    Thread.sleep(3_000)
+                    runBlocking { rec.end(one(key)!!) }
+                    waitFor(90_000) { one(key)?.state == de.ayutv.data.record.Recording.State.DONE }
+                    check(name, key, pictures = 100)
+                }
+                runBlocking { rec.download("tour:film", "Film als HLS", null, null, "$base/hls_ton/master.m3u8", "test") }
+                waitFor(120_000) { one("tour:film")?.state != de.ayutv.data.record.Recording.State.RUNNING && one("tour:film")?.state != de.ayutv.data.record.Recording.State.SCHEDULED }
+                check("Download", "tour:film", pictures = 1_490)
+                // Und der Player spielt ihn ab.
+                val film = one("tour:film")!!
+                val scenario = launchPlayer(
+                    PlayerActivity.vodIntent(app, de.ayutv.player.VodRequest("tour:film", de.ayutv.data.db.HistoryKind.VOD, film.title, null, null, android.net.Uri.fromFile(rec.file(film)).toString())),
+                )
+                try {
+                    assertTrue("Download spielt nicht", waitFor(25_000) { scenario.read { it.player?.playbackState } == Player.STATE_READY })
+                    val length = scenario.read { it.player?.duration ?: 0 }
+                    log("recording Download: Länge laut Player $length ms")
+                    assertTrue("Länge $length ms statt 60 s", length in 57_000..63_000)
+                } finally {
+                    runCatching { scenario.close() }
+                }
+            } finally {
+                runBlocking { rec.all.value.filter { it.channelKey?.startsWith("tour:") == true || it.sourceKey == "tour:film" }.forEach { rec.delete(it) } }
+            }
+        }
+
+        // Speicher des Geräts voll: Der Verlauf lässt sich nicht schreiben. Das Bild muss weiterlaufen, auch nach dem Umschalten
+        // (bis 0.74.6 endete damit die ganze App). Die Datenbank meldet den Fehler hier auf Kommando.
+        section("storage_full") {
+            val db = container.db.openHelper.writableDatabase
+            fun failed() = BackgroundErrors.recent().count { "disk is full" in it }
+            val before = failed()
+            for (event in listOf("INSERT", "UPDATE")) {
+                db.execSQL("CREATE TRIGGER voll_$event BEFORE $event ON history BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END")
+            }
+            try {
+                launchPlayer(PlayerActivity.liveIntent(app, live.first { "4K" !in it.name && "UHD" !in it.name }.key, null)).use { scenario ->
+                    val ready = waitFor(25_000) { scenario.read { it.player?.playbackState } == Player.STATE_READY }
+                    val noted = waitFor(5_000) { failed() > before }
+                    val first = scenario.read { it.current?.key }
+                    val afterFirst = failed()
+                    key(KeyEvent.KEYCODE_DPAD_UP)
+                    val zapped = waitFor(15_000) { scenario.read { it.current?.key } != first }
+                    val notedAgain = waitFor(10_000) { failed() > afterFirst }
+                    log("storage_full: ready=$ready gemeldet=$noted umgeschaltet=$zapped wieder_gemeldet=$notedAgain ${BackgroundErrors.recent().lastOrNull()}")
+                    assertTrue("Speicher voll: ready=$ready gemeldet=$noted umgeschaltet=$zapped", ready && noted && zapped && notedAgain)
+                    assertTrue("Player beendet", !scenario.read { it.isFinishing })
+                }
+            } finally {
+                for (event in listOf("INSERT", "UPDATE")) db.execSQL("DROP TRIGGER IF EXISTS voll_$event")
+            }
+        }
 
         // Der 4K-Test aus den Einstellungen: läuft durch und meldet ein Ergebnis mit Bild (im Emulator in Software, also
         // eher „nicht flüssig“ – auf Geräten mit 4K-Decoder „flüssig“).
