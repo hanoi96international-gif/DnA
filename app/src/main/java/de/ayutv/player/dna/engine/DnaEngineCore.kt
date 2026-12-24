@@ -1065,6 +1065,9 @@ class DnaEngineCore(
             videoQueue.clear()
             audioQueue.clear()
             spareAudio.clear()
+            // Springt gerade eine andere Tonspur ein, gilt nach dem Neuverbinden wieder die gewählte: Sonst bliebe es für immer bei
+            // der Aushilfe, womöglich in einer anderen Sprache.
+            audioInsteadOf?.let { audioTrack = it }
             audioInsteadOf = null
             audioHeardUs = Long.MIN_VALUE
             queuedBytes = 0

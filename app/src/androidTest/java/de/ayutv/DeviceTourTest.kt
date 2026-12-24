@@ -1934,6 +1934,26 @@ class DeviceTourTest {
                 Thread.sleep(1_000)
             }
         } }
+        // Reißt die Verbindung ab, während die zweite Tonspur einspringt, läuft danach wieder die gewählte – nicht die Aushilfe.
+        liveChannels.firstOrNull { it.name == "Tonspur setzt aus" }?.let { channel -> section("dna_audio_track_kept") {
+            var before = de.ayutv.player.dna.engine.DnaEngineCore.journal().toSet()
+            fun journal() = de.ayutv.player.dna.engine.DnaEngineCore.journal().filter { it !in before }
+            val scenario = launchPlayer(PlayerActivity.liveIntent(app, channel.key, null))
+            try {
+                assertTrue("zweite Spur springt nicht ein", waitFor(40_000) { journal().any { "weiter mit Spur" in it } })
+                onMain { dna()?.player?.stop() != null }
+                Thread.sleep(500)
+                before = de.ayutv.player.dna.engine.DnaEngineCore.journal().toSet()
+                onMain { dna()?.player?.run { prepare(); play() } != null }
+                fun sound() = journal().firstOrNull { "Ton: AAC" in it || "Ton: MPEG_AUDIO" in it }
+                waitFor(20_000) { sound() != null }
+                log("dna_audio_track_kept: nach dem Neuverbinden ${sound()}")
+                assertTrue("nach dem Neuverbinden läuft die Aushilfe: ${sound()}", sound()?.contains("Ton: AAC") == true)
+            } finally {
+                runCatching { scenario.close() }
+                Thread.sleep(1_000)
+            }
+        } }
         // HLS mit Ton in eigenen Listen: blieb bis 0.74.3 stumm.
         liveChannels.firstOrNull { it.name == "HLS Ton getrennt" }?.let { channel -> section("dna_hls_sound") {
             val scenario = launchPlayer(PlayerActivity.liveIntent(app, channel.key, null))
