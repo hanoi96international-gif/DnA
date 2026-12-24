@@ -6077,7 +6077,8 @@ class PlayerActivity : ComponentActivity() {
             val favorites = runCatching { container.content.zapList(null, favoritesOnly = true, merge = settings.mergeVariants) }.getOrDefault(emptyList())
                 .filter { f -> f.key != playing?.key && games.none { it.first.key == f.key } && previous.none { it.first.key == f.key } }
                 .take(12).map { it to "★ ${it.name}" }
-            pipChoices = games + previous + favorites
+            // Jeder Sender nur einmal: Überschneiden sich im TV-Guide zwei Spiele auf einem Sender, stürzte die Auswahl ab.
+            pipChoices = (games + previous + favorites).distinctBy { it.first.key }
             overlayToken++
         }
     }
