@@ -18,7 +18,8 @@ import kotlin.math.roundToInt
  * - **Nie schnell hintereinander**: mindestens [MIN_GAP_MS] zwischen zwei Wechseln, höchstens [MAX_SWITCHES] in
  *   [WINDOW_MS] (Menüs mitgezählt).
  * - **Der Fernseher hat das letzte Wort**: Nimmt er einen Modus nicht an, wird er bis zum Neustart der App nicht mehr
- *   verlangt. Schaltet er von selbst zurück, gibt es höchstens einen weiteren Versuch, frühestens nach [FALLBACK_WAIT_MS].
+ *   verlangt. Springt er von selbst zurück, bleibt der gewünschte Modus verlangt, und die App stellt ihn erneut ein: nach
+ *   wenigen Sekunden, danach in immer größeren Abständen ([FALLBACK_WAITS]) – springt er jedes Mal wieder, ist Schluss.
  * - **Schutz**: Ist der Fernseher kurz nach einem Wechsel länger als [TROUBLE_GONE_MS] weg (HDMI getrennt – Absturz,
  *   Neustart), schaltet die App bis zum nächsten Start gar nicht mehr um. Nach jeder HDMI-Unterbrechung ist [QUIET_MS] Ruhe.
  *
@@ -70,8 +71,9 @@ class FrameRatePolicy {
      */
     private var pendingModeId = 0
     private var reachedModeId = 0
+    /** Von selbst zurückgesprungen (Zeitpunkt, 0 = steht richtig) und wie viele Versuche es deswegen schon gab. */
     private var fallbackSeenAt = 0L
-    private var fallbackRetried = false
+    private var fallbackTries = 0
     private val refused = HashSet<Int>()
     private var quietUntil = 0L
     private var hdmiLostAt = 0L
@@ -120,11 +122,8 @@ class FrameRatePolicy {
         }
         // Der Fernseher war schon im Zielmodus und ist von selbst zurück (HDMI neu verhandelt, Gerät, Fernseher).
         val fallback = target.id == reachedModeId && lastModeId == reachedModeId
-        if (fallback && fallbackRetried) {
-            return Decision.Stay("Fernseher ist von selbst auf ${fmt(current.refreshRate)} Hz zurück – kein weiterer Versuch")
-        }
-        if (!live && contentSwitches >= MAX_PER_FILM) return Decision.Stay("für diesen Film schon umgeschaltet – kein weiterer Wechsel")
-        if (fallback && fallbackSeenAt == 0L) fallbackSeenAt = now
+        val retryAt = if (fallback) fallbackRetryAt(now) ?: return bouncing(current) else now
+        if (!live && !fallback && contentSwitches >= MAX_PER_FILM) return Decision.Stay("für diesen Film schon umgeschaltet – kein weiterer Wechsel")
 
         var at = now
         var why = ""
@@ -135,15 +134,15 @@ class FrameRatePolicy {
             }
         }
         if (live) notBefore(contentStartAt + LIVE_STAY_MS, "wartet, bis der Sender eine Weile läuft")
-        notBefore(lastSwitchAt + MIN_GAP_MS, "Abstand zum letzten Wechsel")
+        notBefore(lastSwitchAt + gapMs(fallback), "Abstand zum letzten Wechsel")
         notBefore(quietUntil, "Fernseher war kurz getrennt – Ruhepause")
         if (hdmiDown(now)) notBefore(now + HDMI_RETRY_MS, "HDMI getrennt")
-        if (fallback) notBefore(fallbackSeenAt + FALLBACK_WAIT_MS, "Fernseher ist von selbst zurückgeschaltet – ein Versuch später")
+        if (fallback) notBefore(retryAt, fallbackNote(current))
         trim(now)
         if (switches.size >= MAX_SWITCHES) notBefore(switches.first() + WINDOW_MS, "schon $MAX_SWITCHES Wechsel in ${WINDOW_MS / 60_000} min")
-        if (at > now) return Decision.Later(at, why)
+        if (at > now) return Decision.Later(at, why, if (fallback) target.id else 0)
         return Decision.Switch(target.id, "${fmt(current.refreshRate)} → ${fmt(target.refreshRate)} Hz für ${fmt(fps)} fps" +
-            if (fallback) " (zweiter Versuch nach Rückfall)" else "")
+            if (fallback) " (Fernseher war zurückgesprungen, Versuch ${fallbackTries + 1})" else "")
     }
 
     /**
@@ -156,10 +155,9 @@ class FrameRatePolicy {
         observe(current.id)
         if (wanted == pendingModeId && underway(now)) return underwayDecision()
         if (wanted != 0 && wanted in refused) return Decision.Stay("Modus der Menüs nicht angenommen")
-        // Fernseher ist von selbst aus dem Modus gesprungen, während die App vorne war: höchstens ein weiterer Versuch.
+        // Fernseher ist von selbst aus dem Modus gesprungen, während die App vorne war.
         val fallback = wanted != 0 && wanted == reachedModeId && lastModeId == reachedModeId
-        if (fallback && fallbackRetried) return Decision.Stay("Fernseher ist von selbst auf ${fmt(current.refreshRate)} Hz zurück – kein weiterer Versuch")
-        if (fallback && fallbackSeenAt == 0L) fallbackSeenAt = now
+        val retryAt = if (fallback) fallbackRetryAt(now) ?: return bouncing(current) else now
         var at = now
         var why = ""
         fun notBefore(time: Long, reason: String) {
@@ -170,15 +168,41 @@ class FrameRatePolicy {
         }
         // Nach einem Film (Rate unter 47 Hz): eine Weile dabei bleiben.
         if (current.refreshRate < 47f) notBefore(returnedAt + MENU_HOLD_MS, "Menüs bleiben kurz bei der Rate des Films")
-        if (fallback) notBefore(fallbackSeenAt + FALLBACK_WAIT_MS, "Fernseher ist von selbst zurückgeschaltet – ein Versuch später")
-        notBefore(lastSwitchAt + MIN_GAP_MS, "Abstand zum letzten Wechsel")
+        if (fallback) notBefore(retryAt, fallbackNote(current))
+        notBefore(lastSwitchAt + gapMs(fallback), "Abstand zum letzten Wechsel")
         notBefore(quietUntil, "Fernseher war kurz getrennt – Ruhepause")
         if (hdmiDown(now)) notBefore(now + HDMI_RETRY_MS, "HDMI getrennt")
         trim(now)
         if (switches.size >= MAX_SWITCHES) notBefore(switches.first() + WINDOW_MS, "schon $MAX_SWITCHES Wechsel in ${WINDOW_MS / 60_000} min")
-        if (at > now) return Decision.Later(at, why)
+        if (at > now) return Decision.Later(at, why, if (fallback) wanted else 0)
         return Decision.Switch(wanted, "Menüs zurück")
     }
+
+    /** Zurückgesprungen: Wann ist der nächste Versuch fällig? null = der Fernseher springt jedes Mal wieder, keiner mehr. */
+    private fun fallbackRetryAt(now: Long): Long? {
+        if (fallbackSeenAt == 0L) {
+            fallbackSeenAt = now
+            // Hielt er den Modus lange, fängt die Zählung von vorn an.
+            if (now - lastSwitchAt >= FALLBACK_FORGET_MS) {
+                fallbackTries = 0
+                bounces = false
+            }
+        }
+        return FALLBACK_WAITS.getOrNull(fallbackTries)?.let { fallbackSeenAt + it }
+    }
+
+    private fun fallbackNote(current: Mode) = "Fernseher ist auf ${fmt(current.refreshRate)} Hz zurückgesprungen – die App stellt gleich wieder um"
+
+    private fun bouncing(current: Mode): Decision.Stay {
+        bounces = true
+        return Decision.Stay("Fernseher springt immer wieder auf ${fmt(current.refreshRate)} Hz zurück – kein weiterer Versuch")
+    }
+
+    /** Alle Versuche verbraucht: Der Fernseher springt jedes Mal zurück (für den Hinweis, wie es ohne die App geht). */
+    var bounces = false
+        private set
+
+    private fun gapMs(fallback: Boolean) = if (fallback && fallbackTries == 0) FIRST_RETRY_GAP_MS else MIN_GAP_MS
 
     private fun underway(now: Long) = pendingModeId != 0 && now - lastSwitchAt < UNDERWAY_MS
 
@@ -187,6 +211,8 @@ class FrameRatePolicy {
     /** Der Fernseher läuft jetzt in [modeId]: Ist er damit im verlangten Modus angekommen? */
     fun observe(modeId: Int) {
         if (pendingModeId != 0 && modeId == pendingModeId) noteReached(modeId)
+        // Steht (wieder) richtig, auch ohne Zutun der App: kein Rückfall mehr.
+        if (modeId == reachedModeId) fallbackSeenAt = 0L
     }
 
     /** Die App verlangt jetzt [modeId] (0 = Standard des Geräts); [player] = für den laufenden Sender/Film. */
@@ -195,13 +221,14 @@ class FrameRatePolicy {
         switches.addLast(now)
         lastSwitchAt = now
         switchCount++
-        if (modeId != 0 && modeId == reachedModeId && fallbackSeenAt != 0L) {
-            fallbackRetried = true
+        val retry = modeId != 0 && modeId == reachedModeId && fallbackSeenAt != 0L
+        if (retry) {
+            fallbackTries++
             fallbackSeenAt = 0L
         }
         lastModeId = modeId
         pendingModeId = modeId
-        if (player) contentSwitches++
+        if (player && !retry) contentSwitches++
     }
 
     /**
@@ -211,6 +238,7 @@ class FrameRatePolicy {
     fun noteBackground() {
         lastModeId = 0
         pendingModeId = 0
+        fallbackSeenAt = 0L
         foreground = false
     }
 
@@ -223,6 +251,9 @@ class FrameRatePolicy {
     /** So oft verließ der Fernseher den verlangten Modus, ohne dass die App es wollte, und wann zuletzt (Uhrzeit). */
     private var leftCount = 0
     private var leftAt = ""
+
+    /** Die App ist vorn und der Fernseher läuft nicht in dem Modus, den ihr Fenster verlangt. */
+    fun isOff(modeId: Int): Boolean = leftDemanded(modeId) && !(pendingModeId != 0 && demandedModeId == pendingModeId)
 
     /** Modus, den das Fenster der App gerade verlangt (0 = keine Vorgabe). */
     fun noteDemanded(modeId: Int) {
@@ -238,6 +269,16 @@ class FrameRatePolicy {
         leftCount++
         leftAt = at
         return true
+    }
+
+    /**
+     * Welchen Modus ein neues Fenster der App verlangt, solange nichts anderes entschieden ist: den, auf den die App zuletzt
+     * umgestellt hat – auch wenn der Fernseher gerade noch unterwegs oder zurückgesprungen ist –, sonst den laufenden [current].
+     */
+    fun modeToHold(current: Int, now: Long): Int = when {
+        lastModeId == 0 || lastModeId in refused || bounces || protection.isNotEmpty() -> current
+        underway(now) || lastModeId == reachedModeId -> lastModeId
+        else -> current
     }
 
     /** Der Fernseher läuft im verlangten Modus. */
@@ -284,8 +325,9 @@ class FrameRatePolicy {
     fun resetLocks() {
         refused.clear()
         protection = ""
-        fallbackRetried = false
+        fallbackTries = 0
         fallbackSeenAt = 0L
+        bounces = false
         quietUntil = 0L
     }
 
@@ -294,7 +336,8 @@ class FrameRatePolicy {
         append("$switchCount Wechsel seit dem Start")
         append(if (leftCount == 0) ", keiner ohne die App" else ", dazu $leftCount ohne die App (zuletzt $leftAt)")
         if (refused.isNotEmpty()) append(", ${refused.size} Modus/Modi nicht angenommen")
-        if (fallbackRetried) append(", Rückfall schon einmal neu versucht")
+        if (fallbackTries > 0) append(", nach Rücksprung $fallbackTries× neu eingestellt")
+        if (bounces) append(" – springt immer wieder zurück")
         if (protection.isNotEmpty()) append(", Schutz aktiv: $protection")
     }
 
@@ -321,8 +364,16 @@ class FrameRatePolicy {
         const val WINDOW_MS = 30 * 60_000L
         /** Je Film: erster Wechsel plus eine Korrektur (gemerkte Rate stimmte nicht). */
         const val MAX_PER_FILM = 2
-        /** Schaltet der Fernseher von selbst zurück: frühestens so viel später ein (einziger) neuer Versuch. */
-        const val FALLBACK_WAIT_MS = 5 * 60_000L
+        /**
+         * Springt der Fernseher von selbst zurück: so lange danach stellt die App wieder um (1., 2., … Versuch). Bis 0.74.3 gab
+         * es einen einzigen Versuch nach 5 Minuten, und bis dahin verlangte die App selbst die falsche Rate (Foto 24.12.:
+         * Bundesliga mit 59,94 Hz trotz „Fest 50 Hz“). Die paar Sekunden vorweg: Oft kommt der Fernseher allein zurück.
+         */
+        val FALLBACK_WAITS = listOf(5_000L, 60_000L, 5 * 60_000L, 30 * 60_000L)
+        /** Hielt der Fernseher den Modus so lange, zählen frühere Rücksprünge nicht mehr. */
+        const val FALLBACK_FORGET_MS = 60 * 60_000L
+        /** Erster Versuch nach einem Rücksprung: so viel Abstand zum letzten Wechsel (HDMI muss fertig sein). */
+        const val FIRST_RETRY_GAP_MS = 20_000L
         /** Nach einer HDMI-Unterbrechung (Fernseher aus/an, Neustart) so lange nicht umschalten. */
         const val QUIET_MS = 3 * 60_000L
         /** Kürzere HDMI-Unterbrechungen zählen nicht (gehören bei manchen Fernsehern zum Wechsel). */

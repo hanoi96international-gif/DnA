@@ -411,6 +411,10 @@ class PlayerActivity : ComponentActivity() {
             subtitleStatus = "Der Fire TV hat nicht auf die Bildrate umgeschaltet – DnA-TV versucht es bis zum Neustart nicht mehr. " +
                 "Fire-TV-Einstellungen → Display & Audio → Display → „Originalbildrate anpassen“ einschalten"
         }
+        frameRateMatcher.onBounces = {
+            showNotice("Der Fernseher springt immer wieder auf 60 Hz zurück. Fest einstellen: Fire-TV-Einstellungen → Display & Audio → " +
+                "Display → Videoauflösung → 4K 50 Hz (oder 1080p 50 Hz)", 20_000)
+        }
         vod = intent.getVodRequest()
         isLive = vod == null
         intent.getStringExtra(EXTRA_RESTARTED)?.let {

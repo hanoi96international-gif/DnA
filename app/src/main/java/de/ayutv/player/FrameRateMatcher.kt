@@ -32,6 +32,10 @@ class FrameRateMatcher(private val activity: Activity) {
     /** Das System hat den Wechsel nicht ausgeführt (Fire TV: „Originalbildrate anpassen“ aus). Einmal je Modus und App-Start. */
     var onIgnored: () -> Unit = {}
 
+    /** Der Fernseher springt nach jedem Umstellen wieder zurück: Die App gibt auf. Einmal je Player. */
+    var onBounces: () -> Unit = {}
+    private var bouncesTold = false
+
     /** Live-Rate: Familie, auf die Live-TV fest eingestellt wird (aus den bisher geschauten Sendern). */
     var liveHome: FrameRatePolicy.Family = FrameRatePolicy.Family.PAL
 
@@ -107,6 +111,7 @@ class FrameRateMatcher(private val activity: Activity) {
             recheckWhenVisible()
             return false
         }
+        watching = java.lang.ref.WeakReference(this)
         val display = activity.windowManager.defaultDisplay ?: return false
         val mode = display.mode
         val current = FrameRatePolicy.Mode(mode.modeId, mode.physicalWidth, mode.physicalHeight, mode.refreshRate)
@@ -117,6 +122,10 @@ class FrameRateMatcher(private val activity: Activity) {
                 demand(activity, current.id, current.refreshRate)
                 if (isLive) keep(current)
                 note(decision.note)
+                if (policy.bounces && !bouncesTold) {
+                    bouncesTold = true
+                    onBounces()
+                }
                 return false
             }
             is Decision.Later -> {
@@ -135,7 +144,7 @@ class FrameRateMatcher(private val activity: Activity) {
                 policy.noteSwitch(target.id, now, player = true)
                 if (isLive) keep(target)
                 startSwitch(target.id)
-                demand(activity, target.id, target.refreshRate)
+                demandAnew(activity, target.id, target.refreshRate, current.id, current.refreshRate)
                 return true
             }
         }
@@ -161,6 +170,13 @@ class FrameRateMatcher(private val activity: Activity) {
     /** Für die Menüs merken (nur 50/60 Hz, bei 24 Hz liefe die Oberfläche ruckelig). */
     private fun keep(mode: FrameRatePolicy.Mode) {
         if (mode.refreshRate >= 47f) keptModeId = mode.id
+    }
+
+    /** Der Fernseher hat den verlangten Modus verlassen: gleich nach den Regeln neu entscheiden. true = dieser Player kümmert sich. */
+    private fun onLeft(): Boolean {
+        if (wantedFps <= 0f || switching || !visible()) return false
+        match(wantedFps, wantedLive)
+        return true
     }
 
     fun reset() {
@@ -265,6 +281,40 @@ class FrameRateMatcher(private val activity: Activity) {
             activity.window.attributes = attributes
         }
 
+        /**
+         * Umstellen. Verlangt das Fenster den Modus schon (der Fernseher ist zurückgesprungen, etwa weil HDMI neu verhandelt
+         * hat), ändert dieselbe Angabe nichts: Android gibt nur eine Änderung an den Bildschirm weiter. Dann kurz den laufenden
+         * Modus verlangen – dabei schaltet nichts um – und gleich darauf den gewünschten.
+         */
+        private fun demandAnew(activity: Activity, modeId: Int, refreshRate: Float, currentId: Int, currentRate: Float) {
+            if (activity.window.attributes.preferredDisplayModeId != modeId || currentId == modeId) return demand(activity, modeId, refreshRate)
+            demand(activity, currentId, currentRate)
+            val ref = java.lang.ref.WeakReference(activity)
+            menuHandler.postDelayed({
+                val a = ref.get()?.takeIf { !it.isFinishing } ?: return@postDelayed
+                // Inzwischen anders entschieden (Einstellung aus, anderer Modus): nicht dazwischenfunken.
+                if (a.window.attributes.preferredDisplayModeId == currentId) demand(a, modeId, refreshRate)
+            }, RELEASE_MS)
+        }
+
+        private const val RELEASE_MS = 300L
+
+        /** Player, der zuletzt über die Bildrate entschieden hat (für [watchModes]). */
+        private var watching: java.lang.ref.WeakReference<FrameRateMatcher>? = null
+
+        /** Wann der Player zuletzt öffnete und HDMI sich zuletzt meldete: zeigt im Bericht, was dem Rücksprung vorausging. */
+        private var playerOpenedAt = 0L
+        private var hdmiAt = 0L
+
+        private fun circumstances(): String {
+            val now = SystemClock.elapsedRealtime()
+            return listOfNotNull(
+                playerOpenedAt.takeIf { it > 0 && now - it < 30_000 }?.let { "${(now - it) / 1000} s nach dem Öffnen des Players" },
+                hdmiAt.takeIf { it > 0 && now - it < 15_000 }?.let { "${(now - it) / 1000} s nach einer HDMI-Meldung" },
+                policy.lastSwitchAt.takeIf { it > 0 && now - it < 60_000 }?.let { "${(now - it) / 1000} s nach dem Umstellen" },
+            ).joinToString(", ")
+        }
+
         /** Bildwiederholrate eines Modus aus dem Speicher (0 = unbekannt; dafür wird der HDMI-Dienst nicht eigens gefragt). */
         private fun rateOf(modeId: Int): Float = modesCache?.firstOrNull { it.id == modeId }?.refreshRate ?: 0f
 
@@ -297,11 +347,16 @@ class FrameRateMatcher(private val activity: Activity) {
                     if (now.modeId == seen) return
                     seen = now.modeId
                     if (!policy.leftDemanded(now.modeId)) return
-                    val at = java.text.SimpleDateFormat("HH:mm", java.util.Locale.GERMANY).format(java.util.Date())
+                    val at = java.text.SimpleDateFormat("HH:mm", java.util.Locale.GERMANY).format(java.util.Date()) +
+                        circumstances().let { if (it.isEmpty()) "" else ", $it" }
                     // Erst kurz danach zählen: Geht die App gerade in den Hintergrund, darf das System umschalten.
                     menuHandler.postDelayed({
-                        if (policy.noteLeft(at)) de.ayutv.player.dna.engine.DnaLog.w(TAG,
+                        if (!policy.noteLeft(at)) return@postDelayed
+                        de.ayutv.player.dna.engine.DnaLog.w(TAG,
                             "Anzeige: um $at auf ${"%.2f".format(java.util.Locale.GERMANY, now.refreshRate)} Hz gesprungen, ohne dass die App es verlangt hat")
+                        // Immer noch falsch: gleich zurückstellen. Bis 0.74.3 fiel es erst beim nächsten Nachsehen auf (alle 5 min).
+                        if (!policy.isOff(mode()?.modeId ?: return@postDelayed)) return@postDelayed
+                        if (watching?.get()?.onLeft() != true) menuActivity?.get()?.takeIf(::resumed)?.let { applyKept(it, enabled = true) }
                     }, LEFT_CHECK_MS)
                 }
             }
@@ -382,6 +437,7 @@ class FrameRateMatcher(private val activity: Activity) {
          * Fernseher war kurz nach einem Wechsel lange weg (Absturz, Neustart) – bis zum Neustart der App kein Wechsel mehr.
          */
         fun onHdmi(plugged: Boolean, switching: Boolean): String? {
+            hdmiAt = SystemClock.elapsedRealtime()
             val trouble = policy.onHdmi(plugged, switching, SystemClock.elapsedRealtime()) ?: return null
             de.ayutv.player.dna.engine.DnaLog.w(TAG, "Anzeige: Schutz aktiv – $trouble. Anpassung der Bildwiederholrate ausgeschaltet")
             // Dauerhaft: Die Einstellung geht auf „Aus“ (bleibt über den Neustart der App), wieder an nur von Hand.
@@ -466,20 +522,22 @@ class FrameRateMatcher(private val activity: Activity) {
         /**
          * Player öffnet: genau den laufenden Modus verlangen (kein Wechsel beim Öffnen). Ohne Vorgabe schaltete der
          * Fernseher auf den Standard (60 Hz) und danach wieder auf 50 Hz – jedes Mal schwarz. Hat die App gerade erst
-         * umgeschaltet (Menüs, der Fernseher ist noch dabei), dessen Ziel – nicht zurück in den alten Modus.
+         * umgeschaltet (Menüs, der Fernseher ist noch dabei) oder ist er aus dem Modus gesprungen, dessen Ziel – nicht zurück in
+         * den alten Modus.
          */
         @Suppress("DEPRECATION")
         fun holdCurrent(activity: Activity) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
             watchModes(activity)
+            if (activity is PlayerActivity) playerOpenedAt = SystemClock.elapsedRealtime()
             val current = runCatching { activity.windowManager.defaultDisplay.mode }.getOrNull()
-            val recent = SystemClock.elapsedRealtime() - policy.lastSwitchAt < RECENT_SWITCH_MS && policy.lastModeId != 0
-            val wanted = if (recent) policy.lastModeId else current?.modeId ?: 0
+            val hold = policy.modeToHold(current?.modeId ?: 0, SystemClock.elapsedRealtime())
+            // Nach „HDMI wieder da“ kann ein Modus eine andere Nummer haben: Unbekannte Nummern verlangt die App nicht.
+            val wanted = if (hold == current?.modeId || rateOf(hold) > 0f) hold else current?.modeId ?: 0
             if (wanted == 0) return
             demand(activity, wanted, if (wanted == current?.modeId) current.refreshRate else rateOf(wanted))
         }
 
-        private const val RECENT_SWITCH_MS = 10_000L
         private val menuHandler = Handler(Looper.getMainLooper())
         private var menuRetry: Runnable? = null
 
@@ -536,7 +594,7 @@ class FrameRateMatcher(private val activity: Activity) {
                     de.ayutv.player.dna.engine.DnaLog.i(TAG, "Anzeige: Menüs ${"%.2f".format(java.util.Locale.GERMANY, mode.refreshRate)} Hz → " +
                         if (wanted == 0) "Standard" else "gemerkter Modus")
                     policy.noteSwitch(wanted, now, player = false)
-                    demand(activity, wanted, rateOf(wanted))
+                    demandAnew(activity, wanted, rateOf(wanted), current.id, current.refreshRate)
                     // Hat der Fernseher den Modus angenommen? Nein: bis zum Neustart nicht mehr verlangen (kein Versuch bei
                     // jeder Rückkehr in die Menüs). Ja: merken (ein späterer Rückfall bekommt dann nur einen Versuch).
                     if (wanted != 0) {
