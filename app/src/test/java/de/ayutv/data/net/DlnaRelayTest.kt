@@ -148,4 +148,35 @@ class DlnaRelayTest {
         assertEquals(4, ok.targetSeconds)
         assertTrue(ok.live)
     }
+
+    /**
+     * Übertragung beendet, während der Anbieter gerade nichts schickt: Die Verbindung zu ihm muss sofort weg sein. Bei nur einer
+     * erlaubten Verbindung wurde das Weiterschauen in der App sonst bis zu 20 s lang abgelehnt.
+     */
+    @Test
+    fun closingDropsTheProviderConnection() {
+        for (path in listOf("/hls/index.m3u8", "/live/u/p/5.ts")) {
+            val connected = java.util.concurrent.CountDownLatch(1)
+            val dropped = java.util.concurrent.CountDownLatch(1)
+            java.net.ServerSocket(0, 5, InetAddress.getLoopbackAddress()).use { silent ->
+                kotlin.concurrent.thread(isDaemon = true) {
+                    runCatching {
+                        silent.accept().use { s ->
+                            connected.countDown()
+                            // Anfrage lesen, nie antworten; das Ende der Verbindung beendet das Lesen.
+                            while (s.getInputStream().read() >= 0) Unit
+                        }
+                    }
+                    dropped.countDown()
+                }
+                val relay = DlnaRelay(client, "http://127.0.0.1:${silent.localPort}$path", "DnA-Agent", live = true, InetAddress.getLoopbackAddress())
+                val tv = kotlin.concurrent.thread(isDaemon = true) { runCatching { client.newCall(Request.Builder().url(relay.url).build()).execute().close() } }
+                assertTrue("$path: keine Verbindung zum Anbieter", connected.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                Thread.sleep(300)
+                relay.close()
+                assertTrue("$path: Verbindung zum Anbieter bleibt offen", dropped.await(3, java.util.concurrent.TimeUnit.SECONDS))
+                tv.join(3_000)
+            }
+        }
+    }
 }

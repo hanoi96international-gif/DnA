@@ -15,13 +15,14 @@ internal object FilmError {
 
     /** Hilft ein weiterer Versuch nicht? [attempts]: bisherige Wiederholungen. Ohne Bild wird einmal wiederholt. */
     fun isFinal(message: String?, attempts: Int): Boolean =
-        missing(message) || message.orEmpty().startsWith("Kein Bild-Decoder") || noPicture(message) && attempts >= 1
+        missing(message) || message.orEmpty().startsWith("Dateiformat ") || message.orEmpty().startsWith("Kein Bild-Decoder") || noPicture(message) && attempts >= 1
 
     fun text(message: String?, viaProxy: Boolean): String {
         val m = message.orEmpty()
         val way = if (viaProxy) "Anbieter oder Proxy-Weg" else "Anbieter"
         return when {
             missing(m) -> "Der Anbieter hat diese Datei nicht (mehr) – ${code(m)}"
+            m.startsWith("Dateiformat ") -> "Der Film liegt beim Anbieter als ${m.removePrefix("Dateiformat ").substringBefore(' ')}-Datei – dieses alte Format kann die App nicht abspielen"
             m.startsWith("Kein Bild-Decoder") -> m.replaceFirst("Kein Bild-Decoder", "Dieses Gerät kann das Bild nicht dekodieren: kein Decoder")
             "nur Ton" in m -> "Die Datei beim Anbieter liefert nur Ton, kein Bild"
             "kein Schlüsselbild" in m -> "Die Datei beim Anbieter ist beschädigt (kein vollständiges Bild)"

@@ -24,7 +24,14 @@ import kotlinx.serialization.json.Json
 
 /** Erinnerung an eine Sendung: kurz vor Beginn eine Benachrichtigung, ein Klick schaltet um. */
 @Serializable
-data class Reminder(val channelKey: String, val channelName: String, val title: String, val start: Long) {
+data class Reminder(
+    val channelKey: String,
+    val channelName: String,
+    val title: String,
+    val start: Long,
+    /** Schon erinnert: nach einem Neustart der App nicht noch einmal. */
+    val shown: Boolean = false,
+) {
     val id: String get() = "$channelKey@$start"
 }
 
@@ -71,7 +78,16 @@ class Reminders(private val context: Context) {
     }
 
     /** Nach Neustart des Geräts oder der App: alle künftigen Erinnerungen wieder einplanen. */
-    suspend fun rescheduleAll() = all.first().forEach(::schedule)
+    suspend fun rescheduleAll() = all.first().filterNot { it.shown }.forEach(::schedule)
+
+    /** Erinnert: Öffnet man die App danach, meldete sie sich sonst für dieselbe Sendung noch einmal. */
+    suspend fun markShown(channelKey: String, start: Long) {
+        context.settingsDataStore.edit { prefs ->
+            val list = decode(prefs[key])
+            if (list.none { it.channelKey == channelKey && it.start == start && !it.shown }) return@edit
+            prefs[key] = json.encodeToString(LIST, list.map { if (it.channelKey == channelKey && it.start == start) it.copy(shown = true) else it })
+        }
+    }
 
     private fun decode(raw: String?): List<Reminder> {
         val now = System.currentTimeMillis()
@@ -116,6 +132,13 @@ class Reminders(private val context: Context) {
         const val EXTRA_TITLE = "title"
         const val EXTRA_START = "start"
         const val CHANNEL_ID = "reminders"
+        /** Gespeicherte Erinnerungen mit anderen Sender-Schlüsseln (Sicherung auf einem neuen Gerät); null = Sender gibt es nicht. */
+        internal fun remap(raw: String, channelKey: (String) -> String?): String {
+            val json = Json { ignoreUnknownKeys = true }
+            val list = runCatching { json.decodeFromString(LIST, raw) }.getOrDefault(emptyList())
+            return json.encodeToString(LIST, list.mapNotNull { r -> channelKey(r.channelKey)?.let { r.copy(channelKey = it) } })
+        }
+
         /** Eine Minute vorher erinnern. */
         const val LEAD = 60_000L
         const val GRACE = 5 * 60_000L
@@ -128,13 +151,15 @@ class ReminderReceiver : BroadcastReceiver() {
         val app = context.applicationContext as AyuApp
         when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> {
-                val pending = goAsync()
+                if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) de.ayutv.data.update.Updater.reopen(app)
+                // Nicht von Android zugestellt (direkt aufgerufen): dann gibt es nichts abzumelden.
+                val pending: PendingResult? = goAsync()
                 app.container.scope.launch {
                     try {
                         app.container.reminders.rescheduleAll()
                         app.container.recordings.rescheduleAll()
                     } finally {
-                        pending.finish()
+                        pending?.finish()
                     }
                 }
             }
@@ -142,12 +167,22 @@ class ReminderReceiver : BroadcastReceiver() {
                 notify(context, intent)
                 // Läuft gerade DnA-TV: im Bild einblenden (Benachrichtigungen erscheinen auf Fire TV über Apps kaum).
                 val channel = intent.getStringExtra(Reminders.EXTRA_CHANNEL) ?: return
+                val start = intent.getLongExtra(Reminders.EXTRA_START, System.currentTimeMillis())
                 app.container.dueReminder.value = Reminder(
                     channel,
                     intent.getStringExtra(Reminders.EXTRA_CHANNEL_NAME).orEmpty(),
                     intent.getStringExtra(Reminders.EXTRA_TITLE).orEmpty(),
-                    intent.getLongExtra(Reminders.EXTRA_START, System.currentTimeMillis()),
+                    start,
                 )
+                // Nicht von Android zugestellt (direkt aufgerufen): dann gibt es nichts abzumelden.
+                val pending: PendingResult? = goAsync()
+                app.container.scope.launch {
+                    try {
+                        app.container.reminders.markShown(channel, start)
+                    } finally {
+                        pending?.finish()
+                    }
+                }
                 if (app.container.foreground?.get() is de.ayutv.MainActivity) {
                     android.widget.Toast.makeText(
                         context,

@@ -494,7 +494,10 @@ private fun ProfileSection(app: AppState, dialogState: androidx.compose.runtime.
                                 if (p.pin.isNotEmpty()) app.store.updateProfile(p.copy(pin = ""))
                                 else dialog = { NameDialog(app, "PIN für „${p.name}“ (Ziffern)", onDone = { pin -> app.store.updateProfile(p.copy(pin = pin.filter(Char::isDigit))) }, onDismiss = { dialog = null }) }
                             })
-                            if (p.id != 0L && p.id != current) add(MenuItem("Löschen") { app.store.deleteProfile(p.id) })
+                            if (p.id != 0L && p.id != current) add(MenuItem("Löschen") {
+                                // Weg sind auch Favoriten, Gruppen und Verlauf: erst fragen (wie bei Playlists und Gruppen).
+                                dialog = { ConfirmDialog(app, "Profil „${p.name}“ mit seinen Favoriten, Gruppen und dem Verlauf löschen?", "Löschen", { app.store.deleteProfile(p.id) }, { dialog = null }) }
+                            })
                         }, onDismiss = { if (dialog != null) dialog = null })
                     }
                 },

@@ -30,6 +30,9 @@ class RemoteService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
 
+    /** Ab Android 15 darf ein solcher Dienst höchstens 6 Stunden am Tag laufen; wer dann nicht endet, wird mit der App beendet. */
+    override fun onTimeout(startId: Int, fgsType: Int) = stopSelf()
+
     override fun onDestroy() {
         running = false
         // Ist die App gerade zu sehen, läuft die Fernbedienung weiter (sie gehört dann zur App).

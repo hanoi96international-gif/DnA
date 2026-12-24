@@ -26,6 +26,7 @@ object Diagnostics {
     private const val PLAYER_FILE = "player_session.txt"
     private const val SELFTEST_FILE = "last_selftest.txt"
     private const val CRASH_FILE = "last_crash_report.txt"
+    private const val HANG_FILE = "decoder_hang.txt"
     private const val CAST_FILE = "cast_session.txt"
     /** Wiedergabe-Protokoll ([de.ayutv.data.parse.WatchLog]), vom Player geschrieben. */
     const val WATCH_FILE = "watch_log.tsv"
@@ -44,6 +45,11 @@ object Diagnostics {
 
     fun saveSelfTest(context: Context, result: String) {
         runCatching { File(context.filesDir, SELFTEST_FILE).writeText(result) }
+    }
+
+    /** Der Bild-Decoder des Geräts hing: was die Engine bis dahin sah (die App startet danach neu und verliert es sonst). */
+    fun saveDecoderHang(context: Context, lines: List<String>) {
+        runCatching { File(context.filesDir, HANG_FILE).writeText(lines.joinToString("\n")) }
     }
 
     /** Absturzmeldung aufheben, damit sie auch nach dem Anzeigen im Bericht steht. */
@@ -75,6 +81,7 @@ object Diagnostics {
             context.getSystemService(ActivityManager::class.java)?.getMemoryInfo(memory)
             val disk = StatFs(context.filesDir.path)
             out.append("Arbeitsspeicher ${memory.totalMem / MB} MB, frei ${memory.availMem / MB} MB" + (if (memory.lowMemory) " (knapp)" else "") + '\n')
+            DeviceHeat.now(context)?.let { out.append("Wärme des Geräts: ${DeviceHeat.label(it)}\n") }
             // Belege für Speicher-Abstürze („vom System beendet: zu wenig Speicher“): was die App selbst belegt, wie viel
             // Heap sie haben darf und wie groß der Player-Vorrat zuletzt sein durfte (vorher nur geschätzt).
             val am = context.getSystemService(ActivityManager::class.java)
@@ -119,8 +126,11 @@ object Diagnostics {
         }
         // Baseline-Profil (vorkompilierte Menüs): Wirkt erst, wenn das System die App damit übersetzt hat – bei
         // installierten APKs außerhalb eines Stores meist erst nachts im Ruhezustand. Steht hier „noch nicht“, laufen
-        // die Menüs bis dahin im langsameren Interpreter/JIT.
-        runCatching {
+        // die Menüs bis dahin im langsameren Interpreter/JIT. Android 9–11 meldet es nicht: dort selbst nachsehen.
+        val precompiled = if (de.ayutv.data.update.Precompiled.supported) runCatching {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { de.ayutv.data.update.Precompiled.status(context) }
+        }.getOrNull() else null
+        if (precompiled != null) out.append("Vorkompiliert (Baseline-Profil): $precompiled\n") else runCatching {
             val status = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 androidx.profileinstaller.ProfileVerifier.getCompilationStatusAsync().get(2, java.util.concurrent.TimeUnit.SECONDS)
             }
@@ -247,6 +257,10 @@ object Diagnostics {
             val text = runCatching { crash.readText() }.getOrNull() ?: return@let
             section("Letzter Absturz (${SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY).format(Date(crash.lastModified()))})")
             out.append(if (short) text.take(2_000) else text).append('\n')
+        }
+        File(context.filesDir, HANG_FILE).takeIf { it.isFile && System.currentTimeMillis() - it.lastModified() <= 48 * 3_600_000L }?.let { hang ->
+            section("Bild-Decoder hing (${SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY).format(Date(hang.lastModified()))})")
+            file(HANG_FILE)?.let { out.append(if (short) de.ayutv.data.parse.WatchLog.sessionExcerpt(it) else it).append('\n') }
         }
         file(CAST_FILE)?.let { section("Letzte Übertragung"); out.append(it).append('\n') }
         file(PLAYER_FILE)?.let { section("Letzte Wiedergabe"); out.append(if (short) de.ayutv.data.parse.WatchLog.sessionExcerpt(it) else it).append('\n') }

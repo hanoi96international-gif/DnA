@@ -2,6 +2,7 @@ package de.ayutv.player.dna.engine
 
 import android.os.SystemClock
 import android.util.Log
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedOutputStream
@@ -38,10 +39,18 @@ class LiveTimeshift(
      * „erst beim Anhalten“), ist die alte dann schon zu – Konten mit nur einer Verbindung lehnten sonst ab.
      */
     private val startDelayMs: Long = 0,
+    /** Wann eine stille Verbindung als hängend gilt. */
+    private val silence: LiveSilence = LiveSilence(),
+    /** So lange darf der Anbieter nach der Anfrage bis zur Antwort brauchen. */
+    private val answerMs: Long = ANSWER_MS,
+    private val pollMs: Long = WATCH_POLL_MS,
+    private val clock: () -> Long = SystemClock::elapsedRealtime,
 ) : Closeable {
-    // Live liefert ständig Daten: Kommt [SILENT_SECONDS] lang nichts, hängt die Verbindung – neu verbinden. Mit 20 s war
-    // der Vorrat der Engine längst leer, bevor die Aufzeichnung es merkte (Bild stand).
-    private val http = upstream.newBuilder().readTimeout(SILENT_SECONDS, TimeUnit.SECONDS).build()
+    // Bis zur Antwort gilt eine feste Zeit. Danach erkennt [watch] hängende Verbindungen – eine feste Zeit genügt dafür nicht
+    // (siehe [LiveSilence]) –, und [READ_MS] ist nur noch das letzte Netz darunter.
+    private val http = upstream.newBuilder().readTimeout(answerMs, TimeUnit.MILLISECONDS)
+        .addNetworkInterceptor { chain -> chain.proceed(chain.request()).also { runCatching { chain.connection()?.socket()?.soTimeout = READ_MS } } }
+        .build()
     private val file = File(dir, "dna-timeshift-${System.nanoTime()}.ts")
     private val writer = RandomAccessFile(file, "rw")
     private val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
@@ -50,16 +59,27 @@ class LiveTimeshift(
     @Volatile private var written = 0L
     @Volatile private var closed = false
     /** Laufender Abruf beim Anbieter: beim Schließen sofort abbrechen (viele Konten erlauben nur eine Verbindung). */
-    @Volatile private var call: okhttp3.Call? = null
+    @Volatile private var call: Call? = null
+    /** Antwort ist da, es wird gelesen. */
+    @Volatile private var receiving = false
+    /** Diesen Abruf hat [watch] wegen Stille abgebrochen. */
+    @Volatile private var silentCall: Call? = null
+    /** Vorrat der Engine (ms), abgefragt von einem eigenen Thread: Reicht er, darf eine Pause länger dauern. */
+    @Volatile var reserveMs: (() -> Long)? = null
+    /** Bis hierhin hat die Engine die Aufzeichnung gelesen. */
+    @Volatile private var readUpTo = 0L
     /** Marken: Empfangszeit (elapsedRealtime) und Stelle im Strom. */
     private val marks = ArrayDeque<LongArray>()
     @Volatile var lastError: String? = null; private set
     /** Verbindung zum Anbieter abgerissen (die Aufzeichnung verbindet selbst neu). */
     @Volatile var onDrop: ((reason: String) -> Unit)? = null
 
+    private val watcher: Thread
+
     init {
         thread(name = "dna-ts-rec", isDaemon = true) { record() }
         thread(name = "dna-ts-srv", isDaemon = true) { serve() }
+        watcher = thread(name = "dna-ts-watch", isDaemon = true) { watch() }
     }
 
     /** Adresse für die Engine ab Stelle [offset] im Strom. */
@@ -78,7 +98,7 @@ class LiveTimeshift(
     val rewindableMs: Long
         get() = synchronized(lock) {
             val first = marks.firstOrNull { it[1] >= oldest } ?: return 0L
-            (SystemClock.elapsedRealtime() - first[0]).coerceIn(0L, maxBackMs)
+            (clock() - first[0]).coerceIn(0L, maxBackMs)
         }
 
     /** Hat schon etwas aufgezeichnet. */
@@ -87,7 +107,7 @@ class LiveTimeshift(
     /** Stelle im Strom, die um [atRealtime] (elapsedRealtime) empfangen wurde, und deren genaue Empfangszeit. */
     fun offsetAt(atRealtime: Long): Pair<Long, Long> = synchronized(lock) {
         val usable = marks.filter { it[1] >= oldest }
-        if (usable.isEmpty()) return liveOffset() to SystemClock.elapsedRealtime()
+        if (usable.isEmpty()) return liveOffset() to clock()
         val mark = usable.lastOrNull { it[0] <= atRealtime } ?: usable.first()
         align(mark[1]) to mark[0]
     }
@@ -99,6 +119,30 @@ class LiveTimeshift(
     private var connectionBytes = 0L
     private var lastDataAt = 0L
 
+    /** Bricht hängende Verbindungen ab; [record] verbindet dann neu. */
+    private fun watch() {
+        while (!closed) {
+            val current = call
+            val now = clock()
+            var waitMs = pollMs
+            if (current != null && current !== silentCall && receiving) {
+                // Dazwischen kann [record] weitergekommen sein: nur abbrechen, was eben noch still war.
+                if (silence.hanging(now, reserve()) && call === current) {
+                    silentCall = current
+                    silence.cut(now)
+                    current.cancel()
+                }
+                // Es kommen Daten: Vorher kann nichts hängen (auch eine neue Verbindung nicht) – so lange schlafen.
+                waitMs = maxOf(pollMs, silence.earliestMs(now))
+            }
+            runCatching { Thread.sleep(waitMs) }
+        }
+    }
+
+    /** Vorrat bis zum Stillstand des Bildes; liegt noch Ungelesenes in der Aufzeichnung, ist der Puffer der Engine voll. */
+    private fun reserve(): Long =
+        if (written - readUpTo > UNREAD_BYTES && readUpTo > 0) Long.MAX_VALUE else runCatching { reserveMs?.invoke() }.getOrNull() ?: 0L
+
     private fun record() {
         if (startDelayMs > 0) runCatching { Thread.sleep(startDelayMs) }
         var failures = 0
@@ -109,62 +153,75 @@ class LiveTimeshift(
         /** Ablehnungen des Anbieters in Folge (siehe ProviderRefusal); 0 = zuletzt keine. */
         var refusals = 0
         var refusalCode = 0
+        var pauseNoted = false
         while (!closed) {
             try {
                 val current = http.newCall(Request.Builder().url(source).apply { userAgent?.let { header("User-Agent", it) } }.build())
+                receiving = false
                 call = current
                 if (closed) break
-                connectedAt = SystemClock.elapsedRealtime()
+                connectedAt = clock()
                 connectionBytes = 0L
                 lastDataAt = connectedAt
                 current.execute().use { response ->
                     if (!response.isSuccessful) throw java.io.IOException("HTTP ${response.code}")
+                    response.body.source().timeout().timeout(READ_MS.toLong(), TimeUnit.MILLISECONDS)
                     val input = response.body.byteStream()
+                    silence.connected(clock())
+                    receiving = true
                     while (!closed) {
                         val n = input.read(buffer)
                         if (n < 0) {
                             if (!closed) runCatching { onDrop?.invoke("Anbieter hat die Verbindung beendet") }
-                            if (droppedAt == 0L) droppedAt = SystemClock.elapsedRealtime()
+                            if (droppedAt == 0L) droppedAt = clock()
                             // Kurz nach dem Verbinden wieder beendet: zählt als Fehlversuch, damit die Wartezeit wächst. Vorher
                             // ging es sofort wieder los – Kurzbericht 29.11.: 9× „Anbieter hat die Verbindung beendet“ in zwei
                             // Minuten, teils im Sekundentakt (Anbieter mit nur einer Verbindung).
-                            if (SystemClock.elapsedRealtime() - connectedAt < STABLE_CONNECTION_MS) failures++
+                            if (clock() - connectedAt < STABLE_CONNECTION_MS) failures++
                             break
                         }
                         if (n == 0) continue
                         refusals = 0
                         if (droppedAt != 0L) {
                             reconnects++
-                            DnaLog.i(TAG, "Anbieter: wieder Daten nach ${SystemClock.elapsedRealtime() - droppedAt} ms ($reconnects. Neuverbindung, ${failures} Fehlversuche)")
+                            DnaLog.i(TAG, "Anbieter: wieder Daten nach ${clock() - droppedAt} ms ($reconnects. Neuverbindung, ${failures} Fehlversuche)")
                             droppedAt = 0L
                         }
                         write(buffer, n)
                         NetRate.add(n)
                         connectionBytes += n
-                        lastDataAt = SystemClock.elapsedRealtime()
+                        lastDataAt = clock()
+                        val pause = silence.data(lastDataAt)
+                        if (pause >= LONG_PAUSE_MS && !pauseNoted) {
+                            pauseNoted = true
+                            DnaLog.i(TAG, "Anbieter: liefert in Abschnitten – nach ${pause / 1000.0} s Pause ging es von selbst weiter")
+                        }
                         // Erst eine Weile stabile Verbindung setzt die Fehlversuche zurück (sonst begann die Wartezeit nach jedem
                         // ersten Datenstück wieder bei 0).
-                        if (failures > 0 && SystemClock.elapsedRealtime() - connectedAt > STABLE_CONNECTION_MS) failures = 0
+                        if (failures > 0 && clock() - connectedAt > STABLE_CONNECTION_MS) failures = 0
                     }
                 }
             } catch (e: Exception) {
                 if (closed) break
-                lastError = e.message ?: e.javaClass.simpleName
-                if (droppedAt == 0L) droppedAt = SystemClock.elapsedRealtime()
+                val silent = e is java.net.SocketTimeoutException || (call != null && silentCall === call)
+                lastError = if (silent) "Zeitüberschreitung" else e.message ?: e.javaClass.simpleName
+                if (droppedAt == 0L) droppedAt = clock()
                 failures++
-                refusalCode = ProviderRefusal.codeOf(e.message) ?: 0
+                refusalCode = if (silent) 0 else ProviderRefusal.codeOf(e.message) ?: 0
                 if (refusalCode != 0) refusals++ else refusals = 0
                 // Für den Kurzbericht: Lief die Verbindung (wie lange, wie viel), bevor sie verstummte? Regelmäßig wenige
                 // Sekunden Daten und dann Stille deutet auf Proxy oder Anbieter, nicht auf das WLAN.
                 if (connectionBytes > 0) {
-                    val now = SystemClock.elapsedRealtime()
+                    val now = clock()
                     DnaLog.i(TAG, "Anbieter: Verbindung lieferte ${connectionBytes / 1024} KB in ${(lastDataAt - connectedAt) / 1000.0} s, " +
-                        "dann ${(now - lastDataAt) / 1000} s nichts (${if (e is java.net.SocketTimeoutException) "Zeitüberschreitung" else lastError})")
+                        "dann ${(now - lastDataAt) / 1000} s nichts ($lastError)")
                 }
                 connectionBytes = 0L
-                runCatching { onDrop?.invoke(if (e is java.net.SocketTimeoutException) "Zeitüberschreitung (keine Daten)" else "Verbindung unterbrochen: $lastError") }
+                runCatching { onDrop?.invoke(if (silent) "Zeitüberschreitung (keine Daten)" else "Verbindung unterbrochen: $lastError") }
                 Log.w(TAG, "Aufzeichnung unterbrochen ($failures): $lastError")
             }
+            // Diese Verbindung ist zu Ende: Bis zur nächsten gibt es nichts zu überwachen.
+            receiving = false
             // Erster neuer Versuch sofort, danach kurz steigend: Anbieter mit nur einer Verbindung geben die alte oft
             // erst nach 1–2 s frei (bis dahin HTTP 509/403) – lange Pausen kosten hier nur Vorrat.
             // Lehnt der Anbieter ab (Verbindungslimit, HTTP 460/407/509 …), länger warten: Die vorige Verbindung muss bei ihm
@@ -185,7 +242,7 @@ class LiveTimeshift(
             off += n
             synchronized(lock) {
                 written += n
-                val now = SystemClock.elapsedRealtime()
+                val now = clock()
                 if (marks.isEmpty() || now - marks.last()[0] >= 500) marks.addLast(longArrayOf(now, written - n))
                 // Alte Marken: aus dem Speicher gefallen oder älter als erlaubt.
                 while (marks.size > 2 && (marks[1][1] < oldest || now - marks[1][0] > maxBackMs)) marks.removeFirst()
@@ -235,6 +292,7 @@ class LiveTimeshift(
                 out.write(chunk, 0, n)
                 out.flush()
                 position += n
+                readUpTo = position
             }
         }
     }
@@ -243,6 +301,7 @@ class LiveTimeshift(
         if (closed) return
         closed = true
         call?.cancel()
+        watcher.interrupt()
         synchronized(lock) { lock.notifyAll() }
         // Aufräumen abseits des Aufrufers (meist der Haupt-Thread beim Schließen des Players): Die Aufnahme kann mehrere
         // GB groß sein, ihr Löschen dauerte auf dem Fire TV bis zu einer Sekunde – so lange stand die Oberfläche.
@@ -255,8 +314,15 @@ class LiveTimeshift(
 
     companion object {
         private const val TAG = "AyuDnaTs"
-        /** So lange ohne Daten gilt die Verbindung zum Anbieter als hängend (Live). */
-        private const val SILENT_SECONDS = 6L
+        /** So lange darf die Antwort des Anbieters auf sich warten lassen. */
+        private const val ANSWER_MS = 6_000L
+        private const val WATCH_POLL_MS = 500L
+        /** Letztes Netz, falls der Abbruch durch [watch] nicht greift. */
+        private const val READ_MS = 20_000
+        /** Pausen ab dieser Länge kommen einmal ins Protokoll: Früher hätte die App hier getrennt. */
+        private const val LONG_PAUSE_MS = 6_000L
+        /** So viel Ungelesenes in der Aufzeichnung heißt: Die Engine hat ihren Puffer voll. */
+        private const val UNREAD_BYTES = 1024L * 1024
         /** So lange muss eine Verbindung Daten liefern, bis sie als stabil gilt (Fehlversuche zurück auf 0). */
         private const val STABLE_CONNECTION_MS = 10_000L
         private const val TS_PACKET = 188L

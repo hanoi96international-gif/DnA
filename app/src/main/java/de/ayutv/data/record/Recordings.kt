@@ -62,20 +62,47 @@ class Recordings(private val context: Context) {
     private val _all = MutableStateFlow(load())
     val all: StateFlow<List<Recording>> = _all.asStateFlow()
 
+    /**
+     * Läuft gerade eine Aufnahme oder ein Download? Dann gehört die Verbindung zum Anbieter ihnen: Viele Zugänge erlauben nur
+     * eine, und Hintergrundarbeiten (Sender-Check, Untertitel vorbereiten – beides nachts) ließen die Aufnahme abreißen.
+     */
+    val running: Boolean get() = all.value.any { it.state == Recording.State.RUNNING }
+
     fun file(r: Recording): File = File(dir, r.id + if (r.kind == Recording.Kind.DOWNLOAD) extensionOf(r.url) else ".ts")
 
     fun freeBytes(): Long = dir.usableSpace
 
-    /** Sendung aufnehmen bzw. Aufnahme wieder entfernen. Liefert true, wenn sie jetzt geplant ist. */
-    suspend fun toggleRecording(channelKey: String, channelName: String, title: String, url: String, userAgent: String, start: Long, stop: Long, image: String?): Boolean {
-        val id = "rec-" + "$channelKey@$start".hashCode().toUInt().toString(16)
-        all.value.firstOrNull { it.id == id }?.let {
-            delete(it)
-            return false
-        }
-        add(Recording(id, Recording.Kind.RECORDING, title, channelName, image, channelKey = channelKey, url = url, userAgent = userAgent, start = start, stop = stop))
-        return true
+    /** Was [toggleRecording] getan hat. */
+    enum class Toggled(val text: String) {
+        ADDED("⏺ Wird aufgenommen"),
+        REMOVED("Aufnahme entfernt"),
+        ENDED("⏹ Aufnahme beendet und behalten"),
+        KEPT("Schon aufgenommen – löschen auf der Startseite: zweimal lange OK"),
     }
+
+    /**
+     * Sendung aufnehmen; nochmal = geplante Aufnahme entfernen, laufende beenden (was da ist, bleibt). Eine fertige löscht das
+     * nicht: Dafür gibt es die Startseite mit Rückfrage – hier genügte bisher ein Tastendruck zu viel.
+     */
+    suspend fun toggleRecording(channelKey: String, channelName: String, title: String, url: String, userAgent: String, start: Long, stop: Long, image: String?): Toggled {
+        val id = "rec-" + "$channelKey@$start".hashCode().toUInt().toString(16)
+        val old = all.value.firstOrNull { it.id == id }
+        val action = toggled(old)
+        when (action) {
+            Toggled.REMOVED -> delete(old!!)
+            Toggled.ENDED -> end(old!!)
+            Toggled.KEPT -> Unit
+            Toggled.ADDED -> add(Recording(id, Recording.Kind.RECORDING, title, channelName, image, channelKey = channelKey, url = url, userAgent = userAgent, start = start, stop = stop))
+        }
+        return action
+    }
+
+    /** Laufende Aufnahme jetzt beenden: Der Dienst schließt die Datei ab, sie bleibt in der Liste. */
+    suspend fun end(r: Recording) = update(r.id) { it.copy(stop = System.currentTimeMillis() - Recording.PAD_AFTER) }
+
+    /** Aufnahme, die gerade von diesem Sender läuft (auch ohne Programmdaten begonnen), sonst null. */
+    fun runningOn(channelKey: String): Recording? =
+        all.value.firstOrNull { it.kind == Recording.Kind.RECORDING && it.state == Recording.State.RUNNING && it.channelKey == channelKey }
 
     suspend fun download(sourceKey: String, title: String, subtitle: String?, image: String?, url: String, userAgent: String) {
         val id = "dl-" + sourceKey.hashCode().toUInt().toString(16)
@@ -142,6 +169,25 @@ class Recordings(private val context: Context) {
 
     companion object {
         private val LIST = ListSerializer(Recording.serializer())
+
+        /** Was ein weiterer Druck auf „Aufnehmen“ bei der vorhandenen Aufnahme [old] tut (null = noch keine). */
+        internal fun toggled(old: Recording?): Toggled = when {
+            old == null || old.state == Recording.State.FAILED -> Toggled.ADDED
+            old.state == Recording.State.SCHEDULED -> Toggled.REMOVED
+            // Noch nichts in der Datei: nichts zu behalten.
+            old.state == Recording.State.RUNNING -> if (old.bytes > 0) Toggled.ENDED else Toggled.REMOVED
+            else -> Toggled.KEPT
+        }
+
+        /**
+         * Aufnahme aufgeben, wenn von Anfang an nichts kommt? Erst nach vielen Versuchen und eine Weile nach dem geplanten
+         * Beginn [start]: Event-Sender schalten oft erst kurz nach dem Anstoß ein, die Aufnahme beginnt aber zwei Minuten davor.
+         */
+        internal fun givesUp(failures: Int, empty: Boolean, start: Long, now: Long): Boolean =
+            failures > MAX_FAILURES && empty && now > start + LATE_START_MS
+
+        internal const val MAX_FAILURES = 30
+        private const val LATE_START_MS = 20 * 60_000L
 
         fun extensionOf(url: String): String =
             Regex("""\.([A-Za-z0-9]{2,4})(?:\?.*)?$""").find(url)?.groupValues?.get(1)?.let { ".$it" } ?: ".mp4"

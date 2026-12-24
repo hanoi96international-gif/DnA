@@ -122,6 +122,9 @@ class DnaEnginePlayer(
     /** Kanäle des laufenden Tons (0 = unbekannt). */
     val audioChannels: Int get() = core.audioChannels
 
+    /** Vorrat ab der Wiedergabestelle – anders als der Player-Zustand von jedem Thread abfragbar. */
+    val reserveMs: Long get() = core.reserveUs() / 1000
+
     /** Verbindung zum Anbieter abgerissen (die Engine verbindet selbst neu) – für Stream-Info und Fehlerbericht. */
     var onDrop: ((reason: String) -> Unit)? = null
     /** Hinweis der Engine für den Zuschauer (Text beginnt mit „⚠ “), etwa Dolby Vision, das dieses Gerät nicht zeigen kann. */
@@ -245,7 +248,7 @@ class DnaEnginePlayer(
     private val surfaceCallback = object : SurfaceHolder.Callback {
         override fun surfaceCreated(h: SurfaceHolder) = core.setSurface(h.surface)
         override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
-        override fun surfaceDestroyed(h: SurfaceHolder) = core.setSurface(null)
+        override fun surfaceDestroyed(h: SurfaceHolder) = core.detachSurface()
     }
 
     /** Engine-Name für Anzeige und Fehlerbericht. */
@@ -253,6 +256,8 @@ class DnaEnginePlayer(
 
     val droppedFrames: Int get() = core.droppedFrames
     val renderedFrames: Int get() = core.renderedFrames
+    /** Medienzeit (ms) des zuletzt gezeigten Bildes, -1 = seit dem Start oder Spulen noch keins. */
+    val shownMs: Long get() = core.shownUs.let { if (it == Long.MIN_VALUE) -1L else it / 1_000 }
     val decoderSpeedPercent: Int get() = core.decoderSpeedPercent
     /** Bildrate des Stroms aus den Zeitstempeln (0 = noch unbekannt). */
     val streamFrameRate: Float get() = core.streamFrameRate
@@ -268,6 +273,8 @@ class DnaEnginePlayer(
     val videoSurfaceView: SurfaceView? get() = videoOutput as? SurfaceView
     /** Bild-Decoder im laufenden Strom frisch anlegen (ab dem nächsten Schlüsselbild). */
     fun restartVideo(reason: String) = core.restartVideo(reason)
+    /** Für diesen Strom selbst dekodieren, weil der Decoder des Geräts nichts Brauchbares liefert; false = geht hier nicht (4K). */
+    fun switchToSoftwareVideo(reason: String): Boolean = core.switchToSoftwareVideo(reason)
     /** Ton geht an Receiver/Soundbar (nicht im Gerät dekodiert). */
     val audioPassthrough: Boolean get() = core.passthrough
 
@@ -603,7 +610,7 @@ class DnaEnginePlayer(
         holder?.removeCallback(surfaceCallback)
         holder = null
         videoOutput = null
-        if (textureSurface != null) dropTextureSurface() else core.setSurface(null)
+        if (textureSurface != null) dropTextureSurface() else core.detachSurface()
     }
 
     /** Eigene Bildfläche erst freigeben, wenn der Decoder nicht mehr hineinschreibt (das geschieht auf dem Bild-Thread). */

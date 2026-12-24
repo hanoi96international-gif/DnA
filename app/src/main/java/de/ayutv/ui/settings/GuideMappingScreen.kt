@@ -49,7 +49,7 @@ import kotlinx.coroutines.withContext
 fun GuideMappingScreen(playlist: PlaylistEntity, onClose: () -> Unit) {
     val container = LocalContainer.current
     val scope = rememberCoroutineScope()
-    val assigned = remember { mutableStateMapOf<String, String>() }
+    val assigned = remember { mutableStateMapOf<PlaylistRepository.MissingChannel, String>() }
     fun close() {
         if (assigned.isNotEmpty()) container.scope.launch { container.playlists.syncEpg(playlist.id) }
         onClose()
@@ -96,7 +96,7 @@ fun GuideMappingScreen(playlist: PlaylistEntity, onClose: () -> Unit) {
                 Text("${missing.size} Sender ohne Programm", color = AyuColors.TextSecondary, fontSize = 13.sp, modifier = Modifier.padding(vertical = 6.dp))
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     items(shown, key = { "${it.rowId}-${it.group}-${it.name}" }) { c ->
-                        val done = assigned[c.name]
+                        val done = assigned[c]
                         MappingRow(
                             title = c.name,
                             subtitle = (if (done != null) "✓ $done · " else "") + c.group,
@@ -140,11 +140,12 @@ fun GuideMappingScreen(playlist: PlaylistEntity, onClose: () -> Unit) {
                     list.asSequence().filter { f.isEmpty() || f in it.name.lowercase() || f in it.id.lowercase() }.take(300).toList()
                 }
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    items(choices, key = { it.id }) { g ->
-                        MappingRow(title = g.name, subtitle = g.source, selected = assigned[target.name] == g.name) {
+                    // Dieselbe Kennung kommt mit verschiedenen Namen vor (mehrere Quellen): Allein als Schlüssel stürzte die Seite ab.
+                    items(choices, key = { "${it.id}\u0000${it.name}" }) { g ->
+                        MappingRow(title = g.name, subtitle = g.source, selected = assigned[target] == g.name) {
                             val key = selectedKey ?: return@MappingRow
                             container.epgOverrides.set(key, g.id)
-                            assigned[target.name] = g.name
+                            assigned[target] = g.name
                             info = "„${target.name}“ bekommt das Programm von „${g.name}“"
                         }
                     }

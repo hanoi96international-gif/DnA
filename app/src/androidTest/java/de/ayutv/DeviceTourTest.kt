@@ -114,6 +114,27 @@ class DeviceTourTest {
         return false
     }
 
+    /** Beschriftung dessen, was gerade ausgewählt ist (Fokus der Fernbedienung), leer = nichts. */
+    private fun focusedText(): String {
+        fun texts(node: android.view.accessibility.AccessibilityNodeInfo?, into: LinkedHashSet<String>) {
+            node ?: return
+            node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { into += it }
+            node.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { into += it }
+            for (i in 0 until node.childCount) texts(node.getChild(i), into)
+        }
+        fun focused(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
+            node ?: return null
+            // Das innerste ausgewählte Element; die Ansicht, die den ganzen Bildschirm füllt, zählt nicht.
+            for (i in 0 until node.childCount) focused(node.getChild(i))?.let { return it }
+            val area = android.graphics.Rect().also { node.getBoundsInScreen(it) }
+            return node.takeIf { it.isFocused && area.width() < app.resources.displayMetrics.widthPixels * 9 / 10 }
+        }
+        instrumentation.waitForIdleSync()
+        val root = instrumentation.uiAutomation.rootInActiveWindow ?: return ""
+        val node = focused(root) ?: return ""
+        return LinkedHashSet<String>().also { texts(node, it) }.joinToString(" ").take(80)
+    }
+
     @Test
     fun tour() {
         val container = app.container
@@ -960,6 +981,74 @@ class DeviceTourTest {
                 assertTrue("Falsche Untertitel wurden 'ausgerichtet': $history", !alignedBefore)
             }
         }
+        // 4f. Schnell hin und her spulen: Bild und Ton müssen danach an derselben Stelle weiterlaufen. Am 23.12. lagen sie nach einem
+        // Rücksprung 40 s bzw. 108 s auseinander, weil der alte Lese-Thread seine letzte Probe noch in den neuen Vorrat gab.
+        if (movie != null) section("seek_storm") {
+            val request = VodRequest(movie.key, HistoryKind.VOD, movie.name, movie.category, movie.poster, movie.url)
+            launchPlayer(PlayerActivity.vodIntent(app, request)).use { scenario ->
+                waitFor(25_000) { scenario.read { it.player?.playbackState } == Player.STATE_READY }
+                // Die Ton-Auswertung absichtlich langsam: So liegt der Sprung fast immer mitten in einer Probe.
+                scenario.onActivity { a -> (a.player as? de.ayutv.player.dna.engine.DnaEnginePlayer)?.audioSink = { _, _, _ -> Thread.sleep(5) } }
+                val targets = longArrayOf(60_000, 2_000, 110_000, 5_000, 40_000, 0, 90_000, 1_000)
+                var worstMs = 0L
+                repeat(2) { round -> targets.forEachIndexed { i, target ->
+                    scenario.onActivity { it.player?.seekTo(target) }
+                    // Mal sofort weiter, mal erst mitten im Anlauf.
+                    if (i % 4 != 3) return@forEachIndexed Thread.sleep(150L + 130L * ((i + round) % 5))
+                    var state = ""
+                    var apart = Long.MAX_VALUE
+                    val together = waitFor(20_000) {
+                        scenario.read { a ->
+                            val dna = a.player as? de.ayutv.player.dna.engine.DnaEnginePlayer
+                            val shown = dna?.shownMs ?: -1L
+                            val position = dna?.currentPosition ?: -1L
+                            state = "ziel=$target bild=$shown uhr=$position zustand=${dna?.playbackState}"
+                            apart = kotlin.math.abs(shown - position)
+                            shown >= 0 && dna?.playbackState == Player.STATE_READY && dna.isPlaying && apart < 3_000 && position - target in -2_500L..30_000L
+                        }
+                    }
+                    // Und es muss dabei bleiben: Ein altes Tonstück verstellte die Uhr erst, wenn es an der Reihe war.
+                    Thread.sleep(1_500)
+                    val later = scenario.read { a -> (a.player as? de.ayutv.player.dna.engine.DnaEnginePlayer)?.let { kotlin.math.abs(it.shownMs - it.currentPosition) } } ?: Long.MAX_VALUE
+                    worstMs = maxOf(worstMs, minOf(apart, 999_999), minOf(later, 999_999))
+                    if (!together || later >= 3_000) {
+                        log("seek_storm: $state später_auseinander=$later")
+                        de.ayutv.player.dna.engine.DnaEngineCore.journal().takeLast(25).forEach { log("seek_storm journal: $it") }
+                    }
+                    assertTrue("Nach dem Spulen laufen Bild und Ton auseinander ($state, später $later ms)", together && later < 3_000)
+                } }
+                log("seek_storm: ok worst_apart_ms=$worstMs")
+            }
+        }
+
+        // 4g. Zurück aus einer Detailseite: Die Auswahl muss wieder auf dem Poster liegen, nicht in der Leiste links.
+        section("back_focus") { ActivityScenario.launch(MainActivity::class.java).use {
+            Thread.sleep(4_000)
+            fun check(what: String, downs: Int) {
+                key(KeyEvent.KEYCODE_DPAD_LEFT, 4)
+                key(KeyEvent.KEYCODE_DPAD_UP, 9)
+                key(KeyEvent.KEYCODE_DPAD_DOWN, downs); key(KeyEvent.KEYCODE_DPAD_CENTER); Thread.sleep(1_500)
+                val category = focusedText()
+                // Kategorie öffnen: Der Fokus geht ins Raster.
+                key(KeyEvent.KEYCODE_DPAD_CENTER); Thread.sleep(1_500)
+                val poster = focusedText()
+                key(KeyEvent.KEYCODE_DPAD_CENTER); Thread.sleep(2_500)
+                val inside = focusedText()
+                shot("45_back_focus_${what}_detail")
+                key(KeyEvent.KEYCODE_BACK)
+                var after = ""
+                val back = waitFor(6_000) { focusedText().also { after = it } == poster && poster.isNotEmpty() }
+                shot("46_back_focus_$what")
+                log("back_focus $what: kategorie='$category' poster='$poster' detail='$inside' danach='$after'")
+                assertTrue("$what: kein Poster ausgewählt ('$category' → '$poster')", poster.isNotEmpty() && poster != category)
+                assertTrue("$what: Detailseite ohne Auswahl ('$inside')", inside.isNotEmpty() && inside != poster && inside !in de.ayutv.ui.Section.entries.map { it.label })
+                assertTrue("$what: Auswahl nach Zurück auf '$after' statt '$poster'", back)
+                key(KeyEvent.KEYCODE_BACK); Thread.sleep(800)
+            }
+            check("filme", de.ayutv.ui.Section.MOVIES.ordinal)
+            check("serien", de.ayutv.ui.Section.SERIES.ordinal)
+        } }
+
         // 5. Serienfolge über Xtream abspielen
         episodes.firstOrNull()?.let { (episode, url) -> section("episode") {
             val series = seriesList.first()
@@ -1613,6 +1702,71 @@ class DeviceTourTest {
             } finally {
                 runCatching { scenario.close() }
                 Thread.sleep(1_000)
+            }
+        } }
+        // Player immer wieder öffnen und mitten im Bild verlassen: Danach muss der Bild-Decoder jedes Mal frei sein. Auf dem Fire TV
+        // des Nutzers hing er nach dem Verlassen, der nächste Sender war grün, dann das ganze Gerät (Kurzbericht 23.12. 23:20).
+        liveChannels.firstOrNull { it.name == "HD Test 50fps" }?.let { hd -> section("dna_leave") {
+            var slowest = 0L
+            for (round in 1..6) {
+                val scenario = launchPlayer(PlayerActivity.liveIntent(app, hd.key, null))
+                val picture = try {
+                    waitFor(20_000) { dnaPicture() }.also { Thread.sleep(300L * round) }
+                } finally {
+                    runCatching { scenario.close() }
+                }
+                assertTrue("Runde $round: kein Bild", picture)
+                val left = System.nanoTime()
+                val free = waitFor(3_000) { de.ayutv.player.dna.engine.DnaEngineCore.decoderReleaseMs() == 0L }
+                slowest = maxOf(slowest, (System.nanoTime() - left) / 1_000_000)
+                assertTrue("Runde $round: Bild-Decoder nach dem Verlassen nicht frei", free)
+            }
+            val journal = de.ayutv.player.dna.engine.DnaEngineCore.journal()
+            val stuck = journal.filter { "gab die Bildfläche in" in it || "kein neuer daneben" in it }
+            val waits = journal.filter { "Bildfläche nach" in it }
+            log("dna_leave: 6 Runden, Decoder frei spätestens $slowest ms danach, gewartet: ${waits.ifEmpty { listOf("nie über 200 ms") }}")
+            assertTrue("Decoder ließ die Bildfläche nicht los: $stuck", stuck.isEmpty())
+        } }
+        // Hängt der Bild-Decoder in der Freigabe: App neu starten und denselben Sender wieder öffnen, aber nicht im Kreis. Den
+        // Prozess wirklich beenden kann nur das Skript (sonst endete dieser Test mit), hier zählt, was der Player verlangt.
+        liveChannels.firstOrNull { it.name == "HD Test 50fps" }?.let { hd -> section("dna_hang") {
+            val restart = de.ayutv.player.AppRestart
+            val open = restart.open
+            val asked = java.util.concurrent.LinkedBlockingQueue<android.content.Intent>()
+            val ticket = de.ayutv.player.dna.engine.DnaEngineCore.decoderReleases.begin()
+            try {
+                restart.open = { _, intent -> asked.add(intent) }
+                restart.mark(app, 0)
+                Thread.sleep(4_500)
+                fun play(): Pair<android.content.Intent?, String?> {
+                    val scenario = launchPlayer(PlayerActivity.liveIntent(app, hd.key, null))
+                    try {
+                        var intent = asked.poll(10, java.util.concurrent.TimeUnit.SECONDS)
+                        val byEngine = intent != null || scenario.read { it.fatalError }
+                        // Der Software-Decoder des Emulators kann nicht hängen, dafür fragt die Engine nicht nach.
+                        if (!byEngine) {
+                            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                                (container.foreground?.get() as? PlayerActivity)?.onDecoderHung("Rundgang")
+                            }
+                            intent = asked.poll(2, java.util.concurrent.TimeUnit.SECONDS)
+                        }
+                        log("dna_hang: erkannt von ${if (byEngine) "der Engine" else "Hand"}, Neustart ${intent != null}")
+                        return intent to if (intent == null) scenario.read { it.message } else null
+                    } finally {
+                        runCatching { scenario.close() }
+                    }
+                }
+                val first = play().first
+                assertEquals("de.ayutv.player.RestartActivity", first?.component?.className)
+                assertEquals(hd.key, first?.getStringExtra("channel_key"))
+                assertEquals(android.os.Process.myPid(), first?.getIntExtra(de.ayutv.player.RestartActivity.EXTRA_PID, 0))
+                val (second, message) = play()
+                assertTrue("Neustart im Kreis", second == null)
+                assertEquals(de.ayutv.player.RestartActivity.DECODER_RESTART_TEXT, message)
+            } finally {
+                de.ayutv.player.dna.engine.DnaEngineCore.decoderReleases.done(ticket)
+                restart.open = open
+                restart.mark(app, 0)
             }
         } }
         liveChannels.firstOrNull { it.name == "HD Test 50fps" }?.let { hd -> section("dna_timeshift") {

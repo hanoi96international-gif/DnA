@@ -134,6 +134,33 @@ class DlnaRelay(
     private val segments = object : LinkedHashMap<String, Pair<ByteArray, String>>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<ByteArray, String>>?) = size > 40
     }
+
+    /** Höchstens [SEGMENT_CACHE_BYTES] behalten (die letzten zwei immer): 40 Stücke in 4K wären bis zu 1 GB. Unter [segments]. */
+    private fun trimSegments() {
+        var total = segments.values.sumOf { it.first.size.toLong() }
+        val oldest = segments.entries.iterator()
+        while (total > SEGMENT_CACHE_BYTES && segments.size > 2 && oldest.hasNext()) {
+            total -= oldest.next().value.first.size
+            oldest.remove()
+        }
+    }
+
+    /** Laufende Abrufe beim Anbieter: [close] bricht sie ab. */
+    private val calls = java.util.concurrent.ConcurrentHashMap.newKeySet<okhttp3.Call>()
+
+    /**
+     * Abruf beim Anbieter. Endet die Übertragung, wird er sofort getrennt: Schickt der Anbieter gerade nichts, blieb die
+     * Verbindung sonst bis zu 20 s offen – bei nur einer erlaubten wurde das Weiterschauen am Handy so lange abgelehnt.
+     */
+    private inline fun <T> fetch(call: okhttp3.Call, use: (okhttp3.Response) -> T): T {
+        calls += call
+        try {
+            if (closed) call.cancel()
+            return call.execute().use(use)
+        } finally {
+            calls -= call
+        }
+    }
     private val loading = HashMap<String, java.util.concurrent.CompletableFuture<Pair<ByteArray, String>?>>()
 
     /** Jede Verbindung des Fernsehers, auch nur Nachfragen (HEAD): zeigt, ob er das Handy überhaupt erreicht. */
@@ -174,6 +201,7 @@ class DlnaRelay(
         closed = true
         synchronized(window) { (window as Object).notifyAll() }
         synchronized(feedLock) { feed?.stop(); feed = null }
+        calls.forEach { it.cancel() }
         runCatching { server.close() }
         clients.forEach { runCatching { it.close() } }
         remux?.close()
@@ -263,7 +291,7 @@ class DlnaRelay(
     }.build()
 
     private fun relayDirect(out: OutputStream, range: String?) {
-        http.newCall(request(source, if (live) null else range)).execute().use { response ->
+        fetch(http.newCall(request(source, if (live) null else range))) { response ->
             if (!response.isSuccessful) {
                 lastError = "Anbieter antwortet mit ${response.code}"
                 respond(out, "502 Bad Gateway", mapOf("Content-Length" to "0", "Connection" to "close"))
@@ -411,6 +439,7 @@ class DlnaRelay(
 
     private fun relayLive(out: OutputStream) {
         val current = synchronized(feedLock) {
+            if (closed) return
             feed?.takeIf { !it.ended && it.failed == null } ?: LiveFeed().also { feed = it }
         }
         current.serve(out)
@@ -421,12 +450,19 @@ class DlnaRelay(
         val sent = LinkedHashSet<String>()
         var headerSent = false
         var first = true
+        var missed = 0
         while (!closed) {
             val text = fetchText(playlist) ?: run {
                 lastError = lastError ?: "Wiedergabeliste nicht erreichbar"
+                // Läuft schon: Ein kurzer Aussetzer beim Anbieter darf die Übertragung nicht gleich beenden.
+                if (headerSent && ++missed <= 5) {
+                    Thread.sleep(1_000L * missed)
+                    continue
+                }
                 if (!headerSent) respond(out, "502 Bad Gateway", mapOf("Content-Length" to "0", "Connection" to "close"))
                 return
             }
+            missed = 0
             val parsed = Hls.parse(text, playlist)
             if (parsed.variant != null) {
                 playlist = parsed.variant
@@ -446,9 +482,7 @@ class DlnaRelay(
             first = false
             for (segment in fresh) {
                 if (closed) return
-                http.newCall(request(segment)).execute().use { response ->
-                    if (response.isSuccessful) copy(response.body.byteStream(), out, closeAtEnd = false)
-                }
+                relaySegment(segment, out)
                 sent += segment
                 if (sent.size > 200) sent.remove(sent.first())
             }
@@ -458,8 +492,34 @@ class DlnaRelay(
         }
     }
 
+    /** Ein Stück an den Fernseher. Fällt es beim Anbieter aus, geht es mit dem nächsten weiter; bricht der Fernseher ab, endet alles. */
+    private fun relaySegment(segment: String, out: OutputStream) {
+        var writing = false
+        try {
+            fetch(http.newCall(request(segment))) { response ->
+                if (!response.isSuccessful) {
+                    lastError = "Anbieter antwortet mit ${response.code}"
+                    return
+                }
+                val input = response.body.byteStream()
+                val buffer = ByteArray(64 * 1024)
+                while (!closed) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    writing = true
+                    out.write(buffer, 0, n)
+                    writing = false
+                    bytes.addAndGet(n.toLong())
+                }
+            }
+        } catch (e: java.io.IOException) {
+            if (writing || closed) throw e
+            lastError = "Stück nicht geladen (${e.javaClass.simpleName})"
+        }
+    }
+
     private fun fetchText(url: String): String? = runCatching {
-        http.newCall(request(url)).execute().use { if (it.isSuccessful) it.body.string() else { lastError = "Anbieter antwortet mit ${it.code}"; null } }
+        fetch(http.newCall(request(url))) { if (it.isSuccessful) it.body.string() else { lastError = "Anbieter antwortet mit ${it.code}"; null } }
     }.getOrElse { lastError = "Anbieter nicht erreichbar (${it.javaClass.simpleName})"; null }
 
     // ------------------------------------------------------------------ HLS als HLS (für LG webOS)
@@ -806,15 +866,17 @@ class DlnaRelay(
                         if (closed || generation != switchGeneration) break
                         // Schon beim Laden in Teile (je etwa 1 s): Beim Start geht jeder gleich raus, sobald er da ist –
                         // der Fernseher bekommt nach dem Umschalten so nach gut einer Sekunde Bild das erste.
-                        downloadParts(segment.second, segment.first, generation) { part ->
+                        val whole = downloadParts(segment.second, segment.first, generation) { part ->
                             synchronized(window) {
                                 if (generation != switchGeneration) return@synchronized
-                                val discontinuity = pendingDiscontinuity
+                                val discontinuity = pendingDiscontinuity || part.jump
                                 pendingDiscontinuity = false
                                 if (starting && index == 0) publish(part, discontinuity) else backlog.addLast(part to discontinuity)
                                 (window as Object).notifyAll()
                             }
                         }
+                        // Es fehlt ein Stück: Der Fernseher muss wissen, dass die Zeit hier nicht nahtlos weiterläuft.
+                        if (!whole) synchronized(window) { if (generation == switchGeneration) pendingDiscontinuity = true }
                     }
                 }
             }
@@ -830,6 +892,7 @@ class DlnaRelay(
      */
     private fun feedTs(generation: Int) {
         var starting = true
+        var failures = 0
         while (!closed && generation == switchGeneration) {
             val ok = runCatching {
                 val call = http.newCall(request(source))
@@ -838,10 +901,10 @@ class DlnaRelay(
                     call.cancel()
                     return
                 }
-                call.execute().use { r ->
+                fetch(call) { r ->
                     if (!r.isSuccessful) {
                         lastError = "Anbieter antwortet mit ${r.code}"
-                        return@use false
+                        return@fetch false
                     }
                     lastError = null
                     val splitter = TsSplitter.Progressive(TsSplitter.TARGET_SECONDS)
@@ -853,7 +916,7 @@ class DlnaRelay(
                         fetched.addAndGet(n.toLong())
                         for (part in splitter.feed(buffer, 0, n)) synchronized(window) {
                             if (generation == switchGeneration) {
-                                val discontinuity = pendingDiscontinuity
+                                val discontinuity = pendingDiscontinuity || part.jump
                                 pendingDiscontinuity = false
                                 if (starting) {
                                     publish(part, discontinuity)
@@ -863,7 +926,12 @@ class DlnaRelay(
                             }
                         }
                         publishDue()
+                        if (splitter.unusable) {
+                            lastError = "Der Sender liefert keinen Strom, den der Fernseher annimmt"
+                            return@fetch false
+                        }
                     }
+                    failures = 0
                     true
                 }
             }.getOrElse {
@@ -873,7 +941,12 @@ class DlnaRelay(
             if (closed || generation != switchGeneration) return
             // Abgebrochen: neu verbinden, der neue Strom setzt mit einer Bruchstelle an.
             synchronized(window) { pendingDiscontinuity = true }
-            runCatching { Thread.sleep(if (ok) 300L else 1_500L) }
+            // Lehnt der Anbieter ab, immer seltener fragen (bis alle 15 s): Dauernde Versuche halten manche Sperre aufrecht.
+            val until = System.currentTimeMillis() + if (ok) 300L else (1_500L * ++failures).coerceAtMost(15_000L)
+            while (!closed && generation == switchGeneration && System.currentTimeMillis() < until) {
+                publishDue()
+                runCatching { Thread.sleep(150) }
+            }
         }
     }
 
@@ -924,16 +997,16 @@ class DlnaRelay(
             call.cancel()
             return false
         }
-        call.execute().use { r ->
+        fetch(call) { r ->
             if (!r.isSuccessful) {
                 lastError = "Anbieter antwortet mit ${r.code}"
-                return@use false
+                return@fetch false
             }
             val splitter = TsSplitter.Progressive(seconds)
             val input = r.body.byteStream()
             val buffer = ByteArray(64 * 1024)
             while (true) {
-                if (closed || generation != switchGeneration) return@use false
+                if (closed || generation != switchGeneration) return@fetch false
                 val n = input.read(buffer)
                 if (n < 0) break
                 // Mitzählen: Die Anzeige zeigt so schon während des Ladens, dass Daten kommen.
@@ -941,7 +1014,7 @@ class DlnaRelay(
                 splitter.feed(buffer, 0, n).forEach(onPart)
                 publishDue()
             }
-            if (closed || generation != switchGeneration) return@use false
+            if (closed || generation != switchGeneration) return@fetch false
             splitter.finish().forEach(onPart)
             true
         }
@@ -978,7 +1051,7 @@ class DlnaRelay(
     }
 
     private fun fetchList(url: String): Pair<String, String>? = runCatching {
-        http.newCall(request(url)).execute().use { r ->
+        fetch(http.newCall(request(url))) { r ->
             if (!r.isSuccessful) {
                 lastError = "Anbieter antwortet mit ${r.code}"
                 null
@@ -1025,7 +1098,7 @@ class DlnaRelay(
 
     private fun servePlaylist(url: String, out: OutputStream, head: Boolean, top: Boolean = false, shadow: Boolean = false) {
         val loaded: Pair<String, String>? = runCatching {
-            http.newCall(request(url)).execute().use { r ->
+            fetch(http.newCall(request(url))) { r ->
                 if (!r.isSuccessful) {
                     lastError = "Anbieter antwortet mit ${r.code}"
                     null
@@ -1075,7 +1148,7 @@ class DlnaRelay(
         }
         if (mine) {
             val result = runCatching {
-                http.newCall(request(url)).execute().use { r ->
+                fetch(http.newCall(request(url))) { r ->
                     if (!r.isSuccessful) {
                         lastError = "Anbieter antwortet mit ${r.code}"
                         null
@@ -1088,7 +1161,10 @@ class DlnaRelay(
             }.onFailure { lastError = "Stück nicht geladen (${it.javaClass.simpleName})" }.getOrNull()
             synchronized(segments) {
                 loading.remove(url)
-                if (result != null) segments[url] = result
+                if (result != null) {
+                    segments[url] = result
+                    trimSegments()
+                }
             }
             future.complete(result)
         }
@@ -1132,7 +1208,7 @@ class DlnaRelay(
         out.flush()
     }
 
-    private fun copy(input: InputStream, out: OutputStream, closeAtEnd: Boolean = true) {
+    private fun copy(input: InputStream, out: OutputStream) {
         val buffer = ByteArray(64 * 1024)
         while (!closed) {
             val n = input.read(buffer)
@@ -1140,7 +1216,7 @@ class DlnaRelay(
             out.write(buffer, 0, n)
             bytes.addAndGet(n.toLong())
         }
-        if (closeAtEnd) out.flush()
+        out.flush()
     }
 
     private fun readLine(input: InputStream): String? {
@@ -1380,7 +1456,7 @@ class DlnaRelay(
                 var best: Pair<Long, String>? = null
                 lines.forEachIndexed { i, line ->
                     if (!line.startsWith("#EXT-X-STREAM-INF")) return@forEachIndexed
-                    val bandwidth = Regex("""BANDWIDTH=(\d+)""").find(line)?.groupValues?.get(1)?.toLongOrNull() ?: 0
+                    val bandwidth = Regex("""(?:^|[:,])BANDWIDTH=(\d+)""").find(line)?.groupValues?.get(1)?.toLongOrNull() ?: 0
                     val uri = lines.getOrNull(i + 1)?.takeIf { !it.startsWith("#") } ?: return@forEachIndexed
                     if (best == null || bandwidth > best!!.first) best = bandwidth to resolve(uri)
                 }
@@ -1406,6 +1482,9 @@ private const val MAX_BACKLOG_SECONDS = 20.0
 /** Liegt der Fernseher mehr als so viele Sekunden hinter dem Rand der Liste, springt er nach vorn ([DlnaRelay.catchUp]). */
 private const val MAX_TV_LAG_SECONDS = 15.0
 private const val KEEP_AHEAD_SECONDS = 4.0
+
+/** Zwischenspeicher für Stücke, die Fernseher und mitlesender Player teilen. */
+private const val SEGMENT_CACHE_BYTES = 96L * 1024 * 1024
 
 /** Ringpuffer für Live-Weiterleitung: 8 MB (bei 20 Mbit/s gut 3 s), neue Abrufe beginnen bis 1 MB vor dem neuesten Stand. */
 private const val RING_BYTES = 8 * 1024 * 1024

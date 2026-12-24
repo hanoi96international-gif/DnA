@@ -30,7 +30,7 @@ class LiveReconnectTest {
             samples += sample
             last = maxOf(last, sample.timeUs + sample.durationUs)
         }
-        override fun onEnded() = Unit
+        override fun onEnded(gen: Int) = Unit
         override fun onError(message: String, fatal: Boolean) { done.countDown() }
         override fun onInfo(text: String) = Unit
         override fun onReconnect() = Unit
@@ -177,7 +177,7 @@ class LiveReconnectTest {
             override fun onPrepared(durationUs: Long, seekable: Boolean, live: Boolean) = Unit
             override fun onTracks(tracks: List<Track>) = Unit
             override fun onSample(sample: Sample, gen: Int) { if (gen == generation.get()) samples.incrementAndGet() }
-            override fun onEnded() = Unit
+            override fun onEnded(gen: Int) = Unit
             override fun onError(message: String, fatal: Boolean) { if (fatal) errors += message }
             override fun onInfo(text: String) = Unit
             override fun onReconnect() = Unit

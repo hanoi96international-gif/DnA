@@ -243,6 +243,9 @@ class OnDeviceTranslator(
             .apply { if (have > 0) header("Range", "bytes=$have-") }
             .build()
         http.newCall(request).execute().use { response ->
+            // Hinter dem Ende gefragt: Die Teildatei ist schon vollständig oder unbrauchbar (App im falschen Moment beendet).
+            // Neu anfangen, sonst scheiterte jeder weitere Versuch genauso.
+            if (response.code == 416) part.delete()
             if (!response.isSuccessful) throw IOException("Übersetzungsmodell nicht erreichbar (HTTP ${response.code})")
             val append = response.code == 206
             if (append) progress(have)

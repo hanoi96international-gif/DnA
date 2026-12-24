@@ -1,5 +1,6 @@
 package de.ayutv.ui.sport
 
+import de.ayutv.ui.components.focusNow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
@@ -267,7 +268,7 @@ fun SportScreen() {
                         style = MaterialTheme.typography.titleMedium, color = AyuColors.Accent,
                         modifier = Modifier.padding(bottom = 6.dp),
                     )
-                    TableView(table, teams)
+                    TableView(table, teams, (filter as SportFilter.Table).league)
                 }
                 events == null -> Text("Spiele werden gesucht …", color = AyuColors.TextSecondary, fontSize = 16.sp, modifier = Modifier.padding(top = 12.dp))
                 shown.isEmpty() -> EmptyHint(
@@ -461,7 +462,7 @@ private fun Crest(url: String?, team: String, size: Int = 26) {
 
 /** Tabelle: Platz, Wappen, Verein, Spiele, S/U/N, Tore, Differenz, Punkte. Gefolgte Vereine hervorgehoben. */
 @Composable
-private fun TableView(rows: List<de.ayutv.data.sport.LeagueTable.Row>?, followed: Set<String>) {
+private fun TableView(rows: List<de.ayutv.data.sport.LeagueTable.Row>?, followed: Set<String>, league: String) {
     when {
         rows == null -> Text("Tabelle wird geladen …", color = AyuColors.TextSecondary, fontSize = 16.sp, modifier = Modifier.padding(top = 12.dp))
         rows.isEmpty() -> EmptyHint("Keine Tabelle", "OpenLigaDB ist gerade nicht erreichbar. Gleich noch einmal versuchen.")
@@ -478,12 +479,11 @@ private fun TableView(rows: List<de.ayutv.data.sport.LeagueTable.Row>?, followed
             }
             items(rows, key = { it.team }) { r ->
                 val mine = followed.any { Teams.plays(it, r.team, r.short) }
-                // Zone: Champions League (1–4) grün, Abstieg (die letzten 2) rot, Relegation (drittletzter) orange.
-                val zone = when {
-                    r.rank <= 4 -> Color(0xFF2ECC71)
-                    r.rank > rows.size - 2 -> Color(0xFFE74C3C)
-                    r.rank == rows.size - 2 -> Color(0xFFF39C12)
-                    else -> Color.Transparent
+                val zone = when (de.ayutv.data.sport.LeagueTable.zone(league, r.rank, rows.size)) {
+                    de.ayutv.data.sport.LeagueTable.Zone.TOP -> Color(0xFF2ECC71)
+                    de.ayutv.data.sport.LeagueTable.Zone.PLAYOFF -> Color(0xFFF39C12)
+                    de.ayutv.data.sport.LeagueTable.Zone.DOWN -> Color(0xFFE74C3C)
+                    null -> Color.Transparent
                 }
                 Surface(
                     onClick = {},
@@ -551,8 +551,8 @@ private fun FollowDialog(
     androidx.activity.compose.BackHandler(onBack = onDismiss)
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) {
-        repeat(5) {
-            if (runCatching { first.requestFocus() }.isSuccess) return@LaunchedEffect
+        repeat(20) {
+            if (first.focusNow()) return@LaunchedEffect
             delay(16)
         }
     }

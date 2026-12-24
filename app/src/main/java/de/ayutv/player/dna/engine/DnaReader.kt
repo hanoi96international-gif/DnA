@@ -28,9 +28,9 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
         fun onTracks(tracks: List<Track>)
         /** Probe in Medienzeit. */
         fun onSample(sample: Sample, gen: Int)
-        fun onEnded()
+        fun onEnded(gen: Int)
         /** Lesen mitten im Film endgültig gescheitert (Verbindung weg): Der Vorrat läuft noch aus, das Ende ist es nicht. */
-        fun onBroken(message: String) = onEnded()
+        fun onBroken(message: String, gen: Int) = onEnded(gen)
         fun onError(message: String, fatal: Boolean)
         fun onInfo(text: String)
         /** Live neu verbunden: Decoder frisch ab dem nächsten Schlüsselbild. */
@@ -163,6 +163,11 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                     n += k
                 }
                 val text = String(head, 0, n.coerceAtMost(16), Charsets.ISO_8859_1)
+                foreignFormat(text)?.takeIf { !liveHint }?.let { format ->
+                    // Früher wie MPEG-TS gelesen: Die App lud 25 s lang den Film herunter, ohne etwas zu finden, und das zweimal.
+                    if (sink.alive(gen)) sink.onError("Dateiformat $format nicht unterstützt", fatal = true)
+                    return null
+                }
                 when {
                     text.startsWith("#EXTM3U") -> SourceKind.HLS
                     MkvDemuxer.sniff(head) || Mp4Demuxer.sniff(head) -> SourceKind.CONTAINER
@@ -333,7 +338,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 val sample = demuxer.read() ?: break
                 sink.onSample(sample, gen)
             }
-            if (sink.alive(gen)) sink.onEnded()
+            if (sink.alive(gen)) sink.onEnded(gen)
         } catch (e: InterruptedException) {
             return
         } catch (e: Exception) {
@@ -342,9 +347,9 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
             when {
                 container == null -> sink.onError("Datei lässt sich nicht lesen (${e.message})", fatal = true)
                 // Datei hört mitten in einer Probe auf (unvollständig hochgeladen): Mehr gibt es nicht.
-                e is java.io.EOFException -> sink.onEnded()
+                e is java.io.EOFException -> sink.onEnded(gen)
                 // Früher galt das als Ende des Films: Er schloss sich mittendrin bzw. die nächste Folge begann.
-                else -> sink.onBroken("Verbindung zum Film abgebrochen (${e.message})")
+                else -> sink.onBroken("Verbindung zum Film abgebrochen (${e.message})", gen)
             }
         }
     }
@@ -387,13 +392,13 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 if (n < buffer.size) break
             }
             demuxer.flush()
-            if (sink.alive(gen)) sink.onEnded()
+            if (sink.alive(gen)) sink.onEnded(gen)
         } catch (e: InterruptedException) {
             return
         } catch (e: Exception) {
             if (!sink.alive(gen)) return
             if (tsFileBaseUs == Long.MIN_VALUE) sink.onError("Datei lässt sich nicht lesen (${e.message})", fatal = true)
-            else sink.onBroken("Verbindung zum Film abgebrochen (${e.message})")
+            else sink.onBroken("Verbindung zum Film abgebrochen (${e.message})", gen)
         }
     }
 
@@ -440,7 +445,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
             durationUs = if (loader.live) -1 else loader.media?.durationUs ?: -1
             seekable = !loader.live && durationUs > 0
             sink.onPrepared(durationUs, seekable, loader.live)
-            var segment = loader.firstSegment(startUs) ?: run { sink.onEnded(); return }
+            var segment = loader.firstSegment(startUs) ?: run { sink.onEnded(gen); return }
             // Live: lückenlos, auch wenn die Uhr ohne Ankündigung springt. Filme: Stelle des Abschnitts in der Liste.
             val timeline = if (loader.live) liveTimeline(gen) else null
             fun deliver(sample: Sample) = if (timeline != null) timeline.accept(sample) else sink.onSample(rebase(sample), gen)
@@ -486,7 +491,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 segment = loader.nextSegment() ?: break
             }
             tsDemuxer.flush()
-            if (sink.alive(gen)) sink.onEnded()
+            if (sink.alive(gen)) sink.onEnded(gen)
         } catch (e: InterruptedException) {
             return
         } catch (e: Exception) {
@@ -497,6 +502,15 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
     }
 
     companion object {
+        /** Film in einem Format, das die Engine nicht liest – erkannt am Dateianfang; null = lesbar oder unbekannt. */
+        internal fun foreignFormat(head: String): String? = when {
+            head.startsWith("RIFF") && head.startsWith("AVI ", 8) -> "AVI"
+            head.startsWith("FLV") -> "FLV"
+            head.startsWith("0&\u00B2u\u008Ef\u00CF\u0011") -> "WMV"
+            head.startsWith(".RMF") -> "RealMedia"
+            else -> null
+        }
+
         private const val TAG = "DnaReader"
         private const val MAX_ATTEMPTS = 8
         /** Kopf einer Datei lesen: kann der Server nicht springen, höchstens so weit überlesen (Anfang größer Kopfdaten). */

@@ -51,4 +51,15 @@ class StreamingAppsTest {
             assertTrue(a.name, a.tvPackages.isNotEmpty() && a.phonePackages.isNotEmpty() && a.web.startsWith(Hid.s("LBo1XSdsOHU=")))
         }
     }
+
+    /** Eine ausgeblendete App zählt beim Verschieben nicht mit (sonst tauschte die App scheinbar gar nicht). */
+    @Test
+    fun moveSkipsHiddenApps() {
+        val all = StreamingApps.arrange(emptyList(), emptySet()).map { it.id }
+        val (a, b, c) = all
+        assertEquals(listOf(c, a, b) + all.drop(3), StreamingApps.move(all, c, -1, hidden = setOf(b)))
+        assertEquals(listOf(b, c, a) + all.drop(3), StreamingApps.move(all, a, 1, hidden = setOf(b)))
+        // Schon ganz vorn unter den sichtbaren: bleibt.
+        assertEquals(all, StreamingApps.move(all, b, -1, hidden = setOf(a)))
+    }
 }

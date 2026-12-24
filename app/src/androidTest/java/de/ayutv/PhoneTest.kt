@@ -120,7 +120,20 @@ class PhoneTest {
             val insets = androidx.core.view.ViewCompat.getRootWindowInsets(activity.window.decorView)
             hidden = insets?.isVisible(androidx.core.view.WindowInsetsCompat.Type.navigationBars()) == false
         }
-        return hidden
+        return hidden && !systemKeysOnScreen()
+    }
+
+    /**
+     * Liegt die Leiste mit Zurück/Home wirklich noch unten auf dem Schirm? Die App gilt schon als „ausgeblendet“, sobald sie es
+     * verlangt – unter Last blendet das System erst später aus. Lauf vom 23.12. auf main: Der Tipp auf „Live TV“ traf „Zurück“,
+     * danach war der Startbildschirm zu sehen und alles Weitere schlug fehl.
+     */
+    private fun systemKeysOnScreen(): Boolean {
+        val screen = app.resources.displayMetrics.let { maxOf(it.heightPixels, it.widthPixels) }
+        return automation.windows.any { window ->
+            val r = Rect().also(window::getBoundsInScreen)
+            window.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM && r.height() in 1..screen / 6 && r.top > screen / 2
+        }
     }
 
     @Test
@@ -137,6 +150,10 @@ class PhoneTest {
         val channels = runBlocking { container.content.zapList(null, false) }
         log("touchscreen=${app.hasTouchscreen()} channels=${channels.size}")
 
+        // Auch die Fenster des Systems sehen (für [systemKeysOnScreen]).
+        automation.serviceInfo = automation.serviceInfo.apply {
+            flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        }
         automation.setRotation(UiAutomation.ROTATION_FREEZE_0)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             section("start_hochformat") {

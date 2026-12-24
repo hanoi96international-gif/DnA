@@ -9,6 +9,7 @@ import de.ayutv.data.repo.XtreamClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -56,7 +57,7 @@ class PhoneSetupServer(private val container: AppContainer) {
         _state.value = _state.value.copy(url = _state.value.url?.substringBeforeLast('/')?.let { "$it/$pin" })
     }
 
-    fun start() {
+    @Synchronized fun start() {
         if (scope != null) return
         // Ein fehlerhafter oder abgebrochener Browser-Aufruf darf nie die App beenden.
         val newScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> Log.w(TAG, "Setup-Client", e) })
@@ -69,7 +70,12 @@ class PhoneSetupServer(private val container: AppContainer) {
                 _state.value = State(error = "Einrichtung per Handy nicht möglich: ${it.message}")
                 return@launch
             }
-            socket = server
+            // Einstellungen schon wieder zu, ehe der Anschluss offen war: Er bliebe sonst belegt, solange die App läuft.
+            val wanted = synchronized(this@PhoneSetupServer) { (scope === newScope).also { if (it) socket = server } }
+            if (!wanted) {
+                runCatching { server.close() }
+                return@launch
+            }
             _state.value = State(url = ip?.let { "http://$it:${server.localPort}/$pin" }, error = if (ip == null) "Kein WLAN/LAN gefunden" else null)
             while (true) {
                 val client = runCatching { server.accept() }.getOrNull() ?: break
@@ -92,7 +98,7 @@ class PhoneSetupServer(private val container: AppContainer) {
         }
     }
 
-    fun stop() {
+    @Synchronized fun stop() {
         runCatching { socket?.close() }
         socket = null
         scope?.cancel()
@@ -115,6 +121,11 @@ class PhoneSetupServer(private val container: AppContainer) {
             if (header.startsWith("Content-Type:", ignoreCase = true)) contentType = header.substringAfter(':').trim()
         }
         val route = path.substringBefore('?').trimEnd('/')
+        // Das Symbol fragt jeder Browser von sich aus ab: kein Versuch mit falscher PIN (sonst wechselte sie nach 20 Aufrufen).
+        if (route == "/favicon.ico") {
+            respond(client, 404, "")
+            return
+        }
         if (route != "/$pin" && route != "/$pin/backup" && route != "/$pin/restore" && route != "/$pin/report" && route != "/$pin/report.txt") {
             // Falsche PIN: bremsen, damit sie sich nicht durchprobieren lässt; nach vielen Fehlversuchen neue PIN.
             delay(1_000)
@@ -155,7 +166,8 @@ class PhoneSetupServer(private val container: AppContainer) {
             val raw = ByteArray(length).also { readFully(input, it) }
             val text = multipartFile(raw, contentType) ?: raw.toString(Charsets.UTF_8)
             val password = multipartField(raw, contentType, "backup_password")
-            val line = runCatching { Backup(container).restore(text, password) }
+            // Im Bereich der App: Wer währenddessen die Einstellungen verlässt, bräche sonst mitten im Einspielen ab.
+            val line = runCatching { container.scope.async { Backup(container).restore(text, password) }.await() }
                 .fold({ KeyCheck.Line(true, it) }, { KeyCheck.Line(false, it.message ?: "Sicherung konnte nicht eingespielt werden") })
             _state.value = _state.value.copy(lastSaved = (if (line.ok) "✓ " else "✗ ") + line.text)
             respond(client, 200, page(container.settings.current(), listOf(line)) + guideReport())
@@ -188,8 +200,8 @@ class PhoneSetupServer(private val container: AppContainer) {
             val new1 = field("proxy_host").isNotEmpty()
             val new2 = field("proxy2_host").isNotEmpty()
             field("proxy_host").takeIf { it.isNotEmpty() }?.let { hostPort ->
-                val host = hostPort.substringBeforeLast(':').removePrefix("http://").removePrefix("socks5://").trim()
-                val port = hostPort.substringAfterLast(':', "").toIntOrNull() ?: field("proxy_port").toIntOrNull() ?: next.proxyPort
+                val (host, typed) = de.ayutv.data.net.AppProxy.hostAndPort(hostPort)
+                val port = typed ?: field("proxy_port").toIntOrNull() ?: next.proxyPort
                 next = next.copy(
                     proxyHost = host,
                     proxyPort = port,
@@ -199,8 +211,8 @@ class PhoneSetupServer(private val container: AppContainer) {
             field("proxy_user").takeIf { it.isNotEmpty() }?.let { next = next.copy(proxyUser = it) }
             form["proxy_password"]?.takeIf { it.isNotEmpty() }?.let { next = next.copy(proxyPassword = it) }
             field("proxy2_host").takeIf { it.isNotEmpty() }?.let { hostPort ->
-                val host = hostPort.substringBeforeLast(':').removePrefix("http://").removePrefix("socks5://").trim()
-                val port = hostPort.substringAfterLast(':', "").toIntOrNull() ?: next.proxy2Port
+                val (host, typed) = de.ayutv.data.net.AppProxy.hostAndPort(hostPort)
+                val port = typed ?: next.proxy2Port
                 next = next.copy(
                     proxy2Host = host,
                     proxy2Port = port,

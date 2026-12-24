@@ -172,11 +172,11 @@ object DlnaCast {
         val name = tag(xml, "friendlyName") ?: "Fernseher"
         val service = Regex("""<service>(.*?)</service>""", RegexOption.DOT_MATCHES_ALL).findAll(xml).map { it.groupValues[1] }
             .firstOrNull { tag(it, "serviceType")?.startsWith("urn:schemas-upnp-org:service:AVTransport:") == true } ?: return null
-        val control = tag(service, "controlURL") ?: return null
-        val base = tag(xml, "URLBase") ?: location
+        val control = tag(service, "controlURL")?.let(::unescape) ?: return null
+        val base = tag(xml, "URLBase")?.let(::unescape)?.ifEmpty { null } ?: location
         val rendering = Regex("""<service>(.*?)</service>""", RegexOption.DOT_MATCHES_ALL).findAll(xml).map { it.groupValues[1] }
             .firstOrNull { tag(it, "serviceType")?.startsWith("urn:schemas-upnp-org:service:RenderingControl:") == true }
-        val renderingUrl = rendering?.let { tag(it, "controlURL") }?.let { runCatching { URI(base).resolve(it).toString() }.getOrNull() }
+        val renderingUrl = rendering?.let { tag(it, "controlURL") }?.let(::unescape)?.let { runCatching { URI(base).resolve(it).toString() }.getOrNull() }
         return Renderer(
             unescape(name), location, URI(base).resolve(control).toString(), tag(service, "serviceType")!!,
             renderingUrl, rendering?.let { tag(it, "serviceType") } ?: "urn:schemas-upnp-org:service:RenderingControl:1",
@@ -343,11 +343,6 @@ object DlnaCast {
             """<res protocolInfo="http-get:*:$mime:${features(!live)}">${escape(url)}</res></item></DIDL-Lite>"""
 
     /**
-     * Adressen eines Live-Senders für den Fernseher, beste zuerst: der rohe MPEG-TS-Strom (volle Qualität, keine
-     * Qualitätsstufen, die der Fernseher herunterregeln könnte), danach HLS, falls der Fernseher TS ablehnt.
-     * Bei Xtream gibt es beide unter derselben Adresse mit anderer Endung.
-     */
-    /**
      * HLS-Fassung eines Films oder einer Folge beim Xtream-Anbieter („…/movie/user/pass/123.mkv“ → „…/123.m3u8“).
      * Viele Anbieter liefern sie; der Mediaplayer des LG spielt HLS zuverlässig und zeigt dazu Untertitel. Sonst null.
      */
@@ -357,6 +352,11 @@ object DlnaCast {
         return if (ext.equals("m3u8", true)) null else "$base.m3u8$query"
     }
 
+    /**
+     * Adressen eines Live-Senders für den Fernseher, beste zuerst: der rohe MPEG-TS-Strom (volle Qualität, keine
+     * Qualitätsstufen, die der Fernseher herunterregeln könnte), danach HLS, falls der Fernseher TS ablehnt.
+     * Bei Xtream gibt es beide unter derselben Adresse mit anderer Endung.
+     */
     fun liveUrls(url: String): List<String> {
         val xtream = Regex("""^(.*/live/[^/]+/[^/]+/\d+)\.(ts|m3u8)(\?.*)?$""").find(url) ?: return listOf(url)
         val (base, _, query) = xtream.destructured

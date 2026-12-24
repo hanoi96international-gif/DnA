@@ -31,6 +31,25 @@ object LeagueTable {
 
     val LEAGUES = linkedMapOf("bl1" to "Bundesliga", "bl2" to "2. Bundesliga", "bl3" to "3. Liga")
 
+    /** Farbe eines Platzes: grün (Champions League bzw. Aufstieg), orange (Relegation), rot (Abstieg). */
+    enum class Zone { TOP, PLAYOFF, DOWN }
+
+    /**
+     * Bundesliga: 1–4 Champions League. 2. und 3. Liga: 1–2 Aufstieg, 3 Relegation. Unten in 1. und 2. Liga zwei Absteiger und
+     * ein Relegationsplatz, in der 3. Liga vier Absteiger ohne Relegation. Vorher galten überall die Regeln der Bundesliga.
+     */
+    fun zone(league: String, rank: Int, teams: Int): Zone? {
+        val first = league == "bl1"
+        val down = if (league == "bl3") 4 else 2
+        return when {
+            rank <= (if (first) 4 else 2) -> Zone.TOP
+            !first && rank == 3 -> Zone.PLAYOFF
+            rank > teams - down -> Zone.DOWN
+            league != "bl3" && rank == teams - down -> Zone.PLAYOFF
+            else -> null
+        }
+    }
+
     /** Saison nach ihrem Startjahr: Im Juli beginnt die neue. */
     fun season(now: Long): Int {
         val c = Calendar.getInstance().apply { timeInMillis = now }

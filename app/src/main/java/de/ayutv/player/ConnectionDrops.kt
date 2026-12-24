@@ -13,7 +13,8 @@ class ConnectionDrops {
     @Synchronized fun add(reason: String) {
         val now = android.os.SystemClock.elapsedRealtime()
         list.addLast(Drop(now, reason))
-        while (list.size > 50) list.removeFirst()
+        // Reicht für Stunden: Mit 50 stand im Kurzbericht „neu verbunden 50“, wo es 168-mal war.
+        while (list.size > 2_000) list.removeFirst()
         count++
     }
 

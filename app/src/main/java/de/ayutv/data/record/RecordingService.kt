@@ -40,6 +40,8 @@ class RecordingService : Service() {
     private val jobs = HashMap<String, Job>()
     private var watcher: Job? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    /** Sonst drosselt das Gerät im Standby das WLAN, und die Aufnahme reißt ab. */
+    private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
 
     private val recordings get() = (application as AyuApp).container.recordings
     private val http by lazy {
@@ -58,6 +60,16 @@ class RecordingService : Service() {
                 setReferenceCounted(false)
                 acquire(12 * 60 * 60_000L)
             }
+        }
+        if (wifiLock == null) {
+            @Suppress("DEPRECATION")
+            wifiLock = runCatching {
+                applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
+                    ?.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "dnatv:recording")?.apply {
+                        setReferenceCounted(false)
+                        acquire()
+                    }
+            }.getOrNull()
         }
         if (watcher == null) watcher = scope.launch { recordings.all.collectLatest { refresh(it) } }
         return START_STICKY
@@ -120,7 +132,9 @@ class RecordingService : Service() {
         // Beginnt die Uhr des Senders neu, läuft sie in der Datei trotzdem weiter (sonst falsche Dauer und Rücksprünge).
         val continuity = TsContinuity()
         runCatching { continuity.resume(file) }.onFailure { Log.w(TAG, "Ende der Aufnahme nicht lesbar", it) }
-        while (scope.isActive && System.currentTimeMillis() < r.until && recordings.all.value.any { it.id == r.id }) {
+        // Ende laut Liste, nicht laut Auftrag: Von Hand beendet oder gelöscht gilt sofort.
+        fun wanted() = System.currentTimeMillis() < (recordings.all.value.firstOrNull { it.id == r.id }?.until ?: 0L)
+        while (scope.isActive && wanted()) {
             if (recordings.freeBytes() < MIN_FREE) throw IOException("Speicher voll")
             replay.reconnected()
             try {
@@ -137,7 +151,7 @@ class RecordingService : Service() {
                             out.write(b, o, l)
                             written += l
                         }
-                        while (System.currentTimeMillis() < r.until) {
+                        while (wanted()) {
                             val n = input.read(buffer)
                             if (n < 0) break
                             replay.process(buffer, 0, n) { b, o, l -> if (replay.isTs) continuity.process(b, o, l, write) else write(b, o, l) }
@@ -145,21 +159,25 @@ class RecordingService : Service() {
                             if (written - reported > REPORT_EVERY) {
                                 reported = written
                                 recordings.update(r.id) { it.copy(bytes = written) }
-                                if (recordings.all.value.none { it.id == r.id }) return
                             }
                         }
                         continuity.flush(write)
                         // Leere Antwort (Sender gestört, Anbieter-Limit): als Fehlversuch mit Pause zählen. Sonst fragte die
                         // Aufnahme bis zu ihrem Ende ohne Pause neu an.
-                        if (written == before && System.currentTimeMillis() < r.until) throw IOException("Sender liefert nichts")
+                        if (written == before && wanted()) throw IOException("Sender liefert nichts")
                     }
                 }
             } catch (e: IOException) {
                 // Kam noch nie etwas, ist der Fehler echt. Läuft die Aufnahme schon, nach langem Ausfall jede Minute weiter
                 // versuchen: Bisher endete eine Aufnahme nach gut vier Minuten Störung, der Rest der Sendung fehlte.
-                if (++failures > MAX_FAILURES && file.length() == 0L) throw e
+                failures++
+                if (Recordings.givesUp(failures, file.length() == 0L, r.start, System.currentTimeMillis())) throw e
                 Log.w(TAG, "Aufnahme ${r.title}: ${e.message}, neuer Versuch")
-                delay(if (failures > MAX_FAILURES) 60_000L else minOf(1_000L * failures, 10_000L))
+                // Vor der ersten Minute Bild höchstens 20 s Pause, sonst fehlt der Anfang eines spät beginnenden Senders.
+                val pause = if (failures > MAX_FAILURES) (if (file.length() == 0L) 20_000L else 60_000L) else minOf(1_000L * failures, 10_000L)
+                // In kurzen Schritten: Von Hand beendet soll nicht noch eine Minute „läuft“ heißen.
+                val until = System.currentTimeMillis() + pause
+                while (System.currentTimeMillis() < until && wanted()) delay(500)
             }
         }
     }
@@ -230,9 +248,16 @@ class RecordingService : Service() {
         }.onFailure { Log.w(TAG, "Vordergrund nicht möglich", it) }
     }
 
+    /** Ab Android 15 nach 6 Stunden am Tag: ohne Vordergrund weiter aufnehmen, sonst beendete Android die ganze App. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        @Suppress("DEPRECATION")
+        stopForeground(true)
+    }
+
     override fun onDestroy() {
         scope.cancel()
         runCatching { wakeLock?.release() }
+        runCatching { wifiLock?.release() }
         super.onDestroy()
     }
 
@@ -244,7 +269,7 @@ class RecordingService : Service() {
         private const val MIN_FREE = 500L * 1024 * 1024
         private const val MIN_USEFUL = 5L * 1024 * 1024
         private const val REPORT_EVERY = 4L * 1024 * 1024
-        private const val MAX_FAILURES = 30
+        private const val MAX_FAILURES = Recordings.MAX_FAILURES
 
         fun start(context: Context) {
             val intent = Intent(context, RecordingService::class.java).setAction(ACTION_CHECK)

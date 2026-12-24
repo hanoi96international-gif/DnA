@@ -239,7 +239,7 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
         val path = url.substringBefore('?').lowercase()
         if ("/movie/" in path || "/series/" in path) return false
         val ext = path.substringAfterLast('/').substringAfterLast('.', "")
-        return ext !in setOf("mkv", "mp4", "m4v", "mov", "avi", "webm")
+        return ext !in setOf("mkv", "mp4", "m4v", "mov", "avi", "webm", "wmv", "flv", "mpg", "mpeg")
     }
 
     /** Technische Angaben zum laufenden Stream (für die Stream-Info, Taste ▶ bzw. Info). */

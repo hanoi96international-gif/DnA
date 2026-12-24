@@ -95,18 +95,21 @@ class LiveScores(
     /** Aktuelle Spieltage aller Ligen, höchstens einmal pro Stunde neu geladen. */
     suspend fun current(now: Long = System.currentTimeMillis()): List<Match> = lock.withLock {
         if (now - cachedAt < CACHE_MS) return@withLock cached + foreign
-        val fresh = withContext(Dispatchers.IO) {
-            LEAGUES.flatMap { league ->
-                runCatching {
+        // Je Liga: Fällt nur eine aus, behält sie ihren alten Spielplan (vorher fehlte sie dann eine Stunde).
+        val answers = withContext(Dispatchers.IO) {
+            LEAGUES.map { league ->
+                league to runCatching {
                     http.newCall(Request.Builder().url("$base${Hid.s("awkkWTk3YzmrbSUaIAI=")}$league").build()).execute().use { response ->
-                        if (!response.isSuccessful) emptyList() else parse(response.body.string(), league)
+                        if (!response.isSuccessful) null else parse(response.body.string(), league)
                     }
-                }.getOrDefault(emptyList())
+                }.getOrNull()
             }
         }
+        val complete = answers.all { it.second != null }
+        val fresh = answers.flatMap { (league, list) -> list ?: cached.filter { it.league == league } }
         // Fehlschlag (kein Netz): die alten Spielpläne behalten und in 10 Minuten wieder fragen (nicht erst in einer Stunde).
         if (fresh.isNotEmpty() || cached.isEmpty()) cached = fresh
-        cachedAt = if (fresh.isEmpty()) now - CACHE_MS + RETRY_MS else now
+        cachedAt = if (!complete || fresh.isEmpty()) now - CACHE_MS + RETRY_MS else now
         // NHL, NBA, NFL, Europapokal, Premier League … (Dienst): ebenso höchstens stündlich, nur die gebrauchten Ligen.
         if (now - foreignAt >= FOREIGN_CACHE_MS && wanted.isNotEmpty()) {
             // Alle Abfragen gleichzeitig (12 Ligen × 3 Tage): nacheinander hielte das die Sport-Übersicht Sekunden auf.
@@ -117,15 +120,20 @@ class LiveScores(
                             async {
                                 runCatching {
                                     http.newCall(Request.Builder().url(url).build()).execute().use { response ->
-                                        if (!response.isSuccessful) emptyList() else IntlScores.parse(response.body.string(), league)
+                                        if (!response.isSuccessful) null else IntlScores.parse(response.body.string(), league)
                                     }
-                                }.getOrDefault(emptyList())
+                                }.getOrNull()
                             }
-                        }.awaitAll().flatten().distinctBy { it.id }
+                        }.awaitAll()
                 }
             }
-            if (more.isNotEmpty() || foreign.isEmpty()) foreign = more
-            foreignAt = now
+            val found = more.filterNotNull().flatten().distinctBy { it.id }
+            if (found.isNotEmpty() || foreign.isEmpty()) foreign = found
+            // Gar keine Antwort (kein Netz): ebenfalls in 10 Minuten wieder, nicht erst in einer Stunde.
+            if (more.all { it == null }) {
+                foreignAt = now - FOREIGN_CACHE_MS + RETRY_MS
+                cachedAt = minOf(cachedAt, now - CACHE_MS + RETRY_MS)
+            } else foreignAt = now
         }
         cached + foreign
     }

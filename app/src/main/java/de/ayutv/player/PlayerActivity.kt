@@ -413,6 +413,11 @@ class PlayerActivity : ComponentActivity() {
         }
         vod = intent.getVodRequest()
         isLive = vod == null
+        intent.getStringExtra(EXTRA_RESTARTED)?.let {
+            val text = "App neu gestartet, weil der Bild-Decoder hing ($it)"
+            statusHistory += text
+            de.ayutv.player.dna.engine.DnaLog.w(TAG, text)
+        }
 
         if (hasTouchscreen()) hideSystemBars()
         // LocalContainer auch hier: Teile aus dem Menü (Vereinswappen in der Senderliste) brauchen ihn – ohne stürzte
@@ -642,6 +647,7 @@ class PlayerActivity : ComponentActivity() {
             } else null
         }.onFailure { Log.w(TAG, "Zeitversatz der DNA Engine nicht gestartet", it) }.getOrNull() ?: return null
         shift.onDrop = { reason -> handler.post { liveDrops.add(reason) } }
+        shift.reserveMs = { dna?.reserveMs ?: 0L }
         return shift
     }
 
@@ -923,17 +929,16 @@ class PlayerActivity : ComponentActivity() {
      * 12.12.: DAZN 1 lief laut Engine normal, der Fernseher zeigte nur eine lila Fläche. Ins Engine-Protokoll kommt jeder
      * Wechsel (mit Inhalt, schwarz, einfarbig lila …) – so sagt der nächste Bericht, ob das Bild schon im Decoder kaputt
      * war oder erst hinter dem Gerät (HDMI, Fernseher). Bleibt die Fläche lila oder grün, während der Decoder weiter
-     * Bilder liefert, wird er einmal je Stream frisch angelegt.
+     * Bilder liefert, wird er ersetzt (siehe [PictureFault]).
      */
     private var frameProbe: FrameProbe? = null
+    private val heat = de.ayutv.data.DeviceHeat()
     private var probeTick = 0
     /** Beginn des Streams für die Bild-Probe (elapsedRealtime): danach seltener prüfen. */
     private var probeStreamSince = 0L
     private var probeGeneration = -1
     private var probeLast: FrameLook.Kind? = null
-    private var probeFaultSinceMs = 0L
-    private var probeFaultFrames = 0
-    private var probeRestarted = false
+    private var probeFault = PictureFault()
     private var probeErrorLogged = false
     private var probeStuckLogged = false
     /** Letztes Ergebnis mit Uhrzeit, für den Fehlerbericht (Zeile „Bild:“). */
@@ -964,8 +969,9 @@ class PlayerActivity : ComponentActivity() {
         // In der ersten Minute je Stream alle [PROBE_EVERY_S] s, danach seltener, solange das Bild Inhalt zeigt: Jede Probe
         // kopiert die Bildfläche über die Grafik. Auffälliges Bild (schwarz, lila, grün …): wieder im schnellen Takt.
         val calm = probeGeneration == streamGeneration && SystemClock.elapsedRealtime() - probeStreamSince >= PROBE_FAST_MS &&
-            probeFaultSinceMs == 0L && probeLast == FrameLook.Kind.CONTENT
-        if (++probeTick % (if (calm) PROBE_CALM_EVERY_S else PROBE_EVERY_S) != 0) return
+            !probeFault.suspicious && probeLast == FrameLook.Kind.CONTENT
+        // Verdacht auf ein kaputtes Bild: jede Sekunde, damit es nach zwei Sekunden repariert ist und nicht nach zehn.
+        if (++probeTick % (if (probeFault.suspicious) 1 else if (calm) PROBE_CALM_EVERY_S else PROBE_EVERY_S) != 0) return
         val engine = dna ?: return
         // Nur das Bild hier im Fenster, ohne Menü darüber (die Kopie läuft auf dem Grafik-Thread der Oberfläche).
         if (inPip || mirrorDisplay != null || castingRemote || overlay != Overlay.NONE || !p.isPlaying) return
@@ -973,8 +979,7 @@ class PlayerActivity : ComponentActivity() {
             probeGeneration = streamGeneration
             probeStreamSince = SystemClock.elapsedRealtime()
             probeLast = null
-            probeFaultSinceMs = 0L
-            probeRestarted = false
+            probeFault = PictureFault()
         }
         val view = engine.videoSurfaceView ?: return
         val probe = frameProbe ?: FrameProbe().also { frameProbe = it }
@@ -1012,23 +1017,79 @@ class PlayerActivity : ComponentActivity() {
             else de.ayutv.player.dna.engine.DnaLog.i(PROBE_TAG, text)
             probeLast = look.kind
         }
-        if (!look.colorFault) {
-            probeFaultSinceMs = 0L
+        // Liefert der Decoder weiter Bilder und bleibt die Fläche trotzdem einfarbig: frisch anlegen, dann selbst dekodieren.
+        val step = probeFault.onLook(look, SystemClock.elapsedRealtime(), framesBefore)
+        if (step == PictureFault.Step.NONE) return
+        val what = "Bild am Gerät ${look.describe()} seit ${probeFault.lastedMs / 1000} s, ${probeFault.delivered} Bilder von $decoder"
+        val software = step == PictureFault.Step.SOFTWARE && engine.switchToSoftwareVideo(what)
+        statusHistory += "$time $what – " + when {
+            step == PictureFault.Step.RESTART -> "Bild-Decoder neu"
+            software -> "eigener Software-Decoder"
+            else -> "auch ein neuer Decoder half nicht"
+        }
+        if (step == PictureFault.Step.RESTART) engine.restartVideo(what)
+        else if (!software) {
+            // Nicht weiter gegen einen kaputten Decoder anspielen: anhalten, bevor die ganze Bildausgabe hängt.
+            onDecoderHung("liefert nur leere Bilder")
+        }
+    }
+
+    /**
+     * Der Bild-Decoder des Geräts ist blockiert: Wiedergabe anhalten und die App einmal komplett neu starten – mit ihrem Prozess
+     * räumt Android auch den hängenden Decoder ab, danach läuft dasselbe weiter. Geht das nicht oder half es eben schon nicht,
+     * bleibt sie angehalten und sagt, dass das Gerät einen Neustart braucht.
+     */
+    internal fun onDecoderHung(what: String) {
+        val again = resumeIntent()
+        saveProgress()
+        dna?.stop()
+        fatalError = true
+        val now = System.currentTimeMillis()
+        val decision = AppRestart.decide(
+            now, AppRestart.lastMs(this), recording = container.recordings.running,
+            visible = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && !inPip && castTarget == null && castingTo == null &&
+                !UhdSelfTest.isTest(vod?.key),
+        )
+        de.ayutv.player.dna.engine.DnaLog.w(TAG, "Bild-Decoder $what – " + when (decision) {
+            AppRestart.Decision.RESTART -> "App startet neu"
+            AppRestart.Decision.TRIED -> "Neustart der App half eben nicht, Gerät braucht einen Neustart"
+            AppRestart.Decision.BUSY -> "kein Neustart der App, eine Aufnahme läuft"
+            AppRestart.Decision.NOT_VISIBLE -> "angehalten"
+        })
+        // Das Engine-Protokoll geht mit dem Prozess verloren; die Ursache steht aber genau darin.
+        val appContext = applicationContext
+        val lines = de.ayutv.player.dna.engine.DnaEngineCore.journal().takeLast(120)
+        container.scope.launch(Dispatchers.IO) { de.ayutv.data.Diagnostics.saveDecoderHang(appContext, lines) }
+        if (decision != AppRestart.Decision.RESTART) {
+            message = if (decision == AppRestart.Decision.BUSY) {
+                "Der Bild-Decoder dieses Geräts hängt. Damit die Aufnahme nicht abbricht, startet DnA-TV nicht von selbst neu. " +
+                    "Bitte danach das Gerät neu starten."
+            } else RestartActivity.DECODER_RESTART_TEXT
             return
         }
-        val now = SystemClock.elapsedRealtime()
-        if (probeFaultSinceMs == 0L) {
-            probeFaultSinceMs = now
-            probeFaultFrames = framesBefore
-            return
+        AppRestart.mark(this, now)
+        AppRestart.open(this, RestartActivity.intent(this, again.putExtra(EXTRA_RESTARTED, what)))
+        finish()
+    }
+
+    /** Aufruf, mit dem ein neuer Player genau hier weitermacht: derselbe Sender oder Film an derselben Stelle. */
+    private fun resumeIntent(): Intent {
+        val request = vod
+        if (request != null) {
+            val again = vodIntent(this, request)
+            val at = player?.currentPosition ?: 0L
+            if (at >= 5_000) again.putExtra(EXTRA_START_AT, at)
+            else if (request.key == intent.getStringExtra(EXTRA_VOD_KEY)) {
+                again.putExtra(EXTRA_START_AT, intent.getLongExtra(EXTRA_START_AT, 0L))
+                    .putExtra(EXTRA_FROM_START, intent.getBooleanExtra(EXTRA_FROM_START, false))
+            }
+            return again
         }
-        // Liefert der Decoder weiter Bilder und bleibt die Fläche trotzdem einfarbig: Decoder frisch (einmal je Stream).
-        val delivered = engine.renderedFrames - probeFaultFrames
-        if (!probeRestarted && now - probeFaultSinceMs >= PROBE_FAULT_MS && delivered >= PROBE_FAULT_FRAMES) {
-            probeRestarted = true
-            statusHistory += "$time Bild am Gerät ${look.kind.label} seit ${(now - probeFaultSinceMs) / 1000} s, " +
-                "Decoder $decoder lieferte $delivered Bilder – Bild-Decoder neu"
-            engine.restartVideo("Bild am Gerät ${look.describe()} seit ${(now - probeFaultSinceMs) / 1000} s, $delivered Bilder geliefert")
+        val key = playing?.key ?: initialChannelKey
+        return Intent(intent).putExtra(EXTRA_CHANNEL_KEY, key).apply {
+            removeExtra(EXTRA_CAST_ON_START)
+            // Andere Fassungen gehören zum zuerst geöffneten Sender.
+            if (key != initialChannelKey) removeExtra(EXTRA_ALTERNATIVES)
         }
     }
 
@@ -1478,6 +1539,8 @@ class PlayerActivity : ComponentActivity() {
     private var watchRateSum = 0L
     private var watchRateSeconds = 0
     private var watchRateLow = 0L
+    /** Zeit und Bytezähler der letzten [RATE_WINDOW_MS] Wiedergabe (für [watchRateLow]). */
+    private val watchRateWindow = ArrayDeque<LongArray>()
     /** Zähler beim Start: Läuft ein Film gar nicht an, steht im Kurzbericht, wie viel trotzdem ankam. */
     private var watchBytesAtStart = 0L
     private var watchRequestsAtStart = 0L
@@ -1506,6 +1569,7 @@ class PlayerActivity : ComponentActivity() {
         watchRateSum = 0L
         watchRateSeconds = 0
         watchRateLow = 0L
+        watchRateWindow.clear()
         netRateBps = 0L
         watchBytesAtStart = de.ayutv.player.dna.engine.NetRate.total()
         watchRequestsAtStart = de.ayutv.player.dna.engine.NetRate.requests()
@@ -1540,9 +1604,18 @@ class PlayerActivity : ComponentActivity() {
             if (rate > 0) {
                 watchRateSum += rate
                 watchRateSeconds++
-                if (watchRateLow == 0L || rate < watchRateLow) watchRateLow = rate
             }
-        }
+            // Tiefster Wert über eine Spanne: Sender, die in Abschnitten von 10 s kommen, stehen zwischendurch immer bei 0.
+            val total = de.ayutv.player.dna.engine.NetRate.total()
+            val now = SystemClock.elapsedRealtime()
+            watchRateWindow.addLast(longArrayOf(now, total))
+            while (watchRateWindow.size > 2 && now - watchRateWindow[1][0] >= RATE_WINDOW_MS) watchRateWindow.removeFirst()
+            val (since, before) = watchRateWindow.first()
+            if (now - since >= RATE_WINDOW_MS) {
+                val low = (total - before) * 8_000 / (now - since)
+                if (watchRateLow == 0L || low < watchRateLow) watchRateLow = low
+            }
+        } else watchRateWindow.clear()
         // Bildrate nachprüfen (nach 30 s, dann alle 5 min): Nach Neuverbindungen lief 4K mit 50 fps eine Stunde lang auf
         // 59,94 Hz (Kurzbericht 28.11., 15:40), weil nur beim ersten Messen umgeschaltet wurde. Ob tatsächlich umgeschaltet
         // wird, entscheiden die schonenden Regeln (FrameRatePolicy): Ist der Fernseher von selbst zurückgesprungen, gibt
@@ -6279,7 +6352,7 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
-    /** Laufende Sendung aufnehmen (ohne Programmdaten: die nächste Stunde); nochmal = Aufnahme entfernen. */
+    /** Laufende Sendung aufnehmen (ohne Programmdaten: die nächste Stunde); nochmal = Aufnahme beenden. */
     fun recordCurrent() {
         val channel = playing ?: return
         val now = System.currentTimeMillis()
@@ -6288,11 +6361,18 @@ class PlayerActivity : ComponentActivity() {
         val stop = programme?.stop ?: (start + 60 * 60_000)
         val title = programme?.headline()?.ifEmpty { null } ?: channel.name
         lifecycleScope.launch {
-            val on = container.recordings.toggleRecording(
+            // Läuft von diesem Sender schon eine: beenden. Ohne Programmdaten (Beginn = jetzt) käme sonst eine zweite dazu.
+            container.recordings.runningOn(channel.key)?.takeIf { it.bytes > 0 }?.let {
+                container.recordings.end(it)
+                message = de.ayutv.data.record.Recordings.Toggled.ENDED.text
+                return@launch
+            }
+            val done = container.recordings.toggleRecording(
                 channel.key, channel.name, title, channel.url, channel.userAgent ?: settings.userAgent, start, stop, programme?.icon ?: channel.logo,
             )
-            val warning = if (on) de.ayutv.data.AccountLimits.recordingWarning(container.accountLimits.maxConnections(channel.playlistId)) else null
-            message = (if (on) "⏺ Wird aufgenommen bis ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(stop))}: $title" else "Aufnahme entfernt") +
+            val added = done == de.ayutv.data.record.Recordings.Toggled.ADDED
+            val warning = if (added) de.ayutv.data.AccountLimits.recordingWarning(container.accountLimits.maxConnections(channel.playlistId)) else null
+            message = (if (added) "⏺ Wird aufgenommen bis ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(stop))}: $title" else done.text) +
                 warning?.let { "\n$it" }.orEmpty()
         }
     }
@@ -6930,6 +7010,11 @@ class PlayerActivity : ComponentActivity() {
             watchLastError = error.errorCodeName.removePrefix("ERROR_CODE_") +
                 ((error.cause?.message ?: error.message)?.takeIf { it.isNotBlank() }?.let { ": ${it.take(180)}" } ?: "")
             if (watchFirstError.isEmpty()) watchFirstError = watchLastError
+            // Der Decoder des Geräts ist blockiert: nicht weiter versuchen (jeder neue Decoder daneben verschlimmert es).
+            if (error.message == de.ayutv.player.dna.engine.DnaEngineCore.DECODER_HUNG) {
+                handler.post { if (!isFinishing) onDecoderHung("hängt in der Freigabe") }
+                return
+            }
             if (timeshifted) {
                 if (++timeshiftErrors <= 2) {
                     handler.postDelayed({ if (timeshifted) dna?.let { dnaReopenAt(it, dnaShownRealtime(it)) } }, 500)
@@ -7363,6 +7448,15 @@ class PlayerActivity : ComponentActivity() {
         // Fürs Engine-Protokoll: wann der Player vorn war bzw. verlassen wurde (Kurzbericht 12.12.: Endete die Wiedergabe
         // durch Zurück, durch das System oder weil das Gerät schlafen ging? Das Protokoll hörte einfach auf).
         de.ayutv.player.dna.engine.DnaLog.i(TAG, "Player im Vordergrund")
+        heat.start(this) { level, text ->
+            de.ayutv.player.dna.engine.DnaLog.i(TAG, "Wärme des Geräts: $text")
+            if (level >= de.ayutv.data.DeviceHeat.HOT) {
+                val notice = "Das Gerät ist heiß ($text). Bitte kurz Pause machen und für Luft sorgen."
+                statusHistory += notice
+                message = notice
+                handler.postDelayed({ if (message == notice) message = null }, 15_000)
+            }
+        }
         de.ayutv.data.PlaybackBeacon.start(this)
         watchPresence()
         // Läuft es auf dem Fernseher, bleibt das Handy die Fernbedienung (kein Neustart hier).
@@ -7396,6 +7490,7 @@ class PlayerActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         de.ayutv.player.dna.engine.DnaLog.i(TAG, "Player nicht mehr sichtbar (verlassen, Startseite oder Gerät schläft)")
+        heat.stop()
         val stopped: Any = this
         val stopContext = applicationContext
         container.scope.launch(Dispatchers.IO) { de.ayutv.data.PlaybackBeacon.stop(stopContext, stopped) }
@@ -7594,6 +7689,7 @@ class PlayerActivity : ComponentActivity() {
         /** DeepL: Ab so einem Sprung gibt es an der neuen Stelle einen kurzen Vorlauf. */
         private const val ONLINE_SEEK_JUMP_MS = 5_000L
         private const val DROP_WARN_COUNT = 3
+        private const val RATE_WINDOW_MS = 30_000L
         private const val FIRST_CONNECT_STALL_SECONDS = 15
         /** So viele eingebettete Einblendungen (gut 4 Minuten Dialog) ohne gemeinsamen Takt: falsche Datei. */
         private const val WRONG_FILE_REFERENCES = 60
@@ -7685,10 +7781,6 @@ class PlayerActivity : ComponentActivity() {
         /** Bild-Probe, wenn das Bild seit [PROBE_FAST_MS] in Ordnung ist: alle so viele Sekunden. */
         private const val PROBE_CALM_EVERY_S = 30
         private const val PROBE_FAST_MS = 60_000L
-        /** So lange (ms) einfarbig lila/grün bei laufendem Decoder, dann wird er frisch angelegt. */
-        private const val PROBE_FAULT_MS = 9_000L
-        /** … und mindestens so viele Bilder hat der Decoder in der Zeit geliefert (sonst steht er, das fängt der Watchdog). */
-        private const val PROBE_FAULT_FRAMES = 100
         /** Kopie länger unterwegs: einmal ins Protokoll (Grafik des Geräts hängt). */
         private const val PROBE_STUCK_MS = 15_000L
         private const val PROBE_TAG = "AyuProbe"
@@ -7725,6 +7817,8 @@ class PlayerActivity : ComponentActivity() {
         /** Andere Sender mit derselben Übertragung (Sport-Guide): Ausweichen, wenn alle Fassungen ausfallen. */
         private const val EXTRA_ALTERNATIVES = "alternatives"
         private const val EXTRA_FROM_START = "from_start"
+        /** Nach dem Neustart der App wegen eines hängenden Decoders: was der Decoder tat (siehe [onDecoderHung]). */
+        private const val EXTRA_RESTARTED = "restarted_because"
         /** Startposition in ms (vom Handy übergeben). */
         const val EXTRA_START_AT = "start_at"
         private const val EXTRA_LIVE_URL = "live_url"

@@ -46,11 +46,24 @@ class Mp4Demuxer(
     private var nextBoxPosition = 0L
     private var firstFragmentPosition = -1L
     private val fragmentDecodeTime = HashMap<Int, Long>()
-    /** sidx: (Zeit µs, Dateiposition) je Abschnitt. */
-    private val segmentIndex = ArrayList<Pair<Long, Long>>()
+    /** sidx: (Zeit µs, Dateiposition) je Abschnitt; [ofVideo]/[startsWithKey] siehe [parseSidx]. */
+    private class Segment(val timeUs: Long, val offset: Long, val ofVideo: Boolean, val startsWithKey: Boolean)
+    private val segments = ArrayList<Segment>()
+    /** Ende des letzten Abschnitts laut sidx, 0 = keiner. */
+    private var indexedUs = 0L
+
+    /**
+     * Stellen zum Spulen: nur Abschnitte des Bildes, die mit einem Schlüsselbild beginnen. Oft gibt es ein eigenes Verzeichnis
+     * für den Ton – dorthin gespult käme erst beim nächsten Schlüsselbild ein Bild. Fehlen die Angaben, zählen alle.
+     */
+    private val segmentIndex: List<Pair<Long, Long>> by lazy {
+        val video = segments.filter { it.ofVideo }.ifEmpty { segments }
+        video.filter { it.startsWithKey }.ifEmpty { video }.map { it.timeUs to it.offset }.sortedBy { it.first }
+    }
 
     override fun init(): ContainerDemuxer.Info {
         var moovSeen = false
+        var fragmentSeen = false
         var position = 0L
         reader.seek(0)
         while (!reader.atEnd()) {
@@ -66,7 +79,10 @@ class Mp4Demuxer(
                     if (fragmented && firstFragmentPosition < 0) firstFragmentPosition = end
                 }
                 "sidx" -> parseSidx(bodyStart, end, position)
-                "moof" -> if (firstFragmentPosition < 0) firstFragmentPosition = position
+                "moof" -> {
+                    fragmentSeen = true
+                    if (firstFragmentPosition < 0) firstFragmentPosition = position
+                }
                 "mdat" -> if (moovSeen && !fragmented) break
             }
             if (moovSeen && !fragmented && type == "mdat") break
@@ -76,12 +92,17 @@ class Mp4Demuxer(
             if (reader.length in 1..position) break
         }
         if (!moovSeen) throw IOException("MP4 ohne Inhaltsverzeichnis")
+        // Folgen Fragmente, beschreibt das Verzeichnis nur den Anfang – und seine Dauer auch: Der Film galt dann nach wenigen
+        // Sekunden als zu Ende.
+        val tablesCoverFilm = tables.isNotEmpty() && !fragmentSeen
         if (fragmented) {
             nextBoxPosition = if (firstFragmentPosition >= 0) firstFragmentPosition else position
+            if (fragmentSeen && tables.isNotEmpty() && tablesEndUs() >= durationUs * 9 / 10) durationUs = -1
+            if (durationUs <= 0 && indexedUs > 0) durationUs = indexedUs
+            if (segments.isEmpty() && !tablesCoverFilm) runCatching { readFragmentIndex() }.onFailure { DnaLog.i(TAG, "Fragmentverzeichnis: ${it.message}") }
         }
         val tracks = if (fragmented) fragmentTracks.values.map { it.track } else tables.map { it.track }
-        val tablesCoverFilm = tables.isNotEmpty() && tablesEndUs() >= durationUs * 9 / 10
-        return ContainerDemuxer.Info(tracks, durationUs, !fragmented || segmentIndex.isNotEmpty() || tablesCoverFilm)
+        return ContainerDemuxer.Info(tracks, durationUs, !fragmented || segments.isNotEmpty() || tablesCoverFilm)
     }
 
     /**
@@ -100,7 +121,10 @@ class Mp4Demuxer(
             for (table in tables) table.next = table.offsets.size
             val target = segmentIndex.lastOrNull { it.first <= timeUs } ?: segmentIndex.firstOrNull()
             nextBoxPosition = target?.second ?: firstFragmentPosition.coerceAtLeast(0)
-            return target?.first ?: 0
+            val startUs = target?.first ?: 0
+            // Fragmente ohne eigene Zeit (kein tfdt) zählen ab der letzten weiter: hier neu ansetzen.
+            for ((id, ft) in fragmentTracks) fragmentDecodeTime[id] = ((startUs + ft.shiftUs) * ft.timescale / 1_000_000).coerceAtLeast(0)
+            return startUs
         }
         val video = tables.firstOrNull { it.track.codec.kind == Kind.VIDEO }
         var keyTime = timeUs
@@ -203,15 +227,32 @@ class Mp4Demuxer(
                 val data = try { reader.readBytes(p.size) } catch (e: EOFException) { return null }
                 return p.sample(data)
             }
-            if (reader.length in 1..nextBoxPosition) return null
+            if (nextBoxPosition == Long.MAX_VALUE || reader.length in 1..nextBoxPosition) return null
             reader.seek(nextBoxPosition)
             val (type, size, header) = (try { readBoxHeader() } catch (e: EOFException) { null }) ?: return null
             val start = nextBoxPosition
             val end = if (size == 0L) Long.MAX_VALUE else start + size
-            if (type == "moof") parseMoof(start, start + header, end)
+            if (type == "moof") {
+                // Wie beim Verzeichnis am Stück: Die Tabellen darin werden nicht der Reihe nach gebraucht.
+                reader = loadMoov(start + header, end) ?: file
+                try { parseMoof(start, start + header, end) } finally { reader = file }
+            }
             if (end == Long.MAX_VALUE) return null
             nextBoxPosition = end
+            if (type == "moof") skipDataBox(end)
         }
+    }
+
+    /**
+     * Den Kopf des Datenblocks (`mdat`) gleich hinter dem `moof` lesen: Danach geht es hinter ihm weiter. Früher sprang der Leser
+     * dafür zurück, nachdem er die Proben schon gelesen hatte – je Fragment eine neue Anfrage beim Anbieter, bei Dateien mit
+     * einem Fragment je Bild also eine je Bild (gemessen: 2156 Anfragen für 90 s Film, 0,3 Mbit/s über den Proxy).
+     */
+    private fun skipDataBox(at: Long) {
+        if (fragmentQueue.isEmpty() || reader.length in 1..at) return
+        reader.seek(at)
+        val (type, size, _) = (try { readBoxHeader() } catch (e: EOFException) { null }) ?: return
+        if (type == "mdat") nextBoxPosition = if (size == 0L) Long.MAX_VALUE else at + size
     }
 
     private fun parseMoof(moofStart: Long, bodyStart: Long, end: Long) {
@@ -285,7 +326,8 @@ class Mp4Demuxer(
         reader.seek(start)
         val version = reader.u8()
         reader.u24()
-        reader.u32() // reference id
+        val trackId = reader.u32().toInt()
+        val ofVideo = fragmentTracks[trackId]?.track?.codec?.kind == Kind.VIDEO
         val timescale = reader.u32()
         var time = if (version == 0) reader.u32() else reader.u64()
         var offset = end + if (version == 0) reader.u32() else reader.u64()
@@ -294,10 +336,52 @@ class Mp4Demuxer(
         repeat(count) {
             val ref = reader.u32()
             val duration = reader.u32()
-            reader.u32()
-            if (timescale > 0) segmentIndex += time * 1_000_000 / timescale to offset
+            val startsWithKey = reader.u32() ushr 31 == 1L
+            if (timescale > 0) segments += Segment(time * 1_000_000 / timescale, offset, ofVideo, startsWithKey)
             offset += ref and 0x7FFFFFFF
             time += duration
+        }
+        if (timescale > 0) indexedUs = maxOf(indexedUs, time * 1_000_000 / timescale)
+    }
+
+    /**
+     * Verzeichnis der Fragmente am Dateiende (`mfra`): ohne `sidx` die einzige Angabe, wo welche Stelle liegt und wie lang der
+     * Film ist. Früher ließen sich solche Filme weder spulen noch an der letzten Stelle fortsetzen.
+     */
+    private fun readFragmentIndex() {
+        val length = file.length
+        if (length < 1024 * 1024) return
+        // Die letzten Bytes nennen die Länge des Verzeichnisses. Gleich etwas mehr holen: Meist ist es dann schon dabei.
+        val tail = loadMoov(length - INDEX_TAIL, length) ?: return
+        tail.seek(length - 12)
+        if (String(tail.readBytes(4), Charsets.ISO_8859_1) != "mfro") return
+        tail.u32()
+        val size = tail.u32()
+        val start = length - size
+        if (size !in 24..MOOV_IN_MEMORY || start <= 0) return
+        reader = if (size <= INDEX_TAIL) tail else loadMoov(start, length) ?: return
+        try {
+            forEachBox(start, length) { box, bodyStart, end ->
+                if (box == "mfra") forEachBox(bodyStart, end) { type, s, _ -> if (type == "tfra") parseTfra(s) }
+            }
+        } finally { reader = file }
+        val times = segmentIndex.map { it.first }
+        // Vom letzten Eintrag fehlt die Länge: so lang wie die übrigen im Mittel.
+        if (durationUs <= 0 && times.size > 1) durationUs = times.last() + (times.last() - times.first()) / (times.size - 1)
+    }
+
+    private fun parseTfra(start: Long) {
+        reader.seek(start)
+        val version = reader.u8()
+        reader.u24()
+        val ft = fragmentTracks[reader.u32().toInt()]
+        val lengths = reader.u32().toInt()
+        val skip = ((lengths shr 4) and 3) + ((lengths shr 2) and 3) + (lengths and 3) + 3
+        repeat(reader.u32().toInt()) {
+            val time = if (version == 1) reader.u64() else reader.u32()
+            val offset = if (version == 1) reader.u64() else reader.u32()
+            reader.skip(skip.toLong())
+            if (ft != null) segments += Segment(time * 1_000_000 / ft.timescale - ft.shiftUs, offset, ft.track.codec.kind == Kind.VIDEO, true)
         }
     }
 
@@ -676,6 +760,8 @@ class Mp4Demuxer(
         private const val TAG = "DnaMp4"
         /** Größtes Verzeichnis, das im Speicher ausgewertet wird. */
         private const val MOOV_IN_MEMORY = 32L * 1024 * 1024
+        /** So viel vom Dateiende auf einmal, um das Verzeichnis der Fragmente zu finden. */
+        private const val INDEX_TAIL = 256L * 1024
         /** Läuft eine Spur in Dateireihenfolge so weit voraus, wird die andere vorgezogen. */
         private const val INTERLEAVE_MAX_US = 10_000_000L
         /** … bis sie ihrerseits so weit voraus ist. */

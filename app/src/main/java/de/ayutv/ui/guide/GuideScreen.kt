@@ -1,5 +1,7 @@
 package de.ayutv.ui.guide
 
+import kotlinx.coroutines.flow.first
+import de.ayutv.ui.components.focusNow
 import androidx.compose.runtime.produceState
 import de.ayutv.data.parse.headlineWithBadge
 import de.ayutv.data.parse.headline
@@ -112,9 +114,15 @@ fun GuideScreen() {
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val returnFocus = remember { androidx.compose.ui.focus.FocusRequester() }
     var returnKey by remember { mutableStateOf<String?>(null) }
-    val recentLive by content.recentLive.collectAsStateWithLifecycle(emptyList())
+    // Gerade erst gestartet, der Player liegt noch nicht davor (nach einem Neustart der Oberfläche: nein).
+    var leaving by remember { mutableStateOf(false) }
     // Ohne eigene Wahl: Favoriten zuerst (wie in Live TV), sonst die erste Gruppe.
-    val activeGroup = group ?: if (favorites.isNotEmpty()) FAVORITES_GROUP else groups.firstOrNull()?.name
+    // Gibt es die gewählte Gruppe nicht mehr (umbenannt, ausgeblendet, gelöscht), gilt wieder die Vorgabe.
+    val chosen = group?.takeIf { g ->
+        val own = customGroupId(g)
+        g == FAVORITES_GROUP || groups.isEmpty() || (if (own != null) customGroups.isEmpty() || customGroups.any { it.id == own } else groups.any { it.name == g })
+    }
+    val activeGroup = chosen ?: if (favorites.isNotEmpty()) FAVORITES_GROUP else groups.firstOrNull()?.name
     val appSettings by container.settings.settings.collectAsStateWithLifecycle(initialValue = null)
     val rawChannels by remember(activeGroup) {
         if (activeGroup == FAVORITES_GROUP) content.favoriteChannels else content.channelsIn(activeGroup)
@@ -135,7 +143,9 @@ fun GuideScreen() {
     // Titel mit Kennzeichen und Art der Sendung einmal je Sendung im Hintergrund (reguläre Ausdrücke), nicht beim
     // Scrollen auf dem Haupt-Thread für jede neu sichtbare Zelle.
     var labels by remember { mutableStateOf<Map<Long, GuideLabel>>(emptyMap()) }
-    LaunchedEffect(channels, windowStart) {
+    // Während der TV-Guide lädt, ist das Raster leer: danach neu lesen (bisher erst beim nächsten Öffnen).
+    val sync by container.playlists.state.collectAsStateWithLifecycle()
+    LaunchedEffect(channels, windowStart, sync is de.ayutv.data.repo.SyncState.Running) {
         val loaded = content.programmesInRange(channels, windowStart, windowEnd)
         labels = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             val names = channels.filter { !it.epgId.isNullOrEmpty() }.associate { it.epgId!! to it.name }
@@ -172,6 +182,27 @@ fun GuideScreen() {
         }
         (target != windowStart).also { if (it) windowStart = target }
     }
+    // Das Fenster geht mit der Zeit mit, solange es bei „jetzt“ steht. Bisher blieb es beim Öffnen stehen: Nach einem Film
+    // zeigte der TV-Guide noch das Programm von vor zwei Stunden.
+    var gridFocused by remember { mutableStateOf(false) }
+    var followed by remember { mutableLongStateOf(windowStart) }
+    LaunchedEffect(minute) {
+        val now = System.currentTimeMillis() / HALF_HOUR * HALF_HOUR
+        if (now == followed) return@LaunchedEffect
+        val follows = windowStart == followed
+        followed = now
+        if (!follows) return@LaunchedEffect
+        val (channel, programme) = focused.value ?: (null to null)
+        windowStart = now
+        // Die markierte Sendung ist vorbei und verschwindet: auf das, was dort jetzt läuft.
+        if (gridFocused && channel != null && programme != null && programme.stop <= now) {
+            returnKey = channel.key
+            repeat(20) {
+                if (returnFocus.focusNow()) return@LaunchedEffect
+                kotlinx.coroutines.delay(16)
+            }
+        }
+    }
     val reminders by container.reminders.all.collectAsStateWithLifecycle(emptyList())
     val reminderIds = remember(reminders) { reminders.mapTo(HashSet()) { it.id } }
     val recordings by container.recordings.all.collectAsStateWithLifecycle()
@@ -181,21 +212,23 @@ fun GuideScreen() {
     // Lange OK: laufende oder kommende Sendung aufnehmen (bzw. die Aufnahme wieder entfernen).
     val record: (ChannelEntity, ProgrammeEntity) -> Unit = { channel, programme ->
         if (programme.stop > System.currentTimeMillis()) scope.launch {
-            val on = container.recordings.toggleRecording(
+            val done = container.recordings.toggleRecording(
                 channel.key, channel.name, programme.headline().ifEmpty { channel.name }, channel.url,
                 channel.userAgent ?: appSettings?.userAgent ?: de.ayutv.data.AppSettings.DEFAULT_USER_AGENT,
                 programme.start, programme.stop, programme.icon ?: channel.logo,
             )
-            val warning = if (on) de.ayutv.data.AccountLimits.recordingWarning(container.accountLimits.maxConnections(channel.playlistId)) else null
+            val added = done == de.ayutv.data.record.Recordings.Toggled.ADDED
+            val warning = if (added) de.ayutv.data.AccountLimits.recordingWarning(container.accountLimits.maxConnections(channel.playlistId)) else null
             android.widget.Toast.makeText(
                 context,
-                (if (on) "⏺ Wird aufgenommen: ${programme.headline()}" else "Aufnahme entfernt") + warning?.let { "\n$it" }.orEmpty(),
-                if (warning != null) android.widget.Toast.LENGTH_LONG else android.widget.Toast.LENGTH_SHORT,
+                (if (added) "${done.text}: ${programme.headline()}" else done.text) + warning?.let { "\n$it" }.orEmpty(),
+                if (warning != null || done == de.ayutv.data.record.Recordings.Toggled.KEPT) android.widget.Toast.LENGTH_LONG else android.widget.Toast.LENGTH_SHORT,
             ).show()
         }
     }
     // Im Player die Senderliste der hier gewählten Gruppe (auch eigene Gruppe oder Favoriten), nicht die des Anbieters.
     fun startLive(channel: ChannelEntity) {
+        leaving = true
         leftForPlayer = true
         if (activeGroup == FAVORITES_GROUP) PlayerActivity.startLive(context, channel.key, null, favoritesOnly = true, fromGuide = true)
         else PlayerActivity.startLive(context, channel.key, activeGroup ?: channel.groupTitle, fromGuide = true)
@@ -209,7 +242,7 @@ fun GuideScreen() {
             scope.launch {
                 val url = content.catchupUrl(channel, programme)
                 if (url != null) {
-                    leftForPlayer = true
+                    // Nach dem Archiv bleibt der Fokus, wo er war: auf der Sendung (sie zählt nicht als „zuletzt gesehen“).
                     PlayerActivity.startCatchup(context, channel, programme, url)
                 } else startLive(channel)
             }
@@ -275,7 +308,7 @@ fun GuideScreen() {
         }
 
         Box(
-            Modifier.fillMaxSize().onPreviewKeyEvent { event ->
+            Modifier.fillMaxSize().onFocusChanged { gridFocused = it.hasFocus }.onPreviewKeyEvent { event ->
                 // ⏪ ⏩ blättern überall im Raster: zurück auch ins Archiv.
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when (event.key) {
@@ -285,16 +318,28 @@ fun GuideScreen() {
                 }
             }
         ) {
-            LaunchedEffect(recentLive.firstOrNull()?.key, channels, leftForPlayer) {
+            val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+            val currentChannels by androidx.compose.runtime.rememberUpdatedState(channels)
+            LaunchedEffect(leftForPlayer) {
                 if (!leftForPlayer) return@LaunchedEffect
-                val key = recentLive.firstOrNull()?.key ?: return@LaunchedEffect
-                val index = channels.indexOfFirst { it.key == key }
-                if (index < 0) return@LaunchedEffect
+                val resumed = androidx.lifecycle.Lifecycle.State.RESUMED
+                // Erst wenn der Player wirklich davor lag und wieder zu ist: Bisher lief das schon beim Start, sprang auf den
+                // vorher gesehenen Sender und war beim Zurückkommen verbraucht.
+                if (leaving) kotlinx.coroutines.withTimeoutOrNull(5_000) { lifecycle.currentStateFlow.first { !it.isAtLeast(resumed) } }
+                leaving = false
+                lifecycle.currentStateFlow.first { it.isAtLeast(resumed) }
+                val key = content.recentLive.first().firstOrNull()?.key
+                val index = currentChannels.indexOfFirst { it.key == key }
+                if (index >= 0) {
+                    returnKey = key
+                    listState.scrollToItem(maxOf(0, index - 2))
+                    for (i in 0 until 20) {
+                        if (returnFocus.focusNow()) break
+                        kotlinx.coroutines.delay(16)
+                    }
+                }
+                // Zuletzt: Ändert sich der Wert, beginnt dieser Block neu und bräche alles davor ab.
                 leftForPlayer = false
-                returnKey = key
-                listState.scrollToItem(maxOf(0, index - 2))
-                kotlinx.coroutines.delay(80)
-                runCatching { returnFocus.requestFocus() }
             }
             LazyColumn(
                 state = listState,
@@ -325,7 +370,7 @@ fun GuideScreen() {
             if (nowOffset in 0 until WINDOW / MINUTE) {
                 Box(
                     Modifier
-                        .offset(x = 48.dp + metrics.channelColumn + 4.dp + metrics.dpPerMinute * nowOffset.toInt()).background(Color.Red.copy(alpha = 0.9f))
+                        .offset(x = 48.dp + metrics.channelColumn + 4.dp + metrics.dpPerMinute * nowOffset.toInt())
                         .width(2.dp)
                         .fillMaxHeight()
                         .background(AyuColors.Live),

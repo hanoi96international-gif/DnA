@@ -505,9 +505,7 @@ class ContentRepository(
      */
     suspend fun resumePosition(key: String): Long {
         val entry = db.history().byKey(key) ?: return 0L
-        val nearEnd = entry.durationMs > 0 &&
-            (entry.positionMs >= entry.durationMs * 0.95 || entry.durationMs - entry.positionMs < 120_000)
-        return if (nearEnd) 0L else (entry.positionMs - 3_000).coerceAtLeast(0)
+        return if (ContinueWatching.isFinished(entry)) 0L else (entry.positionMs - 3_000).coerceAtLeast(0)
     }
 
     suspend fun clearHistory() = db.history().clear()

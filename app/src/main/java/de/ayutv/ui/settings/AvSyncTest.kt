@@ -1,5 +1,6 @@
 package de.ayutv.ui.settings
 
+import de.ayutv.ui.components.focusNow
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTimestamp
@@ -65,7 +66,7 @@ fun AvSyncTestDialog(valueMs: Int, onChange: (Int) -> Unit, onClose: () -> Unit)
         val first = remember { FocusRequester() }
         LaunchedEffect(Unit) {
             repeat(10) {
-                if (runCatching { first.requestFocus() }.isSuccess) return@LaunchedEffect
+                if (first.focusNow()) return@LaunchedEffect
                 delay(30)
             }
         }

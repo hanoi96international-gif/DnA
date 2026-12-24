@@ -718,14 +718,16 @@ class PlaylistRepository(
             }
             try {
                 val found = HashSet<Long>()
-                val used = HashSet<String>()
+                // Nicht „used“: So verdeckte es die Liste der Quellen oben, die dadurch immer leer blieb – der nächste Abgleich
+                // merkte nicht, dass die Dateien veraltet waren.
+                val storages = HashSet<String>()
                 db.runInTransaction(Runnable {
                     if (!cleared) db.programmes().deleteForPlaylist(playlist.id)
-                    importEpgSource(playlist, source, open, shift, taken, found, used, if (isPublic) null else suspects, forced, guideIndex, EpgSources.label(url), idle = idle)
+                    importEpgSource(playlist, source, open, shift, taken, found, storages, if (isPublic) null else suspects, forced, guideIndex, EpgSources.label(url), idle = idle)
                 })
                 cleared = true
                 covered += found
-                taken += used
+                taken += storages
                 if (isPublic) suspects -= found
                 // Programm der Sport-Sender aus dieser Quelle prüfen (Anbieter wie freie Quellen): nur „Sendepause“ oder eine
                 // andere Sportart (MotoGP auf einem Bundesliga-Kanal) – dann darf die nächste freie Quelle (z. B. die

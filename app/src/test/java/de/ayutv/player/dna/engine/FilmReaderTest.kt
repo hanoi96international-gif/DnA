@@ -35,8 +35,8 @@ class FilmReaderTest {
         override fun onPrepared(durationUs: Long, seekable: Boolean, live: Boolean) { this.seekable = seekable }
         override fun onTracks(tracks: List<Track>) = Unit
         override fun onSample(sample: Sample, gen: Int) { samples += sample }
-        override fun onEnded() { ended = true; finished.countDown() }
-        override fun onBroken(message: String) { broken = message; finished.countDown() }
+        override fun onEnded(gen: Int) { ended = true; finished.countDown() }
+        override fun onBroken(message: String, gen: Int) { broken = message; finished.countDown() }
         override fun onError(message: String, fatal: Boolean) { error = message; finished.countDown() }
         override fun onInfo(text: String) = Unit
         override fun onReconnect() = Unit
@@ -314,6 +314,188 @@ class FilmReaderTest {
         val video = readAll(damaged).filter { it.track.codec.kind == Kind.VIDEO }
         assertEquals("letztes Bild fehlt", whole.last().timeUs, video.last().timeUs)
         assertTrue("${video.size} von ${whole.size}", video.size >= whole.size / 2)
+    }
+
+    /**
+     * Baut eine MKV so um, wie manche Programme sie schreiben: jeder Block in einer Blockgruppe, ob Schlüsselbild oder nicht
+     * steht erst dahinter. Die Bilder werden mit Füll-Einheiten auf [frameBytes] gebracht (1080p: 25–30 KB je Bild).
+     */
+    private fun asBlockGroups(data: ByteArray, frameBytes: Int, videoTrack: Int): ByteArray {
+        fun vint(at: Int): Pair<Long, Int> {
+            val first = data[at].toInt() and 0xFF
+            val length = Integer.numberOfLeadingZeros(first) - 23
+            var v = (first and ((1 shl (8 - length)) - 1)).toLong()
+            for (i in 1 until length) v = (v shl 8) or (data[at + i].toLong() and 0xFF)
+            return v to length
+        }
+        fun idAt(at: Int): Pair<Int, Int> {
+            val length = Integer.numberOfLeadingZeros(data[at].toInt() and 0xFF) - 23
+            var v = 0
+            for (i in 0 until length) v = (v shl 8) or (data[at + i].toInt() and 0xFF)
+            return v to length
+        }
+        fun element(id: String, body: ByteArray): ByteArray {
+            val head = id.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+            val size = java.nio.ByteBuffer.allocate(8).putLong(body.size.toLong() or (1L shl 56)).array()
+            return head + size + body
+        }
+        /** Elemente zwischen [from] und [to]: Kennung, Anfang samt Kopf, Anfang und Ende des Inhalts. */
+        fun children(from: Int, to: Int) = buildList {
+            var at = from
+            while (at < to) {
+                val (id, idLength) = idAt(at)
+                val (size, sizeLength) = vint(at + idLength)
+                val body = at + idLength + sizeLength
+                val end = minOf(to.toLong(), body + size).toInt()
+                add(listOf(id, at, body, end))
+                at = end
+            }
+        }
+        val out = java.io.ByteArrayOutputStream()
+        val (header, segment) = children(0, data.size)
+        out.write(data, header[1], header[3] - header[1])
+        val body = java.io.ByteArrayOutputStream()
+        for ((id, at, start, end) in children(segment[2], segment[3])) when (id) {
+            // Info, Spuren: unverändert. Verzeichnisse mit Stellenangaben stimmen nicht mehr: weglassen.
+            0x1549A966, 0x1654AE6B -> body.write(data, at, end - at)
+            0x1F43B675 -> body.write(element("1F43B675", children(start, end).fold(ByteArray(0)) { all, (child, childAt, from, to) ->
+                all + if (child != 0xA3) data.copyOfRange(childAt, to) else {
+                    val block = data.copyOfRange(from, to)
+                    val key = block[3].toInt() and 0x80 != 0
+                    block[3] = (block[3].toInt() and 0x7F).toByte()
+                    val video = vint(from).first.toInt() == videoTrack
+                    val fill = if (video) frameBytes - block.size else 0
+                    val filler = if (fill <= 5) ByteArray(0) else
+                        java.nio.ByteBuffer.allocate(fill).putInt(fill - 4).put(12).array().also { it.fill(-1, 5) }
+                    element("A0", element("A1", block + filler) + if (key || !video) ByteArray(0) else element("FB", byteArrayOf(-1)))
+                }
+            }))
+        }
+        out.write(element("18538067", body.toByteArray()))
+        return out.toByteArray()
+    }
+
+    /** Bilder in Blockgruppen (Kurzbericht 23.12.: 0,3 Mbit/s, eine Anfrage je Bild): Der Film kommt mit einer Anfrage aus. */
+    @Test
+    fun blockGroupsAreReadInOneGo() {
+        val clean = resource("h264_aac_srt.mkv")
+        val track = readAll(clean).first { it.track.codec.kind == Kind.VIDEO }.track.id
+        val film = asBlockGroups(clean, frameBytes = 28_000, videoTrack = track)
+        assertTrue("${film.size} Bytes", film.size > 1_000_000)
+        val expected = readAll(clean)
+        FileServer { ex, _, at -> ex.part(film, at) }.use { server ->
+            val sink = play(server.url("film.mkv"))
+            assertTrue(sink.broken ?: sink.error ?: "nicht am Ende", sink.ended)
+            assertEquals("Anfragen", 1, server.requests.get())
+            assertEquals(expected.map { Triple(it.track.id, it.timeUs, it.keyframe) }, sink.samples.map { Triple(it.track.id, it.timeUs, it.keyframe) })
+        }
+    }
+
+    private fun box(type: String, vararg parts: ByteArray): ByteArray {
+        val size = 8 + parts.sumOf { it.size }
+        return u32(size) + type.toByteArray(Charsets.ISO_8859_1) + parts.fold(ByteArray(0)) { a, b -> a + b }
+    }
+
+    private fun u32(v: Int) = byteArrayOf((v ushr 24).toByte(), (v ushr 16).toByte(), (v ushr 8).toByte(), v.toByte())
+
+    /**
+     * Fragmentierte MP4 mit einem Fragment je Probe (so schreiben manche Werkzeuge beim Mitschneiden): Kopf aus [head], dann
+     * [frames] Bilder zu je [frameBytes], jedes zehnte ein Schlüsselbild, dazu je Bild ein Tonstück und am Ende das Verzeichnis.
+     */
+    private fun fragmentPerFrame(head: ByteArray, frames: Int, frameBytes: Int): ByteArray {
+        val moovAt = String(head, Charsets.ISO_8859_1).indexOf("moov") - 4
+        val moovEnd = moovAt + (0 until 4).fold(0) { v, i -> (v shl 8) or (head[moovAt + i].toInt() and 0xFF) }
+        val tracks = Mp4Demuxer(SourceReader(ArrayByteSource(head))).init().tracks
+        val video = tracks.first { it.codec.kind == Kind.VIDEO }.id
+        val audio = tracks.first { it.codec.kind == Kind.AUDIO }.id
+        val out = java.io.ByteArrayOutputStream()
+        out.write(head, 0, moovEnd)
+        val index = java.io.ByteArrayOutputStream()
+        var entries = 0
+        fun fragment(track: Int, time: Int, key: Boolean, data: ByteArray) {
+            fun moof(dataOffset: Int) = box("moof", box("mfhd", u32(0), u32(1)), box("traf",
+                box("tfhd", u32(0x020000), u32(track)), box("tfdt", u32(0), u32(time)),
+                box("trun", u32(0x000701), u32(1), u32(dataOffset), u32(512), u32(data.size), u32(if (key) 0 else 0x10000))))
+            if (track == video && key) { index.write(u32(time) + u32(out.size()) + byteArrayOf(1, 1, 1)); entries++ }
+            out.write(moof(moof(0).size + 8))
+            out.write(box("mdat", data))
+        }
+        for (i in 0 until frames) {
+            val key = i % 10 == 0
+            fragment(video, i * 512, key, u32(frameBytes - 4) + byteArrayOf(if (key) 0x65 else 0x41) + ByteArray(frameBytes - 5) { 0x5A })
+            fragment(audio, i * 1024, true, ByteArray(300) { 0x21 })
+        }
+        val tfra = box("tfra", u32(0), u32(video), u32(0), u32(entries), index.toByteArray())
+        out.write(box("mfra", tfra, box("mfro", u32(0), u32(8 + tfra.size + 16))))
+        return out.toByteArray()
+    }
+
+    /**
+     * Nach jedem Fragment sprang der Leser zurück zum Kopf des Datenblocks: bei einem Fragment je Bild eine Anfrage je Bild. Über
+     * den Proxy kam so ein Film nie ins Laufen. Dazu fehlten ihm Länge und Spulen.
+     */
+    @Test
+    fun fragmentsAreReadInOneGo() {
+        val film = fragmentPerFrame(resource("frag.mp4"), frames = 60, frameBytes = 28_000)
+        val all = readAll(film)
+        assertEquals(60, all.count { it.track.codec.kind == Kind.VIDEO })
+        assertEquals(60, all.count { it.track.codec.kind == Kind.AUDIO })
+        FileServer { ex, _, at -> ex.part(film, at) }.use { server ->
+            val sink = play(server.url("film.mp4"))
+            assertTrue(sink.broken ?: sink.error ?: "nicht am Ende", sink.ended)
+            // Anfang, Verzeichnis am Ende, Film.
+            assertTrue("${server.requests.get()} Anfragen", server.requests.get() <= 3)
+            assertEquals(120, sink.samples.size)
+            assertEquals(true, sink.seekable)
+        }
+        val demuxer = Mp4Demuxer(SourceReader(ArrayByteSource(film)))
+        assertTrue(demuxer.init().durationUs > 0)
+        val videos = all.filter { it.track.codec.kind == Kind.VIDEO }
+        val landed = demuxer.seek(videos[37].timeUs)
+        assertEquals(videos[30].timeUs, landed)
+        val first = demuxer.read()!!
+        assertEquals(videos[30].timeUs, first.timeUs)
+        assertTrue(first.keyframe)
+    }
+
+    /** AVI & Co.: sofort sagen, dass es nicht geht, statt den Film als MPEG-TS herunterzuladen. */
+    @Test
+    fun foreignFormatIsNamedAtOnce() {
+        val film = "RIFF".toByteArray() + ByteArray(4) + "AVI LIST".toByteArray() + ByteArray(3_000_000)
+        FileServer { ex, _, at -> ex.part(film, at) }.use { server ->
+            val sink = play(server.url("film.avi"))
+            assertEquals("Dateiformat AVI nicht unterstützt", sink.error)
+            assertEquals(1, server.requests.get())
+        }
+        assertEquals("WMV", DnaReader.foreignFormat(String(byteArrayOf(0x30, 0x26, 0xB2.toByte(), 0x75, 0x8E.toByte(), 0x66, 0xCF.toByte(), 0x11), Charsets.ISO_8859_1)))
+        assertNull(DnaReader.foreignFormat("G@\u0000\u0010"))
+    }
+
+    /** Nennt das Verzeichnis nur den Anfang (der Rest steckt in Fragmenten), ist dessen Dauer nicht die des Films. */
+    @Test
+    fun durationOfTheFirstFragmentIsNotTheFilm() {
+        val data = resource("hybrid_frag.mp4")
+        val lastUs = readAll(data).maxOf { it.timeUs }
+        val durationUs = Mp4Demuxer(SourceReader(ArrayByteSource(data))).init().durationUs
+        assertTrue("$durationUs µs, letzte Probe $lastUs µs", durationUs <= 0 || durationUs >= lastUs)
+    }
+
+    /** MKV ohne Länge und Verzeichnis (Mitschnitt): Die Länge ergibt sich aus dem letzten Cluster, Spulen landet nicht am Anfang. */
+    @Test
+    fun mkvWithoutDurationCanSeek() {
+        val data = resource("h264_aac_srt.mkv")
+        fun replace(from: ByteArray, to: ByteArray) {
+            for (i in 0..data.size - from.size) if (from.indices.all { data[i + it] == from[it] }) to.copyInto(data, i)
+        }
+        replace(byteArrayOf(0x44, 0x89.toByte(), 0x88.toByte()), byteArrayOf(0xEC.toByte(), 0x89.toByte(), 0))
+        replace(byteArrayOf(0x1C, 0x53, 0xBB.toByte(), 0x6B), byteArrayOf(0x1C, 0x53, 0xBB.toByte(), 0x6A))
+        val demuxer = MkvDemuxer(SourceReader(ArrayByteSource(data)))
+        val info = demuxer.init()
+        assertTrue("${info.durationUs}", info.durationUs > 0)
+        assertTrue(info.seekable)
+        val expected = readAll(resource("h264_aac_srt.mkv"))
+        val samples = generateSequence { demuxer.read() }.toList()
+        assertEquals(expected.map { it.track.id to it.timeUs }, samples.map { it.track.id to it.timeUs })
     }
 
     /** H.264 mit 10 Bit wird erkannt (das kann kaum ein Decoder im Gerät). */

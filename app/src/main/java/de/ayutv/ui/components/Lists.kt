@@ -162,7 +162,7 @@ fun CategoryColumn(
         if (index < 0) return@LaunchedEffect
         if (listState.layoutInfo.visibleItemsInfo.none { it.index == index }) listState.scrollToItem((index - 3).coerceAtLeast(0))
         repeat(10) {
-            if (runCatching { selectedFocus.requestFocus() }.isSuccess) return@LaunchedEffect
+            if (selectedFocus.focusNow()) return@LaunchedEffect
             delay(16)
         }
     }

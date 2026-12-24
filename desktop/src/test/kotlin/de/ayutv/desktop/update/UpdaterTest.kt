@@ -20,6 +20,26 @@ class UpdaterTest {
         assertNull(Updater.parseRelease("""{"tag_name":"v0.42.0","assets":[{"name":"DnA-TV.apk","browser_download_url":"u"}]}"""))
     }
 
+    /** Der Installer wird nur gestartet, wenn er die von GitHub gemeldete Prüfsumme hat. */
+    @Test
+    fun checksTheInstaller() {
+        val sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" // „abc“
+        val release = Updater.parseRelease("""{"tag_name":"v0.42.0","assets":[
+            {"name":"DnA-TV-Windows-Setup.exe","browser_download_url":"u","digest":"sha256:${sha.uppercase()}"}]}""")!!
+        assertEquals(sha, release.sha256)
+        val file = java.io.File.createTempFile("setup", ".exe")
+        try {
+            file.writeText("abc")
+            assertTrue(Updater.intact(file, release.sha256))
+            assertTrue(Updater.intact(file, null))
+            file.writeText("abd")
+            assertFalse(Updater.intact(file, release.sha256))
+        } finally {
+            file.delete()
+        }
+        assertNull(Updater.parseRelease("""{"tag_name":"v1","assets":[{"name":"DnA-TV-Windows-Setup.exe","browser_download_url":"u","digest":"md5:1"}]}""")!!.sha256)
+    }
+
     @Test
     fun comparesVersions() {
         assertTrue(Updater.isNewer("0.41.1", "0.41.0"))

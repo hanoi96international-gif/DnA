@@ -88,6 +88,15 @@
             android:screenOrientation="fullUser"
             android:supportsPictureInPicture="true"
             android:theme="@style/Theme.AyuTV.Player" />
+        <!-- Startet die App neu, wenn der Bild-Decoder des Geräts hängt. Eigener Prozess: überlebt das Ende der App. -->
+        <activity
+            android:name=".player.RestartActivity"
+            android:configChanges="colorMode|density|fontScale|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:process=":restart"
+            android:screenOrientation="fullUser"
+            android:theme="@style/Theme.AyuTV.Player" />
         <!-- Übersetzer und Texterkennung im eigenen Prozess: Speichermangel oder ein Modellabsturz
              beenden nur die Übersetzung, nie den laufenden Film. -->
         <service

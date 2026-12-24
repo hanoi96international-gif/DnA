@@ -23,6 +23,11 @@ object FrameLook {
     data class Look(val r: Int, val g: Int, val b: Int, val spread: Int, val kind: Kind) {
         /** Fläche in einer Farbe, die kein Sender zeigt, sondern ein Decoder, der nichts Brauchbares schreibt. */
         val colorFault: Boolean get() = kind == Kind.PURPLE || kind == Kind.GREEN
+        /**
+         * Leerer Decoder-Puffer: Helligkeit und Farbe genau 0. Als RGB kein Rot, kein Blau, ein festes Grün (je nach Farbraum
+         * 77 bis 135) ohne jede Streuung – im erlaubten Wertebereich eines Fernsehbilds gibt es das nicht.
+         */
+        val empty: Boolean get() = kind == Kind.GREEN && r == 0 && b == 0 && spread <= 1 && g in 70..145
         fun describe(): String = "${kind.label} (Ø R $r G $g B $b, Streuung $spread)"
     }
 

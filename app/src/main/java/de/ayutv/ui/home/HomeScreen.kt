@@ -1,5 +1,9 @@
 package de.ayutv.ui.home
 
+import de.ayutv.ui.components.focusNow
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import de.ayutv.data.parse.headline
@@ -74,9 +78,18 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
     val recordings by container.recordings.all.collectAsStateWithLifecycle()
     var pendingDelete by remember { mutableStateOf<String?>(null) }
     var pickingProfile by remember { mutableStateOf(false) }
+    // Nach der Auswahl zurück auf den Profil-Knopf (sonst sprang der Fokus in die Seitenleiste).
+    val profileFocus = remember { FocusRequester() }
+    var profileClosed by remember { mutableIntStateOf(0) }
     if (pickingProfile) {
-        ProfilePicker(onClose = { pickingProfile = false })
+        ProfilePicker(onClose = { pickingProfile = false; profileClosed++ })
         return
+    }
+    LaunchedEffect(profileClosed) {
+        if (profileClosed > 0) repeat(20) {
+            if (profileFocus.focusNow()) return@LaunchedEffect
+            kotlinx.coroutines.delay(16)
+        }
     }
 
     var recentChannels by remember { mutableStateOf<List<ChannelEntity>>(emptyList()) }
@@ -212,7 +225,7 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
                     SyncBanner(sync)
                     de.ayutv.ui.components.UpdateBanner(Modifier.padding(top = 8.dp))
                 }
-                ProfileChip { pickingProfile = true }
+                ProfileChip(Modifier.focusRequester(profileFocus)) { pickingProfile = true }
                 Spacer(Modifier.width(16.dp))
                 Text(formatTime(minute), style = MaterialTheme.typography.headlineSmall, color = AyuColors.TextSecondary)
             }

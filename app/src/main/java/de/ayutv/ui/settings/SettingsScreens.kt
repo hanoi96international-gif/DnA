@@ -1,5 +1,7 @@
 package de.ayutv.ui.settings
 
+import kotlinx.coroutines.async
+import de.ayutv.ui.components.focusNow
 import de.ayutv.ui.components.tapToGoBack
 import androidx.compose.ui.platform.LocalContext
 import androidx.activity.result.contract.ActivityResultContracts
@@ -125,7 +127,12 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
         scope.launch {
             backupInfo = runCatching {
                 val text = Backup(container).create(backupPassword.ifBlank { null })
-                withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) } }
+                withContext(Dispatchers.IO) {
+                    // „wt“: Eine ältere, längere Datei gleichen Namens ganz ersetzen (sonst bliebe ihr Ende stehen).
+                    val out = runCatching { context.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
+                        ?: context.contentResolver.openOutputStream(uri) ?: error("Datei nicht beschreibbar")
+                    out.use { it.write(text.toByteArray()) }
+                }
                 if (backupPassword.isBlank()) "Sicherung gespeichert (ohne Passwort)." else "Sicherung mit Passwort gespeichert."
             }.getOrElse { "Speichern fehlgeschlagen: ${it.message}" }
         }
@@ -136,7 +143,9 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
             backupInfo = runCatching {
                 val text = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) } }
                     ?: error("Datei nicht lesbar")
-                Backup(container).restore(text, backupPassword.ifBlank { null })
+                // Läuft zu Ende, auch wenn die Einstellungen inzwischen geschlossen werden (sonst nur halb eingespielt).
+                val password = backupPassword.ifBlank { null }
+                container.scope.async { Backup(container).restore(text, password) }.await()
             }.getOrElse { it.message ?: "Einspielen fehlgeschlagen" }
         }
     }
@@ -187,33 +196,37 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
         )
     }
 
+    // Bereich geöffnet: nur noch seine Einstellungen, die Bereichsspalte ist weg. Zurück holt sie wieder. Vor den
+    // Unterseiten, damit der Zustand bleibt; nach einer Unterseite steht der Fokus auf dem Bereich, aus dem man kam
+    // (sonst fiel er in die Seitenleiste auf „Start“).
+    val drill = de.ayutv.ui.components.rememberDrillDown()
+
     var showRemote by remember { mutableStateOf(false) }
     if (showRemote) {
-        RemoteScreen(onClose = { showRemote = false })
+        RemoteScreen(onClose = { showRemote = false; drill.close() })
         return
     }
 
     var mappingFor by remember { mutableStateOf<PlaylistEntity?>(null) }
     mappingFor?.let { target ->
-        GuideMappingScreen(target, onClose = { mappingFor = null })
+        GuideMappingScreen(target, onClose = { mappingFor = null; drill.close() })
         return
     }
 
     if (pickingLanguage) {
-        BackHandler { pickingLanguage = false }
+        BackHandler { pickingLanguage = false; drill.close() }
         LanguageList(selected = settings.subtitleLanguage) { code ->
             update { it.copy(subtitleLanguage = code) }
             pickingLanguage = false
+            drill.close()
         }
         return
     }
 
-    // Bereich geöffnet: nur noch seine Einstellungen, die Bereichsspalte ist weg. Zurück holt sie wieder.
-    val drill = de.ayutv.ui.components.rememberDrillDown()
     LaunchedEffect(drill.backTick) {
         if (drill.backTick == 0) return@LaunchedEffect
         repeat(10) {
-            if (runCatching { pageFocus.getValue(page).requestFocus() }.isSuccess) return@LaunchedEffect
+            if (pageFocus.getValue(page).focusNow()) return@LaunchedEffect
             delay(16)
         }
     }
@@ -1292,6 +1305,7 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                 val release = when (val s = update) {
                                     is de.ayutv.data.update.Updater.State.Available -> s.release
                                     is de.ayutv.data.update.Updater.State.Ready -> s.release
+                                    is de.ayutv.data.update.Updater.State.Installing -> s.release
                                     else -> container.updates.check(force = true)
                                 }
                                 if (release != null) container.updates.downloadAndInstall(release) { context.startActivity(it) }
@@ -1439,7 +1453,10 @@ private fun TranslationProvider.next(): TranslationProvider = TranslationProvide
 @Composable
 private fun LanguageList(selected: String, onSelect: (String) -> Unit) {
     val focus = remember { FocusRequester() }
+    // Gleich bei der gewählten Sprache beginnen: Weiter unten in der Liste ist ihre Zeile sonst noch gar nicht da.
+    val start = Languages.all.indexOfFirst { it.code == selected }
     LazyColumn(
+        state = androidx.compose.foundation.lazy.rememberLazyListState((start - 3).coerceAtLeast(0)),
         modifier = Modifier.fillMaxSize().keepVerticalFocus(),
         contentPadding = PaddingValues(horizontal = 48.dp, vertical = 32.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1454,7 +1471,12 @@ private fun LanguageList(selected: String, onSelect: (String) -> Unit) {
             ) { onSelect(language.code) }
         }
     }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    LaunchedEffect(Unit) {
+        repeat(20) {
+            if (focus.focusNow()) return@LaunchedEffect
+            delay(16)
+        }
+    }
 }
 private fun SubtitleSize.next(): SubtitleSize = SubtitleSize.entries[(ordinal + 1) % SubtitleSize.entries.size]
 
@@ -1507,7 +1529,7 @@ private fun PlaylistRow(
     LaunchedEffect(renaming) {
         if (!renaming) return@LaunchedEffect
         repeat(10) {
-            if (runCatching { nameField.requestFocus() }.isSuccess) return@LaunchedEffect
+            if (nameField.focusNow()) return@LaunchedEffect
             delay(30)
         }
     }

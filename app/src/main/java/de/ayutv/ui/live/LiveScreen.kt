@@ -1,5 +1,6 @@
 package de.ayutv.ui.live
 
+import de.ayutv.ui.components.focusNow
 import de.ayutv.ui.components.appear
 import de.ayutv.ui.components.isPortrait
 import de.ayutv.ui.components.keepVerticalFocus
@@ -347,9 +348,10 @@ fun LiveScreen() {
                     notice = if (now) "★ ${d.channel.name} zu den Favoriten" else "${d.channel.name} aus den Favoriten entfernt"
                 }
             },
-            onToggleGroup = { group, name ->
+            onToggleGroup = { group, name, done ->
                 scope.launch {
                     val now = content.toggleInGroup(group, d.channel.key)
+                    done()
                     notice = if (now) "${d.channel.name} → 📁 $name" else "${d.channel.name} aus 📁 $name entfernt"
                 }
             },
@@ -484,7 +486,7 @@ private fun ChannelMenuDialog(
     customGroups: List<Pair<String, String>>,
     canMove: Boolean,
     onFavorite: () -> Unit,
-    onToggleGroup: (group: String, name: String) -> Unit,
+    onToggleGroup: (group: String, name: String, done: () -> Unit) -> Unit,
     onNewGroup: () -> Unit,
     onSetNumber: () -> Unit,
     onMove: () -> Unit,
@@ -493,7 +495,7 @@ private fun ChannelMenuDialog(
     onPlay: () -> Unit = {},
 ) {
     val content = LocalContainer.current.content
-    // Wird nach jedem Umschalten neu gelesen, damit die Haken stimmen.
+    // Wird nach jedem Umschalten neu gelesen (erst wenn es gespeichert ist), damit die Haken stimmen.
     var version by remember { mutableStateOf(0) }
     val memberOf by produceState(emptySet<String>(), channel.key, version) { value = content.groupsOf(channel.key) }
     MenuDialog(channel.name, onDismiss) { first ->
@@ -503,8 +505,7 @@ private fun ChannelMenuDialog(
         MenuRow("☑ Mehrere auswählen (verschieben, in Gruppe …)", onClick = onSelectMany)
         customGroups.forEach { (group, name) ->
             MenuRow((if (group in memberOf) "✓ " else "    ") + "📁 $name") {
-                onToggleGroup(group, name)
-                version++
+                onToggleGroup(group, name) { version++ }
             }
         }
         MenuRow("＋ Neue Gruppe mit diesem Sender …", onClick = onNewGroup)
@@ -591,11 +592,11 @@ private fun NameGroupDialog(title: String, initial: String, onSave: (String) -> 
 
 /** Einfaches Fenster mit Titel und Zeilen; die erste Zeile bekommt den Fokus ([content] erhält ihren FocusRequester). */
 @Composable
-private fun MenuDialog(title: String, onDismiss: () -> Unit, content: @Composable (FocusRequester) -> Unit) {
+internal fun MenuDialog(title: String, onDismiss: () -> Unit, content: @Composable (FocusRequester) -> Unit) {
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         repeat(10) {
-            if (runCatching { first.requestFocus() }.isSuccess) return@LaunchedEffect
+            if (first.focusNow()) return@LaunchedEffect
             delay(30)
         }
     }
@@ -638,7 +639,7 @@ private fun MenuDialog(title: String, onDismiss: () -> Unit, content: @Composabl
 }
 
 @Composable
-private fun MenuRow(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+internal fun MenuRow(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     de.ayutv.ui.components.Surface(
         onClick = onClick,
         modifier = modifier.fillMaxWidth(),
@@ -658,7 +659,9 @@ private fun ChannelDetails(focusedState: State<ChannelEntity?>, modifier: Modifi
     val content = LocalContainer.current.content
     val channel = focusedState.value
     var programmes by remember { mutableStateOf<List<ProgrammeEntity>>(emptyList()) }
-    LaunchedEffect(channel) {
+    // Jede Minute neu: Bleibt man länger auf einem Sender, standen sonst weiter die alte Sendung und ihr Balken da.
+    val minute by rememberMinuteTicker()
+    LaunchedEffect(channel, minute) {
         val target = channel ?: return@LaunchedEffect
         delay(150) // schnelles Durchscrollen löst keine Abfragen aus
         programmes = content.upcoming(target, 6)

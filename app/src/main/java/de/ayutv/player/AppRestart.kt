@@ -1,0 +1,46 @@
+package de.ayutv.player
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+
+/**
+ * App von selbst neu starten, wenn der Bild-Decoder des Geräts hängt (Kurzbericht 23.12. 23:20). Endet der Prozess der App, räumt
+ * Android ihre Decoder ab – auch einen, der sich nicht mehr freigeben lässt. Danach öffnet [RestartActivity] denselben Sender
+ * oder Film wieder. Das Gerät selbst darf eine App nicht neu starten.
+ */
+internal object AppRestart {
+    enum class Decision {
+        /** Jetzt neu starten. */
+        RESTART,
+        /** Hat eben schon nicht geholfen: Das Gerät braucht einen Neustart. */
+        TRIED,
+        /** Aufnahme oder Download läuft in der App – nicht abreißen lassen. */
+        BUSY,
+        /** Niemand schaut hier zu (App nicht vorn, Bild-in-Bild, Übertragung zum Fernseher). */
+        NOT_VISIBLE,
+    }
+
+    /** Hängt der Decoder so bald wieder, hilft ein Neustart der App nicht – sonst liefe das im Kreis. */
+    const val AGAIN_AFTER_MS = 30 * 60_000L
+
+    fun decide(nowMs: Long, lastMs: Long, recording: Boolean, visible: Boolean): Decision = when {
+        !visible -> Decision.NOT_VISIBLE
+        recording -> Decision.BUSY
+        nowMs - lastMs in 0 until AGAIN_AFTER_MS -> Decision.TRIED
+        else -> Decision.RESTART
+    }
+
+    fun lastMs(context: Context): Long = prefs(context).getLong(LAST, 0L)
+
+    /** Gleich auf die Platte: Der Prozess endet wenige Sekunden später. */
+    fun mark(context: Context, nowMs: Long) {
+        prefs(context).edit().putLong(LAST, nowMs).commit()
+    }
+
+    /** Austauschbar für den Rundgang: Dort darf der Prozess nicht enden. */
+    @Volatile var open: (Activity, Intent) -> Unit = { activity, intent -> activity.startActivity(intent) }
+
+    private fun prefs(context: Context) = context.getSharedPreferences("app_restart", Context.MODE_PRIVATE)
+    private const val LAST = "last"
+}

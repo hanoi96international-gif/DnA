@@ -108,4 +108,11 @@ class DlnaCastTest {
             server.stop(0)
         }
     }
+
+    /** Adressen mit „&amp;“ in der Beschreibung (manche Fernseher): ohne Umwandlung gingen alle Befehle ins Leere. */
+    @Test
+    fun controlAddressIsUnescaped() {
+        val r = DlnaCast.parseDescription(lg.replace("/upnp/control/AVTransport1", "/ctl?id=1&amp;s=av"), "http://192.168.178.40:1663/")!!
+        assertEquals("http://192.168.178.40:1663/ctl?id=1&s=av", r.controlUrl)
+    }
 }

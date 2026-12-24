@@ -15,6 +15,13 @@ class FilmErrorTest {
     }
 
     @Test
+    fun unknownFormatIsFinalAtOnce() {
+        val m = "Dateiformat AVI nicht unterstützt"
+        assertTrue(FilmError.isFinal(m, 0))
+        assertEquals("Der Film liegt beim Anbieter als AVI-Datei – dieses alte Format kann die App nicht abspielen", FilmError.text(m, true))
+    }
+
+    @Test
     fun noPictureIsTriedTwice() {
         val m = "DNA Engine: kein Bild nach 25 s: Datei liefert nur Ton · Bild 0 empfangen/0 im Vorrat, Ton 300, 900 KB"
         assertFalse(FilmError.isFinal(m, 0))

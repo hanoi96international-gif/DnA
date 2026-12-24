@@ -1,5 +1,6 @@
 package de.ayutv.ui.settings
 
+import de.ayutv.ui.components.focusNow
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -19,7 +20,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -49,8 +49,8 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun CountryScreen(onDone: () -> Unit) {
-    val content = LocalContainer.current.content
-    val scope = rememberCoroutineScope()
+    val container = LocalContainer.current
+    val content = container.content
     var choices by remember { mutableStateOf<List<CountryChoice>?>(null) }
     var busy by remember { mutableStateOf(false) }
     val first = remember { FocusRequester() }
@@ -58,8 +58,8 @@ fun CountryScreen(onDone: () -> Unit) {
     LaunchedEffect(Unit) { choices = content.countryChoices() }
     LaunchedEffect(choices != null) {
         if (choices == null) return@LaunchedEffect
-        repeat(5) {
-            if (runCatching { first.requestFocus() }.isSuccess) return@LaunchedEffect
+        repeat(20) {
+            if (first.focusNow()) return@LaunchedEffect
             delay(16)
         }
     }
@@ -67,7 +67,8 @@ fun CountryScreen(onDone: () -> Unit) {
     fun apply(changes: List<Pair<String, Boolean>>) {
         if (busy || changes.isEmpty()) return
         busy = true
-        scope.launch {
+        // Nicht an diese Seite gebunden: Wer gleich auf „Fertig“ drückte, brach das Umschalten mittendrin ab.
+        container.scope.launch {
             changes.forEach { (code, visible) -> content.setCountryVisible(code, visible) }
             choices = content.countryChoices()
             busy = false

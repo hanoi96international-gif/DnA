@@ -145,16 +145,9 @@ class Backup(private val container: AppContainer) {
         }
         val db = container.db
 
-        root["settings"]?.let { settings ->
-            val values = settings.jsonObject.mapValues { (_, group) ->
-                group.jsonObject.mapValues { (_, v) -> v.toValue() }.filterValues { it != null }.mapValues { it.value!! }
-            }
-            container.settings.import(values)
-        }
-
         val existing = db.playlists().all()
         val ids = HashMap<Long, Long>()
-        var added = 0
+        val fresh = ArrayList<Long>()
         for (item in root["playlists"]?.jsonArray.orEmpty()) {
             val o = item.jsonObject
             val oldId = o.long("id") ?: continue
@@ -163,7 +156,6 @@ class Backup(private val container: AppContainer) {
             val username = o.string("username")
             val same = existing.firstOrNull { de.ayutv.data.parse.PlaylistIdentity.same(it.type.name, it.url, it.username, type.name, url, username) }
             ids[oldId] = same?.id ?: run {
-                added++
                 val newId = container.playlists.add(
                     PlaylistEntity(
                         name = o.string("name") ?: "Playlist",
@@ -176,10 +168,22 @@ class Backup(private val container: AppContainer) {
                         timezone = o.string("timezone"),
                     )
                 )
-                container.scope.launch { container.playlists.sync(newId) }
+                fresh += newId
                 newId
             }
         }
+
+        // Einstellungen erst jetzt: Manche nennen Playlists (Proxy nur für …, Erinnerungen), und deren Nummern stehen erst hier
+        // fest. Geladen wird erst danach – sonst holte die erste Abfrage die Sender noch ohne den Proxy aus der Sicherung.
+        root["settings"]?.let { settings ->
+            val values = settings.jsonObject.mapValues { (_, group) ->
+                group.jsonObject.mapValues { (_, v) -> v.toValue() }.filterValues { it != null }.mapValues { it.value!! }
+            }
+            container.settings.import(remapSettings(values, ids))
+            container.applyProxy()
+            container.reminders.rescheduleAll()
+        }
+        for (id in fresh) container.scope.launch { container.playlists.sync(id) }
 
         var favorites = 0
         for (item in root["favorites"]?.jsonArray.orEmpty()) {
@@ -224,14 +228,14 @@ class Backup(private val container: AppContainer) {
             container.intros.restore(intros.mapNotNull { (k, v) -> v.jsonPrimitive.contentOrNull?.let { k to it } }.toMap())
         }
 
-        return "Übernommen: ${ids.size} Playlists ($added neu, werden jetzt geladen), $favorites Favoriten, $groups eigene Gruppen, " +
+        return "Übernommen: ${ids.size} Playlists (${fresh.size} neu, werden jetzt geladen), $favorites Favoriten, $groups eigene Gruppen, " +
             "${hidden.size} ausgeblendete Gruppen und die Einstellungen."
     }
 
     companion object {
         const val FORMAT = "dna-tv-backup"
         /** Einstellungen mit Passwörtern und Schlüsseln (nur in Sicherungen mit Passwort). */
-        private val SECRET_SETTINGS = setOf("opensubtitles_password", "proxy_password", "proxy2_password", "deepl_key")
+        private val SECRET_SETTINGS = setOf("opensubtitles_key", "opensubtitles_password", "proxy_password", "proxy2_password", "deepl_key")
         private val PRETTY = Json { prettyPrint = true }
 
         /** Favoriten-Schlüssel beginnen mit der Playlist-Nummer („3:c:1234“): auf die neue Nummer umschreiben. */
@@ -240,6 +244,19 @@ class Backup(private val container: AppContainer) {
             val new = ids[old] ?: return null
             return "$new:" + key.substringAfter(':')
         }
+
+        /** Einstellungen, in denen Playlist-Nummern stehen, auf die neuen Nummern umschreiben (Unbekanntes fällt weg). */
+        internal fun remapSettings(values: Map<String, Map<String, Any>>, ids: Map<Long, Long>): Map<String, Map<String, Any>> =
+            values.mapValues { (_, group) ->
+                group.mapValues { (name, value) ->
+                    when {
+                        name == "proxy_playlists" && value is Set<*> ->
+                            value.mapNotNull { (it as? String)?.toLongOrNull()?.let(ids::get)?.toString() }.toSet()
+                        name == "reminders" && value is String -> de.ayutv.data.reminders.Reminders.remap(value) { remapKey(it, ids) }
+                        else -> value
+                    }
+                }
+            }
 
         private fun Any.toJson(): JsonElement = when (this) {
             is Boolean -> JsonPrimitive(this)

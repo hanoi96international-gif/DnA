@@ -37,4 +37,13 @@ class LeagueTableTest {
         assertEquals(2025, LeagueTable.season(at(2026, Calendar.MARCH)))
         assertEquals(2026, LeagueTable.season(at(2026, Calendar.JULY)))
     }
+
+    /** Jede Liga hat eigene Auf- und Abstiegsplätze (18 bzw. 20 Vereine). */
+    @Test
+    fun zonesPerLeague() {
+        fun zones(league: String, teams: Int) = (1..teams).groupBy { LeagueTable.zone(league, it, teams) }.filterKeys { it != null }
+        assertEquals(mapOf(LeagueTable.Zone.TOP to listOf(1, 2, 3, 4), LeagueTable.Zone.PLAYOFF to listOf(16), LeagueTable.Zone.DOWN to listOf(17, 18)), zones("bl1", 18))
+        assertEquals(mapOf(LeagueTable.Zone.TOP to listOf(1, 2), LeagueTable.Zone.PLAYOFF to listOf(3, 16), LeagueTable.Zone.DOWN to listOf(17, 18)), zones("bl2", 18))
+        assertEquals(mapOf(LeagueTable.Zone.TOP to listOf(1, 2), LeagueTable.Zone.PLAYOFF to listOf(3), LeagueTable.Zone.DOWN to listOf(17, 18, 19, 20)), zones("bl3", 20))
+    }
 }

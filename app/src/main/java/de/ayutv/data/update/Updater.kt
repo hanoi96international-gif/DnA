@@ -1,12 +1,20 @@
 package de.ayutv.data.update
 
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.IntentSender
+import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
+import androidx.core.app.PendingIntentCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.content.IntentCompat
 import de.ayutv.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +47,8 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
         data class Available(val release: Release) : State
         data class Downloading(val release: Release, val percent: Int) : State
         data class Ready(val release: Release, val file: File) : State
+        /** Android fragt nach bzw. installiert; dabei wird die App beendet. */
+        data class Installing(val release: Release, val file: File) : State
         data class Failed(val message: String) : State
     }
 
@@ -201,13 +211,109 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
             _state.value = State.Available(release)
             return
         }
-        val file = (state.value as? State.Ready)?.file?.takeIf { it.isFile } ?: download(release) ?: return
+        val ready = when (val s = state.value) {
+            is State.Ready -> s.file
+            is State.Installing -> s.file
+            else -> null
+        }
+        val file = ready?.takeIf { it.isFile } ?: download(release) ?: return
+        if (!installPrecompiled(release, file, start)) installPlain(release, file, start)
+    }
+
+    /** Wie seit jeher: Die APK geht an den Installer des Geräts. */
+    private fun installPlain(release: Release, file: File, start: (Intent) -> Unit) {
+        marks.edit().remove(KEY_AT).apply()
+        _state.value = State.Ready(release, file)
         runCatching { start(installIntent(file)) }.onFailure { _state.value = State.Failed("Installer nicht verfügbar: ${it.message}") }
+    }
+
+    private val marks by lazy { context.getSharedPreferences(MARKS, Context.MODE_PRIVATE) }
+
+    /**
+     * Installation als Sitzung, bei der das Profil mitgeht: Android übersetzt die neue Fassung gleich dabei ([Precompiled]).
+     * Je Version nur ein Versuch – klappt er nicht (abgelehnt, Installer kennt es nicht), nimmt der nächste Klick den
+     * bisherigen Weg. false = hier nicht möglich.
+     */
+    internal suspend fun installPrecompiled(release: Release, file: File, start: (Intent) -> Unit): Boolean = withContext(Dispatchers.IO) {
+        if (!Precompiled.supported || marks.getString(KEY_TRIED, null) == release.version) return@withContext false
+        val installer = context.packageManager.packageInstaller
+        var id = -1
+        try {
+            // Reste eines früheren Versuchs: Jede Sitzung hält eine ganze APK auf dem Speicher.
+            installer.mySessions.forEach { runCatching { installer.abandonSession(it.sessionId) } }
+            val profile = File(file.parentFile, "base.dm")
+            if (!Precompiled.writeProfile(file, profile)) return@withContext false
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                setAppPackageName(context.packageName)
+                setSize(file.length() + profile.length())
+            }
+            id = installer.createSession(params)
+            installer.openSession(id).use { session ->
+                for ((name, source) in listOf("base.apk" to file, "base.dm" to profile)) {
+                    session.openWrite(name, 0, source.length()).use { out ->
+                        source.inputStream().use { it.copyTo(out, 256 * 1024) }
+                        session.fsync(out)
+                    }
+                }
+                marks.edit().putString(KEY_TRIED, release.version).putLong(KEY_AT, System.currentTimeMillis()).commit()
+                _state.value = State.Installing(release, file)
+                session.commit(statusSender(release, file, start))
+            }
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Installation mit Profil nicht möglich – bisheriger Weg", e)
+            if (id >= 0) runCatching { installer.abandonSession(id) }
+            false
+        }
+    }
+
+    /** Antworten von Android auf die Sitzung: Nachfrage zeigen, bei Fehlern auf dem bisherigen Weg installieren. */
+    private fun statusSender(release: Release, file: File, start: (Intent) -> Unit): IntentSender {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(received: Context, intent: Intent) {
+                val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+                Log.i(TAG, "Installation: Status $status ${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()}")
+                if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                    val question = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_INTENT, Intent::class.java)
+                    if (question != null && runCatching { start(question.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess) return
+                }
+                runCatching { context.unregisterReceiver(this) }
+                when (status) {
+                    PackageInstaller.STATUS_SUCCESS -> Unit
+                    // Abgelehnt: nichts aufdrängen, OK installiert dann auf dem bisherigen Weg.
+                    PackageInstaller.STATUS_FAILURE_ABORTED -> _state.value = State.Ready(release, file)
+                    else -> installPlain(release, file, start)
+                }
+            }
+        }
+        ContextCompat.registerReceiver(context, receiver, IntentFilter(ACTION_STATUS), ContextCompat.RECEIVER_NOT_EXPORTED)
+        val answer = Intent(ACTION_STATUS).setPackage(context.packageName)
+        // Android trägt den Status in die Antwort ein: Sie muss veränderbar sein.
+        return PendingIntentCompat.getBroadcast(context, 0, answer, PendingIntent.FLAG_UPDATE_CURRENT, true)!!.intentSender
     }
 
     companion object {
         private const val TAG = "DnAUpdate"
         private const val HOUR = 3_600_000L
+        private const val ACTION_STATUS = "de.ayutv.UPDATE_STATUS"
+        private const val MARKS = "update"
+        /** Version, die schon einmal mit Profil installiert werden sollte, und wann. */
+        private const val KEY_TRIED = "tried"
+        private const val KEY_AT = "at"
+
+        /**
+         * Nach dem Update: War es eine Installation aus der App heraus, wieder öffnen – anders als beim Installer des Geräts gibt
+         * es dabei keinen Knopf „Öffnen“. Verbietet Android den Start aus dem Hintergrund, passiert einfach nichts.
+         */
+        fun reopen(context: Context) {
+            val marks = context.getSharedPreferences(MARKS, Context.MODE_PRIVATE)
+            val since = System.currentTimeMillis() - marks.getLong(KEY_AT, 0)
+            marks.edit().remove(KEY_AT).apply()
+            if (since !in 0..10 * 60_000L || marks.getString(KEY_TRIED, null) != BuildConfig.VERSION_NAME) return
+            val pm = context.packageManager
+            val launch = pm.getLeanbackLaunchIntentForPackage(context.packageName) ?: pm.getLaunchIntentForPackage(context.packageName) ?: return
+            runCatching { context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        }
         const val LATEST_URL = "https://api.github.com/repos/hanoi96international-gif/DnA/releases/latest"
         private val json = Json { ignoreUnknownKeys = true }
 

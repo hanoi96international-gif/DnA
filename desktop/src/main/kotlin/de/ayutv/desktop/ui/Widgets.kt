@@ -340,10 +340,22 @@ fun Field(
     }
 }
 
+/**
+ * Fokus setzen; true nur, wenn er danach wirklich dort liegt. `requestFocus()` wirft bei einem Ziel, das noch nicht auf dem
+ * Bildschirm ist, nichts mehr (nur eine Zeile im Protokoll): Wiederholungen hielten den ersten Versuch immer für gelungen.
+ */
+fun FocusRequester.focusNow(): Boolean =
+    runCatching { requestFocus(androidx.compose.ui.focus.FocusDirection.Enter) }.getOrDefault(false)
+
 /** Schaltet beim Erscheinen den Fokus auf [requester]. */
 @Composable
 fun FocusOnShow(requester: FocusRequester, key: Any? = Unit) {
-    LaunchedEffect(key) { runCatching { requester.requestFocus() } }
+    LaunchedEffect(key) {
+        repeat(20) {
+            if (requester.focusNow()) return@LaunchedEffect
+            kotlinx.coroutines.delay(16)
+        }
+    }
 }
 
 @Composable
