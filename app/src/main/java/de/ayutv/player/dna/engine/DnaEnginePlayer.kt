@@ -64,6 +64,8 @@ class DnaEnginePlayer(
     private var live = true
     private var durationUs = -1L
     private var seekable = false
+    /** Länge und Spulbarkeit des Films stehen fest (seit dem letzten Öffnen). */
+    private var prepared = false
     private var videoSize = VideoSize.UNKNOWN
     private var firstFrame = false
     private var shownFirstFrame = false
@@ -141,6 +143,7 @@ class DnaEnginePlayer(
 
     private val core: DnaEngineCore = DnaEngineCore(http, object : DnaEngineCore.Listener {
         override fun onPrepared(durationUs: Long, seekable: Boolean, live: Boolean) = onMain {
+            prepared = true
             this@DnaEnginePlayer.durationUs = durationUs
             this@DnaEnginePlayer.seekable = seekable
             this@DnaEnginePlayer.live = live
@@ -462,6 +465,7 @@ class DnaEnginePlayer(
         core.stop()
         streamToken++
         shownFirstFrame = false
+        prepared = false
         audioOnlyNoted = false
         playbackState = Player.STATE_BUFFERING
         core.setPaused(!playWhenReady)
@@ -532,8 +536,15 @@ class DnaEnginePlayer(
             if (!live && positionMs != C.TIME_UNSET) startPositionMs = positionMs.coerceAtLeast(0)
             return Futures.immediateVoidFuture()
         }
-        if (live || !seekable) {
+        if (live) {
             goLive()
+        } else if (!prepared) {
+            // Film öffnet noch: gleich an der gewünschten Stelle beginnen. Bisher ging er zurück auf den Anfang.
+            startPositionMs = if (positionMs == C.TIME_UNSET) 0 else positionMs.coerceAtLeast(0)
+            currentUrl?.let { start(it, startPositionMs * 1000) }
+        } else if (!seekable) {
+            // Der Server liefert die Datei nur am Stück: weiterlaufen lassen. Bisher begann der Film von vorn.
+            DnaLog.i("DnaEnginePlayer", "Spulen geht bei diesem Film nicht")
         } else {
             val target = if (positionMs == C.TIME_UNSET) 0 else positionMs.coerceAtLeast(0)
             if (playbackState == Player.STATE_ENDED) playbackState = Player.STATE_BUFFERING

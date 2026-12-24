@@ -243,7 +243,8 @@ fun LiveScreen() {
                     content.saveOrder(group, favorites = group == FAVORITES_GROUP, keys = order.map { it.key })
                     // Die neue Reihenfolge erst aus der Datenbank zeigen, wenn sie dort angekommen ist (kein Zurückspringen).
                     delay(400)
-                    moving = null
+                    // Inzwischen schon den nächsten Sender in der Hand: dessen Liste nicht wegnehmen.
+                    if (movingKeys == null) moving = null
                     notice = "Reihenfolge gespeichert"
                 }
             }
@@ -296,7 +297,8 @@ fun LiveScreen() {
                 items(channels, key = { it.key }, contentType = { "channel" }) { channel ->
                     ChannelListItem(
                         channel = channel,
-                        now = channel.epgId?.let { nowMap[it] },
+                        // Schon vorbei und danach nichts im TV-Guide: nicht weiter als „läuft gerade“ zeigen.
+                        now = channel.epgId?.let { nowMap[it] }?.takeIf { it.stop > minute },
                         favorite = channel.key in favoriteSet,
                         selected = movingKeys?.contains(channel.key) == true || selecting && channel.key in picked,
                         onFocused = { focusedState.value = channel },
@@ -802,6 +804,8 @@ private fun rememberLivePreview(channel: ChannelEntity?): LivePreview {
         // Verbindung diese weg (Neuverbinden, Abbrüche) und dem Decoder die halbe Leistung (Rundgang: zweiter Strom
         // neben dem Player).
         if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) return@LaunchedEffect
+        // Läuft eine Aufnahme und erlaubt das Konto nur eine Verbindung, risse die Vorschau die Aufnahme ab.
+        if (container.recordings.running && container.accountLimits.maxConnections(channel.playlistId) == 1) return@LaunchedEffect
         preview.agent = channel.userAgent ?: settings?.userAgent ?: de.ayutv.data.AppSettings().userAgent
         val player = preview.player ?: de.ayutv.player.dna.engine.DnaEnginePlayer.preview(container.http) { preview.agent }.also { created ->
             created.addListener(object : androidx.media3.common.Player.Listener {
