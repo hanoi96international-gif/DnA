@@ -392,6 +392,9 @@ class DnaEnginePlayer(
 
     // ---------------------------------------------------------------- Zustand
 
+    /** Stelle im zuletzt gemeldeten Zustand (siehe [ReportedPosition]). */
+    private var position = ReportedPosition { core.positionUs / 1000 }
+
     override fun getState(): State {
         val builder = State.Builder()
             .setAvailableCommands(COMMANDS)
@@ -405,6 +408,7 @@ class DnaEnginePlayer(
             .setCurrentCues(cues)
             .setNewlyRenderedFirstFrame(firstFrame.also { firstFrame = false })
         val current = item
+        val at = position
         if (current != null) {
             builder.setPlaylist(
                 listOf(
@@ -416,7 +420,7 @@ class DnaEnginePlayer(
                 ),
             )
                 .setCurrentMediaItemIndex(0)
-                .setContentPositionMs { core.positionUs / 1000 }
+                .setContentPositionMs { at.get() }
                 .setContentBufferedPositionMs { (core.positionUs + core.bufferedUs) / 1000 }
                 .setTotalBufferedDurationMs { core.bufferedUs / 1000 }
         }
@@ -533,6 +537,8 @@ class DnaEnginePlayer(
     /** Film: an die Stelle springen. Live: „an den Rand“ = ab dem Neuesten lesen (Zeitversatz-Speicher bzw. Anbieter neu). */
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
         if (item == null) return Futures.immediateVoidFuture()
+        position.leave()
+        position = ReportedPosition { core.positionUs / 1000 }
         if (playbackState == Player.STATE_IDLE) {
             // Angehalten (nach stop() oder Fehler): Die Stelle gilt für das nächste prepare().
             if (!live && positionMs != C.TIME_UNSET) startPositionMs = positionMs.coerceAtLeast(0)

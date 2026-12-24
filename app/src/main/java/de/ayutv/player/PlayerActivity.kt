@@ -4057,17 +4057,17 @@ class PlayerActivity : ComponentActivity() {
                     continue
                 }
                 if (heard == lastHeard) continue
-                // Jede Runde rechnet mit 15 Minuten Ton: nicht öfter als nötig (nach einem Sprung im Film wie bisher).
-                if (seekRecheckFrom < 0 && playedMs - lastRoundPlayedMs < SpeechRecheck.gapMs(subtitleAutoSynced, speechStable, playedMs)) continue
+                // Nach einem großen Sprung: einmal nur mit dem Ton ab der neuen Stelle prüfen (gekürzte Fassungen haben
+                // dort oft einen anderen Versatz), sobald davon genug gehört ist.
+                val position = p.currentPosition
+                val seekFrom = seekRecheckFrom
+                val afterSeek = seekFrom >= 0 && position - seekFrom >= SEEK_RECHECK_MS
+                // Jede Runde rechnet mit 15 Minuten Ton: nicht öfter als nötig, auch nicht, während nach einem Sprung noch Ton fehlt.
+                if (!afterSeek && playedMs - lastRoundPlayedMs < SpeechRecheck.gapMs(subtitleAutoSynced, speechStable, playedMs)) continue
                 lastRoundPlayedMs = playedMs
                 lastHeard = heard
                 speechRounds++
-                val position = p.currentPosition
                 val cues = externalCues.map { it.start to it.end }
-                // Nach einem großen Sprung: einmal nur mit dem Ton ab der neuen Stelle prüfen (gekürzte Fassungen haben
-                // dort oft einen anderen Versatz), sobald davon genug gehört ist.
-                val seekFrom = seekRecheckFrom
-                val afterSeek = seekFrom >= 0 && position - seekFrom >= SEEK_RECHECK_MS
                 if (seekFrom >= 0 && !afterSeek && manualSync) continue
                 val (local, window) = speechWork {
                     // Auch der schon geladene, nebenbei dekodierte Ton voraus zählt.

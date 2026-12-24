@@ -893,6 +893,18 @@ class DeviceTourTest {
                     log("deepl_batch: shown=$shown ms=$ms requests=${server.requests} lines=${lines.size} preroll=$preroll originals=${originals.size} cue=${scenario.read { it.translatedCue }?.replace('\n', '/')}")
                     assertTrue("DeepL-Übersetzung nicht angezeigt", shown)
                     assertTrue("Zeilen nicht gebündelt (${server.requests} Anfragen für ${lines.size} Texte)", lines.size > server.requests)
+                    // Weit gespult: Die Zeilen dort sind noch nicht gelesen – kurz anhalten, übersetzen, von selbst weiter. Das griff lange
+                    // nicht, weil der Player beim Sprung die neue Stelle auch als alte meldete.
+                    assertTrue("DeepL-Vorlauf endet nicht", waitFor(15_000) { scenario.read { it.player?.isPlaying == true && it.prerollProgress == null } })
+                    val jumped = System.currentTimeMillis()
+                    scenario.onActivity { it.player?.seekTo(600_000) }
+                    val held = waitFor(5_000) { scenario.read { it.prerollProgress } != null }
+                    val runs = waitFor(20_000) { scenario.read { it.player?.isPlaying == true && it.prerollProgress == null } }
+                    val again = System.currentTimeMillis() - jumped
+                    val cueThere = waitFor(20_000) { scenario.read { it.translatedCue }?.startsWith("TR:") == true }
+                    val at = scenario.read { it.player?.currentPosition } ?: -1L
+                    log("deepl_seek: held=$held runs=$runs ms=$again cue=$cueThere at=$at")
+                    assertTrue("DeepL nach dem Spulen: angehalten=$held läuft=$runs nach $again ms, Zeile=$cueThere, Stelle $at", held && runs && again < 15_000 && cueThere && at >= 599_000)
                 }
             } finally {
                 de.ayutv.data.repo.Translators.deeplBase = null
