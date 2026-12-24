@@ -408,7 +408,7 @@ class PlayerActivity : ComponentActivity() {
         frameRateMatcher.liveHome = container.playerMemory.liveHome
         frameRateMatcher.onSwitch = ::onDisplaySwitch
         frameRateMatcher.onIgnored = {
-            subtitleStatus = "Der Fire TV hat nicht auf die Bildrate umgeschaltet – DnA-TV versucht es bis zum Neustart nicht mehr. " +
+            subtitleStatus = "Der Fire TV hat nicht auf die Bildrate umgeschaltet. " +
                 "Fire-TV-Einstellungen → Display & Audio → Display → „Originalbildrate anpassen“ einschalten"
         }
         frameRateMatcher.onBounces = {
@@ -447,7 +447,7 @@ class PlayerActivity : ComponentActivity() {
             settings = container.settings.current()
             // „Fest 50 Hz“: Meist stehen die Menüs schon auf 50 Hz, dann passiert nichts. Kam der Player direkt (ohne
             // Menüs, etwa aus den Fire-TV-Empfehlungen), jetzt einmal umstellen – noch bevor das Bild läuft.
-            if (afrFixed) frameRateMatcher.matchFixed(FrameRateMatcher.FIXED_FPS)
+            if (afrFixed) frameRateMatcher.matchFixed()
             initialChannelKey = intent.getStringExtra(EXTRA_CHANNEL_KEY)
             val castOnStart = intent.getBooleanExtra(EXTRA_CAST_ON_START, false)
             // Einmaliges Laden eines Sprachmodells für die Übersetzung auf dem Gerät anzeigen.
@@ -1668,10 +1668,10 @@ class PlayerActivity : ComponentActivity() {
             val pal = fps in 24.5f..25.5f || fps in 49.5f..50.5f
             if (pal && frameRateMatcher.currentRefreshRate() in 59f..61f) frameRateMatcher.match(fps, isLive)
         }
-        // „Fest 50 Hz“ ebenso: Geprüft wurde nur beim Öffnen. Sprang der Fernseher danach, blieb es für den ganzen Abend dabei.
+        // „Fest 50 Hz“ ebenso, zur Sicherheit: Sonst kümmert sich FrameRateMatcher.keepFixed laufend darum.
         if (afrFixed && (watchTicks == 30 || watchTicks % 300 == 0) && !displaySwitching() &&
             !FrameRatePolicy.fits(frameRateMatcher.currentRefreshRate(), FrameRateMatcher.FIXED_FPS)
-        ) frameRateMatcher.matchFixed(FrameRateMatcher.FIXED_FPS)
+        ) frameRateMatcher.matchFixed()
         if (watchTicks % 60 == 0) {
             val net = de.ayutv.data.net.NetInfo.sample(this)
             if (net.rssi < 0 && (watchWorstRssi == 0 || net.rssi < watchWorstRssi)) watchWorstRssi = net.rssi

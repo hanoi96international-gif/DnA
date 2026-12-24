@@ -24,6 +24,8 @@ import kotlin.math.roundToInt
  * - **Schutz**: Ist der Fernseher kurz nach einem Wechsel länger als [TROUBLE_GONE_MS] weg (HDMI getrennt – Absturz,
  *   Neustart), schaltet die App bis zum nächsten Start gar nicht mehr um. Nach jeder HDMI-Unterbrechung ist [QUIET_MS] Ruhe.
  *
+ * Für „Fest 50 Hz“ gelten eigene Regeln ([FixedRateGuard]); von hier kommen dann nur der Verlauf und der Schutz.
+ *
  * Ohne Android-Klassen, damit sich die Regeln prüfen lassen ([FrameRatePolicyTest]); Zeiten in ms (elapsedRealtime).
  */
 class FrameRatePolicy {
@@ -81,6 +83,8 @@ class FrameRatePolicy {
     private var quietUntil = 0L
     private var hdmiLostAt = 0L
     private var hdmiSuspicious = false
+    /** So oft war der Fernseher kurz nach einem Wechsel lange weg. */
+    private var troubles = 0
 
     private var contentStartAt = NEVER
     private var contentLive = false
@@ -324,9 +328,10 @@ class FrameRatePolicy {
 
     /**
      * HDMI getrennt oder wieder da ([switching] = die App schaltet gerade um). Liefert den Grund, wenn deswegen jetzt der
-     * Schutz greift (sonst null).
+     * Schutz greift (sonst null) – beim [strikes]. Mal: Bei „Fest 50 Hz“ nicht schon beim ersten, denn dann liefe der Fernseher
+     * danach dauerhaft mit der falschen Rate, vielleicht nur, weil jemand ihn kurz nach dem Umstellen aus- und eingeschaltet hat.
      */
-    fun onHdmi(plugged: Boolean, switching: Boolean, now: Long): String? {
+    fun onHdmi(plugged: Boolean, switching: Boolean, now: Long, strikes: Int = 1): String? {
         if (!plugged) {
             if (hdmiLostAt == 0L) {
                 hdmiLostAt = now
@@ -342,7 +347,7 @@ class FrameRatePolicy {
         // Ein kurzes Zucken gehört bei manchen Fernsehern zum Wechsel dazu; alles darüber: erst einmal Ruhe.
         if (gone >= HDMI_BLIP_MS) quietUntil = now + QUIET_MS
         // Sehr lange weg (Stunden): eher ausgeschaltet als abgestürzt – kein Schutz, nur Ruhe.
-        if (suspicious && gone in TROUBLE_GONE_MS..TROUBLE_MAX_MS && protection.isEmpty()) {
+        if (suspicious && gone in TROUBLE_GONE_MS..TROUBLE_MAX_MS && protection.isEmpty() && ++troubles >= strikes) {
             protection = "Fernseher ${gone / 1000} s nach einem Wechsel nicht erreichbar"
             return protection
         }
@@ -353,6 +358,7 @@ class FrameRatePolicy {
     fun resetLocks() {
         refused.clear()
         protection = ""
+        troubles = 0
         fallbackTries = 0
         fallbackSeenAt = 0L
         bounces = false

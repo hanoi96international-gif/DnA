@@ -339,6 +339,20 @@ class FrameRatePolicyTest {
         assertTrue(policy.decide(23.976f, live = false, current = hz50, modes = modes, home = Family.PAL, now = start + 10 * 60_000L) is Decision.Switch)
     }
 
+    /** „Fest 50 Hz“: Einmal kurz nach dem Umstellen weg (jemand schaltet den Fernseher aus und ein) schaltet die Anpassung noch nicht ab. */
+    @Test
+    fun fixedRateNeedsTwoTroublesForProtection() {
+        val policy = FrameRatePolicy()
+        fun trouble(at: Long): String? {
+            policy.noteSwitch(hz50.id, at, player = false)
+            policy.onHdmi(plugged = false, switching = false, now = at + 4_000, strikes = 2)
+            return policy.onHdmi(plugged = true, switching = false, now = at + 40_000, strikes = 2)
+        }
+        assertNull(trouble(start))
+        assertEquals("", policy.protection)
+        assertNotNull(trouble(start + 10 * 60_000L))
+    }
+
     @Test
     fun shortBlipDuringSwitchIsNoTrouble() {
         val policy = FrameRatePolicy()

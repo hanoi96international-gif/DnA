@@ -20,7 +20,7 @@ Das Repository ist öffentlich. Keine Zugangsdaten, Anbieter- oder Proxy-Adresse
 | Grünes Bild: weitere Absicherung der Decoder | `DecoderReleases`, `DecoderQuarantine`, `AppRestart` |
 | AVI-Filme mit eigenem Leser | `AviDemuxer`, `AviFrames` |
 | Filme mit 24 Bildern/s an 50 Hz mit 25 Bildern/s | `FilmPace` |
-| 50 Hz: jeder Rücksprung des Fernsehers wird in Sekunden berichtigt | `FrameRatePolicy`, `FrameRateMatcher` |
+| 50 Hz: jeder Rücksprung des Fernsehers wird in Sekunden berichtigt, die App verlangt nie 59,94 Hz | `FixedRateGuard`, `FrameRateMatcher`, `FrameRatePolicy` |
 | Spurliste im Strom wird nach Inhalt verglichen, nicht nach Versionsnummer | `TsDemuxer` (`newPmt`) |
 | Lücken im Sender (1,5–15 s) werden für Bild und Ton gemeinsam geschlossen | `LiveTimeline` (`closeHole`) |
 
@@ -68,8 +68,13 @@ messen: Der Prüf-Thread in `UiPerformance` soll merken, wenn er selbst zu spät
 Android 11 verbietet den Start aus dem Hintergrund. Erlaubten Weg suchen oder vorher ansagen. Der Code läuft in der *neuen* Fassung.
 
 ### 50 Hz
-Warum der Fernseher zurückspringt, ist ungeklärt. Ab 0.74.4 nennt das Protokoll die Umstände. `tellBounces` wird bisher nur bei
-`Decision.Stay` aufgerufen; prüfen, ob der Hinweis auch nach einem Wechsel kommen soll.
+Vorrang des Nutzers (24.12.): „Fest 50 Hz“ muss halten. Eigene Regeln in `FixedRateGuard` (Tests mit nachgebautem Fernseher in
+`FixedRateGuardTest`): Jedes Fenster verlangt immer 50 Hz, nie die laufende Rate; kommt der Fernseher nicht selbst zurück, stößt die App
+es nach 3 s an, bei wiederholtem Springen in größeren Abständen, ohne aufzugeben. Bis dahin verlangte die App selbst 59,94 Hz: beim
+Warten auf den nächsten Versuch, nach dem letzten Versuch und nach der Rückkehr in die App. Außerdem können Modi nach „HDMI wieder da“
+neue Nummern haben; eine unbekannte Nummer beachtet Android nicht und nimmt den Standard.
+**Nicht belegt:** was den Fernseher überhaupt springen lässt, und ob das Zurückstellen am echten Fire TV in Sekunden klappt. Der
+Kurzbericht nennt jetzt „feste Rate N× verlassen (zusammen …, längstens …)“.
 
 ### Abschluss von 0.74.4
 Alle Android- und Windows-Tests, Gerätetests kompilieren, `ci/test-remux.sh`, README, wip-Commits zusammenfassen, Pull Request,

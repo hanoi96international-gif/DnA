@@ -337,8 +337,9 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                 else -> "An (schonend)"
                             },
                             "Empfohlen: Fest 50 Hz. Deutsches TV läuft mit 50 Bildern/s, der Fire TV gibt sonst 60 Hz aus – das ruckelt bei Schwenks. " +
-                                "Fest 50 Hz: Der Fernseher schaltet nur einmal beim Öffnen der App auf 50 Hz, danach nie mehr, egal ob Sender oder " +
-                                "Film (Filme mit 24 Bildern/s: siehe nächste Zeile). Noch schonender: am Fire TV unter Einstellungen → " +
+                                "Fest 50 Hz: Der Fernseher schaltet beim Öffnen der App auf 50 Hz und bleibt dort, egal ob Sender oder Film " +
+                                "(Filme mit 24 Bildern/s: siehe nächste Zeile). Springt er von selbst auf 60 Hz, holt ihn DnA-TV nach wenigen " +
+                                "Sekunden zurück. Noch schonender: am Fire TV unter Einstellungen → " +
                                 "Display & Audio → Display → Videoauflösung eine Auflösung mit 50 Hz wählen – dann schaltet gar nichts mehr um. " +
                                 "An (schonend): Live-TV einmal auf 50 Hz, Filme einmal beim Start auf ihre Rate; nie zwei Wechsel in einer Minute. " +
                                 "Nur Filme und Serien: Live-TV schaltet nie um. Ist der Fernseher nach einem Wechsel nicht erreichbar, schaltet " +
