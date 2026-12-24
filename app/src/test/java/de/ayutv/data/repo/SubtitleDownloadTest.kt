@@ -30,6 +30,8 @@ class SubtitleDownloadTest {
     private var files = linkedMapOf(1 to 60, 2 to 60, 3 to 60)
     private var validTokens = setOf("t1")
     private var logins = 0
+    /** Antworten der ersten Anmeldungen (0 = keine Verbindung), danach klappt es. */
+    private val loginAnswers = ArrayList<Int>()
     private var tooMany = false
     private val loaded = ArrayList<Pair<Int, String?>>()
     private var searches = 0
@@ -47,7 +49,8 @@ class SubtitleDownloadTest {
         when {
             url.encodedPath.endsWith("/login") -> {
                 logins++
-                answer(200, """{"token":"t$logins","user":{"allowed_downloads":20}}""")
+                if (loginAnswers.isNotEmpty()) loginAnswers.removeAt(0).let { if (it == 0) throw java.io.IOException("Netz weg") else answer(it, """{"message":"nein"}""") }
+                else answer(200, """{"token":"t$logins","user":{"allowed_downloads":20}}""")
             }
             url.encodedPath.endsWith("/subtitles") -> {
                 searches++
@@ -71,7 +74,7 @@ class SubtitleDownloadTest {
         }
     }
 
-    private fun repository() = SubtitleRepository(OkHttpClient.Builder().addInterceptor(server).build(), folder.root)
+    private fun repository() = SubtitleRepository(OkHttpClient.Builder().addInterceptor(server).build(), folder.root, loginPauseMs = 0)
 
     @Test
     fun takesTheNextFileWhenTheLengthDoesNotFit() = runBlocking {
@@ -136,6 +139,28 @@ class SubtitleDownloadTest {
         repo.downloadAlternatives("k", "de", account, info, 1)
         assertEquals(2, logins)
         assertNull(loaded.last().second)
+    }
+
+    @Test
+    fun aDisturbedLoginDoesNotLockTheAccount() = runBlocking {
+        validTokens = setOf("t3")
+        loginAnswers += listOf(0, 429)
+        val repo = repository()
+        assertNotNull(repo.find("k", film, "Film (2020)", "de", account, info))
+        repo.downloadAlternatives("k", "de", account, info, 1)
+        repo.markWrong("k", "de")
+        assertNotNull(repo.find("k", film, "Film (2020)", "de", account, info))
+        assertEquals("mit dem Konto, sobald es wieder geht", listOf(null, null, "t3"), loaded.map { it.second })
+    }
+
+    @Test
+    fun wrongAccountDataAreNotTriedAgainWithEveryFile() = runBlocking {
+        loginAnswers += listOf(401, 401, 401)
+        val repo = repository()
+        assertNotNull(repo.find("k", film, "Film (2020)", "de", account, info))
+        repo.downloadAlternatives("k", "de", account, info, 2)
+        assertEquals(1, logins)
+        assertEquals(3, loaded.size)
     }
 
     @Test

@@ -235,6 +235,7 @@ class PlayerActivity : ComponentActivity() {
     private var watchdogJob: Job? = null
     private var infoJob: Job? = null
     private var zapJob: Job? = null
+    private var groupJob: Job? = null
     private var lastZapAt = 0L
     private var zapTarget: ChannelEntity? = null
     private var seekJob: Job? = null
@@ -2187,10 +2188,12 @@ class PlayerActivity : ComponentActivity() {
     /** Andere Kategorie: deren Sender in die Liste (Zappen mit ▲ ▼ folgt ihr). */
     fun switchGroup(group: String?) {
         groupMode = false
-        lifecycleScope.launch {
+        // Schnell noch einmal gewählt: Die ältere Liste darf die neue nicht überschreiben („Alle Sender“ lädt länger als eine Kategorie).
+        groupJob?.cancel()
+        groupJob = lifecycleScope.launch {
             val favoritesOnly = group == FAVORITES_GROUP
             val name = if (favoritesOnly) null else group
-            val list = runCatching { container.content.zapList(name, favoritesOnly, merge = settings.mergeVariants) }.getOrDefault(emptyList())
+            val list = attempt { container.content.zapList(name, favoritesOnly, merge = settings.mergeVariants) }.getOrDefault(emptyList())
             if (list.isEmpty()) {
                 showNotice("Keine Sender in dieser Kategorie")
                 return@launch
