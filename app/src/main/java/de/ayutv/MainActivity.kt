@@ -69,12 +69,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Der Player darüber schließt erst, wenn die Menüs gezeichnet sind (siehe [de.ayutv.player.ScreenHandover]). */
-    override fun onStart() {
-        super.onStart()
-        de.ayutv.player.PlayerActivity.menusStarted(this)
-    }
-
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleSearchIntent(intent)

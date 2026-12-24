@@ -1,6 +1,7 @@
 package de.ayutv.ui.components
 
 import android.view.KeyEvent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -185,13 +186,18 @@ internal fun LightSurface(
 
 private class TileLine(val outline: Outline, val brush: Brush, val stroke: Stroke, val inset: Float)
 
-/** Rahmen einer Zeile, fertig zum Zeichnen; wie in der Bibliothek mittig auf dem Rand, ohne eigene Form in der der Zeile. */
+/** So kennzeichnet die Bibliothek einen Rahmen ohne eigene Form: mit einer leeren Form (gezeichnet sähe man nichts). */
+private val NO_OWN_SHAPE = Border(BorderStroke(0.dp, Color.Transparent)).shape
+
+/** Form des Rahmens: seine eigene, sonst die der Zeile. */
+internal fun lineShape(border: Border, tile: Shape): Shape = if (border.shape == NO_OWN_SHAPE) tile else border.shape
+
+/** Rahmen einer Zeile, fertig zum Zeichnen; wie in der Bibliothek mittig auf dem Rand. */
 private fun CacheDrawScope.lineOf(border: Border, shape: Shape): TileLine? {
     val width = border.border.width.toPx()
     if (border == Border.None || width <= 0f) return null
     val inset = border.inset.toPx()
-    val form = if (border.shape == Border.None.shape) shape else border.shape
-    return TileLine(form.createOutline(Size(size.width + 2 * inset, size.height + 2 * inset), layoutDirection, this), border.border.brush, Stroke(width), inset)
+    return TileLine(lineShape(border, shape).createOutline(Size(size.width + 2 * inset, size.height + 2 * inset), layoutDirection, this), border.border.brush, Stroke(width), inset)
 }
 
 /** Farben einer Zeile, je in Ruhe und mit Fokus. */

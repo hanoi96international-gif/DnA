@@ -566,14 +566,11 @@ class FrameRateMatcher(private val activity: Activity) {
             windows += java.lang.ref.WeakReference(activity)
         }
 
-        /** Direkt hinter [activity] liegen die Menüs in derselben Aufgabe (nicht: ein anderer Player, die Startseite des Geräts). */
-        fun menusBehind(activity: Activity): Boolean {
-            val behind = windows.mapNotNull { it.get() }.lastOrNull { it !== activity && !it.isDestroyed }
-            return behind is de.ayutv.MainActivity && !behind.isFinishing && behind.taskId == activity.taskId
+        /** Die Menüs, wenn sie in derselben Aufgabe direkt hinter [activity] liegen. Ein Player, der gerade schließt, zählt nicht. */
+        fun menusBehind(activity: Activity): Activity? {
+            val behind = openWindows().lastOrNull { it !== activity && (it as? PlayerActivity)?.leaving != true }
+            return behind?.takeIf { it is de.ayutv.MainActivity && it.taskId == activity.taskId }
         }
-
-        /** Der Player, der zuletzt geöffnet wurde und noch offen ist. */
-        fun playerInFront(): PlayerActivity? = openWindows().lastOrNull { it is PlayerActivity } as? PlayerActivity
 
         private fun openWindows() = windows.mapNotNull { it.get() }.filter { !it.isDestroyed && !it.isFinishing }
 

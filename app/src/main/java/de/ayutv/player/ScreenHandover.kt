@@ -13,7 +13,8 @@ package de.ayutv.player
  *
  * Deshalb liegen beide kurz übereinander: Der Player öffnet als durchsichtige Activity (Theme.AyuTV.Player.OverMenus), so bleiben die
  * Menüs sichtbar, bis sein erstes Bild steht. Dann wird er undurchsichtig, und die Menüs halten an wie bisher. Beim Verlassen wird er
- * erst wieder durchsichtig und schließt, sobald die Menüs dahinter gezeichnet sind.
+ * erst wieder durchsichtig und schließt, sobald die Menüs dahinter gezeichnet sind. Genauso von Player zu Player (nächste Folge): Der
+ * nächste öffnet erst dann. Den Augenblick des Schließens selbst überbrückt [RateHolder].
  *
  * Ohne Android-Klassen, damit sich der Ablauf prüfen lässt ([ScreenHandoverTest]). Alles im Hauptthread.
  */
@@ -23,12 +24,26 @@ internal class ScreenHandover(private val screen: Screen) {
         fun seeThrough(on: Boolean): Boolean
 
         fun after(ms: Long, block: () -> Unit)
+
+        /** [drawn], sobald die Menüs dahinter ihr nächstes Bild gezeichnet haben. */
+        fun menusNextPicture(drawn: () -> Unit)
+
+        /** Den Wunsch über den Wechsel hinweg halten ([RateHolder]); [ready], sobald das wirkt. false: geht nicht. */
+        fun hold(ready: () -> Unit): Boolean
+
+        /** Die Menüs stehen, der Player darüber wird nicht mehr gebraucht: ausblenden. Kommt vor dem Schließen, höchstens einmal. */
+        fun showMenus()
     }
 
     private enum class State { OPENING, SHOWING, LEAVING, LEFT }
 
     private var state = State.OPENING
     private var drawn = false
+    private var entered = false
+    private var settling = false
+    private var menusReady = false
+    private var held = false
+    private var holdFresh = false
     private var close: () -> Unit = {}
 
     /** Der Player wird gerade verlassen: keine Tasten mehr, keine Wiedergabe. */
@@ -43,8 +58,26 @@ internal class ScreenHandover(private val screen: Screen) {
 
     /** Das erste Bild des Players ist unterwegs zum Bildschirm. */
     fun drawn() {
-        if (drawn || state != State.OPENING) return
         drawn = true
+        cover()
+    }
+
+    /** Android hat den Seitenwechsel zum Player abgeschlossen (Activity.onEnterAnimationComplete): Ab jetzt zählt sein Wunsch. */
+    fun entered() {
+        entered = true
+        cover()
+    }
+
+    /** Eine der Meldungen blieb aus: nicht länger warten. */
+    fun waitedLongEnough() {
+        drawn = true
+        entered = true
+        cover()
+    }
+
+    private fun cover() {
+        if (!drawn || !entered || settling || state != State.OPENING) return
+        settling = true
         screen.after(SETTLE_MS) {
             if (state != State.OPENING) return@after
             state = State.SHOWING
@@ -52,26 +85,44 @@ internal class ScreenHandover(private val screen: Screen) {
         }
     }
 
-    /** Verlassen: [close] schließt die Activity – sofort, oder sobald die Menüs dahinter stehen ([menusBehind]). Nur einmal. */
+    /**
+     * Verlassen: [close] schließt die Activity – sofort, oder sobald die Menüs dahinter stehen ([menusBehind]) und der Wunsch über den
+     * Wechsel gehalten wird. Nur einmal.
+     */
     fun leave(menusBehind: Boolean, close: () -> Unit) {
-        when (state) {
-            State.LEAVING, State.LEFT -> return
-            // Noch durchsichtig: Die Menüs sind ohnehin zu sehen.
-            State.OPENING -> Unit
-            State.SHOWING -> if (menusBehind && screen.seeThrough(true)) {
-                state = State.LEAVING
-                this.close = close
-                screen.after(MAX_WAIT_MS, ::finish)
-                return
-            }
+        if (leaving) return
+        // Noch durchsichtig: Die Menüs sind ohnehin zu sehen.
+        val stillOpen = state == State.OPENING
+        if (!menusBehind || !stillOpen && !screen.seeThrough(true)) {
+            state = State.LEFT
+            return close()
         }
-        state = State.LEFT
-        close()
+        state = State.LEAVING
+        this.close = close
+        hold()
+        screen.after(MAX_WAIT_MS, ::finish)
+        if (stillOpen) menusStand() else screen.menusNextPicture { screen.after(COMMIT_MS, ::menusStand) }
     }
 
-    /** Die Menüs hinter dem Player haben ihr erstes Bild gezeichnet. */
-    fun menusDrawn() {
-        if (state == State.LEAVING) screen.after(COMMIT_MS, ::finish)
+    /** Hält nur gut 3 s ([RateHolder]). Zeichnen die Menüs erst später, von neuem. */
+    private fun hold() {
+        held = false
+        holdFresh = true
+        screen.after(HOLD_FRESH_MS) { holdFresh = false }
+        if (!screen.hold { held = true; finishIfReady() }) held = true
+    }
+
+    private fun menusStand() {
+        if (state != State.LEAVING || menusReady) return
+        menusReady = true
+        screen.showMenus()
+        if (!holdFresh) hold()
+        screen.after(HOLD_WAIT_MS, ::finish)
+        finishIfReady()
+    }
+
+    private fun finishIfReady() {
+        if (menusReady && held) finish()
     }
 
     private fun finish() {
@@ -81,10 +132,15 @@ internal class ScreenHandover(private val screen: Screen) {
     }
 
     companion object {
-        /** Nach dem ersten Bild so lange warten, bis Android es sicher zeigt. */
-        const val SETTLE_MS = 400L
+        /** Nach dem ersten Bild so lange warten, bis Android es auch auf einem beschäftigten Gerät sicher zeigt. */
+        const val SETTLE_MS = 1_000L
+        /** So lange nach dem ersten Zeichnen gibt [waitedLongEnough] auf. */
+        const val GIVE_UP_MS = 4_000L
         const val COMMIT_MS = 100L
+        /** So lange wartet der Player höchstens noch auf [Screen.hold], wenn die Menüs schon stehen. */
+        const val HOLD_WAIT_MS = 900L
+        const val HOLD_FRESH_MS = 2_500L
         /** Zeichnen die Menüs so lange nichts, schließt der Player trotzdem. Früher zu schließen brächte sie nicht schneller auf den Bildschirm. */
-        const val MAX_WAIT_MS = 3_000L
+        const val MAX_WAIT_MS = 6_000L
     }
 }

@@ -424,6 +424,18 @@ class DeviceTourTest {
                     next("05r_movies_reduced")
                     next("05br_series_reduced")
                     next("06r_search_reduced")
+                    // Das gewählte Suchfeld muss rot umrandet sein (rechts neben der Seitenleiste ist sonst nichts so rot).
+                    val red = instrumentation.uiAutomation.takeScreenshot().let { picture ->
+                        val copy = picture.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                        (copy.width / 12 until copy.width).sumOf { x ->
+                            (0 until copy.height).count { y ->
+                                val c = copy.getPixel(x, y)
+                                android.graphics.Color.red(c) > 200 && android.graphics.Color.green(c) < 90 && android.graphics.Color.blue(c) < 90
+                            }
+                        }
+                    }
+                    log("ui_reduced_pages: Suchfeld, rote Punkte: $red")
+                    assertTrue("Gewähltes Suchfeld ist nicht umrandet ($red rote Punkte)", red > 1_000)
                     next("06br_apps", photo = false)
                     next("07r_settings_reduced")
                 }
@@ -465,6 +477,40 @@ class DeviceTourTest {
             } finally {
                 de.ayutv.ui.UiPerformance.force(false)
                 shell(if (scale.isEmpty() || scale == "null") "settings delete global animator_duration_scale" else "settings put global animator_duration_scale $scale")
+            }
+        }
+
+        // Player öffnen und nach verschieden langer Zeit verlassen, so wie auf dem Fernseher (die Menüs bleiben sichtbar, bis er steht;
+        // er schließt, sobald sie stehen). Er muss immer schließen – auch wenn er noch gar nichts geladen hatte.
+        section("player_handover") {
+            PlayerActivity.handoverForTest = true
+            try {
+                ActivityScenario.launch(MainActivity::class.java).use {
+                    Thread.sleep(2_500)
+                    val channel = channels.first { "/movie/" !in it.url }
+                    val menus = container.foreground?.get() as? MainActivity ?: error("Menüs nicht vorn")
+                    for (stayMs in listOf(0L, 200L, 600L, 1_200L, 2_500L, 7_000L)) {
+                        instrumentation.runOnMainSync { PlayerActivity.startLive(menus, channel.key, null) }
+                        assertTrue("Player öffnet nicht", waitFor(10_000) { container.foreground?.get() is PlayerActivity })
+                        val player = container.foreground?.get() as PlayerActivity
+                        Thread.sleep(stayMs)
+                        val from = android.os.SystemClock.elapsedRealtime()
+                        instrumentation.runOnMainSync { player.finish() }
+                        val closed = waitFor(12_000) { player.isFinishing && container.foreground?.get() === menus }
+                        val ms = android.os.SystemClock.elapsedRealtime() - from
+                        log("player_handover: nach $stayMs ms verlassen, zu=$closed in $ms ms")
+                        assertTrue("Player nach $stayMs ms verlassen: schließt nicht", closed)
+                        assertTrue("Player nach $stayMs ms verlassen: schließt erst nach $ms ms", ms < 9_000)
+                    }
+                    // Und die Menüs lassen sich danach bedienen.
+                    key(KeyEvent.KEYCODE_DPAD_LEFT, 4); key(KeyEvent.KEYCODE_DPAD_DOWN); key(KeyEvent.KEYCODE_DPAD_CENTER); Thread.sleep(1_500)
+                    shot("08_after_handover")
+                    de.ayutv.player.dna.engine.DnaEngineCore.journal().filter { "Seitenwechsel" in it }.takeLast(8)
+                        .forEach { log("player_handover: $it") }
+                    assertTrue("Menüs nach dem Player nicht mehr vorn", container.foreground?.get() === menus)
+                }
+            } finally {
+                PlayerActivity.handoverForTest = false
             }
         }
 
