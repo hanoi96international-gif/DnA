@@ -267,6 +267,43 @@ internal object H264Sps {
         return r.bits(info.pocLsbBits)
     }
 
+    /**
+     * Ist das Bild in [data] (mit Startcodes) nur ein Halbbild (field_pic_flag)? 1080i-Sender schicken die beiden Halbbilder eines
+     * Bildes oft einzeln – meist nur das erste mit Zeitstempel.
+     */
+    fun isField(data: ByteArray, info: Info): Boolean {
+        if (!info.interlaced) return false
+        val at = nalAt(data) { it == 1 || it == 5 }
+        if (at < 0) return false
+        val r = ExpGolomb(unescape(data.copyOfRange(at, minOf(data.size, at + 40))), 1)
+        r.ue(); r.ue(); r.ue() // first_mb, slice_type, pps id
+        if (info.separateColour) r.bits(2)
+        r.bits(info.frameNumBits)
+        return r.bits(1) == 1
+    }
+
+    /** Parametersatz aus einem Bild mit Startcodes (nur vor der ersten Scheibe gesucht), null = keiner darin oder kaputt. */
+    fun infoIn(data: ByteArray): Info? {
+        val at = nalAt(data) { it == 7 || it == 1 || it == 5 }
+        if (at < 0 || data[at].toInt() and 0x1F != 7) return null
+        var end = at + 1
+        while (end + 2 < data.size && !(data[end].toInt() == 0 && data[end + 1].toInt() == 0 && data[end + 2].toInt() in 0..1)) end++
+        if (end + 2 >= data.size) end = data.size
+        return runCatching { info(data.copyOfRange(at, end)) }.getOrNull()
+    }
+
+    /** Stelle des ersten NAL-Kopfs, dessen Art [wanted] ist (-1 = keiner). */
+    private inline fun nalAt(data: ByteArray, wanted: (Int) -> Boolean): Int {
+        var i = 0
+        while (i + 3 < data.size) {
+            if (data[i].toInt() == 0 && data[i + 1].toInt() == 0 && data[i + 2].toInt() == 1) {
+                if (wanted(data[i + 3].toInt() and 0x1F)) return i + 3
+                i += 3
+            } else i++
+        }
+        return -1
+    }
+
     fun info(nal: ByteArray): Info {
         val r = ExpGolomb(unescape(nal), 1)
         val profile = r.bits(8)

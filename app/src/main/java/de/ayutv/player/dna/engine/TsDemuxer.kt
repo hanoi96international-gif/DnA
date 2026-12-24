@@ -601,6 +601,9 @@ class TsDemuxer(private val output: Output) {
         private val pesStarts = ArrayDeque<LongArray>()
         private var lastTimeUs = NO_TIME
         private var frameUs = 40_000L
+        private val fieldSpacing = FieldSpacing()
+        /** Letzter Parametersatz (H.264), um Halbbilder zu erkennen. */
+        private var sps: H264Sps.Info? = null
 
         /**
          * Nach verlorenen Daten (Lücke im Strom, meist beim Neuverbinden zum Anbieter) bauen die folgenden Bilder auf ein
@@ -771,16 +774,24 @@ class TsDemuxer(private val output: Output) {
         private fun emit(from: Int, to: Int) {
             if (to <= from || !auHasPicture) return
             val data = es.copyOfRange(from, to)
+            val key = isKeyframe(track.codec, data)
+            if (key && !hevc) H264Sps.infoIn(data)?.let { sps = it }
             var time = auTimeUs
             if (time == NO_TIME) {
                 if (lastTimeUs == NO_TIME) return // Anfang ohne Zeitstempel: nicht zuordenbar
-                time = lastTimeUs + frameUs
-            } else if (lastTimeUs != NO_TIME) {
-                val d = time - lastTimeUs
-                if (d in 5_000..200_000) frameUs = d
+                // Zweites Halbbild eines Bildes: genau ein Halbbild nach dem ersten. Vorher zählte der Abstand der letzten beiden
+                // Bilder im Strom – die kommen nicht in der Reihenfolge, in der sie gezeigt werden (B-Bilder): Das zweite Halbbild
+                // lag dann 80–160 ms daneben, also zu früh oder zu spät.
+                val field = sps?.let { H264Sps.isField(data, it) } == true
+                time = lastTimeUs + if (field) fieldSpacing.us else frameUs
+            } else {
+                fieldSpacing.stamped(time)
+                if (lastTimeUs != NO_TIME) {
+                    val d = time - lastTimeUs
+                    if (d in 5_000..200_000) frameUs = d
+                }
             }
             lastTimeUs = time
-            val key = isKeyframe(track.codec, data)
             if (waitKey) {
                 if (waitSinceUs == NO_TIME) waitSinceUs = time
                 val waited = time - waitSinceUs
@@ -858,5 +869,38 @@ class TsDemuxer(private val output: Output) {
             }
             return false
         }
+    }
+}
+
+/**
+ * Abstand zweier Halbbilder (µs) aus den Zeitstempeln der Bilder: die Hälfte des kleinsten Abstands zweier Bilder. Die Zeitstempel
+ * kommen in der Reihenfolge des Stroms, nicht der Anzeige – der Abstand zweier aufeinander folgender sagt deshalb nichts, erst
+ * sortiert liegen sie im Bildabstand.
+ */
+internal class FieldSpacing {
+    private val times = LongArray(12)
+    private var count = 0
+
+    /** Bis genug Bilder da sind: 50 Halbbilder/s (Europa). */
+    var us = DEFAULT_US
+        private set
+
+    fun stamped(timeUs: Long) {
+        times[count % times.size] = timeUs
+        count++
+        if (count < times.size) return
+        val sorted = times.sortedArray()
+        var least = Long.MAX_VALUE
+        for (i in 1 until sorted.size) {
+            val d = sorted[i] - sorted[i - 1]
+            if (d in FRAME_US) least = minOf(least, d)
+        }
+        us = if (least == Long.MAX_VALUE) DEFAULT_US else least / 2
+    }
+
+    private companion object {
+        const val DEFAULT_US = 20_000L
+        /** Vollbilder mit Halbbildern: 25 oder 30 je Sekunde (mit etwas Spielraum für gerundete Zeitstempel). */
+        val FRAME_US = 30_000L..45_000L
     }
 }
