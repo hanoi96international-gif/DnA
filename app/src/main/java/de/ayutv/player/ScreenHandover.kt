@@ -8,7 +8,8 @@ package de.ayutv.player
  * (RefreshRatePolicy.getPreferredModeId, ActivityRecord.isWaitingForTransitionStart). Beim Öffnen des Players betrifft das ihn und die
  * Menüs zugleich, bis er gezeichnet hat – auf dem Fire TV rund eine halbe Sekunde. Dann verlangt niemand etwas, und der Fernseher
  * bekommt den Standardmodus. Die Bildwiederholrate, die jedes Fenster zusätzlich nennt ([FrameRateMatcher]), überbrückt das in
- * Android 11 selbst (im Emulator gemessen: mit Rate keine Lücke, ohne Rate genau diese), auf dem Fire TV sprang er trotzdem.
+ * Android 11 eigentlich (gemessen im Emulator), auf dem Fire TV sprang er trotzdem. Braucht der Player über 5 s bis zum ersten Bild,
+ * blendet Android die Menüs vorher aus, dann hilft auch sie nicht.
  *
  * Deshalb liegen beide kurz übereinander: Der Player öffnet als durchsichtige Activity (Theme.AyuTV.Player.OverMenus), so bleiben die
  * Menüs sichtbar, bis sein erstes Bild steht. Dann wird er undurchsichtig, und die Menüs halten an wie bisher. Beim Verlassen wird er
@@ -83,7 +84,7 @@ internal class ScreenHandover(private val screen: Screen) {
         /** Nach dem ersten Bild so lange warten, bis Android es sicher zeigt. */
         const val SETTLE_MS = 400L
         const val COMMIT_MS = 100L
-        /** Zeichnen die Menüs so lange nichts, schließt der Player trotzdem. */
-        const val MAX_WAIT_MS = 1_200L
+        /** Zeichnen die Menüs so lange nichts, schließt der Player trotzdem. Früher zu schließen brächte sie nicht schneller auf den Bildschirm. */
+        const val MAX_WAIT_MS = 3_000L
     }
 }

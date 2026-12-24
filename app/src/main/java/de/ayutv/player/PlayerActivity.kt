@@ -7642,8 +7642,16 @@ class PlayerActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         if (!overMenus) return handover.nothingBehind()
         window.decorView.viewTreeObserver.registerFrameCommitCallback { handler.post(handover::drawn) }
-        // Kommt die Meldung nicht, halten die Menüs trotzdem bald an.
-        handler.postDelayed(handover::drawn, 4_000)
+        // Kommt die Meldung nicht, halten die Menüs trotzdem bald an. Gezählt ab dem ersten Zeichnen: Stockt das Öffnen länger als
+        // die Frist, verschwänden die Menüs sonst, bevor der Player etwas zeigt.
+        val tree = window.decorView
+        tree.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                tree.viewTreeObserver.removeOnPreDrawListener(this)
+                handler.postDelayed(handover::drawn, 4_000)
+                return true
+            }
+        })
     }
 
     /**
