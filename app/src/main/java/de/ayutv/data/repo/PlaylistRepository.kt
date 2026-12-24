@@ -230,9 +230,9 @@ class PlaylistRepository(
             // Nach neuen Sendern immer auch den TV-Guide neu zuordnen: Beim Neuladen der Senderliste gehen
             // Kennungen verloren, die erst über den Namen gefunden wurden.
             // Regelmäßiger Abgleich (nicht von Hand): Unveränderte Listen bleiben, wie sie sind (siehe SparseSync).
-            if (force || now - playlist.lastSync > CONTENT_MAX_AGE) sync(playlist.id, withEpg = true, periodic = !force && !rematch)
+            if (force || now - playlist.lastSync > CONTENT_MAX_AGE) sync(playlist.id, withEpg = true, periodic = !force && !rematch && playlist.lastSync != 0L)
             val fresh = db.playlists().byId(playlist.id) ?: continue
-            if (rematch || now - fresh.lastEpgSync > EPG_MAX_AGE) syncEpg(fresh.id, periodic = !force && !rematch, rematch = rematch)
+            if (rematch || now - fresh.lastEpgSync > EPG_MAX_AGE) syncEpg(fresh.id, periodic = !force && !rematch && fresh.lastEpgSync != 0L, rematch = rematch)
         }
         if (rematch) runCatching { statusDir.mkdirs(); versionFile.writeText(EPG_MATCH_VERSION) }
         // Programm ausgeschalteter Playlists entfernen (ältere Versionen ließen es liegen: doppelte Sendungen).

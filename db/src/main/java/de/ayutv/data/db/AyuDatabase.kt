@@ -6,6 +6,13 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Database(
     entities = [
@@ -38,6 +45,30 @@ abstract class AyuDatabase : RoomDatabase() {
     abstract fun lockedGroups(): LockedGroupDao
     abstract fun customGroups(): CustomGroupDao
     abstract fun groupOrder(): GroupOrderDao
+
+    private var safeCopy: SafeCopy? = null
+
+    /**
+     * Hält die zweite Fassung aktuell (siehe [SafeCopy]), läuft, bis die Aufgabe endet. Der Verlauf ändert sich beim Schauen alle
+     * paar Sekunden und wird deshalb erst gesichert, wenn eine Minute Ruhe ist.
+     */
+    suspend fun keepSafeCopy() = coroutineScope {
+        val copy = safeCopy ?: return@coroutineScope
+        suspend fun keep(waitMs: Long, vararg tables: String) = invalidationTracker.createFlow(*tables).collectLatest {
+            delay(waitMs)
+            withContext(Dispatchers.IO) {
+                try {
+                    val db = openHelper.readableDatabase
+                    copy.save(SafeCopy.TABLES.associateWith { EncryptedOpenHelperFactory.read(db, it) })
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    android.util.Log.w("AyuDatabase", "Zweite Fassung der Datenbank", e)
+                }
+            }
+        }
+        launch { keep(5_000, *(SafeCopy.TABLES - "history").toTypedArray()) }
+        launch { keep(60_000, "history") }
+    }
 
     companion object {
         const val VERSION = 5
@@ -115,9 +146,10 @@ abstract class AyuDatabase : RoomDatabase() {
          * [key]: Schlüssel der verschlüsselten Datenbank (32 Byte, siehe [EncryptedOpenHelperFactory]). [keyLost]: Der
          * bisherige Schlüssel ist verloren (Keystore zurückgesetzt) – eine damit verschlüsselte Datei wird beiseitegelegt.
          */
-        fun build(context: Context, key: ByteArray, keyLost: Boolean = false, name: String = "ayu.db"): AyuDatabase =
-            Room.databaseBuilder(context, AyuDatabase::class.java, name)
-                .openHelperFactory(EncryptedOpenHelperFactory(context, key, keyLost))
+        fun build(context: Context, key: ByteArray, keyLost: Boolean = false, name: String = "ayu.db"): AyuDatabase {
+            val copy = SafeCopy(java.io.File(context.getDatabasePath(name).path + ".sicher"), key)
+            return Room.databaseBuilder(context, AyuDatabase::class.java, name)
+                .openHelperFactory(EncryptedOpenHelperFactory(context, key, keyLost, copy))
                 // WAL erzwingen: Die Oberfläche kann lesen, während im Hintergrund EPG geschrieben wird.
                 // Fire TV Sticks melden sich oft als "low RAM", dann würde Room sonst TRUNCATE wählen.
                 .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
@@ -125,5 +157,7 @@ abstract class AyuDatabase : RoomDatabase() {
                 // Nur für unbekannte Versionssprünge: Playlists sollen Updates sonst immer überstehen.
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()
+                .also { it.safeCopy = copy }
+        }
     }
 }

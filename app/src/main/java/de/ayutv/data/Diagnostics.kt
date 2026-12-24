@@ -252,6 +252,7 @@ object Diagnostics {
         if (!short) file(SELFTEST_FILE)?.let { out.append("Letzter Test:\n").append(it).append('\n') }
         NativeCrashLog.lastRecent(context.filesDir, 48 * 3_600_000L)?.let { out.append("Letzter nativer Absturz (letzte 48 h) am ").append(if (short) it.take(1_500) else it).append('\n') }
 
+        de.ayutv.data.db.EncryptedOpenHelperFactory.recovered?.let { out.append(it).append('\n') }
         de.ayutv.BackgroundErrors.recent().takeIf { it.isNotEmpty() }?.let { errors ->
             section("Fehlgeschlagene Aufgaben im Hintergrund")
             errors.forEach { out.append(it).append('\n') }

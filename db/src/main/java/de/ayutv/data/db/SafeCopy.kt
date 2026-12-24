@@ -71,20 +71,22 @@ class SafeCopy(private val file: File, rawKey: ByteArray) {
          * Was wieder in die neue Datenbank kommt: aus der beschädigten, was sich dort noch vollständig lesen lässt (neuer), sonst
          * aus der zweiten Fassung. Die Playlists gelten als nie geladen, damit der nächste Abgleich alles holt.
          */
-        fun merge(salvaged: Map<String, Table>, copy: Map<String, Table>?): Map<String, Table> =
-            TABLES.mapNotNull { name ->
-                val found = salvaged[name]
-                val kept = copy?.get(name)
-                // Leere Playlists sind im Schaden wahrscheinlicher ein Lesefehler als Absicht.
-                (if (found == null || name == "playlists" && found.rows.isEmpty()) kept ?: found else found)?.let { name to if (name == "playlists") neverLoaded(it) else it }
+        fun merge(salvaged: Map<String, Table>, copy: Map<String, Table>?): Map<String, Table> {
+            // Ohne eine einzige Playlist ist es keine benutzte Datenbank (gerade neu angelegt, dann abgebrochen): Was darin leer
+            // ist, kommt aus der zweiten Fassung.
+            val used = !salvaged["playlists"]?.rows.isNullOrEmpty()
+            return TABLES.mapNotNull { name ->
+                val found = salvaged[name]?.takeIf { used || it.rows.isNotEmpty() }
+                (found ?: copy?.get(name) ?: salvaged[name])?.let { name to if (name == "playlists") neverLoaded(it) else it }
             }.toMap()
+        }
 
         private fun neverLoaded(table: Table) = Table(
             table.columns,
             table.rows.map { row -> row.mapIndexed { i, value -> if (table.columns[i] == "lastSync" || table.columns[i] == "lastEpgSync") 0L else value } },
         )
 
-        internal fun encode(tables: Map<String, Table>): ByteArray {
+        fun encode(tables: Map<String, Table>): ByteArray {
             val bytes = ByteArrayOutputStream()
             DataOutputStream(GZIPOutputStream(bytes)).use { out ->
                 fun text(s: String) = s.toByteArray().let { out.writeInt(it.size); out.write(it) }
@@ -106,7 +108,7 @@ class SafeCopy(private val file: File, rawKey: ByteArray) {
             return bytes.toByteArray()
         }
 
-        internal fun decode(bytes: ByteArray): Map<String, Table> = DataInputStream(GZIPInputStream(ByteArrayInputStream(bytes))).use { input ->
+        fun decode(bytes: ByteArray): Map<String, Table> = DataInputStream(GZIPInputStream(ByteArrayInputStream(bytes))).use { input ->
             fun text() = String(ByteArray(input.readInt()).also(input::readFully))
             if (input.readInt() != FORMAT) throw IOException("Unbekanntes Format")
             (0 until input.readInt()).associate {
