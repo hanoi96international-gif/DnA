@@ -1897,6 +1897,43 @@ class DeviceTourTest {
                 Thread.sleep(1_000)
             }
         } }
+        // Der Ton setzt beim Sender 20 s aus, das Bild kommt weiter: Es muss weiterlaufen, danach steigt der Ton wieder ein. Gibt es eine
+        // zweite Tonspur, springt sie ein. Früher stand das Bild, bis der Player den Sender neu startete (Kurzbericht 24.12.).
+        for ((name, away, back) in listOf(
+            Triple("Ton setzt aus", "Bild läuft ohne Ton weiter", "Ton: wieder da"),
+            Triple("Tonspur setzt aus", "liefert nichts mehr – weiter mit Spur", "liefert wieder"),
+        )) liveChannels.firstOrNull { it.name == name }?.let { channel -> section("dna_audio_gap $name") {
+            val before = de.ayutv.player.dna.engine.DnaEngineCore.journal().toSet()
+            fun journal() = de.ayutv.player.dna.engine.DnaEngineCore.journal().filter { it !in before }
+            val scenario = launchPlayer(PlayerActivity.liveIntent(app, channel.key, null))
+            try {
+                assertTrue("kein Bild", waitFor(20_000) { dnaPicture() })
+                waitFor(15_000) { onMain { dna()?.player?.isPlaying == true } }
+                var last = dnaStats().first
+                var movedAt = System.nanoTime()
+                var worstMs = 0L
+                val returned = waitFor(60_000) {
+                    val now = dnaStats().first
+                    if (now != last) {
+                        last = now
+                        movedAt = System.nanoTime()
+                    } else worstMs = maxOf(worstMs, (System.nanoTime() - movedAt) / 1_000_000)
+                    journal().any { back in it }
+                }
+                Thread.sleep(3_000)
+                val lines = journal()
+                val playing = onMain { dna()?.player?.isPlaying == true }
+                log("dna_audio_gap $name: wieder_da=$returned bild_stand_ms=$worstMs laeuft=$playing ${engineInfo()}")
+                lines.filter { "Ton" in it }.takeLast(12).forEach { log("dna_audio_gap $name: $it") }
+                assertTrue("Aussetzer nicht erkannt", lines.any { away in it })
+                assertTrue("Ton kam nicht zurück", returned)
+                assertTrue("Bild stand $worstMs ms", worstMs < 2_500)
+                assertTrue("läuft danach nicht", playing)
+            } finally {
+                runCatching { scenario.close() }
+                Thread.sleep(1_000)
+            }
+        } }
         // DVB-Untertitel im Live-TV (Bilduntertitel wie bei Sender/Sender): Spur erkannt, mit Wunschsprache eingeschaltet, im Bild.
         liveChannels.firstOrNull { it.name == "DVB Untertitel Test" }?.let { dvb -> section("dna_dvb_subtitles") {
             val scenario = launchPlayer(PlayerActivity.liveIntent(app, dvb.key, null))

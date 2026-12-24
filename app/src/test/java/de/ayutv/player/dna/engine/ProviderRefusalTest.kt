@@ -23,4 +23,15 @@ class ProviderRefusalTest {
         assertTrue(ProviderRefusal.describe(460, 1_500L).endsWith("neuer Versuch in 1,5 s"))
         assertTrue(ProviderRefusal.describe(460, 10_000L).endsWith("neuer Versuch in 10 s"))
     }
+
+    /** Kurzbericht 24.12.: neunmal in 20 s verbunden, jedes Mal gleich wieder beendet. */
+    @Test
+    fun shortConnectionsAreNotRetriedEverySecond() {
+        assertEquals("einmal beendet: gleich wieder", 300L, ProviderRefusal.waitAfterShortMs(1, reserveMs = 20_000))
+        assertEquals(6_000L, ProviderRefusal.waitAfterShortMs(4, reserveMs = 20_000))
+        assertEquals(10_000L, ProviderRefusal.waitAfterShortMs(9, reserveMs = Long.MAX_VALUE))
+        assertEquals("Vorrat knapp: nicht warten, bis das Bild steht", 2_000L, ProviderRefusal.waitAfterShortMs(9, reserveMs = 5_000))
+        val tries = generateSequence(0L to 1) { (at, n) -> at + ProviderRefusal.waitAfterShortMs(n, 20_000) + 500 to n + 1 }.takeWhile { it.first < 20_000 }.count()
+        assertTrue("$tries Versuche in 20 s", tries <= 6)
+    }
 }

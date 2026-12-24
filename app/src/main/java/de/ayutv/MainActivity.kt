@@ -18,6 +18,11 @@ import de.ayutv.ui.theme.AyuTheme
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    /** Siehe [de.ayutv.ui.UiPerformance.describesTask]. */
+    override fun setTaskDescription(description: android.app.ActivityManager.TaskDescription?) {
+        if (de.ayutv.ui.UiPerformance.describesTask(this)) super.setTaskDescription(description)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val container = (application as AyuApp).container

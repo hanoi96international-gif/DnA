@@ -153,6 +153,7 @@ class FrameRateMatcher(private val activity: Activity) {
                 de.ayutv.player.dna.engine.DnaLog.i(TAG, "Anzeige: Wechsel ${current.width}×${current.height} ${decision.note}")
                 lastEvent = decision.note
                 policy.noteSwitch(target.id, now, player = true)
+                receiver.restless(now)
                 if (live) keep(target)
                 startSwitch(target.id)
                 demandAnew(activity, target.id, target.refreshRate, current.id, current.refreshRate)
@@ -375,6 +376,7 @@ class FrameRateMatcher(private val activity: Activity) {
                     val now = mode() ?: return
                     if (now.modeId == seen) return
                     seen = now.modeId
+                    receiver.restless(SystemClock.elapsedRealtime())
                     if (!policy.leftDemanded(now.modeId)) return
                     val at = java.text.SimpleDateFormat("HH:mm", java.util.Locale.GERMANY).format(java.util.Date()) +
                         circumstances().let { if (it.isEmpty()) "" else ", $it" }
@@ -463,6 +465,9 @@ class FrameRateMatcher(private val activity: Activity) {
          */
         @Volatile var keptModeId = 0
 
+        /** Was der Receiver an Dolby/DTS annimmt: Während HDMI umschaltet, zählen Hänger und Antworten nicht. */
+        private val receiver get() = de.ayutv.player.dna.engine.DnaEngineCore.receiver
+
         /**
          * HDMI getrennt oder wieder da (aus dem Player). Liefert den Grund, wenn deshalb jetzt der Schutz greift: Der
          * Fernseher war kurz nach einem Wechsel lange weg (Absturz, Neustart) – bis zum Neustart der App kein Wechsel mehr.
@@ -470,6 +475,7 @@ class FrameRateMatcher(private val activity: Activity) {
         fun onHdmi(plugged: Boolean, switching: Boolean): String? {
             val now = SystemClock.elapsedRealtime()
             hdmiAt = now
+            receiver.hdmi(plugged, now)
             guard.noteHdmi(plugged, now)
             val trouble = policy.onHdmi(plugged, switching, now, strikes = if (fixedMode) FIXED_STRIKES else 1)
             if (trouble == null) {
@@ -660,6 +666,7 @@ class FrameRateMatcher(private val activity: Activity) {
 
         private fun noteFixedSwitch(target: FrameRatePolicy.Mode, now: Long) {
             policy.noteSwitch(target.id, now, player = false)
+            receiver.restless(now)
             // Der Fernseher schaltet gleich um: Bild 1–3 s schwarz, das System hält Fenster und Grafik an. Die
             // Ruckel-Messung der Menüs zählt das für sich.
             de.ayutv.ui.UiPerformance.displaySwitching(Timing.MAX_SWITCH_MS + Timing.SETTLE_MS)
@@ -793,6 +800,7 @@ class FrameRateMatcher(private val activity: Activity) {
                     de.ayutv.player.dna.engine.DnaLog.i(TAG, "Anzeige: Menüs ${"%.2f".format(java.util.Locale.GERMANY, mode.refreshRate)} Hz → " +
                         if (wanted == 0) "Standard" else "gemerkter Modus")
                     policy.noteSwitch(wanted, now, player = false)
+                    receiver.restless(now)
                     demandAnew(activity, wanted, rateOf(wanted), current.id, current.refreshRate)
                     // Hat der Fernseher den Modus angenommen? Nein: bis zum Neustart nicht mehr verlangen (kein Versuch bei
                     // jeder Rückkehr in die Menüs). Ja: merken (ein späterer Rücksprung wird dann berichtigt).

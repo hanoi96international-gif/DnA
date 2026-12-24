@@ -90,4 +90,28 @@ class LiveTimeshiftTest {
             assertEquals(2, provider.connections.size)
         }
     }
+
+    /** Kurzbericht 24.12.: Der Anbieter schickt nur einen kurzen Ersatzfilm und legt auf. Nicht alle 1–2 s wiederkommen. */
+    @Test
+    fun endedConnectionsAreNotRetriedEverySecond() {
+        Provider { _, socket -> socket.answer(); socket.section(); socket.close() }.use { provider ->
+            val drops = record(provider, 9_000, reserveMs = 20_000)
+            assertTrue("zu selten gemeldet: $drops", drops.size >= 3)
+            assertTrue("andere Meldung: $drops", drops.all { it == "Anbieter hat die Verbindung beendet" })
+            assertTrue("${provider.connections.size} Verbindungen in 9 s", provider.connections.size <= 4)
+        }
+    }
+
+    /** Reicht der Vorrat nicht, zählt jede Sekunde: so schnell wie bisher neu verbinden. */
+    @Test
+    fun endedConnectionsAreRetriedQuicklyWithoutReserve() {
+        Provider { number, socket ->
+            socket.answer()
+            socket.section()
+            if (number < 4) socket.close() else while (true) { Thread.sleep(100); socket.section(20) }
+        }.use { provider ->
+            record(provider, 3_500, reserveMs = 1_000)
+            assertEquals(4, provider.connections.size)
+        }
+    }
 }

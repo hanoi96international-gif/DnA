@@ -303,7 +303,9 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
 
         /**
          * Nach dem Update: War es eine Installation aus der App heraus, wieder öffnen – anders als beim Installer des Geräts gibt
-         * es dabei keinen Knopf „Öffnen“. Verbietet Android den Start aus dem Hintergrund, passiert einfach nichts.
+         * es dabei keinen Knopf „Öffnen“. Ab Android 10 (Fire OS 8) verbietet Android den Start aus dem Hintergrund, und keine der
+         * Ausnahmen (ActivityStarter.shouldAbortBackgroundActivityStart) trifft nach einem Update zu: Dann passiert nichts. Deshalb
+         * sagt die App vor der Installation, dass man sie danach neu öffnen muss.
          */
         fun reopen(context: Context) {
             val marks = context.getSharedPreferences(MARKS, Context.MODE_PRIVATE)

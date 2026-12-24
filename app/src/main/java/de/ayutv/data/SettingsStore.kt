@@ -16,6 +16,7 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 
 /** Pufferprofile: kurz = schnelles Umschalten, lang = stabil bei 4K und wackeliger Leitung. */
@@ -412,7 +413,10 @@ class SettingsStore(private val context: Context) {
         val secrets = setOf(osPassword, proxyPassword, proxy2Password, deeplKey)
     }
 
+    // Nicht im Hauptthread: Passwörter entschlüsselt der Keystore des Geräts, und der antwortet langsam, wenn das Gerät zu tun hat
+    // (Kurzbericht 24.12.: 77 ms, in denen die Menüs standen).
     val settings: Flow<AppSettings> = context.settingsDataStore.data.map { it.toSettings() }
+        .flowOn(kotlinx.coroutines.Dispatchers.Default)
 
     private val searchHistoryKey = stringPreferencesKey("search_history")
 

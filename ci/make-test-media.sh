@@ -65,6 +65,16 @@ python3 "$here/make-pgs.py" subs.en.sup && ffmpeg -loglevel error -y -f lavfi -i
   -i subs.dvb.ts -t 90 -map 0 -map 1 -map 2 -c:v libx264 -preset veryfast -b:v 1500k -g 50 -pix_fmt yuv420p -c:a mp2 -b:a 192k \
   -c:s copy -metadata:s:s:0 language=deu -f mpegts dvbsub.ts || echo "DVB-Untertitel-Testsender konnte nicht erzeugt werden"
 
+# Sender, bei denen der Ton nach 12 s für 20 s ausbleibt, das Bild aber weiterläuft – einmal ganz ohne Ton, einmal mit einer zweiten
+# Tonspur, die durchläuft (Kurzbericht 24.12.: Das Bild stand trotz 22 s Vorrat).
+gap="aselect='not(between(t\,12\,32))'"
+ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=1280x720:rate=25" -f lavfi -i "sine=frequency=470:sample_rate=48000" \
+  -t 60 -af "$gap" -c:v libx264 -preset veryfast -b:v 3M -g 25 -pix_fmt yuv420p -c:a aac -b:a 128k -f mpegts tongap.ts
+ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=1280x720:rate=25" -f lavfi -i "sine=frequency=470:sample_rate=48000" \
+  -f lavfi -i "sine=frequency=880:sample_rate=48000" -t 60 -filter_complex "[1:a]$gap[a]" -map 0:v -map "[a]" -map 2:a \
+  -c:v libx264 -preset veryfast -b:v 3M -g 25 -pix_fmt yuv420p -c:a:0 aac -b:a:0 128k -c:a:1 mp2 -b:a:1 192k \
+  -metadata:s:a:0 language=deu -metadata:s:a:1 language=eng -f mpegts tonspur.ts
+
 # Alte Filme als AVI: XviD mit B-Bildern und MP3 (wechselnde Datenrate), DivX 3 mit AC-3, H.264 mit AC-3, und einer ohne
 # Verzeichnis (abgebrochener Download).
 avi() { ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=$2:rate=$3" -f lavfi -i "sine=frequency=620:sample_rate=48000" -t 40 -pix_fmt yuv420p "${@:4}" "movie/test/test/$1.avi"; }
@@ -108,6 +118,10 @@ http://10.0.2.2:8000/flaky.ts
 http://10.0.2.2:8000/stall.ts
 #EXTINF:-1 tvg-chno="8" group-title="Test Untertitel",DVB Untertitel Test
 http://10.0.2.2:8000/dvbsub.ts
+#EXTINF:-1 tvg-chno="9" group-title="Test Ton",Ton setzt aus
+http://10.0.2.2:8000/tongap.ts
+#EXTINF:-1 tvg-chno="10" group-title="Test Ton",Tonspur setzt aus
+http://10.0.2.2:8000/tonspur.ts
 #EXTINF:-1 group-title="Filme Test",Testfilm (2024)
 http://10.0.2.2:8000/movie/test/test/1001.mkv
 #EXTINF:-1 group-title="Tontest",Tontest TrueHD 5.1 (2025)

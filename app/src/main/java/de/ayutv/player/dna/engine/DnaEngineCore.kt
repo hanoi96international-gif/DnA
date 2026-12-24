@@ -416,6 +416,7 @@ class DnaEngineCore(
         shownUs = Long.MIN_VALUE
         audioStarted = false
         audioLate = false
+        audioAway = false
         audioCollecting = false
         parameterSets = null
         parameterSetsTrack = null
@@ -681,7 +682,7 @@ class DnaEngineCore(
         "Bild ${videoQueue.size} (${ms(videoQueue.firstOrNull()?.timeUs)}–${ms(videoQueue.lastOrNull()?.timeUs)} ms), " +
             "Ton ${audioQueue.size} (${ms(audioQueue.firstOrNull()?.timeUs)}–${ms(audioQueue.lastOrNull()?.timeUs)} ms), " +
             "${queuedBytes / 1024} KB, Ziel ${ms(seekTargetUs)} ms, erstes Bild ${ms(videoStartUs)} ms, " +
-            "Uhr ${if (clockUs != null) ms(clockUs) + " ms" else "steht"}, Ton: ${if (audioStarted) "läuft" else audioPhase}, " +
+            "Uhr ${if (clockUs != null) ms(clockUs) + " ms" else "steht"}, Ton: ${if (audioAway) "setzt aus" else if (audioStarted) "läuft" else audioPhase}, " +
             "Bild-Decoder ${videoDecoderName ?: if (softVideo != null) "eigener" else "keiner"}, Ende ${inputEnded}, Start ok ${startBufferReachedLocked(forAudio = true)}" +
             (if (paused) ", angehalten" else "") + (if (buffering) ", puffert" else "")
     }
@@ -982,15 +983,71 @@ class DnaEngineCore(
     private val displaySync = DisplaySync()
 
     fun selectAudio(track: Track) {
-        audioTrack = track
         preferredAudioLanguage = track.language
+        // Diese Spur ist schon gewählt, liefert aber nichts: Es bleibt bei der eingesprungenen, bis sie wieder da ist.
+        if (synchronized(lock) { track == audioInsteadOf }) return
         if (!live && seekable) {
+            audioTrack = track
             // Film: Der Vorrat hat nur Ton der alten Spur – an derselben Stelle neu lesen.
             seekTo(positionUs)
         } else synchronized(lock) {
-            audioQueue.forEach { queuedBytes -= it.data.size }
-            audioQueue.clear()
+            // Live: Den Ton der anderen Spuren gibt es schon ([spareAudio]) – ab der jetzigen Stelle weiter.
+            audioInsteadOf = null
+            changeAudioLocked(track, if (clock.started) clock.nowUs() else seekTargetUs)
         }
+        listener.onTracks(videoTrack, audioTracks, textTracks, track)
+    }
+
+    // ---------------------------------------------------------------- andere Tonspuren (Live)
+
+    /** Live: Ton der nicht gewählten Spuren (nur unter [lock]). */
+    private val spareAudio = SpareAudio()
+    /** Die gewählte Spur, solange eine andere für sie einspringt (nur unter [lock]). */
+    private var audioInsteadOf: Track? = null
+    /** Bis hierhin lieferte die laufende Tonspur (Zeit im Strom; MIN = noch nichts). */
+    private var audioHeardUs = Long.MIN_VALUE
+
+    /** Ab [fromUs] spielt [track]; was von der bisherigen Spur danach schon da ist, wandert in die Ablage. Nur unter [lock]. */
+    private fun changeAudioLocked(track: Track, fromUs: Long) {
+        val before = ArrayList<Sample>()
+        while (audioQueue.isNotEmpty() && audioQueue.last().timeUs >= fromUs) before += audioQueue.removeLast().also { queuedBytes -= it.data.size }
+        before.asReversed().forEach { spareAudio.add(it, fromUs) }
+        audioTrack = track
+        audioHeardUs = Long.MIN_VALUE
+        spareAudio.take(track, fromUs).forEach { sample ->
+            audioQueue.addLast(sample)
+            queuedBytes += sample.data.size
+            audioHeardUs = sample.timeUs + sample.durationUs
+        }
+        lock.notifyAll()
+    }
+
+    /**
+     * Live: Ton einer nicht gewählten Spur aufheben. Liefert die gewählte seit 3 s nichts mehr, springt diese ein; kommt die
+     * gewählte wieder, geht es mit ihr weiter.
+     */
+    private fun keepOtherAudio(sample: Sample, gen: Int) {
+        val track = sample.track
+        var note = ""
+        val mine = owned(gen) {
+            val chosen = audioTrack ?: return@owned
+            spareAudio.add(sample, (if (clock.started) clock.nowUs() else seekTargetUs) - 500_000)
+            // Noch gar kein Ton der gewählten Spur, oder ein Zeitsprung: ab hier zählen.
+            if (audioHeardUs == Long.MIN_VALUE || audioHeardUs - sample.timeUs > JUMP_US) audioHeardUs = sample.timeUs
+            if (track == audioInsteadOf) {
+                if (spareAudio.backDue(track)) {
+                    audioInsteadOf = null
+                    changeAudioLocked(track, spareAudio.firstUs(track) ?: sample.timeUs)
+                    note = "Ton: Spur ${track.id} liefert wieder"
+                }
+            } else if (audioInsteadOf == null && spareAudio.takeOverDue(track, audioHeardUs) && canPlayAudio(track.codec)) {
+                audioInsteadOf = chosen
+                changeAudioLocked(track, audioHeardUs)
+                note = "Ton: Spur ${chosen.id} liefert nichts mehr – weiter mit Spur ${track.id} (${track.codec})"
+            }
+        }
+        if (!mine || note.isEmpty()) return
+        DnaLog.w(TAG, note)
         listener.onTracks(videoTrack, audioTracks, textTracks, track)
     }
 
@@ -1006,6 +1063,9 @@ class DnaEngineCore(
             generation++
             videoQueue.clear()
             audioQueue.clear()
+            spareAudio.clear()
+            audioInsteadOf = null
+            audioHeardUs = Long.MIN_VALUE
             queuedBytes = 0
             lock.notifyAll()
         }
@@ -1122,7 +1182,11 @@ class DnaEngineCore(
         audioTracks = audios
         textTracks = texts
         val current = audioTrack
-        if (current == null || current !in audios) audioTrack = chooseAudio(audios)
+        if (current == null || current !in audios) synchronized(lock) {
+            audioTrack = chooseAudio(audios)
+            audioInsteadOf = null
+            audioHeardUs = Long.MIN_VALUE
+        }
         decideTunneling(videoTrack)
         updateFilmPace(now = true)
         listener.onTracks(videoTrack, audios, texts, audioTrack)
@@ -1209,7 +1273,10 @@ class DnaEngineCore(
                 if (sample.keyframe) videoKeyframes++
             }
             Kind.AUDIO -> {
-                if (track != audioTrack) return
+                if (track != audioTrack) {
+                    if (live) keepOtherAudio(sample, gen)
+                    return
+                }
                 audioTap?.let { tap -> runCatching { tap(sample) } }
             }
         }
@@ -1220,9 +1287,12 @@ class DnaEngineCore(
         }
         // Erst hier entscheidet sich, ob die Probe noch gilt: Bis hierher (Ton-Auswertung) vergehen Millisekunden.
         val mine = owned(gen) {
-            if (track.codec.kind == Kind.VIDEO) videoQueue.addLast(sample) else audioQueue.addLast(sample)
-            queuedBytes += sample.data.size
             val end = sample.timeUs + sample.durationUs
+            if (track.codec.kind == Kind.VIDEO) videoQueue.addLast(sample) else {
+                audioQueue.addLast(sample)
+                audioHeardUs = end
+            }
+            queuedBytes += sample.data.size
             if (end > lastMediaUs) lastMediaUs = end
             lock.notifyAll()
         }
@@ -3043,6 +3113,8 @@ class DnaEngineCore(
     @Volatile private var audioStarted = false
     /** Das Bild lief los, ohne dass der Ton kam: Ton steigt später an der laufenden Uhr ein. */
     @Volatile private var audioLate = false
+    /** Der Ton setzt aus (Lücke beim Sender, Tonspur zu Ende), das Bild läuft allein weiter (fürs Protokoll). */
+    @Volatile private var audioAway = false
     /** Der Ton sammelt noch seinen Startvorrat (Daten kommen an, nur noch nicht genug) – kein Fehler, sondern Puffern. */
     @Volatile private var audioCollecting = false
     /** Woran der Ton vor dem Start gerade ist (fürs Protokoll, wenn er nicht kommt). */
@@ -3125,6 +3197,18 @@ class DnaEngineCore(
         var reusedTrack: AudioTrack? = null
         /** Schon einmal eine vom System geschlossene Tonausgabe fürs Durchreichen neu angelegt (nur einmal je Sender). */
         var deadOutputRetried = false
+        // Uhr ohne Ton (Lücke im Ton, Wechsel des Tonwegs, Ton aufgegeben): Gepuffert wird dann nach dem Bild, siehe followVideo.
+        var videoEmptySince = 0L
+        /** Der Ton kommt wieder, liegt aber hinter der Uhr: seit wann, zuletzt wann, und so oft wurde deshalb schon gewartet. */
+        var behindSince = 0L
+        var behindLast = 0L
+        var behindWaits = 0
+        /** Gerade wird auf den Ton gewartet (nicht auf das Bild), damit er wieder aufschließt. */
+        var waitForAudio = false
+        /** Das Durchreichen läuft in diesem Strom schon eine Weile (siehe [ReceiverMemory.works]). */
+        var worksNoted = false
+        /** Fehlt im Strom Ton (siehe [AudioDrift])? */
+        val drift = AudioDrift()
         /** Liefert der Ton-Decoder des Geräts genug (siehe [AudioDecoderWatch])? */
         val decoderWatch = AudioDecoderWatch()
         fun releaseAll(park: Boolean = false) {
@@ -3182,6 +3266,98 @@ class DnaEngineCore(
             audioOutRate = rate
             configureProcessors(rate, if (downmixFrom > 0) 2 else channels)
         }
+        /** Läuft die Uhr gerade ohne Ton, obwohl ein Bild zu sehen ist? Nur unter [lock]. */
+        fun videoLeads() = clock.started && clock.audio == null && videoStartUs != Long.MIN_VALUE && videoTrack != null && videoEnabled &&
+            surface != null && !tunnelActive && (audioTrack == null || joinLate || audioLate)
+        /**
+         * Uhr ohne Ton: Das Bild entscheidet, wann gepuffert wird – früher tat das niemand, bei leerem Vorrat lief die Uhr davon und
+         * danach war jedes Bild „zu spät“. Unter [lock] aufrufen, solange auf Ton gewartet wird. true = der Bild-Vorrat ist leer.
+         */
+        fun followVideo(): Boolean {
+            if (paused || !videoLeads()) {
+                videoEmptySince = 0L
+                return false
+            }
+            val now = SystemClock.elapsedRealtime()
+            if (waitForAudio) {
+                // Kommt der Ton doch nicht nach, nicht ewig stehen.
+                if (!buffering || now - bufferingSinceMs > BEHIND_WAIT_MAX_MS) waitForAudio = false else return false
+            }
+            if (videoQueue.isNotEmpty() || inputEnded) {
+                videoEmptySince = 0L
+                if (buffering && (inputEnded || (videoQueue.last().timeUs - clock.nowUs()) >= resumeBufferUs() || queuedBytes > config.maxBufferBytes / 2)) {
+                    setBuffering(false)
+                }
+                return false
+            }
+            if (videoEmptySince == 0L) videoEmptySince = now
+            if (now - videoEmptySince < UNDERRUN_GRACE_MS) return false
+            if (!buffering) {
+                setBuffering(true)
+                noteStall()
+            }
+            return true
+        }
+        /** Der Ton-Vorrat ist leer: Kommt wirklich keiner mehr, während das Bild reichlich da ist (siehe [AudioGap])? Unter [lock]. */
+        fun audioMissing(now: Long): Boolean {
+            if (paused || tunnelActive || !clock.started || videoStartUs == Long.MIN_VALUE || videoTrack == null || !videoEnabled || surface == null) return false
+            val last = videoQueue.lastOrNull()?.timeUs ?: return false
+            // Ab dem Ende des Tons gerechnet (noch im Vorrat bzw. in der Tonausgabe).
+            val from = maxOf(clock.nowUs(), audioQueue.lastOrNull()?.timeUs ?: Long.MIN_VALUE)
+            return AudioGap.missing(live, last - from, if (live) config.liveBufferUs else config.vodBufferUs,
+                if (buffering) now - bufferingSinceMs else 0L, full = queuedBytes > config.maxBufferBytes * 9 / 10)
+        }
+        /** Was die Tonausgabe noch hat, zu Ende spielen lassen (höchstens 1 s). */
+        fun playOut() {
+            val until = SystemClock.elapsedRealtime() + 1_000
+            while (alive(gen) && !paused && !buffering && clock.audio != null && clock.nowUs() < lastSampleUs + lastSampleDurUs &&
+                SystemClock.elapsedRealtime() < until) Thread.sleep(10)
+        }
+        /** Das Bild läuft ohne Ton weiter, nahtlos an derselben Stelle; der Ton steigt wieder ein, sobald seine Zeit kommt. */
+        fun letVideoRunOn(why: String) {
+            releaseAll(park = true)
+            format = null
+            joinLate = clock.started
+            audioAway = true
+            if (catchUp != 1f) setCatchUp(1f)
+            owned(gen) { setBuffering(false) }
+            DnaLog.w(TAG, "Ton: $why – Bild läuft ohne Ton weiter")
+        }
+        /**
+         * Uhr ohne Ton, eine Probe liegt vor der Uhr: warten, bis sie dran ist (sonst spränge die Uhr zum Ton vor). Ist auch der
+         * Bild-Vorrat leer, geht es mit dem Ton weiter, statt auf beides zu warten.
+         */
+        fun awaitTurn(timeUs: Long) {
+            waitForAudio = false
+            while (alive(gen)) {
+                val aheadUs = synchronized(lock) {
+                    if (gen != generation) return
+                    val ahead = ((timeUs - clock.nowUs()) / playSpeed).toLong()
+                    val go = when {
+                        ahead !in 10_000L..JOIN_WAIT_MAX_US -> true
+                        videoLeads() -> followVideo()
+                        else -> ahead > JUMP_US || paused || buffering
+                    }
+                    if (go) return
+                    ahead
+                }
+                Thread.sleep((aheadUs / 1000).coerceIn(1, 20))
+            }
+        }
+        /** Der Ton kommt, aber dauerhaft hinter der Uhr (versetzt gesendet): einmal warten, bis er aufgeschlossen hat. */
+        fun noteBehind(behindUs: Long) {
+            val now = SystemClock.elapsedRealtime()
+            if (behindSince == 0L || now - behindLast > 1_000) behindSince = now
+            behindLast = now
+            if (now - behindSince < BEHIND_MS || behindUs > (if (live) BEHIND_MAX_US else 3 * BEHIND_MAX_US) || behindWaits >= 2 || paused || buffering) return
+            behindWaits++
+            behindSince = 0L
+            DnaLog.i(TAG, "Ton kommt wieder, liegt aber ${behindUs / 1000} ms zurück – Bild wartet kurz auf ihn")
+            owned(gen) {
+                waitForAudio = true
+                setBuffering(true)
+            }
+        }
         fun mix(pcm: ByteBuffer): ByteBuffer = if (downmixFrom > 2) downmixToStereo(pcm, downmixFrom) else pcm
         /**
          * Ton-Decoder des Geräts beobachten: Liefert er dauerhaft zu wenig Ton (Tonausgabe läuft leer, obwohl Ton im Vorrat
@@ -3235,32 +3411,8 @@ class DnaEngineCore(
                 }
             }
         }
-        fun write(t: AudioTrack, data: ByteBuffer, ptsUs: Long, rate: Int) {
-            if (firstPtsUs == Long.MIN_VALUE) {
-                firstPtsUs = ptsUs
-                val audioClock = AudioClock(t, rate, firstPtsUs, reused = t === reusedTrack)
-                if (!owned(gen) { clock.audio = audioClock; clock.startFromAudio(firstPtsUs) }) return
-            }
-            // Angehalten oder Vorrat leer: nicht weiter schreiben (AudioTrack ist pausiert).
-            // Hier auch selbst prüfen, ob wieder genug Vorrat da ist: Nur dieser Thread beendet das Puffern. Kam nach einem
-            // leeren Vorrat das erste Stück an, als es noch nicht reichte, wartete der Ton hier ewig – mit 7 s Vorrat
-            // (Kurzbericht Fire TV 13.11., 21:26: „Hängt seit 6939 ms im Puffern … Bild 26440–33140 ms“), bis der Player
-            // den Sender neu startete.
-            while ((paused || (buffering && started) || (catchUpHold && started)) && alive(gen)) {
-                if (!paused && buffering && started) {
-                    // Der Ton selbst muss genug haben (nicht nur das Bild): sonst ging es weiter, der Ton war gleich wieder
-                    // leer, und das Puffern begann von vorn.
-                    val enough = synchronized(lock) { audioAheadLocked() >= resumeBufferUs() || inputEnded }
-                    if (enough) {
-                        owned(gen) { setBuffering(false) }
-                        break
-                    }
-                }
-                Thread.sleep(20)
-            }
-            if (!alive(gen)) return
-            ensurePlaying(t)
-            pathOutputs++
+        /** Alles aus [data] an die Tonausgabe geben (oder erkennen, dass sie nichts annimmt). */
+        fun push(t: AudioTrack, data: ByteBuffer, ptsUs: Long) {
             // Nicht blockierend schreiben: Eine Tonausgabe, die nichts annimmt (Durchreichen ohne Receiver), darf den
             // Ton nicht für immer festhalten – sie wird erkannt und der nächste Tonweg genommen.
             var stalledSinceMs = 0L
@@ -3291,12 +3443,66 @@ class DnaEngineCore(
                 Thread.sleep(5)
                 if (running) audioSinkFullMs += SystemClock.elapsedRealtime() - now
             }
+        }
+        fun write(t: AudioTrack, data: ByteBuffer, ptsUs: Long, rate: Int) {
+            val measured = !passthroughMode && !tunnelActive
+            if (firstPtsUs == Long.MIN_VALUE) {
+                firstPtsUs = ptsUs
+                drift.start(ptsUs, rate)
+                val audioClock = AudioClock(t, rate, firstPtsUs, reused = t === reusedTrack)
+                if (!owned(gen) { clock.audio = audioClock; clock.startFromAudio(firstPtsUs) }) return
+            }
+            // Angehalten oder Vorrat leer: nicht weiter schreiben (AudioTrack ist pausiert).
+            // Hier auch selbst prüfen, ob wieder genug Vorrat da ist: Nur dieser Thread beendet das Puffern. Kam nach einem
+            // leeren Vorrat das erste Stück an, als es noch nicht reichte, wartete der Ton hier ewig – mit 7 s Vorrat
+            // (Kurzbericht Fire TV 13.11., 21:26: „Hängt seit 6939 ms im Puffern … Bild 26440–33140 ms“), bis der Player
+            // den Sender neu startete.
+            while ((paused || (buffering && started) || (catchUpHold && started)) && alive(gen)) {
+                if (!paused && buffering && started) {
+                    // Der Ton selbst muss genug haben (nicht nur das Bild): sonst ging es weiter, der Ton war gleich wieder
+                    // leer, und das Puffern begann von vorn.
+                    // Kommt kein Ton mehr nach (Bild schon weit voraus), den Rest spielen – danach läuft das Bild allein weiter.
+                    val enough = synchronized(lock) {
+                        audioAheadLocked() >= resumeBufferUs() || inputEnded || audioMissing(SystemClock.elapsedRealtime())
+                    }
+                    if (enough) {
+                        owned(gen) { setBuffering(false) }
+                        break
+                    }
+                }
+                Thread.sleep(20)
+            }
+            if (!alive(gen)) return
+            ensurePlaying(t)
+            pathOutputs++
+            if (measured) {
+                // Fehlt Ton im Strom oder kommt er doppelt, wieder zu seiner Zeit spielen – sonst liefen Bild und Ton ab hier auseinander.
+                val offUs = drift.check(ptsUs, SystemClock.elapsedRealtime())
+                val frameBytes = 2 * t.channelCount.coerceAtLeast(1)
+                if (offUs < 0) return
+                if (offUs > 0) {
+                    DnaLog.i(TAG, "Ton: ${offUs / 1000} ms fehlen im Strom – mit Stille gefüllt")
+                    var left = offUs * rate / 1_000_000L
+                    while (left > 0 && alive(gen)) {
+                        val n = minOf(left, rate / 20L).toInt().coerceAtLeast(1)
+                        push(t, ByteBuffer.allocate(n * frameBytes), ptsUs)
+                        drift.wrote(n)
+                        left -= n
+                    }
+                }
+                drift.wrote(data.remaining() / frameBytes)
+            }
+            push(t, data, ptsUs)
             // Spielt die Tonausgabe überhaupt? (Durchreichen an ein Gerät, das das Format doch nicht kann: Daten gehen
             // hinein, aber die Wiedergabe steht.)
             val since = playingSinceMs
             if (since > 0 && !paused && !buffering && !catchUpHold && SystemClock.elapsedRealtime() - since > stallLimitMs(t) &&
                 t.playState == AudioTrack.PLAYSTATE_PLAYING && (t.playbackHeadPosition.toLong() and 0xFFFFFFFFL) == 0L
             ) throw AudioPathFailed("Tonausgabe spielt nicht")
+            if (passthroughMode && !worksNoted && since > 0 && SystemClock.elapsedRealtime() - since > PASSTHROUGH_WORKS_MS) {
+                worksNoted = true
+                codecTrack?.codec?.let(::passthroughEncoding)?.let(receiver::works)
+            }
         }
         fun drainAudio(d: MediaCodec) {
             while (alive(gen)) {
@@ -3332,6 +3538,8 @@ class DnaEngineCore(
         fun giveUp(message: String) {
             releaseAll()
             if (!alive(gen)) return
+            // Nur der Ton stellt das Tempo nach (siehe [updateCatchUp]): nicht verlangsamt weiterlaufen.
+            if (catchUp != 1f) setCatchUp(1f)
             listener.onInfo(message)
             DnaLog.w(TAG, message)
             owned(gen) {
@@ -3364,15 +3572,8 @@ class DnaEngineCore(
                 }
                 wasPassthrough -> {
                     avoidPassthrough = true
-                    // Für die ganze Sitzung abschalten nur bei echtem Fehler oder wiederholtem Hängen – nicht wegen eines
-                    // einzelnen langsamen HDMI-Umschaltens (sonst kam danach bis zum App-Neustart nie wieder Dolby).
-                    codec?.let { c ->
-                        passthroughEncoding(c)?.let { enc ->
-                            val stalls = (passthroughStalls[enc] ?: 0) + 1
-                            passthroughStalls[enc] = stalls
-                            if (hard || stalls >= 2) passthroughCache[enc] = false
-                        }
-                    }
+                    // Auch für die nächsten Sender nur bei echtem Fehler oder wiederholtem Hängen, und nur für eine Weile.
+                    codec?.let(::passthroughEncoding)?.let { receiver.failed(it, hard, SystemClock.elapsedRealtime()) }
                     listener.onInfo("Durchreichen an den Receiver klappt nicht ($reason) – Ton wird im Gerät dekodiert")
                 }
                 wasDevice -> {
@@ -3385,6 +3586,7 @@ class DnaEngineCore(
         }
         try {
             while (alive(gen)) {
+                var gone = false
                 val sample = synchronized(lock) {
                     var emptySince = 0L
                     while (alive(gen) && (audioQueue.isEmpty() || !startBufferReachedLocked(forAudio = true))) {
@@ -3395,31 +3597,56 @@ class DnaEngineCore(
                         // Vorrat leer (nicht am Ende): anhalten, bis wieder genug da ist – aber erst, wenn die Lücke
                         // länger dauert, als die Tonausgabe noch Vorrat hat. Kurze Lücken im Datenstrom (Netz-Schwankung)
                         // überbrückt sie; früher stand das Bild dann gleich für Sekunden.
-                        if (started && audioQueue.isEmpty() && !buffering) {
+                        if (videoLeads()) followVideo()
+                        else if (started && audioQueue.isEmpty()) {
                             val now = SystemClock.elapsedRealtime()
                             if (emptySince == 0L) emptySince = now
-                            else if (now - emptySince >= UNDERRUN_GRACE_MS) {
+                            // Kein Ton, aber reichlich Bild: nicht puffern, sondern den Rest ausspielen und ohne Ton weiter.
+                            if (audioMissing(now)) {
+                                if (buffering || now - emptySince >= UNDERRUN_GRACE_MS) {
+                                    gone = true
+                                    break
+                                }
+                            } else if (!buffering && now - emptySince >= UNDERRUN_GRACE_MS) {
                                 setBuffering(true)
                                 noteStall()
                             }
                         }
-                        lock.wait(if (emptySince > 0L && !buffering) 20 else 50)
+                        lock.wait(if (emptySince > 0L && !buffering || videoEmptySince > 0L) 20 else 50)
                     }
                     // Inzwischen gespult oder umgeschaltet: Der Vorrat gehört schon dem nächsten Strom.
-                    if (gen != generation) return@synchronized null
+                    if (gen != generation || gone) return@synchronized null
                     audioCollecting = false
                     // Weiter erst mit genug Ton (der Ton treibt die Uhr): Mit genug Bild, aber ohne Ton war der Vorrat gleich
                     // wieder leer – Fire TV 14.11.: 2348 Ruckler in 13 h bei nur 50 Neuverbindungen.
-                    if (buffering && started && (audioAheadLocked() >= resumeBufferUs() || inputEnded)) setBuffering(false)
+                    if (buffering && started && !videoLeads() && (audioAheadLocked() >= resumeBufferUs() || inputEnded)) setBuffering(false)
                     audioQueue.removeFirstOrNull()?.also { queuedBytes -= it.data.size; lock.notifyAll() }
                 }
+                if (gone) {
+                    playOut()
+                    // Kam inzwischen doch noch etwas?
+                    if (!alive(gen) || paused || synchronized(lock) { audioQueue.isNotEmpty() }) continue
+                    letVideoRunOn("setzt aus, ${synchronized(lock) { ((videoQueue.lastOrNull()?.timeUs ?: 0L) - clock.nowUs()) / 1000 }} ms Bild im Vorrat")
+                    continue
+                }
                 if (sample == null) {
-                    if (inputEnded) Thread.sleep(50)
+                    if (inputEnded) {
+                        // Die Tonspur ist kürzer als das Bild: Die Uhr stünde sonst am Ende des Tons, der Film kurz vor Schluss.
+                        if (started && !joinLate && !paused && !tunnelActive && clock.audio != null && videoTrack != null && videoEnabled &&
+                            lastSampleUs != Long.MIN_VALUE && lastMediaUs - (lastSampleUs + lastSampleDurUs) > 300_000
+                        ) {
+                            playOut()
+                            if (alive(gen) && !paused) letVideoRunOn("zu Ende, das Bild geht noch weiter")
+                        }
+                        synchronized(lock) { if (gen == generation) followVideo() }
+                        Thread.sleep(50)
+                    }
                     continue
                 }
                 updateCatchUp()
                 updateFilmPace()
-                if (sample.track != audioTrack) continue // Ton aufgegeben oder Spur gewechselt
+                // Ton aufgegeben. (Nach einem Wechsel der Spur steht im Vorrat nur, was noch gespielt werden soll.)
+                if (audioTrack == null) continue
                 // Tempo geändert: Braucht es eine andere Art Tonausgabe? Dann neu anlegen und an der laufenden Uhr einsteigen.
                 if (!live && format != null && if (speedNeedsStereo()) passthroughMode || (track?.channelCount ?: 0) > 2 else openedForSpeed) {
                     DnaLog.i(TAG, "Ton: neue Tonausgabe fürs Tempo ${"%.1f".format(java.util.Locale.GERMANY, playSpeed * 100)} %")
@@ -3440,23 +3667,51 @@ class DnaEngineCore(
                     val from = videoStartUs
                     if (from != Long.MIN_VALUE && sample.timeUs + durUs <= from) continue
                 }
-                // Bild läuft schon ohne Ton (Wechsel des Tonwegs, Ton kam zu spät): an der laufenden Uhr einsteigen.
-                if ((joinLate || audioLate) && clock.started && clock.audio == null) {
-                    if (sample.timeUs + durUs < clock.nowUs()) continue
-                    // Was in der alten Tonausgabe noch lag, ist weg: Das Bild läuft weiter, der Ton setzt an der richtigen Stelle ein
-                    // (sonst spränge die Uhr zum Ton vor).
-                    while (joinLate && alive(gen) && !paused && !buffering) {
-                        val aheadUs = ((sample.timeUs - clock.nowUs()) / playSpeed).toLong()
-                        if (aheadUs !in 10_000L..3_000_000L) break
-                        Thread.sleep((aheadUs / 1000).coerceAtMost(20))
+                if (started && format != null && clock.audio != null && lastSampleUs != Long.MIN_VALUE && !tunnelActive) {
+                    val endUs = lastSampleUs + lastSampleDurUs
+                    // Andere Spur oder anderes Format: erst den alten Ton zu Ende spielen. Sonst spränge die Uhr um das vor, was die alte
+                    // Tonausgabe noch hatte.
+                    if (f != format || sample.track != codecTrack) {
+                        playOut()
+                        releaseAll()
+                        format = null
+                        joinLate = clock.started
+                    } else if (videoTrack != null && videoEnabled && sample.timeUs - endUs > (if (passthroughMode) PASSTHROUGH_GAP_US else JUMP_US) &&
+                        (sample.timeUs - endUs <= JUMP_US ||
+                            synchronized(lock) { AudioGap.coveredByVideo(videoQueue.asSequence().map { it.timeUs }, endUs, sample.timeUs) })
+                    ) {
+                        // Nur der Ton hat eine Lücke, das Bild läuft durch: kein Zeitsprung. (Kürzere füllt dekodierter Ton mit Stille.)
+                        playOut()
+                        if (alive(gen)) letVideoRunOn("Lücke von ${(sample.timeUs - endUs) / 1000} ms")
                     }
                 }
+                // Bild läuft schon ohne Ton (Lücke im Ton, Wechsel des Tonwegs, Ton kam zu spät): an der laufenden Uhr einsteigen.
+                val joining = (joinLate || audioLate) && clock.started && clock.audio == null
+                if (joining) {
+                    val nowUs = clock.nowUs()
+                    if (sample.timeUs + durUs < nowUs) {
+                        noteBehind(nowUs - sample.timeUs)
+                        continue
+                    }
+                    // Was in der alten Tonausgabe noch lag, ist weg: Das Bild läuft weiter, der Ton setzt an der richtigen Stelle ein.
+                    awaitTurn(sample.timeUs)
+                    if (!alive(gen)) break
+                    // Inzwischen von Hand auf eine andere Spur gewechselt: Diese Probe gehört noch zur alten.
+                    if (sample.track != audioTrack && synchronized(lock) { audioQueue.firstOrNull()?.track } == audioTrack) continue
+                }
                 joinLate = false
+                if (audioAway) {
+                    audioAway = false
+                    DnaLog.i(TAG, "Ton: wieder da")
+                }
                 if (buffering && started) {
                     owned(gen) { if (audioAheadLocked() >= resumeBufferUs() || inputEnded) setBuffering(false) }
                 }
                 // Zeitsprung im Ton (Live: Neuverbinden, Werbeeinblendung): Uhr neu, Ton neu anlegen.
-                if (live && lastSampleUs != Long.MIN_VALUE && kotlin.math.abs(sample.timeUs - (lastSampleUs + lastSampleDurUs)) > JUMP_US) owned(gen) { clock.reset() }
+                // Nach einer Lücke, in der das Bild weiterlief, passt der Ton zur Uhr: kein Sprung.
+                if (live && lastSampleUs != Long.MIN_VALUE && kotlin.math.abs(sample.timeUs - (lastSampleUs + lastSampleDurUs)) > JUMP_US &&
+                    !(joining && kotlin.math.abs(sample.timeUs - clock.nowUs()) <= JUMP_US)
+                ) owned(gen) { clock.reset() }
                 lastSampleUs = sample.timeUs
                 lastSampleDurUs = durUs
                 if (epoch != clock.epoch) {
@@ -4326,6 +4581,16 @@ class DnaEngineCore(
         private const val SMOOTH_STEPS = 16
         /** So lange darf der Ton-Vorrat leer sein, bevor gepuffert wird (die Tonausgabe hat ~250 ms Vorrat). */
         private const val UNDERRUN_GRACE_MS = 200L
+        /** So lange muss das Durchreichen laufen, damit frühere Hänger vergessen sind. */
+        private const val PASSTHROUGH_WORKS_MS = 60_000L
+        /** Durchreichen: Ab so viel fehlendem Ton neu ansetzen (dekodierter Ton: siehe [AudioDrift]). */
+        private const val PASSTHROUGH_GAP_US = 500_000L
+        /** So lange wartet der Ton nach einer Lücke höchstens auf seine Stelle; mehr ist eine andere Zeitrechnung. */
+        private const val JOIN_WAIT_MAX_US = 60_000_000L
+        /** Ton nach einer Lücke dauernd hinter der Uhr: nach dieser Zeit wartet das Bild auf ihn, höchstens so lange bzw. so viel. */
+        private const val BEHIND_MS = 3_000L
+        private const val BEHIND_MAX_US = 10_000_000L
+        private const val BEHIND_WAIT_MAX_MS = 12_000L
         /** Live: nach einem leeren Vorrat weiter ab so viel Vorrat. */
         private const val LIVE_REBUFFER_US = 1_500_000L
         /** Live ohne bekannte Hänger: Start ab so viel Vorrat (schnelles Umschalten). */
@@ -4413,9 +4678,8 @@ class DnaEngineCore(
             else -> null
         }
 
-        private val passthroughCache = java.util.concurrent.ConcurrentHashMap<Int, Boolean>()
-        /** Je Format: wie oft das Durchreichen in dieser Sitzung nur hing (ohne Fehler). */
-        private val passthroughStalls = java.util.concurrent.ConcurrentHashMap<Int, Int>()
+        /** Was der Receiver annimmt (mit Verfallszeit); erfährt vom [FrameRateMatcher][de.ayutv.player.FrameRateMatcher], wann HDMI umschaltet. */
+        val receiver = ReceiverMemory()
 
         /** Die letzten Meldungen der Engine (für den Fehlerbericht). */
         fun journal(): List<String> = DnaLog.journal()
@@ -4457,7 +4721,7 @@ class DnaEngineCore(
         @Volatile var appContext: android.content.Context? = null
             set(value) {
                 field = value
-                passthroughCache.clear()
+                receiver.forget()
             }
 
         /**
@@ -4477,9 +4741,8 @@ class DnaEngineCore(
             return plug.getIntArrayExtra(android.media.AudioManager.EXTRA_ENCODINGS)?.contains(encoding) == true
         }
 
-        fun passthroughSupported(encoding: Int): Boolean = passthroughCache.getOrPut(encoding) {
-            if (android.os.Build.VERSION.SDK_INT < 29) return@getOrPut legacyPassthrough(encoding)
-            runCatching {
+        fun passthroughSupported(encoding: Int): Boolean = receiver.supported(encoding, SystemClock.elapsedRealtime()) {
+            if (android.os.Build.VERSION.SDK_INT < 29) legacyPassthrough(encoding) else runCatching {
                 AudioTrack.isDirectPlaybackSupported(
                     AudioFormat.Builder().setEncoding(encoding).setSampleRate(48_000).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build(),
                     ATTRIBUTES,

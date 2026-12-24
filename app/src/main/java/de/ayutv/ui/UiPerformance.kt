@@ -49,6 +49,16 @@ object UiPerformance {
         reduced = automatic || chosen
     }
 
+    /**
+     * Soll die Seite sich bei Android für die Übersicht der offenen Apps beschreiben (Name, Farben)? Android tut das bei jedem Öffnen
+     * im Hauptthread und wartet auf die Antwort. Schaltet der Fernseher dabei gerade um, dauert sie: 599 ms beim Öffnen des Players
+     * (Kurzbericht 24.12.). Auf dem Fernseher zeigt die Übersicht davon nichts, dort entfällt der Aufruf.
+     */
+    fun describesTask(context: Context): Boolean = runCatching {
+        context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_TYPE_MASK !=
+            android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
+    }.getOrDefault(true)
+
     // ------------------------------------------------------------------ Ruckel-Messung
 
     /** Zählt die Bilder getrennt: ruhige Bedienung und während im Hintergrund Playlist oder TV-Guide geladen werden. */
@@ -156,6 +166,7 @@ object UiPerformance {
      */
     fun lifecycle(page: String, step: String) {
         pageSwitch.hold(PAGE_SWITCH_MS)
+        if (step == "onResume") visible = true else if (step == "onStop") visible = false
         if (taskStartNs != 0L && taskSteps.size < 8) taskSteps += page to step
     }
 
@@ -214,7 +225,9 @@ object UiPerformance {
             var current = 0L
             val counts = HashMap<String, Int>()
             while (true) {
+                val asleep = System.nanoTime()
                 try { Thread.sleep(SAMPLE_EVERY_MS) } catch (_: InterruptedException) { return@Thread }
+                noteFreeze(asleep, System.nanoTime())
                 val started = taskStartNs
                 if (started == 0L || (System.nanoTime() - started) / 1_000_000 < SAMPLE_AFTER_MS) continue
                 if (started != current) {
@@ -234,6 +247,49 @@ object UiPerformance {
             // liest den Stapel nur, solange eine Aufgabe länger als [SAMPLE_AFTER_MS] läuft.
             priority = Thread.NORM_PRIORITY
         }.start()
+    }
+
+    // ------------------------------------------------------------------ Stand die ganze App?
+
+    /** Ist eine Seite der App zu sehen? Im Hintergrund hält Android sie an, das zählt nicht. */
+    @Volatile private var visible = false
+    /** Anzahl, Summe (ms) und längstes Mal, dass auch der Prüf-Thread nicht drankam. */
+    private val freezes = LongArray(3)
+    @Volatile private var freezeFromNs = 0L
+    @Volatile private var freezeUntilNs = 0L
+
+    /**
+     * Der Prüf-Thread schläft immer nur [SAMPLE_EVERY_MS]. Wacht er viel später auf, stand nicht eine Stelle im Hauptthread, sondern
+     * die ganze App: Speicherbereinigung, oder das Gerät hatte keinen Kern frei. Im Kurzbericht hieß das bisher nach der Stelle, an
+     * der der Hauptthread zufällig war („PlayerActivity.getPlayer“ 567 ms) – eine Stelle, die gar nichts tut.
+     */
+    internal fun noteFreeze(asleepNs: Long, awakeNs: Long, seen: Boolean = visible) {
+        val ms = (awakeNs - asleepNs) / 1_000_000 - SAMPLE_EVERY_MS
+        if (!seen || ms < FREEZE_MS) return
+        freezeFromNs = asleepNs
+        freezeUntilNs = awakeNs
+        synchronized(freezes) {
+            freezes[0]++
+            freezes[1] += ms
+            freezes[2] = maxOf(freezes[2], ms)
+        }
+    }
+
+    /** Stand die ganze App während mindestens der Hälfte von [startNs]…[endNs]? */
+    internal fun frozenDuring(startNs: Long, endNs: Long): Boolean =
+        minOf(freezeUntilNs, endNs) - maxOf(freezeFromNs, startNs) >= (endNs - startNs) / 2
+
+    internal fun freezeText(): String? {
+        val (n, sum, worst) = synchronized(freezes) { freezes.copyOf() }
+        if (n == 0L) return null
+        return "ganze App stand $n× (zusammen $sum ms, längstens $worst ms)" + gcText()
+    }
+
+    /** Speicherbereinigung seit dem Start der App: wie oft und wie lange sie die App anhielt. */
+    private fun gcText(): String {
+        fun stat(name: String) = runCatching { android.os.Debug.getRuntimeStat(name)?.toLongOrNull() }.getOrNull()
+        val count = stat("art.gc.blocking-gc-count") ?: return ""
+        return ", Speicherbereinigung hielt an: $count× zusammen ${stat("art.gc.blocking-gc-time") ?: 0} ms"
     }
 
     /**
@@ -333,7 +389,8 @@ object UiPerformance {
         }
         // Schaltete der Fernseher dabei um, wartet der Hauptthread oft nur auf das System (Fenster, Grafik).
         val display = if (displaySwitch.overlaps(startedNs, System.nanoTime())) " (Fernseher schaltete um)" else ""
-        val name = ("$area: $job" + (taskSample?.let { " @ $it" } ?: "")).take(140) + display
+        val where = if (frozenDuring(startedNs, System.nanoTime())) " @ ganze App stand" else taskSample?.let { " @ $it" } ?: ""
+        val name = ("$area: $job$where").take(140) + display
         val entry = longTasks.getOrPut(name) { LongArray(2) }
         synchronized(entry) { entry[0]++; entry[1] += ms }
         if (longTasks.size > 60) longTasks.keys.firstOrNull()?.let { longTasks.remove(it) }
@@ -467,13 +524,15 @@ object UiPerformance {
         return parts.joinToString(" · ") + (if (worst.isNotEmpty()) " · am langsamsten: $worst" else "") +
             (if (reduced) " (weniger Bewegung aktiv)" else "") + (SlowParts.text()?.let { " · $it" } ?: "") +
             (keysText()?.let { " · $it" } ?: "") + (modeChanges?.let { " · $it" } ?: "") +
-            (longTasksText()?.let { " · $it" } ?: "")
+            (freezeText()?.let { " · $it" } ?: "") + (longTasksText()?.let { " · $it" } ?: "")
     }
 
     private const val SLOW_MS = 25L
     private const val LONG_TASK_MS = 30L
     private const val SAMPLE_AFTER_MS = 35L
     private const val SAMPLE_EVERY_MS = 20L
+    /** So viel zu spät muss der Prüf-Thread aufwachen, damit es als „ganze App stand“ zählt. */
+    private const val FREEZE_MS = 80L
     private const val VERY_SLOW_MS = 50L
     /** Eine Taste, die den Hauptthread länger belegt als ein Bild bei 50 Hz, lässt das nächste Bild zu spät kommen. */
     private const val KEY_SLOW_MS = 20L

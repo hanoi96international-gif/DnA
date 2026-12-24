@@ -386,6 +386,11 @@ class PlayerActivity : ComponentActivity() {
     val preferredSubtitleLanguage: String get() = if (::settings.isInitialized) settings.subtitleLanguage else "en"
     val translationAvailable: Boolean get() = ::settings.isInitialized && settings.translationEnabled
 
+    /** Siehe [de.ayutv.ui.UiPerformance.describesTask]. */
+    override fun setTaskDescription(description: android.app.ActivityManager.TaskDescription?) {
+        if (de.ayutv.ui.UiPerformance.describesTask(this)) super.setTaskDescription(description)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Fernseher: ohne Fensteranimation öffnen und schließen – währenddessen gilt die verlangte Bildwiederholrate nicht.
@@ -1147,7 +1152,8 @@ class PlayerActivity : ComponentActivity() {
         val silent = recent.count { "Zeitüberschreitung" in it.reason }
         dropInfo = "Trennungen ${recent.size}× in 10 Min. (vom Anbieter beendet: $closed, keine Daten: $silent, andere: ${recent.size - closed - silent}; zuletzt: ${last.reason})"
         Log.i(TAG, "Verbindung zum Anbieter abgerissen: ${last.reason} (${recent.size}× in 10 Min.)")
-        if (silent > 0) offerSisterIfSourceStalls("schickt immer wieder keine Daten")
+        if (drops.endedByProvider()) offerSisterIfSourceStalls("kommt gerade nicht: Der Anbieter beendet ihn immer gleich wieder")
+        else if (silent > 0) offerSisterIfSourceStalls("schickt immer wieder keine Daten")
         val now = SystemClock.elapsedRealtime()
         // Unsichtbar überbrückt (der Puffer lief weiter): kein Hinweis, nur in der Stream-Info und im Fehlerbericht.
         while (liveStalls.isNotEmpty() && now - liveStalls.first() > DROP_WINDOW_MS) liveStalls.removeFirst()
@@ -1538,7 +1544,7 @@ class PlayerActivity : ComponentActivity() {
         while (providerReplays.isNotEmpty() && now - providerReplays.first() > DROP_WINDOW_MS) providerReplays.removeFirst()
         val silent = liveDrops.recent(DROP_WINDOW_MS).count { "keine Daten" in it.reason }
         val stalls = liveStalls.count { now - it < DROP_WINDOW_MS }
-        if (stalls < 2 || silent + providerReplays.size < 3) return
+        if (!liveDrops.endedByProvider() && (stalls < 2 || silent + providerReplays.size < 3)) return
         variantOffered += channel.key
         val generation = streamGeneration
         lifecycleScope.launch {
