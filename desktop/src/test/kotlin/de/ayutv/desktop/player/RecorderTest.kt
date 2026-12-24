@@ -4,6 +4,10 @@ import com.sun.net.httpserver.HttpServer
 import de.ayutv.data.net.AppProxy
 import de.ayutv.data.net.ProxyConfig
 import de.ayutv.desktop.data.Recording
+import de.ayutv.player.dna.engine.Kind
+import de.ayutv.player.dna.engine.Sample
+import de.ayutv.player.dna.engine.Track
+import de.ayutv.player.dna.engine.TsDemuxer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -70,6 +74,58 @@ class RecorderTest {
         val r = recording(stop = System.currentTimeMillis() + 60_000, file = dir)
         recorder.start(r, url, "test")
         waitFor("gilt als laufend") { !recorder.isRunning(7) }
+    }
+
+    /** Bilder und Ton-Rahmen in der Datei. */
+    private fun content(file: File): Pair<List<Long>, List<Long>> {
+        val pictures = ArrayList<Long>()
+        val sound = ArrayList<Long>()
+        TsDemuxer(object : TsDemuxer.Output {
+            override fun onTracks(tracks: List<Track>) = Unit
+            override fun onSample(sample: Sample) { (if (sample.track.codec.kind == Kind.VIDEO) pictures else sound).add(sample.timeUs) }
+        }).run { val data = file.readBytes(); feed(data, 0, data.size); flush() }
+        return pictures to sound
+    }
+
+    private fun serve(path: String, answer: (String, Int) -> ByteArray?) {
+        val asked = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        server.createContext(path) { ex ->
+            val name = ex.requestURI.path.substringAfterLast('/')
+            val data = answer(name, asked.merge(name, 1, Int::plus)!!)
+            ex.sendResponseHeaders(if (data == null) 404 else 200, if (data == null) -1 else data.size.toLong())
+            data?.let(ex.responseBody::write)
+            ex.close()
+        }
+    }
+
+    /** Öffentliche Sender schicken den Ton in eigenen Teilen: Die Aufnahme war bis 0.74.6 stumm. */
+    @Test
+    fun hlsWithSoundApart() {
+        val data = File("../app/src/test/resources/dna/hls/mp4")
+        serve("/teile/") { name, _ -> File(data, name).takeIf { it.isFile }?.readBytes() }
+        val r = recording(stop = System.currentTimeMillis() + 60_000)
+        recorder.start(r, url.replace("kanal.ts", "teile/master.m3u8"), "test")
+        waitFor("nimmt nicht auf") { File(r.file).isFile && content(File(r.file)).first.size == 300 }
+        recorder.stop(7)
+        val (pictures, sound) = content(File(r.file))
+        assertEquals(300, pictures.toSet().size)
+        assertTrue("${sound.size} Ton-Rahmen", sound.toSet().size > 550 && sound.toSet().size == sound.size)
+    }
+
+    /** Nach einem Abbruch schickt der Anbieter die letzten Sekunden noch einmal: In der Datei stehen sie nur einmal. */
+    @Test
+    fun reconnectRepeatsNothing() {
+        val data = File("../app/src/test/resources/dna/hls/ts")
+        val parts = (0..2).map { File(data, "bild_$it.ts").readBytes() }
+        serve("/live/") { _, n -> if (n == 1) parts[0] + parts[1] else if (n == 2) parts[1] + parts[2] else null }
+        val r = recording(stop = System.currentTimeMillis() + 60_000)
+        recorder.start(r, url.replace("kanal.ts", "live/1.ts"), "test")
+        waitFor("verbindet nicht neu") { File(r.file).isFile && File(r.file).length() > (parts[0].size + parts[1].size + parts[2].size) * 9 / 10 }
+        Thread.sleep(300)
+        recorder.stop(7)
+        val pictures = content(File(r.file)).first
+        assertEquals("doppelte Bilder", pictures.toSet().size, pictures.size)
+        assertTrue("${pictures.size} Bilder", pictures.size >= 298)
     }
 
     /** Laufwerk voll: gar nicht erst anfangen, statt endlos neu zu verbinden (das kostet beim Anbieter eine Leitung). */

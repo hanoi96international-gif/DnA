@@ -108,6 +108,38 @@ class DlnaRelayTest {
         }
     }
 
+    /** Ton in eigenen Teilen (hier fMP4): Der Fernseher bekommt Bild und Ton in einem Strom. */
+    @Test
+    fun hlsWithSoundApart() {
+        provider.createContext("/teile/") { ex ->
+            val data = javaClass.getResourceAsStream("/dna/hls/mp4/" + ex.requestURI.path.substringAfterLast('/'))?.readBytes()
+            ex.sendResponseHeaders(if (data == null) 404 else 200, if (data == null) -1 else data.size.toLong())
+            data?.let(ex.responseBody::write)
+            ex.close()
+        }
+        DlnaRelay(client, "$base/teile/master.m3u8", null, live = true, InetAddress.getLoopbackAddress()).use { relay ->
+            client.newCall(Request.Builder().url(relay.url).build()).execute().use { r ->
+                assertEquals(200, r.code)
+                assertEquals("video/mp2t", r.header("Content-Type"))
+                val kinds = HashMap<de.ayutv.player.dna.engine.Kind, Int>()
+                de.ayutv.player.dna.engine.TsDemuxer(object : de.ayutv.player.dna.engine.TsDemuxer.Output {
+                    override fun onTracks(tracks: List<de.ayutv.player.dna.engine.Track>) = Unit
+                    override fun onSample(sample: de.ayutv.player.dna.engine.Sample) { kinds.merge(sample.track.codec.kind, 1, Int::plus) }
+                }).run {
+                    val bytes = r.body.bytes()
+                    feed(bytes, 0, bytes.size)
+                    flush()
+                }
+                assertEquals(300, kinds[de.ayutv.player.dna.engine.Kind.VIDEO])
+                assertTrue("$kinds", kinds[de.ayutv.player.dna.engine.Kind.AUDIO]!! > 550)
+            }
+        }
+        // Nicht zu finden: eine Absage mit Grund statt endlosem Warten.
+        DlnaRelay(client, "$base/teile/fehlt.m3u8", null, live = true, InetAddress.getLoopbackAddress()).use { relay ->
+            client.newCall(Request.Builder().url(relay.url).build()).execute().use { r -> assertEquals(502, r.code) }
+        }
+    }
+
     /** HLS für den LG: Die Weiterleitung holt nur Adressen aus ihren eigenen Listen, keine, die sich ein Gerät im Netz ausdenkt. */
     @Test
     fun onlyAddressesFromTheOwnPlaylist() {

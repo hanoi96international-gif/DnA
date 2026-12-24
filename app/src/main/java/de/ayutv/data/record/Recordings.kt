@@ -68,7 +68,10 @@ class Recordings(private val context: Context) {
      */
     val running: Boolean get() = all.value.any { it.state == Recording.State.RUNNING }
 
-    fun file(r: Recording): File = File(dir, r.id + if (r.kind == Recording.Kind.DOWNLOAD) extensionOf(r.url) else ".ts")
+    fun file(r: Recording): File = File(dir, r.id + if (r.kind == Recording.Kind.DOWNLOAD && !isHls(r.url)) extensionOf(r.url) else ".ts")
+
+    /** Wie weit ein Film ist, der in Teilen kommt (Nummer des Teils und Größe der Datei). */
+    internal fun progressFile(r: Recording): File = File(dir, r.id + ".stand")
 
     fun freeBytes(): Long = dir.usableSpace
 
@@ -120,7 +123,10 @@ class Recordings(private val context: Context) {
         cancelAlarm(r)
         update { list -> list.filterNot { it.id == r.id } }
         // Läuft sie gerade, bemerkt der Dienst das Fehlen in der Liste und hört auf.
-        withContext(Dispatchers.IO) { file(r).delete() }
+        withContext(Dispatchers.IO) {
+            file(r).delete()
+            progressFile(r).delete()
+        }
     }
 
     suspend fun update(id: String, transform: (Recording) -> Recording) = update { list -> list.map { if (it.id == id) transform(it) else it } }
@@ -189,7 +195,7 @@ class Recordings(private val context: Context) {
         internal const val MAX_FAILURES = 30
         private const val LATE_START_MS = 20 * 60_000L
 
-        /** Nur eine Liste von Teilen, keine fortlaufende Datei: lässt sich nicht einfach mitschreiben. */
+        /** Nur eine Liste von Teilen, keine fortlaufende Datei (siehe [de.ayutv.player.dna.engine.HlsCopy]). */
         internal fun isHls(url: String): Boolean = url.contains(".m3u8", ignoreCase = true)
 
         fun extensionOf(url: String): String =

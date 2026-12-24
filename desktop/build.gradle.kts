@@ -100,6 +100,11 @@ sourceSets {
             "de/ayutv/player/dna/engine/AviFrames.kt",
             "de/ayutv/player/dna/engine/Hls.kt",
             "de/ayutv/player/dna/engine/HlsSound.kt",
+            // Aufnahmen: HLS als durchgehende Datei, nach einem Abbruch nichts doppelt.
+            "de/ayutv/player/dna/engine/HlsCopy.kt",
+            "de/ayutv/player/dna/engine/TsWriter.kt",
+            "de/ayutv/player/TsContinuity.kt",
+            "de/ayutv/player/TsReplayFilter.kt",
             "de/ayutv/player/dna/engine/SpareAudio.kt",
             "de/ayutv/player/dna/engine/TsDemuxer.kt",
             "de/ayutv/player/dna/engine/DvbSi.kt",

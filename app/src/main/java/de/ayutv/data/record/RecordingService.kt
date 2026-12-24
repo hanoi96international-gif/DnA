@@ -15,6 +15,7 @@ import de.ayutv.AyuApp
 import de.ayutv.R
 import de.ayutv.player.TsContinuity
 import de.ayutv.player.TsReplayFilter
+import de.ayutv.player.dna.engine.HlsCopy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -130,7 +131,6 @@ class RecordingService : Service() {
     }
 
     private suspend fun record(r: Recording) {
-        if (Recordings.isHls(r.url)) throw IOException("Sender mit HLS-Stream lassen sich nicht aufnehmen")
         val file = recordings.file(r)
         var failures = 0
         // Nach dem Neuverbinden schicken viele Server die letzten Sekunden noch einmal: nicht doppelt aufnehmen.
@@ -142,39 +142,63 @@ class RecordingService : Service() {
         // steht dieselbe Kennung wieder in der Liste: Dann hört dieser alte Auftrag auf, sonst belegte er weiter die Verbindung.
         val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
         fun wanted() = job?.isActive != false && System.currentTimeMillis() < (recordings.all.value.firstOrNull { it.id == r.id }?.until ?: 0L)
+        fun clocked(b: ByteArray, o: Int, l: Int, write: (ByteArray, Int, Int) -> Unit) = if (replay.isTs) continuity.process(b, o, l, write) else write(b, o, l)
+        fun newHls() = HlsCopy(http, r.userAgent, continuity, running = ::wanted)
+        var hls = if (Recordings.isHls(r.url)) newHls() else null
         while (scope.isActive && wanted()) {
             if (recordings.freeBytes() < MIN_FREE) throw StorageFull()
             replay.reconnected()
             try {
-                val request = Request.Builder().url(r.url).header("User-Agent", r.userAgent).build()
-                http.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-                    val input = response.body.byteStream()
-                    FileOutputStream(file, true).use { out ->
-                        val buffer = ByteArray(64 * 1024)
-                        val before = file.length()
-                        var written = before
-                        var reported = 0L
-                        val write: (ByteArray, Int, Int) -> Unit = { b, o, l ->
-                            out.write(b, o, l)
-                            written += l
-                        }
-                        while (wanted()) {
-                            val n = input.read(buffer)
-                            if (n < 0) break
-                            replay.process(buffer, 0, n) { b, o, l -> if (replay.isTs) continuity.process(b, o, l, write) else write(b, o, l) }
-                            if (written > before) failures = 0
-                            if (written - reported > REPORT_EVERY) {
-                                reported = written
-                                recordings.update(r.id) { it.copy(bytes = written) }
-                                if (recordings.freeBytes() < MIN_FREE) throw StorageFull()
-                            }
-                        }
-                        continuity.flush(write)
-                        // Leere Antwort (Sender gestört, Anbieter-Limit): als Fehlversuch mit Pause zählen. Sonst fragte die
-                        // Aufnahme bis zu ihrem Ende ohne Pause neu an.
-                        if (written == before && wanted()) throw IOException("Sender liefert nichts")
+                FileOutputStream(file, true).use { out ->
+                    val before = file.length()
+                    var written = before
+                    var reported = 0L
+                    val write: (ByteArray, Int, Int) -> Unit = { b, o, l ->
+                        out.write(b, o, l)
+                        written += l
                     }
+                    suspend fun report() {
+                        if (written > before) failures = 0
+                        if (written - reported > REPORT_EVERY) {
+                            reported = written
+                            recordings.update(r.id) { it.copy(bytes = written) }
+                            if (recordings.freeBytes() < MIN_FREE) throw StorageFull()
+                        }
+                    }
+                    val parts = hls
+                    if (parts != null) {
+                        try {
+                            parts.open(r.url, write)
+                            while (parts.step()) report()
+                        } finally {
+                            parts.close()
+                        }
+                    } else {
+                        val request = Request.Builder().url(r.url).header("User-Agent", r.userAgent).build()
+                        http.newCall(request).execute().use { response ->
+                            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+                            val input = response.body.byteStream()
+                            val buffer = ByteArray(64 * 1024)
+                            var first = file.length() == 0L
+                            while (wanted()) {
+                                val n = input.read(buffer)
+                                if (n < 0) break
+                                // Die Adresse verrät es nicht immer: Es kommt nur die Liste der Teile.
+                                if (first && HlsCopy.isList(buffer, n)) {
+                                    hls = newHls()
+                                    return@use
+                                }
+                                first = false
+                                replay.process(buffer, 0, n) { b, o, l -> clocked(b, o, l, write) }
+                                report()
+                            }
+                            continuity.flush(write)
+                        }
+                        if (hls != null) return@use
+                    }
+                    // Leere Antwort (Sender gestört, Anbieter-Limit): als Fehlversuch mit Pause zählen. Sonst fragte die
+                    // Aufnahme bis zu ihrem Ende ohne Pause neu an.
+                    if (written == before && wanted()) throw IOException("Sender liefert nichts")
                 }
             } catch (e: StorageFull) {
                 throw e
@@ -191,11 +215,17 @@ class RecordingService : Service() {
                 while (System.currentTimeMillis() < until && wanted()) delay(500)
             }
         }
+        // Das letzte Bild wartete noch auf seine Fortsetzung. Eine gelöschte Aufnahme nicht wieder anlegen.
+        if (file.exists()) FileOutputStream(file, true).use { out ->
+            val write: (ByteArray, Int, Int) -> Unit = { b, o, l -> out.write(b, o, l) }
+            replay.flush { b, o, l -> clocked(b, o, l, write) }
+            continuity.flush(write)
+        }
     }
 
     private suspend fun download(r: Recording) {
         // Hinter so einer Adresse steckt nur die Liste der Teile: Gespeichert wären es ein paar Zeilen Text statt des Films.
-        if (Recordings.isHls(r.url)) throw IOException("Filme mit HLS-Stream lassen sich nicht herunterladen")
+        if (Recordings.isHls(r.url)) return downloadParts(r)
         val file = recordings.file(r)
         val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
         var failures = 0
@@ -223,6 +253,7 @@ class RecordingService : Service() {
                         while (true) {
                             val n = input.read(buffer)
                             if (n < 0) break
+                            if (written == 0L && HlsCopy.isList(buffer, n)) throw IOException("Der Anbieter schickt nur eine Liste statt des Films")
                             out.write(buffer, 0, n)
                             written += n
                             if (written > best) {
@@ -242,6 +273,58 @@ class RecordingService : Service() {
                 return
             } catch (e: StorageFull) {
                 // Wird nicht von selbst besser: gleich sagen statt eine Viertelstunde lang neu versuchen.
+                throw e
+            } catch (e: IOException) {
+                if (++failures > MAX_FAILURES) throw e
+                delay(minOf(2_000L * failures, 30_000L))
+            }
+        }
+    }
+
+    /** Film, der in Teilen kommt (HLS): nacheinander in eine Datei. Wie weit er ist, steht daneben – nach einem Neustart geht es dort weiter. */
+    private suspend fun downloadParts(r: Recording) {
+        val file = recordings.file(r)
+        val mark = recordings.progressFile(r)
+        val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+        fun wanted() = job?.isActive != false && recordings.all.value.any { it.id == r.id }
+        val continuity = TsContinuity()
+        val parts = HlsCopy(http, r.userAgent, continuity, running = ::wanted)
+        val (done, size) = runCatching { mark.readText().split(' ').let { it[0].toLong() to it[1].toLong() } }.getOrNull()
+            ?.takeIf { (_, size) -> size in 1..file.length() } ?: (-1L to 0L)
+        // Halb geschriebenes von zuletzt fällt weg.
+        if (file.exists()) java.io.RandomAccessFile(file, "rw").use { it.setLength(size) }
+        parts.position = done
+        if (size > 0) runCatching { continuity.resume(file) }
+        var failures = 0
+        while (wanted()) {
+            try {
+                FileOutputStream(file, true).use { out ->
+                    var written = file.length()
+                    var reported = 0L
+                    try {
+                        parts.open(r.url) { b, o, l ->
+                            out.write(b, o, l)
+                            written += l
+                        }
+                        while (parts.step()) {
+                            failures = 0
+                            mark.writeText("${parts.position} $written")
+                            if (recordings.freeBytes() < MIN_FREE) throw StorageFull()
+                            if (written - reported > REPORT_EVERY) {
+                                reported = written
+                                val whole = if (parts.progress > 0f) (written / parts.progress).toLong() else 0L
+                                recordings.update(r.id) { it.copy(bytes = written, totalBytes = whole) }
+                            }
+                        }
+                    } finally {
+                        parts.close()
+                    }
+                }
+                if (!parts.finished) return
+                mark.delete()
+                recordings.update(r.id) { it.copy(totalBytes = file.length()) }
+                return
+            } catch (e: StorageFull) {
                 throw e
             } catch (e: IOException) {
                 if (++failures > MAX_FAILURES) throw e
