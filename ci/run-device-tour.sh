@@ -25,6 +25,8 @@ fi
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell dumpsys gfxinfo de.ayutv reset >/dev/null 2>&1 || true
+# Groß genug für den ganzen Rundgang: Bisher reichte das Protokoll nur für die letzten Minuten, stille Fehler davor sah niemand.
+adb logcat -G 32M
 adb logcat -c
 # Meldet der Rundgang einen Hänger (HangWatch), zusätzlich festhalten, wo die Threads in nativem Code und im System stehen.
 ( adb logcat -v time AyuHaenger:W '*:S' | grep -m1 "HÄNGT in" > ci-out/haenger_wann.txt
@@ -36,6 +38,15 @@ timeout 3000 adb shell am instrument -w -e class de.ayutv.DeviceTourTest -e upgr
 pkill -P $HANG_WATCH 2>/dev/null; kill $HANG_WATCH 2>/dev/null || true
 adb shell dumpsys gfxinfo de.ayutv > ci-out/gfxinfo.txt 2>&1 || true
 adb logcat -d -v time '*:W' AyuSubtitles:I AyuTour:I DnaEngine:I DnaReader:I DnaHls:I DnaEnginePlayer:I AyuPlayer:I > ci-out/logcat_warnings.txt 2>&1 || true
+# Alles, was die App selbst schrieb (auch ihr Übersetzer), ohne den Rest des Systems.
+adb logcat -d -v time > /tmp/voll.txt 2>&1 || true
+APP_PIDS=$(grep -oE "Start proc [0-9]+:de\.ayutv(:mt)?/" /tmp/voll.txt | grep -oE "[0-9]+" | sort -u | paste -sd'|')
+grep -E "\( *(${APP_PIDS:-0})\):" /tmp/voll.txt | grep -vE "/(SurfaceUtils|MediaCodec|ACodec|CCodec|BufferPool|Codec2|OMXClient|AudioTrack|EGL_emulation|HostConnection|OpenGLRenderer|FMQ|Choreographer|InputMethod)" | gzip > ci-out/logcat_app.txt.gz
+{ set +x; } 2>/dev/null
+echo "== Warnungen der App im Rundgang (je einmal, Zahlen als N)"
+gzip -dc ci-out/logcat_app.txt.gz | grep -E "^[0-9-]+ [0-9:.]+ [WE]/(Ayu|Dna|DnA|DNA|Playlist|Subtit|Epg|EPG|Record|Translat|Remote|Setup)" | grep -vE "[WE]/[^:]*:[[:space:]]+at " |
+  sed -E 's/^[0-9-]+ [0-9:.]+ //; s/\( *[0-9]+\)//; s/[0-9]+/N/g' | cut -c1-220 | sort | uniq -c | sort -rn | head -60 | tee ci-out/app_warnungen.txt
+set -x
 adb exec-out run-as de.ayutv tar c -C files ci | tar x -C ci-out --strip-components=1 || true
 adb logcat -d -v time AyuTour:I ActivityTaskManager:I ActivityManager:I PlayerActivity:I ExoPlayerImpl:W MediaCodec:W AndroidRuntime:E PlaylistRepository:W Subtitles:I '*:E' > ci-out/logcat.txt 2>&1 || true
 
@@ -153,6 +164,8 @@ adb logcat -d -v time AndroidRuntime:E '*:S' > ci-out/release_crash.txt 2>&1 || 
 # Job nur grün, wenn wirklich alles stimmt: jeder Abschnitt des Rundgangs bestanden und die
 # Release-APK ohne Absturz gestartet (vorher stand ein Fehler nur in results.txt).
 status=0
+# Den Player darf nur der Hauptthread fragen. Woanders bricht die Funktion still ab (so nie eine Zeitvorlage für Untertitel, bis 0.74.7).
+if gzip -dc ci-out/logcat_app.txt.gz | grep -q "accessed on the wrong thread"; then echo "::error::Player im falschen Thread gefragt (siehe logcat_app.txt.gz)"; status=1; fi
 grep -q "^OK (" ci-out/instrument.txt || { echo "::error::Rundgang im Emulator fehlgeschlagen (siehe results.txt)"; status=1; }
 [ -n "$OLD_PID" ] && [ -n "$NEW_PID" ] && [ "$OLD_PID" != "$NEW_PID" ] && grep -q "ResumedActivity.*PlayerActivity" ci-out/restart.txt && \
   grep "erstes Bild gezeigt" ci-out/restart_log.txt | grep -q " $NEW_PID " && ! grep -q "FATAL EXCEPTION" ci-out/restart_log.txt && \

@@ -35,6 +35,16 @@ object OpenSubtitlesQuota {
     /** Unter diesem Anteil (Prozent) werden weitere Dateien verglichen. */
     val compareBelowPercent: Int get() = if (generous) 95 else 85
 
+    /**
+     * So viele Downloads je Film für eine Zeitvorlage (siehe [SubtitleRepository.timingReference]). Ohne Konto keiner: Bei 5 am Tag gäbe
+     * es sonst schon nach dem zweiten Film gar keine Untertitel mehr – dann lieber am Ton ausrichten.
+     */
+    fun timingReferences(account: Boolean): Int = when {
+        generous -> 2
+        !account || daily in 1..10 -> 0
+        else -> 1
+    }
+
     /** So viele Downloads darf das nächtliche Vorbereiten je Tag verbrauchen. */
     fun nightlyBudget(account: Boolean): Int = when {
         generous -> daily / 5

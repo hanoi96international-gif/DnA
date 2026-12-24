@@ -122,6 +122,10 @@ class PlayerActivity : ComponentActivity() {
     private var dnaPendingShift: Pair<String, okhttp3.OkHttpClient>? = null
     /** Empfangszeit (elapsedRealtime) der Stelle, ab der die DNA Engine zuletzt im Zeitversatz-Speicher liest. */
     private var dnaShiftOpenedAt = 0L
+    /** Spulen im Zwischenspeicher: Ziel der schnell gedrückten Sprünge, solange sie noch gesammelt werden. */
+    private var pendingShift: Long? = null
+    private var shiftJob: Job? = null
+    private var lastShiftAt = 0L
 
     /** Kennung des gerade gewählten Streams (Film/Folge oder Sender). */
     private fun streamKey(): String? = vod?.key ?: playing?.key
@@ -756,14 +760,43 @@ class PlayerActivity : ComponentActivity() {
             return
         }
         val now = SystemClock.elapsedRealtime()
-        val target = (if (timeshifted) dnaShownRealtime(p) else now) + deltaMs
-        if (target >= now - LIVE_EDGE_MS) {
-            dnaGoLive(p)
+        val wanted = (pendingShift ?: if (timeshifted) dnaShownRealtime(p) else now) + deltaMs
+        val oldest = now - ts.rewindableMs
+        if (wanted < oldest) showNotice("Weiter zurück geht nicht – Anfang des Zwischenspeichers", 3_000)
+        val target = wanted.coerceAtLeast(oldest + 1_000).coerceAtMost(now)
+        val burst = now - lastShiftAt < ZAP_BURST_MS
+        lastShiftAt = now
+        if (!burst && shiftJob == null) {
+            dnaJumpTo(p, target)
             return
         }
-        val oldest = now - ts.rewindableMs
-        if (target < oldest) showNotice("Weiter zurück geht nicht – Anfang des Zwischenspeichers", 3_000)
-        dnaReopenAt(p, maxOf(target, oldest + 1_000))
+        // Gedrückt gehalten oder schnell hintereinander: nur die Anzeige wandert mit, gesprungen wird kurz nach dem letzten Druck (wie
+        // beim Spulen im Film). Bisher öffnete jeder Druck den Zwischenspeicher neu – bis zu 20 neue Bild-Decoder in der Sekunde.
+        pendingShift = target
+        updateTimeshiftState(p)
+        shiftJob?.cancel()
+        shiftJob = lifecycleScope.launch {
+            delay(SHIFT_COMMIT_MS)
+            // Inzwischen umgeschaltet: Das Ziel gehörte zum vorigen Sender.
+            if (dnaTimeshift === ts) commitShift() else dropShift()
+        }
+    }
+
+    /** Gesammelte Sprünge im Zwischenspeicher jetzt ausführen. */
+    private fun commitShift() {
+        val target = pendingShift
+        dropShift()
+        if (target != null) dna?.let { dnaJumpTo(it, target) }
+    }
+
+    private fun dropShift() {
+        shiftJob?.cancel()
+        shiftJob = null
+        pendingShift = null
+    }
+
+    private fun dnaJumpTo(p: de.ayutv.player.dna.engine.DnaEnginePlayer, realtime: Long) {
+        if (realtime >= SystemClock.elapsedRealtime() - LIVE_EDGE_MS) dnaGoLive(p) else dnaReopenAt(p, realtime)
     }
 
     private fun dnaGoLive(p: de.ayutv.player.dna.engine.DnaEnginePlayer) {
@@ -1994,6 +2027,7 @@ class PlayerActivity : ComponentActivity() {
     /** Live: Pause hält das Bild an, der Sender wird weiter zwischengespeichert. Erneut drücken spielt genau dort weiter. */
     private fun toggleLivePause(code: Int) {
         val p = dna ?: return
+        commitShift()
         dnaToggleLivePause(p, code)
         showOverlay(Overlay.INFO)
     }
@@ -2008,11 +2042,13 @@ class PlayerActivity : ComponentActivity() {
     /** Wieder live (aus dem Zwischenspeicher, ohne neue Verbindung zum Anbieter). */
     private fun goLive() {
         val p = dna ?: return
+        dropShift()
         dnaGoLive(p)
         showOverlay(Overlay.INFO)
     }
 
     private fun leaveTimeshift() {
+        dropShift()
         timeshifted = false
         timeshiftErrors = 0
         behindLiveMs = 0
@@ -2027,7 +2063,8 @@ class PlayerActivity : ComponentActivity() {
     private fun updateTimeshiftState(p: Player) {
         val ts = dnaTimeshift
         rewindableMs = ts?.rewindableMs ?: 0L
-        behindLiveMs = if (timeshifted && ts != null) (SystemClock.elapsedRealtime() - dnaShownRealtime(p)).coerceIn(0L, rewindableMs) else 0L
+        val at = pendingShift ?: if (timeshifted) dnaShownRealtime(p) else null
+        behindLiveMs = if (at != null && ts != null) (SystemClock.elapsedRealtime() - at).coerceIn(0L, rewindableMs) else 0L
     }
 
     /**
@@ -3483,8 +3520,11 @@ class PlayerActivity : ComponentActivity() {
         hashReference = emptyList()
         hashReferenceJob?.cancel()
         hashReferenceJob = lifecycleScope.launch {
+            // Hier lesen: Den Player darf nur der Hauptthread fragen. Im Hintergrund brach es jedes Mal ab („wrong thread“), und zu
+            // keinem Film kam je eine Zeitvorlage.
+            val film = filmInfo()
             val starts = withContext(Dispatchers.IO) {
-                runCatching { container.subtitles.timingReference(request.key, request.url, language, settings, filmInfo())?.let { file -> parseCues(file).map { it.start } } }
+                runCatching { container.subtitles.timingReference(request.key, request.url, language, settings, film)?.let { file -> parseCues(file).map { it.start } } }
                     .onFailure { Log.w(SUBTITLE_TAG, "Zeitvorlage: ${it.message}") }.getOrNull()
             }.orEmpty()
             if (vod?.key != request.key || starts.size < HASH_REFERENCE_MIN_LINES) return@launch
@@ -7951,6 +7991,7 @@ class PlayerActivity : ComponentActivity() {
         /** Dienstnamen, die Umverpacker statt des Sendernamens eintragen. */
         private val PLACEHOLDER_SERVICE = Regex("""(?i)(service\s*0*\d+|ffmpeg|mpeg ?ts|unknown|no ?name|-+)""")
         private const val ZAP_COMMIT_MS = 400L
+        private const val SHIFT_COMMIT_MS = 300L
         private const val TAG = "AyuPlayer"
         private const val REMINDER_VISIBLE_MS = 40_000L
         private val SRT_TIME = Regex("""(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})""")

@@ -6,6 +6,7 @@ adb wait-for-device
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 status=0
+adb logcat -G 16M
 # Zuerst: Beschädigte Datenbank – die App muss starten, Playlists und Favoriten müssen zurückkommen (DatabaseDamageTest).
 adb logcat -c
 timeout 300 adb shell am instrument -w -e class de.ayutv.DatabaseDamageTest,de.ayutv.GuideDamageTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/schaden.txt
@@ -21,6 +22,11 @@ for run in "1" "2 -e schwach 1" "3" "4 -e schwach 1"; do
   { set +x; } 2>/dev/null
   echo "== Lauf $seed"
   grep -E "AyuKeys" "ci-keys/logcat_$seed.txt" | cut -c1-400 | tail -40
+  if grep -q "accessed on the wrong thread" "ci-keys/logcat_$seed.txt"; then
+    echo "::error::Zufällige Tasten, Lauf $seed: Player im falschen Thread gefragt"
+    grep -B1 -A12 "accessed on the wrong thread" "ci-keys/logcat_$seed.txt" | cut -c1-220 | head -40
+    status=1
+  fi
   if ! grep -q "^OK (" "ci-keys/lauf_$seed.txt"; then
     echo "::error::Zufällige Tasten, Lauf $seed: Absturz oder Hänger"
     tail -20 "ci-keys/lauf_$seed.txt"

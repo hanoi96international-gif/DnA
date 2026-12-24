@@ -2082,6 +2082,21 @@ class DeviceTourTest {
                 val resumed = waitFor(10_000) { dnaPicture() && onMain { dna()?.player?.isPlaying == true } }
                 Thread.sleep(2_000)
                 val behindPlaying = dnaBehind()
+                // Zurück gedrückt halten: Der Zwischenspeicher darf nicht für jede Wiederholung der Taste neu geöffnet werden (jedes Mal
+                // ein neuer Bild-Decoder), sondern höchstens einmal sofort und einmal nach dem Loslassen.
+                fun streams() = de.ayutv.player.dna.engine.DnaEngineCore.journal().filter { "Neuer Stream" in it }.toSet()
+                val streamsBefore = streams()
+                val downAt = android.os.SystemClock.uptimeMillis()
+                for (n in 0..25) {
+                    instrumentation.sendKeySync(KeyEvent(downAt, android.os.SystemClock.uptimeMillis(), KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_REWIND, n))
+                    Thread.sleep(50)
+                }
+                instrumentation.sendKeySync(KeyEvent(downAt, android.os.SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_REWIND, 0))
+                Thread.sleep(1_500)
+                val heldStreams = (streams() - streamsBefore).size
+                val heldPicture = waitFor(10_000) { dnaPicture() && onMain { dna()?.player?.isPlaying == true } }
+                val behindHeld = dnaBehind()
+                log("dna_timeshift_hold: streams=$heldStreams picture=$heldPicture behind=$behindHeld rewindable=${dnaRewindable()}")
                 // Wieder live.
                 key(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)
                 val live = waitFor(10_000) { dnaPicture() && dnaBehind() < 2_000 }
@@ -2090,6 +2105,8 @@ class DeviceTourTest {
                 assertTrue("Zeitversatz der DNA Engine nimmt nichts auf", dnaRewindable() > 3_000)
                 assertTrue("Nach dem Anhalten nicht weiter", resumed)
                 assertTrue("Weiter nach Pause nicht dort, wo angehalten ($behindPlaying ms hinter Live)", behindPlaying >= 2_500)
+                assertTrue("Zurück gedrückt gehalten öffnete den Zwischenspeicher $heldStreams-mal neu", heldStreams in 1..3)
+                assertTrue("Kein Bild nach gehaltenem Zurückspulen ($behindHeld ms hinter Live)", heldPicture && behindHeld > behindPlaying)
                 assertTrue("Nicht zurück zu Live", live)
             } finally {
                 runCatching { scenario.close() }

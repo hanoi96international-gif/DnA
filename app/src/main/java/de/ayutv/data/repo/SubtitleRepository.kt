@@ -443,14 +443,15 @@ class SubtitleRepository(
         cachedAll(key).entries.firstOrNull { (other, _) -> other != language && timing(key, other)?.exact == true }?.let { return@withContext it.value }
         val apiKey = settings.openSubtitlesApiKey
         val hash = hashCache[videoUrl].orEmpty()
-        if (!settings.onlineSubtitlesEnabled || apiKey.isEmpty() || hash.isEmpty() || !referenceSearched.add(videoUrl)) return@withContext null
+        val downloads = OpenSubtitlesQuota.timingReferences(settings.openSubtitlesUser.isNotBlank() && settings.openSubtitlesPassword.isNotEmpty())
+        if (!settings.onlineSubtitlesEnabled || apiKey.isEmpty() || hash.isEmpty() || downloads == 0 || !referenceSearched.add(videoUrl)) return@withContext null
         val found = search(apiKey, mapOf("moviehash" to hash, "moviehash_match" to "only"))
             .filter { it.hashMatch && it.language != language }.let(OpenSubtitlesParsing::byQuality)
         if (found.isEmpty()) {
             SubtitleJournal.add("Zeitvorlage: auch in keiner anderen Sprache eine Datei zum Datei-Hash")
             return@withContext null
         }
-        for (candidate in found.take(2)) {
+        for (candidate in found.take(downloads)) {
             val link = downloadLink(apiKey, candidate.fileId, settings) ?: return@withContext null
             val text = http.newCall(Request.Builder().url(link).build()).execute().use { response ->
                 if (!response.isSuccessful) throw IOException("Untertitel-Download: HTTP ${response.code}")
