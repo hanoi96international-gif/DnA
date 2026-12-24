@@ -70,13 +70,17 @@ class DeviceTourTest {
     /** Jeder Abschnitt läuft für sich: ein Fehler wird protokolliert, der Rundgang geht weiter. */
     private var failures = 0
 
+    private val watch = HangWatch(File(out, "haenger.txt"), ::log)
     private fun section(name: String, block: () -> Unit) {
         try {
+            watch.enter(name)
             block()
         } catch (t: Throwable) {
             failures++
             log("FEHLER in $name: ${t.javaClass.simpleName}: ${t.message}")
             android.util.Log.e("AyuTour", "Fehler in $name", t)
+        } finally {
+            watch.leave()
         }
     }
 
