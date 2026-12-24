@@ -25,12 +25,12 @@ class ConnectionDrops {
 
     /**
      * Beendet der Anbieter die Verbindung immer gleich wieder? Der Sender selbst kommt dann nicht (oft läuft nur ein kurzer
-     * Ersatzfilm), auch wenn der Vorrat das Bild noch am Laufen hält.
+     * Ersatzfilm), auch wenn der Vorrat das Bild noch am Laufen hält. Verbindungen, die einige Sekunden liefern, zählen nicht:
+     * Manche Anbieter beenden sie nach jedem Block, und der Sender läuft trotzdem.
      */
-    fun endedByProvider(windowMs: Long = ENDED_WINDOW_MS): Boolean = recent(windowMs).count { it.reason.startsWith(ENDED) } >= ENDED_MANY
+    fun endedByProvider(windowMs: Long = ENDED_WINDOW_MS): Boolean = recent(windowMs).count { it.reason == de.ayutv.player.dna.engine.LiveTimeshift.ENDED_AT_ONCE } >= ENDED_MANY
 
     companion object {
-        const val ENDED = "Anbieter hat die Verbindung beendet"
         private const val ENDED_WINDOW_MS = 60_000L
         private const val ENDED_MANY = 4
     }

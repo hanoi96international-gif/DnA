@@ -97,7 +97,7 @@ class LiveTimeshiftTest {
         Provider { _, socket -> socket.answer(); socket.section(); socket.close() }.use { provider ->
             val drops = record(provider, 9_000, reserveMs = 20_000)
             assertTrue("zu selten gemeldet: $drops", drops.size >= 3)
-            assertTrue("andere Meldung: $drops", drops.all { it == "Anbieter hat die Verbindung beendet" })
+            assertTrue("andere Meldung: $drops", drops.all { it == LiveTimeshift.ENDED_AT_ONCE })
             assertTrue("${provider.connections.size} Verbindungen in 9 s", provider.connections.size <= 4)
         }
     }

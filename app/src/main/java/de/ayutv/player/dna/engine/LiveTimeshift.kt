@@ -174,12 +174,12 @@ class LiveTimeshift(
                     while (!closed) {
                         val n = input.read(buffer)
                         if (n < 0) {
-                            if (!closed) runCatching { onDrop?.invoke("Anbieter hat die Verbindung beendet") }
+                            val lasted = clock() - connectedAt
+                            if (!closed) runCatching { onDrop?.invoke(if (lasted < SHORT_CONNECTION_MS) ENDED_AT_ONCE else "Anbieter hat die Verbindung beendet") }
                             if (droppedAt == 0L) droppedAt = clock()
                             // Kurz nach dem Verbinden wieder beendet: zählt als Fehlversuch, damit die Wartezeit wächst. Vorher
                             // ging es sofort wieder los – Kurzbericht 29.11.: 9× „Anbieter hat die Verbindung beendet“ in zwei
                             // Minuten, teils im Sekundentakt (Anbieter mit nur einer Verbindung).
-                            val lasted = clock() - connectedAt
                             if (lasted < STABLE_CONNECTION_MS) failures++
                             // Nur ganz kurze: Hielt sie einige Sekunden, kam wohl der Sender selbst – dann fehlte ihm sonst mehr.
                             shortOnes = if (lasted < SHORT_CONNECTION_MS) shortOnes + 1 else 0
@@ -335,6 +335,8 @@ class LiveTimeshift(
         private const val UNREAD_BYTES = 1024L * 1024
         /** So lange muss eine Verbindung Daten liefern, bis sie als stabil gilt (Fehlversuche zurück auf 0). */
         private const val STABLE_CONNECTION_MS = 10_000L
+        /** Meldung an [onDrop], wenn der Anbieter annimmt und gleich wieder beendet (siehe ConnectionDrops.endedByProvider). */
+        const val ENDED_AT_ONCE = "Anbieter hat die Verbindung gleich wieder beendet"
         /** So schnell beendet der Anbieter eine Verbindung, über die er den Sender gar nicht liefern will. */
         private const val SHORT_CONNECTION_MS = 3_000L
         private const val TS_PACKET = 188L
