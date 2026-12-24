@@ -73,13 +73,29 @@ python3 "$here/make-pgs.py" subs.en.sup && ffmpeg -loglevel error -y -f lavfi -i
 
 # Sender, bei denen der Ton nach 12 s für 20 s ausbleibt, das Bild aber weiterläuft – einmal ganz ohne Ton, einmal mit einer zweiten
 # Tonspur, die durchläuft (Kurzbericht 24.12.: Das Bild stand trotz 22 s Vorrat).
-gap="aselect='not(between(t\,12\,32))'"
+# Die Pakete fallen erst nach dem Kodieren weg: Ein Filter davor (aselect) reicht nicht, ffmpeg 8 schließt die Lücke dann wieder.
+# Die Spuren tragen keine Sprache: Sonst nimmt die App die in der Sprache des Geräts (im Emulator Englisch), nicht die mit der Lücke.
+gap="noise=amount=0:drop='between(pts*tb\,12\,32)'"
 ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=1280x720:rate=25" -f lavfi -i "sine=frequency=470:sample_rate=48000" \
-  -t 60 -af "$gap" -c:v libx264 -preset veryfast -b:v 3M -g 25 -pix_fmt yuv420p -c:a aac -b:a 128k -f mpegts tongap.ts
+  -t 60 -c:v libx264 -preset veryfast -b:v 3M -g 25 -pix_fmt yuv420p -c:a aac -b:a 128k -bsf:a "$gap" -f mpegts tongap.ts
 ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=1280x720:rate=25" -f lavfi -i "sine=frequency=470:sample_rate=48000" \
-  -f lavfi -i "sine=frequency=880:sample_rate=48000" -t 60 -filter_complex "[1:a]$gap[a]" -map 0:v -map "[a]" -map 2:a \
-  -c:v libx264 -preset veryfast -b:v 3M -g 25 -pix_fmt yuv420p -c:a:0 aac -b:a:0 128k -c:a:1 mp2 -b:a:1 192k \
-  -metadata:s:a:0 language=deu -metadata:s:a:1 language=eng -f mpegts tonspur.ts
+  -f lavfi -i "sine=frequency=880:sample_rate=48000" -t 60 -map 0:v -map 1:a -map 2:a \
+  -c:v libx264 -preset veryfast -b:v 3M -g 25 -pix_fmt yuv420p -c:a:0 aac -b:a:0 128k -bsf:a:0 "$gap" -c:a:1 mp2 -b:a:1 192k \
+  -f mpegts tonspur.ts
+# Ohne die Lücke prüfte der Rundgang das Falsche und gäbe der App die Schuld: lieber gleich hier abbrechen.
+python3 - <<'PY'
+import subprocess, sys
+def longest(file, stream):
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", stream, "-show_entries", "packet=pts_time", "-of", "csv=p=0", file],
+                         capture_output=True, text=True, check=True).stdout
+    times = sorted(float(line.split(",")[0]) for line in out.split() if line.split(",")[0])
+    return max(b - a for a, b in zip(times, times[1:]))
+for file, stream, wanted in (("tongap.ts", "a:0", 20), ("tongap.ts", "v:0", 0), ("tonspur.ts", "a:0", 20), ("tonspur.ts", "a:1", 0)):
+    gap = longest(file, stream)
+    print(f"{file} {stream}: längste Lücke {gap:.2f} s")
+    if abs(gap - wanted) > 0.5:
+        sys.exit(f"Testsender {file} ({stream}): Lücke {gap:.2f} s statt {wanted} s")
+PY
 
 # Alte Filme als AVI: XviD mit B-Bildern und MP3 (wechselnde Datenrate), DivX 3 mit AC-3, H.264 mit AC-3, und einer ohne
 # Verzeichnis (abgebrochener Download).

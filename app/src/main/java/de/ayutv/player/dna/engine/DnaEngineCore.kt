@@ -4333,7 +4333,7 @@ class DnaEngineCore(
         private const val STUCK_TICKS = 15
         /** Eine Tonausgabe hat das Tempo für Filme an 50 Hz nicht angenommen (siehe [setTrackSpeed]). */
         @Volatile private var paceRefused = false
-        /** Nur für den Rundgang: die Decoder des Emulators behandeln wie die eines echten Geräts. */
+        /** Nur für den Rundgang: den Emulator und seine Decoder behandeln wie einen Fire TV. */
         @Volatile internal var emulatorCounts = false
         /** So lange läuft die Freigabe des vorigen Bild-Decoders schon (ms), 0 = keine (Rundgang, Bericht). */
         fun decoderReleaseMs(): Long = decoderReleases.oldestMs()
@@ -4368,6 +4368,7 @@ class DnaEngineCore(
          */
         @Volatile private var softVideoKnown: Boolean? = null
         private val softVideoAllowed: Boolean get() {
+            if (emulatorCounts) return false
             softVideoKnown?.let { return it }
             val ctx = appContext ?: return false
             if (isTv) return false.also { softVideoKnown = it }
@@ -4703,7 +4704,7 @@ class DnaEngineCore(
         // Erst merken, wenn der App-Kontext da ist: Früh abgefragt (vor dem ersten Player) blieb sonst „kein Fernseher“
         // bzw. „kein Software-Decoder“ für den ganzen Lauf stehen.
         @Volatile private var isTvKnown: Boolean? = null
-        private val isTv: Boolean get() = isTvKnown ?: appContext?.let { ctx ->
+        private val isTv: Boolean get() = emulatorCounts || isTvKnown ?: appContext?.let { ctx ->
             runCatching { ctx.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK) }.getOrDefault(false)
                 .also { isTvKnown = it }
         } ?: false
@@ -4793,7 +4794,7 @@ class DnaEngineCore(
                 }
             }.getOrDefault(true)
             val ordered = (hardware + hardwareUnlisted).let { hw -> if (tenBit) hw.sortedBy { if (canMain10(it)) 0 else 1 } else hw } +
-                software.filter { !tenBit || canMain10(it) }
+                software.filter { !tenBit || canMain10(it) || emulatorCounts }
             // Zweitnamen desselben Decoders (OMX.MTK… = c2.mtk… auf Android 10+) nur einmal: sonst scheitert er doppelt.
             return ordered.distinctBy { if (android.os.Build.VERSION.SDK_INT >= 29) it.canonicalName else it.name }.map { it.name }
         }
