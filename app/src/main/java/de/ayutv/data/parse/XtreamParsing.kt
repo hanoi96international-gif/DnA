@@ -200,12 +200,12 @@ object XtreamParsing {
         )
     }
 
-    /** „01:52:03“ oder „112 min“ in Minuten. */
+    /** „01:52:03“, „1:52“ oder „112 min“ in Minuten; „45:30“ sind Minuten und Sekunden (45 Stunden dauert nichts). */
     fun parseMinutes(raw: String): Int? {
         val parts = raw.trim().split(':').map { it.trim().toIntOrNull() ?: return Regex("""\d+""").find(raw)?.value?.toIntOrNull() }
         return when (parts.size) {
             3 -> parts[0] * 60 + parts[1]
-            2 -> parts[0] * 60 + parts[1]
+            2 -> if (parts[0] >= 10) parts[0] else parts[0] * 60 + parts[1]
             else -> parts.firstOrNull()
         }?.takeIf { it > 0 }
     }

@@ -314,7 +314,17 @@ data class AppSettings(
 }
 
 /** Eine einzige DataStore-Instanz für die Datei "settings" (zwei Instanzen derselben Datei sind nicht erlaubt). */
-val Context.settingsDataStore by preferencesDataStore(name = "settings")
+/**
+ * Datei beschädigt (Strom weg beim Schreiben): mit leeren Einstellungen weiter. Ohne das warf jedes Lesen einen Fehler, und
+ * die App ließ sich gar nicht mehr öffnen.
+ */
+val Context.settingsDataStore by preferencesDataStore(
+    name = "settings",
+    corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler {
+        android.util.Log.e("AyuSettings", "Einstellungen beschädigt, fange neu an", it)
+        androidx.datastore.preferences.core.emptyPreferences()
+    },
+)
 
 private const val SEARCH_HISTORY_SIZE = 12
 

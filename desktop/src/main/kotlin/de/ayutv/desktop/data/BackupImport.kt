@@ -83,7 +83,7 @@ class BackupImport(private val store: Store) {
             val password = o.str("password") ?: existing?.password
             if (type == PlaylistType.XTREAM && password.isNullOrEmpty()) missing++
             val playlist = Playlist(
-                id = existing?.id ?: store.nextPlaylistId(),
+                id = existing?.id ?: store.playlistIdFor(type, url, username),
                 name = o.str("name") ?: existing?.name ?: "Playlist",
                 type = type,
                 url = url,

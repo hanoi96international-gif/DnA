@@ -51,6 +51,13 @@ class Store(val dir: File) {
     /** TV-Guide wie geladen (ohne Verschiebung); vor [init] angelegt, weil [load] ihn füllt. */
     @Volatile var rawGuide: Map<String, List<Programme>> = emptyMap(); private set
 
+    /** Gelöschte Playlists: ihre Nummer und ein Fingerabdruck des Zugangs (keine Adresse, kein Benutzername). */
+    @kotlinx.serialization.Serializable
+    data class FormerPlaylist(val id: Long, val access: String)
+
+    /** Vor [init] angelegt, weil [load] die Liste füllt. */
+    @Volatile private var former: List<FormerPlaylist> = emptyList()
+
     private val _user = MutableStateFlow(UserData())
     val user: StateFlow<UserData> = _user.asStateFlow()
 
@@ -420,9 +427,34 @@ class Store(val dir: File) {
 
     // ---------------------------------------------------------------- Ändern (Playlists, Inhalte)
 
-    fun nextPlaylistId(): Long = (_playlists.value.maxOfOrNull { it.id } ?: 0) + 1
+    /** Eine Nummer, die noch keine Playlist hatte. */
+    fun nextPlaylistId(): Long = maxOf(_playlists.value.maxOfOrNull { it.id } ?: 0, former.maxOfOrNull { it.id } ?: 0) + 1
+
+    /**
+     * Nummer für einen neu eingetragenen Zugang. Favoriten, eigene Gruppen und Ausgeblendetes hängen an dieser Nummer:
+     * Derselbe Zugang bekommt nach dem Löschen seine alte wieder, ein anderer nie eine schon benutzte – sonst zeigten die
+     * Favoriten des alten Anbieters auf irgendwelche Sender des neuen.
+     */
+    fun playlistIdFor(type: PlaylistType, url: String, username: String?): Long {
+        val access = fingerprint(type, url, username)
+        return former.firstOrNull { old -> old.access == access && _playlists.value.none { it.id == old.id } }?.id ?: nextPlaylistId()
+    }
+
+    private fun fingerprint(type: PlaylistType, url: String, username: String?): String {
+        val user = if (type == PlaylistType.XTREAM) username.orEmpty().trim() else ""
+        val text = "$type|${de.ayutv.data.parse.PlaylistIdentity.address(url)}|$user"
+        return java.security.MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun setFormer(list: List<FormerPlaylist>) {
+        if (list == former) return
+        former = list
+        save(FORMER, ListSerializer(FormerPlaylist.serializer()), list)
+    }
 
     fun savePlaylist(playlist: Playlist) {
+        // Wieder in Gebrauch.
+        setFormer(former.filterNot { it.id == playlist.id })
         _playlists.update { list -> if (list.any { it.id == playlist.id }) list.map { if (it.id == playlist.id) playlist else it } else list + playlist }
         save(PLAYLISTS, ListSerializer(Playlist.serializer()), _playlists.value)
     }
@@ -457,6 +489,9 @@ class Store(val dir: File) {
     }
 
     fun deletePlaylist(id: Long) {
+        _playlists.value.firstOrNull { it.id == id }?.let { p ->
+            setFormer(former.filterNot { it.id == id } + FormerPlaylist(id, fingerprint(p.type, p.url, p.username)))
+        }
         _playlists.update { list -> list.filterNot { it.id == id } }
         _content.update { it - id }
         save(PLAYLISTS, ListSerializer(Playlist.serializer()), _playlists.value)
@@ -546,6 +581,7 @@ class Store(val dir: File) {
 
     private fun load() {
         _playlists.value = read(PLAYLISTS, ListSerializer(Playlist.serializer())) ?: emptyList()
+        former = read(FORMER, ListSerializer(FormerPlaylist.serializer())) ?: emptyList()
         _profiles.value = read(PROFILES, ListSerializer(Profile.serializer())) ?: listOf(Profile(0, "Ich"))
         _profile.value = _profiles.value.firstOrNull { it.id == (read(CURRENT_PROFILE, Long.serializer()) ?: 0L) }?.id ?: 0L
         _user.value = read(userFile(_profile.value), UserData.serializer()) ?: UserData()
@@ -598,6 +634,7 @@ class Store(val dir: File) {
 
     companion object {
         private const val PLAYLISTS = "playlists.json"
+        private const val FORMER = "former-playlists.json"
         private const val USER = "user.json"
         private const val PROFILES = "profiles.json"
         private const val CURRENT_PROFILE = "profile.json"

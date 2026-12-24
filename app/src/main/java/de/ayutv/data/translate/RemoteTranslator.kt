@@ -21,7 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -184,10 +184,13 @@ class RemoteTranslator(private val context: Context) : Translator {
         val bound = withContext(Dispatchers.Main) {
             // BIND_NOT_FOREGROUND: Wird der Speicher knapp, beendet das System lieber den Übersetzer als den Film.
             context.bindService(Intent(context, TranslationService::class.java), conn, Context.BIND_AUTO_CREATE or Context.BIND_NOT_FOREGROUND)
+                // Gleich merken: Bricht der Auftrag in diesem Moment ab, hielte sonst eine vergessene Verbindung den Übersetzer
+                // (mehrere hundert MB) bis zum Ende der App im Speicher.
+                .also { if (it) connection = conn }
         }
         if (!bound) throw IOException("Übersetzer konnte nicht gestartet werden")
-        connection = conn
-        withTimeout(15_000) { ready.await() }
+        // Nicht withTimeout: Dessen Fehler gilt als Abbruch, und die Übersetzung endete still statt mit einer Meldung.
+        withTimeoutOrNull(30_000) { ready.await() } ?: throw IOException("Übersetzer startet nicht")
     }
 
     private fun failAll(reason: String) {

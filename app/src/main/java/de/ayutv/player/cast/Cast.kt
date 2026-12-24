@@ -48,6 +48,9 @@ object Cast {
 
     fun connected(context: Context): Boolean = castContext(context)?.sessionManager?.currentCastSession?.isConnected == true
 
+    /** Wartet auf das gewählte Gerät: höchstens einer, sonst startete derselbe Film nach mehrmaligem Öffnen der Auswahl mehrfach. */
+    private var listener: SessionManagerListener<CastSession>? = null
+
     /** Gerätewahl zeigen; ist eins verbunden, [onConnected] (auch sofort, wenn schon verbunden). */
     fun choose(context: Context, onConnected: (deviceName: String) -> Unit, onEnded: () -> Unit) {
         val cast = castContext(context) ?: return
@@ -55,11 +58,13 @@ object Cast {
             onConnected(it.castDevice?.friendlyName ?: "Chromecast")
             return
         }
-        cast.sessionManager.addSessionManagerListener(object : SessionManagerListener<CastSession> {
+        listener?.let { cast.sessionManager.removeSessionManagerListener(it, CastSession::class.java) }
+        val waiting = object : SessionManagerListener<CastSession> {
             override fun onSessionStarted(session: CastSession, sessionId: String) = onConnected(session.castDevice?.friendlyName ?: "Chromecast")
             override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) = onConnected(session.castDevice?.friendlyName ?: "Chromecast")
             override fun onSessionEnded(session: CastSession, error: Int) {
                 cast.sessionManager.removeSessionManagerListener(this, CastSession::class.java)
+                if (listener === this) listener = null
                 onEnded()
             }
             override fun onSessionStarting(session: CastSession) = Unit
@@ -68,7 +73,9 @@ object Cast {
             override fun onSessionResuming(session: CastSession, sessionId: String) = Unit
             override fun onSessionResumeFailed(session: CastSession, error: Int) = Unit
             override fun onSessionSuspended(session: CastSession, reason: Int) = Unit
-        }, CastSession::class.java)
+        }
+        listener = waiting
+        cast.sessionManager.addSessionManagerListener(waiting, CastSession::class.java)
         val selector = MediaRouteSelector.Builder()
             .addControlCategory(CastMediaControlIntent.categoryForCast(CastMediaControlIntent.DEFAULT_MEDIA_RECEIVER_APPLICATION_ID))
             .build()

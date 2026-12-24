@@ -61,7 +61,12 @@ import java.util.Locale
 private val timeFormat = object : ThreadLocal<SimpleDateFormat>() {
     override fun initialValue() = SimpleDateFormat("HH:mm", Locale.GERMANY)
 }
-fun formatTime(millis: Long): String = timeFormat.get()!!.format(Date(millis))
+
+/** Uhrzeit in der Zeitzone, die gerade gilt (die eines [SimpleDateFormat] bliebe sonst die vom ersten Aufruf). */
+fun formatTime(millis: Long): String = timeFormat.get()!!.run {
+    timeZone = java.util.TimeZone.getDefault()
+    format(Date(millis))
+}
 
 fun formatDuration(ms: Long): String {
     val total = (ms / 1000).coerceAtLeast(0)

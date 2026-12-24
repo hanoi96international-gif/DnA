@@ -85,7 +85,8 @@ internal object NalUnits {
         return out.toByteArray()
     }
 
-    private fun u16(d: ByteArray, at: Int) = ((d[at].toInt() and 0xFF) shl 8) or (d[at + 1].toInt() and 0xFF)
+    /** Hinter dem Ende (abgeschnittene Kopfdaten): 0 – die Aufrufer merken das an der Länge. */
+    private fun u16(d: ByteArray, at: Int) = if (at + 1 >= d.size) 0 else ((d[at].toInt() and 0xFF) shl 8) or (d[at + 1].toInt() and 0xFF)
 
     /** Längenfelder ([lengthSize] Bytes) vor jedem NAL durch Startcodes ersetzen. */
     fun toAnnexB(data: ByteArray, lengthSize: Int): ByteArray {

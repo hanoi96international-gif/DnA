@@ -1,16 +1,8 @@
 package de.ayutv.data.repo
 
 import android.content.Context
-import android.os.Handler
-import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.Log
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.media3.common.Tracks
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -26,9 +18,11 @@ import de.ayutv.data.db.ChannelEntity
 import de.ayutv.data.parse.ChannelQuality
 import de.ayutv.data.parse.ChannelVariants
 import de.ayutv.player.PlayerActivity
-import kotlinx.coroutines.async
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
 /**
@@ -124,6 +118,10 @@ class ChannelCheck(private val context: Context, private val container: AppConta
             .sortedBy { if (it.key in favorites) 0 else if (it.key in recent) 1 else 2 }
         var checked = 0
         var working = 0
+        // Ein Ausfall zählt erst, wenn kurz danach ein anderer Sender läuft: Bei einer Störung der Leitung, des Proxys oder des
+        // Anbieters galten sonst alle geprüften Sender als defekt, und die Listen zeigten andere Fassungen.
+        val failed = de.ayutv.player.FailedChannels()
+        var failedInRow = 0
         // Schwaches Gerät: nicht prüfen, während jemand die Menüs bedient (Netz und Rechner gehören der Bedienung).
         val weak = de.ayutv.ui.UiPerformance.reduced
         for (channel in candidates) {
@@ -134,10 +132,20 @@ class ChannelCheck(private val context: Context, private val container: AppConta
             val result = probe(channel, stopWhenWatching = true)
             // Mitten im Test wurde ein Sender gestartet: sofort aufgehört, nichts eintragen.
             if (result.first < 0) break
-            ChannelQuality.recordCheck(channel.key, result.first, result.second)
             checked++
-            if (result.first > 0) working++
+            val at = SystemClock.elapsedRealtime()
+            if (result.first > 0) {
+                working++
+                failedInRow = 0
+                ChannelQuality.recordCheck(channel.key, result.first, result.second)
+                failed.works(channel.key, at).forEach { ChannelQuality.recordCheck(it, 0, 0) }
+            } else {
+                failedInRow++
+                failed.failed(channel.key, at)
+            }
             Log.i(ChannelCheckWorker.TAG, "${channel.name}: ${if (result.first > 0) "${result.first}p, ${result.second} ms" else "läuft nicht"}")
+            // Gar nichts läuft: Störung statt defekter Sender – beim nächsten Mal weiter.
+            if (failedInRow >= OUTAGE_AFTER) break
         }
         ChannelQuality.saveIfChanged(container.qualityFile)
         val summary = "$checked Fassungen geprüft, $working laufen" + (if (candidates.size > checked) ", ${candidates.size - checked} folgen beim nächsten Mal" else "")
@@ -150,35 +158,41 @@ class ChannelCheck(private val context: Context, private val container: AppConta
      * sofort ab (Höhe −1), sobald der Player startet: Viele Zugänge erlauben nur eine Verbindung, und der Test darf
      * sie dem gerade gestarteten Sender nicht wegnehmen.
      */
-    suspend fun probe(channel: ChannelEntity, stopWhenWatching: Boolean = false): Pair<Int, Long> {
+    suspend fun probe(channel: ChannelEntity, stopWhenWatching: Boolean = false): Pair<Int, Long> = coroutineScope {
         val started = SystemClock.elapsedRealtime()
+        fun late() = SystemClock.elapsedRealtime() - started > PROBE_TIMEOUT_MS
+        // Eigene Aufrufliste, damit sich genau dieser Test kappen lässt: Er steht meist in einem blockierenden Lesen, und ohne
+        // Kappen hielt er die einzige Verbindung beim Anbieter bis zu 30 Sekunden fest – auch wenn schon ein Sender startete.
+        val http = container.http.newBuilder().dispatcher(okhttp3.Dispatcher()).build()
         val stopped = java.util.concurrent.atomic.AtomicBoolean(false)
-        val result = withTimeoutOrNull(PROBE_TIMEOUT_MS) {
-            kotlinx.coroutines.coroutineScope {
-                val job = async(kotlinx.coroutines.Dispatchers.IO) {
-                    runCatching {
-                        de.ayutv.player.dna.engine.DnaProbe.videoHeight(container.http, channel.url, channel.userAgent ?: DEFAULT_AGENT) {
-                            stopped.get() || (stopWhenWatching && busy())
-                        }
-                    }.getOrDefault(0)
-                }
-                val height = job.await()
-                when {
-                    height < 0 -> -1 to 0L
-                    height > 0 -> height to SystemClock.elapsedRealtime() - started
-                    else -> 0 to 0L
-                }
+        val guard = launch(Dispatchers.Default) {
+            try {
+                while (!late() && !(stopWhenWatching && busy())) delay(200)
+            } finally {
+                stopped.set(true)
+                http.dispatcher.cancelAll()
             }
-        } ?: (0 to 0L)
-        stopped.set(true)
+        }
+        val height = withContext(Dispatchers.IO) {
+            runCatching {
+                de.ayutv.player.dna.engine.DnaProbe.videoHeight(http, channel.url, channel.userAgent ?: DEFAULT_AGENT) { stopped.get() }
+            }.getOrDefault(0)
+        }
+        guard.cancel()
+        val result = when {
+            height > 0 -> height to SystemClock.elapsedRealtime() - started
+            stopWhenWatching && busy() -> -1 to 0L
+            else -> 0 to 0L
+        }
         // Dem Anbieter Zeit geben, die Verbindung zu schließen (sonst 403 „zu viele Verbindungen“ beim nächsten).
-        if (result.first >= 0) kotlinx.coroutines.delay(600)
-        return result
+        if (result.first >= 0) delay(600)
+        result
     }
 
     private companion object {
         const val RECHECK_MS = 3 * 24 * 3_600_000L
         const val PROBE_TIMEOUT_MS = 10_000L
+        const val OUTAGE_AFTER = 8
         const val DEFAULT_AGENT = de.ayutv.data.AppSettings.DEFAULT_USER_AGENT
     }
 }

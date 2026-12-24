@@ -124,10 +124,20 @@ class DesktopEngine(
     private val bytesWindow = ArrayDeque<Pair<Long, Int>>()
     val inputKbps: Int
         get() = synchronized(bytesWindow) {
-            val now = System.currentTimeMillis()
-            while (bytesWindow.isNotEmpty() && now - bytesWindow.first().first > 3_000) bytesWindow.removeFirst()
+            forgetOldBytes(System.currentTimeMillis())
             (bytesWindow.sumOf { it.second.toLong() } * 8 / 3_000).toInt()
         }
+
+    /** Gelesene Bytes merken. Aufgeräumt wird hier: die Anzeige fragt nur, solange die Stream-Info offen ist. */
+    private fun countBytes(size: Int) = synchronized(bytesWindow) {
+        val now = System.currentTimeMillis()
+        bytesWindow.addLast(now to size)
+        forgetOldBytes(now)
+    }
+
+    private fun forgetOldBytes(now: Long) {
+        while (bytesWindow.isNotEmpty() && now - bytesWindow.first().first > 3_000) bytesWindow.removeFirst()
+    }
 
     private val clock = Clock()
     val positionUs: Long get() = if (!clock.started) seekTargetUs else clock.nowUs().coerceAtLeast(0)
@@ -170,6 +180,8 @@ class DesktopEngine(
     })
 
     @Volatile private var resetVideo = false
+    /** Beschädigte Untertitel wurden für diesen Stream schon gemeldet. */
+    @Volatile private var badSubtitles = false
     /** Grund, wenn das Lesen abbrach statt am Ende der Datei anzukommen. */
     @Volatile private var brokenReason: String? = null
 
@@ -187,6 +199,7 @@ class DesktopEngine(
         audioTracks = emptyList()
         textTracks = emptyList()
         subtitles.clear()
+        badSubtitles = false
         renderedFrames = 0
         droppedFrames = 0
         frameRate = 0.0
@@ -305,11 +318,15 @@ class DesktopEngine(
 
     private fun handleSample(sample: Sample, gen: Int) {
         if (gen != generation) return
-        synchronized(bytesWindow) { bytesWindow.addLast(System.currentTimeMillis() to sample.data.size) }
+        countBytes(sample.data.size)
         val track = sample.track
         when (track.codec.kind) {
             Kind.TEXT -> {
-                subtitles.add(sample)
+                // Beschädigte Untertitel dürfen das Lesen nicht abbrechen (Bild und Ton kommen aus demselben Leser).
+                runCatching { subtitles.add(sample) }.onFailure {
+                    if (!badSubtitles) output.onInfo("Untertitel beschädigt (${track.codec}): $it")
+                    badSubtitles = true
+                }
                 return
             }
             Kind.VIDEO -> if (track != videoTrack) return
@@ -470,6 +487,8 @@ class DesktopEngine(
         private var src: AVFilterContext? = null
         private var sink: AVFilterContext? = null
         private var graphKey = ""
+        /** Für diese Größe und Ablage ließ sich kein Entflechter bauen: nicht bei jedem Bild neu versuchen. */
+        private var noGraphFor = ""
         val name: String
         var hardware = false; private set
 
@@ -533,10 +552,9 @@ class DesktopEngine(
                 hardware = true
             }
             val interlaced = (f.flags() and 8) != 0 // AV_FRAME_FLAG_INTERLACED
-            deinterlacing = interlaced
-            if (interlaced) {
-                // Halbbilder: yadif mit voller Bildrate (50 statt 25 Bilder bei 1080i).
-                if (!deinterlace(f)) return
+            // Halbbilder: yadif mit voller Bildrate (50 statt 25 Bilder bei 1080i). Geht das nicht, lieber mit Kämmen als gar kein Bild.
+            deinterlacing = interlaced && deinterlace(f)
+            if (deinterlacing) {
                 while (av_buffersink_get_frame(sink, filtered) >= 0) {
                     out += toFrame(filtered)
                     av_frame_unref(filtered)
@@ -548,19 +566,27 @@ class DesktopEngine(
 
         private fun deinterlace(f: AVFrame): Boolean {
             val key = "${f.width()}x${f.height()}:${f.format()}"
+            if (key == noGraphFor) return false
             if (graph == null || key != graphKey) {
                 graph?.let { avfilter_graph_free(it) }
+                graph = null
                 val g = avfilter_graph_alloc()
                 val srcCtx = AVFilterContext()
                 val sinkCtx = AVFilterContext()
                 val sar = f.sample_aspect_ratio()
                 val args = "video_size=${f.width()}x${f.height()}:pix_fmt=${f.format()}:time_base=1/1000000:pixel_aspect=${maxOf(sar.num(), 1)}/${maxOf(sar.den(), 1)}"
-                if (avfilter_graph_create_filter(srcCtx, avfilter_get_by_name("buffer"), "in", args, null, g) < 0) return false
-                if (avfilter_graph_create_filter(sinkCtx, avfilter_get_by_name("buffersink"), "out", null as String?, null, g) < 0) return false
                 val yadif = AVFilterContext()
-                if (avfilter_graph_create_filter(yadif, avfilter_get_by_name("yadif"), "deint", "mode=send_field:parity=auto:deint=interlaced", null, g) < 0) return false
-                if (avfilter_link(srcCtx, 0, yadif, 0) < 0 || avfilter_link(yadif, 0, sinkCtx, 0) < 0) return false
-                if (avfilter_graph_config(g, null) < 0) return false
+                val built = avfilter_graph_create_filter(srcCtx, avfilter_get_by_name("buffer"), "in", args, null, g) >= 0 &&
+                    avfilter_graph_create_filter(sinkCtx, avfilter_get_by_name("buffersink"), "out", null as String?, null, g) >= 0 &&
+                    avfilter_graph_create_filter(yadif, avfilter_get_by_name("yadif"), "deint", "mode=send_field:parity=auto:deint=interlaced", null, g) >= 0 &&
+                    avfilter_link(srcCtx, 0, yadif, 0) >= 0 && avfilter_link(yadif, 0, sinkCtx, 0) >= 0 &&
+                    avfilter_graph_config(g, null) >= 0
+                if (!built) {
+                    avfilter_graph_free(g)
+                    noGraphFor = key
+                    output.onInfo("Halbbilder lassen sich nicht entflechten ($key)")
+                    return false
+                }
                 graph = g
                 src = srcCtx
                 sink = sinkCtx
@@ -671,6 +697,8 @@ class DesktopEngine(
         /** Der Ton hat angesetzt (auf diesem Tonausgang). */
         var begun = false
         var framesWritten = 0L
+        /** Kein Tonausgang da: ab dann noch einmal versuchen (Kopfhörer wieder eingesteckt, Receiver wieder an). */
+        var retryLineAt = 0L
         /** Uhr nach diesem Ton. Steht sie nicht (mehr) in [clock], läuft das Bild gerade nach der Wanduhr. */
         var audioClock: AudioClock? = null
         fun attached() = audioClock != null && clock.audio === audioClock
@@ -753,10 +781,12 @@ class DesktopEngine(
                 }
                 for (pcm in d.decode(sample)) {
                     if (!alive(gen)) break
-                    if (lineRate != pcm.rate) {
+                    if (lineRate != pcm.rate || line == null && System.nanoTime() > retryLineAt) {
+                        val again = lineRate == pcm.rate
                         closeLine()
-                        line = openLine(pcm.rate)
+                        line = openLine(pcm.rate, quiet = again)
                         lineRate = pcm.rate
+                        retryLineAt = System.nanoTime() + RETRY_LINE_NS
                     }
                     val l = line
                     if (l != null && attached()) {
@@ -797,8 +827,12 @@ class DesktopEngine(
                         Thread.sleep(20)
                     }
                     if (!l.isRunning) l.start()
-                    var off = 0
-                    while (off < pcm.data.size && alive(gen)) off += l.write(pcm.data, off, pcm.data.size - off)
+                    if (!write(l, pcm.data, gen)) {
+                        output.onInfo("Tonausgang nimmt nichts mehr an, er wird neu geöffnet")
+                        closeLine()
+                        retryLineAt = 0
+                        continue
+                    }
                     framesWritten += pcm.frames
                 }
             }
@@ -808,13 +842,33 @@ class DesktopEngine(
         }
     }
 
-    private fun openLine(rate: Int): SourceDataLine? = if (audioOutput != null) audioOutput.invoke(rate) else runCatching {
+    /**
+     * Schreibt [data] in den Tonausgang. False: Er nimmt seit einer halben Sekunde nichts mehr an (Gerät abgezogen oder
+     * abgeschaltet). Java Sound meldet das nur mit „0 geschrieben“, und zwar sofort – ohne Grenze drehte sich der Ton im Kreis.
+     */
+    private fun write(l: SourceDataLine, data: ByteArray, gen: Int): Boolean {
+        var off = 0
+        var progress = System.nanoTime()
+        while (off < data.size && alive(gen)) {
+            val n = l.write(data, off, data.size - off)
+            if (n > 0) {
+                off += n
+                progress = System.nanoTime()
+            } else {
+                if (System.nanoTime() - progress > DEAD_LINE_NS) return false
+                Thread.sleep(5)
+            }
+        }
+        return true
+    }
+
+    private fun openLine(rate: Int, quiet: Boolean): SourceDataLine? = if (audioOutput != null) audioOutput.invoke(rate) else runCatching {
         val format = AudioFormat(rate.toFloat(), 16, 2, true, false)
         AudioSystem.getSourceDataLine(format).apply {
             open(format, rate * 4 / 5) // ~200 ms
             start()
         }
-    }.onFailure { output.onInfo("Kein Tonausgang: ${it.message}") }.getOrNull()
+    }.onFailure { if (!quiet) output.onInfo("Kein Tonausgang: ${it.message}") }.getOrNull()
 
     private fun applyGain(data: ByteArray, gain: Float) {
         if (gain == 1f) return
@@ -1000,6 +1054,10 @@ class DesktopEngine(
         private const val MAX_WAIT_US = 10_000_000L
         /** So weit muss das Bild voraus sein, damit fehlender Ton als Aussetzer gilt. */
         private const val AUDIO_GONE_US = 3_000_000L
+        /** Nimmt der Tonausgang so lange nichts an, ist das Gerät weg. */
+        private const val DEAD_LINE_NS = 500_000_000L
+        /** Kein Tonausgang: so oft neu versuchen. */
+        private const val RETRY_LINE_NS = 5_000_000_000L
         val isWindows = System.getProperty("os.name").orEmpty().lowercase().contains("win")
 
         fun videoCodecId(codec: Codec): Int = when (codec) {
@@ -1084,7 +1142,7 @@ class DesktopSubtitles {
             Codec.ASS -> Entry(start, end, clean(ass(String(sample.data, Charsets.UTF_8))), emptyList())
             Codec.PGS -> pgs.getOrPut(track.id) { de.ayutv.player.dna.engine.PgsDecoder() }.decodeImages(sample.data)?.let { Entry(start, end, null, it) } ?: return
             Codec.DVBSUB -> {
-                val pages = track.extra ?: ByteArray(4)
+                val pages = track.extra?.takeIf { it.size >= 4 } ?: ByteArray(4)
                 dvb.getOrPut(track.id) {
                     de.ayutv.player.dna.engine.DvbSubtitleDecoder(
                         ((pages[0].toInt() and 0xFF) shl 8) or (pages[1].toInt() and 0xFF),

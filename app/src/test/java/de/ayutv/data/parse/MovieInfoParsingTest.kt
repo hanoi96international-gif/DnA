@@ -35,6 +35,9 @@ class MovieInfoParsingTest {
         assertEquals(Hid.s("ID82GSNvQD2bahU="), XtreamParsing.trailerId(Hid.s("ID82GSNvQD2bahU=")))
         assertEquals(Hid.s("ID82GSNvQD2bahU="), XtreamParsing.trailerId(Hid.s("LBo1XSdsOHW6ZjEaNAM2Mzg+kn5wGXh6Mw50C/x9eV0=")))
         assertEquals(125, XtreamParsing.parseMinutes("02:05:10"))
+        // Zwei Teile: „1:52“ sind Stunden und Minuten, „45:30“ Minuten und Sekunden (nicht 45 Stunden).
+        assertEquals(112, XtreamParsing.parseMinutes("1:52"))
+        assertEquals(45, XtreamParsing.parseMinutes("45:30"))
         assertEquals("1", de.ayutv.data.repo.XtreamClient.movieIdOf(Hid.s("LBo1XW55ODL5MXRBLEIiP3J1tiY0QXADOT1h")))
     }
 }

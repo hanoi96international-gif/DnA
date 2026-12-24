@@ -41,9 +41,10 @@ class Idle {
     /**
      * Zeit der letzten Taste. Bewusst kein Compose-Zustand: Jede Taste (gedrückt, losgelassen, gehalten) setzte ihn neu, der
      * Ruhebildschirm wurde neu aufgebaut und begann seine Wartezeit von vorn – bei jedem Fokuswechsel in den Menüs.
-     * Die Wartezeit liest ihn stattdessen, wenn sie abläuft.
+     * Die Wartezeit liest ihn stattdessen, wenn sie abläuft. Zeit seit dem Einschalten, nicht die Uhr: Die stellt sich nach
+     * dem Start des Geräts oft erst noch, und der Ruhebildschirm käme sofort oder nie.
      */
-    @Volatile var lastInput = System.currentTimeMillis()
+    @Volatile var lastInput = android.os.SystemClock.elapsedRealtime()
         private set
     var showing by mutableStateOf(false)
     /** Die Taste, die den Ruhebildschirm beendet hat, soll auch beim Loslassen nichts auslösen. */
@@ -51,7 +52,7 @@ class Idle {
 
     /** Taste gedrückt: merken. Liefert true, wenn damit der Ruhebildschirm endet (Taste nicht weitergeben). */
     fun touch(): Boolean {
-        lastInput = System.currentTimeMillis()
+        lastInput = android.os.SystemClock.elapsedRealtime()
         if (!showing) return false
         showing = false
         return true
@@ -76,7 +77,7 @@ fun AmbientScreen(idle: Idle) {
         if (idle.showing) return@LaunchedEffect
         // Warten, bis [IDLE_MS] lang keine Taste kam; jede Taste dazwischen schiebt das Ende hinaus.
         while (true) {
-            val left = idle.lastInput + IDLE_MS - System.currentTimeMillis()
+            val left = idle.lastInput + IDLE_MS - android.os.SystemClock.elapsedRealtime()
             if (left <= 0) break
             delay(left)
         }

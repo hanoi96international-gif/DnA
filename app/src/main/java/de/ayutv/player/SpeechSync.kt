@@ -706,7 +706,8 @@ object SpeechSync {
         val from = heard.first()
         val to = heard.last()
         // Untertitel als 0/1-Folge auf dem 100-ms-Raster der Datei (mit Bildrate umgerechnet in Filmzeit).
-        val subEnd = ((cues.maxOf { it.second } * ratio) / BIN_MS).toInt() + 1
+        // Weiter hinten vergleicht die Suche nie: Eine unsinnige Endzeit in der Datei soll nicht zig MB belegen.
+        val subEnd = min(((cues.maxOf { it.second } * ratio) / BIN_MS).toInt(), to + (MAX_SHIFT_MS / BIN_MS).toInt() + COARSE) + 1
         val sub = FloatArray(subEnd)
         for ((a, b) in cues) {
             val s = max(0, ((a * ratio) / BIN_MS).toInt())

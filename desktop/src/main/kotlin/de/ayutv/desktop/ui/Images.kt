@@ -75,7 +75,9 @@ object Images {
                 runCatching {
                     val bytes = http.newCall(Request.Builder().url(url).header("User-Agent", Sync.USER_AGENT).build()).execute().use { r ->
                         if (!r.isSuccessful) return@runCatching null
-                        r.body.bytes().takeIf { it.size <= MAX_BYTES }
+                        // Zu große Antworten gar nicht erst ganz laden (als Logo steht manchmal ein Stream in der Liste).
+                        val source = r.body.source()
+                        if (source.request(MAX_BYTES + 1L)) null else source.readByteArray()
                     } ?: return@runCatching null
                     decode(bytes)
                 }.getOrNull()

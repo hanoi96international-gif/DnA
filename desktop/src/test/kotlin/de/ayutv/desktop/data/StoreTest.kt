@@ -31,6 +31,29 @@ class StoreTest {
         assertEquals(listOf("1:c:3"), s.allVisible().map { it.key })
     }
 
+    /** Favoriten hängen an der Nummer der Playlist: Ein anderer Anbieter darf nie die eines gelöschten bekommen. */
+    @Test
+    fun deletedPlaylistNumberComesBackOnlyForTheSameAccess() {
+        val dir = Files.createTempDirectory("dna-nummern").toFile()
+        val s = Store(dir)
+        assertEquals(1, s.playlistIdFor(PlaylistType.XTREAM, "http://a.example:8080", "anna"))
+        s.savePlaylist(Playlist(1, "A", PlaylistType.XTREAM, "http://a.example:8080", "anna", "geheim"))
+        s.savePlaylist(Playlist(2, "B", PlaylistType.M3U, "http://b.example/liste.m3u?token=abc"))
+        s.deletePlaylist(2)
+        s.deletePlaylist(1)
+        // Auch nach einem Neustart; gemerkt wird weder Adresse noch Benutzername.
+        val again = Store(dir)
+        val saved = dir.walk().filter { it.isFile }.joinToString { it.readText() }
+        assertTrue(saved, listOf("a.example", "b.example", "anna", "geheim", "abc").none { it in saved })
+        assertEquals(3, again.playlistIdFor(PlaylistType.XTREAM, "http://c.example", "anna"))
+        assertEquals(3, again.playlistIdFor(PlaylistType.XTREAM, "http://a.example:8080", "bert"))
+        assertEquals(1, again.playlistIdFor(PlaylistType.XTREAM, "http://A.example:8080/", " anna "))
+        assertEquals(2, again.playlistIdFor(PlaylistType.M3U, "http://b.example/liste.m3u?token=abc", null))
+        // Wieder eingetragen: Die Nummer ist vergeben, ein zweiter gleicher Zugang bekäme eine neue.
+        again.savePlaylist(Playlist(1, "A", PlaylistType.XTREAM, "http://a.example:8080", "anna", "geheim"))
+        assertEquals(3, again.playlistIdFor(PlaylistType.XTREAM, "http://a.example:8080", "anna"))
+    }
+
     @Test
     fun orderSurvivesReloadAndNewChannelsGoLast() {
         val dir = Files.createTempDirectory(Hid.s("IAAgACcieCim")).toFile()

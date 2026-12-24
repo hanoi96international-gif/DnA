@@ -12,6 +12,10 @@ class PgsDecoder {
     private class Object(var width: Int = 0, var height: Int = 0, var data: java.io.ByteArrayOutputStream = java.io.ByteArrayOutputStream(), var expected: Int = 0)
     private val objects = HashMap<Int, Object>()
 
+    private companion object {
+        const val MAX_PIXELS = 4_000_000L
+    }
+
     /** Ein Anzeigesatz → Bilder (leer = Untertitel ausblenden), null = nichts Darstellbares. */
     fun decodeImages(data: ByteArray): List<SubtitleImage>? {
         var pos = 0
@@ -95,7 +99,8 @@ class PgsDecoder {
 
     /** Lauflängen-kodiertes Bild (PGS-RLE) → ARGB-Pixel. */
     private fun render(o: Object): IntArray? {
-        if (o.width <= 0 || o.height <= 0 || o.width > 4096 || o.height > 4096) return null
+        // Beschädigte Datei: keine Riesenbilder anlegen (bis 64 MB, dafür hat der Stick keinen Speicher).
+        if (o.width <= 0 || o.height <= 0 || o.width.toLong() * o.height > MAX_PIXELS) return null
         val rle = o.data.toByteArray()
         val pixels = IntArray(o.width * o.height)
         var i = 0

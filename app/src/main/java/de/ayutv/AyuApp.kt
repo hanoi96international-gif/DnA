@@ -47,6 +47,7 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
         if (process.endsWith(":mt")) return
         // Der Neustart-Prozess auch nicht: Er beendet nur die App und öffnet sie wieder.
         if (process.endsWith(":restart")) return
+        AppTime.follow(this)
         de.ayutv.ui.UiPerformance.init(this)
         de.ayutv.data.repo.OpenSubtitlesQuota.init(this)
         de.ayutv.data.translate.DeepLUsage.init(this)

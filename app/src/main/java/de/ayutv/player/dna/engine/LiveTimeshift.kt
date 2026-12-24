@@ -30,8 +30,8 @@ class LiveTimeshift(
     upstream: OkHttpClient,
     private val userAgent: String?,
     dir: File,
-    /** Größe des Ringspeichers. */
-    private val capacity: Long,
+    /** Größe des Ringspeichers (wird kleiner, wenn der Speicher des Geräts vorher voll wird, siehe [write]). */
+    @Volatile private var capacity: Long,
     /** Höchstens so weit zurück (ms). */
     private val maxBackMs: Long,
     /**
@@ -45,6 +45,8 @@ class LiveTimeshift(
     private val answerMs: Long = ANSWER_MS,
     private val pollMs: Long = WATCH_POLL_MS,
     private val clock: () -> Long = SystemClock::elapsedRealtime,
+    /** Freier Platz auf dem Speicher des Geräts. */
+    private val freeBytes: () -> Long = { dir.usableSpace },
 ) : Closeable {
     // Bis zur Antwort gilt eine feste Zeit. Danach erkennt [watch] hängende Verbindungen – eine feste Zeit genügt dafür nicht
     // (siehe [LiveSilence]) –, und [READ_MS] ist nur noch das letzte Netz darunter.
@@ -243,13 +245,38 @@ class LiveTimeshift(
         }
     }
 
+    private var spaceCheckedAt = 0L
+
+    /**
+     * Den Ring auf das bisher Geschriebene verkleinern (ab jetzt wird überschrieben statt weitergewachsen). Nur solange er
+     * noch nicht herum ist: Dann liegt jede Stelle weiter dort, wo sie geschrieben wurde. false = nicht möglich.
+     */
+    private fun shrink(): Boolean {
+        val now = written
+        if (now < MIN_RING || now >= capacity) return false
+        capacity = now
+        DnaLog.i(TAG, "Speicher des Geräts wird knapp: Zeitversatz bleibt bei ${now / (1024 * 1024)} MB")
+        return true
+    }
+
     private fun write(data: ByteArray, length: Int) {
+        // Beim Start war genug Platz, aber eine Aufnahme oder ein Download kann ihn inzwischen brauchen: rechtzeitig aufhören
+        // zu wachsen. Sonst scheiterte jedes Schreiben, das Bild blieb stehen, und es wurde endlos neu verbunden.
+        if (written < capacity && written - spaceCheckedAt >= SPACE_CHECK_BYTES) {
+            spaceCheckedAt = written
+            if (freeBytes() < KEEP_DISK) shrink()
+        }
         var off = 0
         while (off < length) {
             val at = written % capacity
             val n = minOf((length - off).toLong(), capacity - at).toInt()
-            writer.seek(at)
-            writer.write(data, off, n)
+            try {
+                writer.seek(at)
+                writer.write(data, off, n)
+            } catch (e: java.io.IOException) {
+                if (closed || !shrink()) throw e
+                continue
+            }
             off += n
             synchronized(lock) {
                 written += n
@@ -295,8 +322,9 @@ class LiveTimeshift(
                     }
                     continue
                 }
-                val at = position % capacity
-                available = minOf(available, capacity - at, chunk.size.toLong())
+                val ring = capacity
+                val at = position % ring
+                available = minOf(available, ring - at, chunk.size.toLong())
                 reader.seek(at)
                 val n = reader.read(chunk, 0, available.toInt())
                 if (n <= 0) continue
@@ -345,6 +373,11 @@ class LiveTimeshift(
         private const val TS_PACKET = 188L
         /** Abstand zum Schreibkopf, damit die Engine nicht im gerade überschriebenen Bereich liest. */
         private const val KEEP_FREE = 8L * 1024 * 1024
+        /** So oft nach dem freien Platz sehen, solange der Ring wächst, und so viel davon bleibt für den Rest der App. */
+        private const val SPACE_CHECK_BYTES = 16L * 1024 * 1024
+        private const val KEEP_DISK = 150L * 1024 * 1024
+        /** Kleiner darf der Ring nicht werden (Abstand zum Schreibkopf plus einige Sekunden Bild). */
+        private const val MIN_RING = 32L * 1024 * 1024
         /** Beim Sprung zu Live etwas vor dem Neuesten beginnen (die Engine braucht ein Schlüsselbild). */
         private const val LIVE_LEAD_BYTES = 512L * 1024
 

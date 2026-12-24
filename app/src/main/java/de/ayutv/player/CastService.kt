@@ -43,15 +43,18 @@ class CastService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             stopCasting(this, stopTv = true)
+            stopSelf()
             return START_NOT_STICKY
         }
         goForeground(intent?.getStringExtra(EXTRA_TEXT) ?: "Läuft auf dem Fernseher")
+        inFront = true
         // Ohne Weiterleitung (z. B. nach einem Neustart des Prozesses) gibt es nichts zu tun.
         if (relay == null) stopSelf()
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        inFront = false
         runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
         runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
         super.onDestroy()
@@ -91,6 +94,9 @@ class CastService : Service() {
         private const val ACTION_STOP = "de.ayutv.cast.STOP"
         private const val EXTRA_TEXT = "text"
 
+        /** Der Dienst läuft und hat seine Benachrichtigung gezeigt. */
+        @Volatile private var inFront = false
+
         /** Laufende Weiterleitung und ihr Fernseher (gehören dem Dienst, nicht dem Player). */
         @Volatile var relay: DlnaRelay? = null
             private set
@@ -126,7 +132,9 @@ class CastService : Service() {
                 container.scope.launch { runCatching { DlnaCast.stop(container.http, tv) } }
                 onStopped?.invoke()
             }
-            runCatching { context.stopService(Intent(context, CastService::class.java)) }
+            // Noch nicht angelaufen: nicht beenden – Android beendet sonst die ganze App („startForeground fehlt“). Der Dienst
+            // sieht beim Anlaufen, dass nichts mehr läuft, und hört von selbst auf.
+            if (inFront) runCatching { context.stopService(Intent(context, CastService::class.java)) }
         }
     }
 }

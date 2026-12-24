@@ -16,7 +16,7 @@ import java.time.format.DateTimeFormatter
  * Kopfteil). Bricht die Leitung ab, verbindet die Aufnahme neu und schreibt weiter. Jede laufende Aufnahme ist beim
  * Anbieter eine zweite Verbindung.
  */
-class Recorder(val folder: File = defaultFolder()) {
+class Recorder(val folder: File = defaultFolder(), private val minFreeBytes: Long = MIN_FREE_BYTES) {
     private class Job(val until: Long) {
         @Volatile var stopped = false
         /** Spätestens am Ende der Sendung von selbst fertig – auch wenn niemand mehr stoppt (Profil gewechselt). */
@@ -39,11 +39,19 @@ class Recorder(val folder: File = defaultFolder()) {
         return file
     }
 
+    /** Auf dem Laufwerk von [file] ist kein Platz mehr für eine Aufnahme (lässt sich das nicht feststellen: false). */
+    fun full(file: File): Boolean {
+        val folder = file.absoluteFile.parentFile?.takeIf { it.isDirectory } ?: return false
+        return folder.totalSpace > 0 && folder.usableSpace < minFreeBytes
+    }
+
+    /** False: kein Platz mehr auf dem Laufwerk. */
     @Synchronized
     fun start(recording: de.ayutv.desktop.data.Recording, url: String, userAgent: String): Boolean {
         if (recording.id in running) return true
         val file = File(recording.file)
         file.parentFile?.mkdirs()
+        if (full(file)) return false
         val job = Job(until = recording.stop + AFTER_END_MS)
         running[recording.id] = job
         job.thread = Thread({
@@ -68,6 +76,11 @@ class Recorder(val folder: File = defaultFolder()) {
                     if (isHls(url)) copyHls(job, url, userAgent, out) else copyStream(job, url, userAgent, out)
                 }.onFailure { if (job.running) Log.warn("Aufnahme: ${it.message}") }.getOrDefault(false)
                 if (!job.running) break
+                // Laufwerk voll: Neu verbinden hilft nicht, es hielte nur die Leitung beim Anbieter besetzt.
+                if (!ok && full(file)) {
+                    Log.warn("Aufnahme angehalten, das Laufwerk ist voll: ${file.name}")
+                    break
+                }
                 failures = if (ok) 0 else failures + 1
                 // Leitung weg oder Ende: kurz warten und neu verbinden (Live läuft weiter).
                 runCatching { Thread.sleep(minOf(1_000L * (failures + 1), 10_000L)) }
@@ -142,6 +155,8 @@ class Recorder(val folder: File = defaultFolder()) {
     companion object {
         /** So lange nach dem Ende läuft eine Aufnahme weiter (Sendungen überziehen). */
         const val AFTER_END_MS = 120_000L
+        /** Mit weniger freiem Platz wird nicht aufgenommen: Windows selbst braucht auch noch welchen. */
+        const val MIN_FREE_BYTES = 200L * 1024 * 1024
         private val NAME_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm").withZone(ZoneId.systemDefault())
 
         /** Videos\DnA-TV im Benutzerordner. */

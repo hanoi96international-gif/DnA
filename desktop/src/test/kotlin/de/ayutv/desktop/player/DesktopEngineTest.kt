@@ -164,6 +164,8 @@ class DesktopEngineTest {
         private var played = 0.0
         private var last = System.nanoTime()
         private var running = false
+        /** Gerät abgezogen: nimmt nichts mehr an und meldet das wie Java Sound mit „0 geschrieben“. */
+        @Volatile var gone = false
         /** Bisher geschriebene Samples (auch Stille). */
         val frames: Long @Synchronized get() = written
 
@@ -192,12 +194,12 @@ class DesktopEngineTest {
                 "stop" -> run(false)
                 "write" -> {
                     var left = (args[2] as Int) / 4
-                    while (left > 0) {
+                    while (left > 0 && !gone) {
                         val n = offer(left)
                         left -= n
                         if (n == 0) Thread.sleep(5)
                     }
-                    args[2] as Int
+                    args[2] as Int - left * 4
                 }
                 "close" -> Unit
                 else -> error(method.name)
@@ -221,6 +223,18 @@ class DesktopEngineTest {
         assertNull(out.error)
         assertTrue("Bilder: ${out.frames.get()}, verworfen ${withSound.droppedFrames}", out.frames.get() >= 115)
         assertTrue("zu schnell vorbei", System.currentTimeMillis() - started > 4_000)
+    }
+
+    /** Kopfhörer abgezogen: Der Ton drehte sich endlos im Kreis (ein Prozessorkern voll belegt) und kam nie wieder. */
+    @Test
+    fun soundOutputThatDisappearsIsOpenedAgain() {
+        withSound.open(resource("/selftest/audio_hole.mkv"), null, live = false, startUs = 0)
+        assertTrue(waitFor(8_000) { lines.isNotEmpty() && lines[0].frames > 5_000 })
+        lines[0].gone = true
+        assertTrue("Tonausgänge: ${lines.size}", waitFor(5_000) { lines.size == 2 })
+        assertTrue("Ton im neuen Ausgang: ${lines[1].frames}", waitFor(8_000) { lines[1].frames > 48_000 })
+        assertTrue("Ende fehlt, Stelle ${withSound.positionUs}", waitFor(15_000) { out.ended })
+        assertNull(out.error)
     }
 
     @Test

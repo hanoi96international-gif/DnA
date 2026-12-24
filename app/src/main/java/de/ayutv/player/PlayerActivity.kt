@@ -4658,6 +4658,7 @@ class PlayerActivity : ComponentActivity() {
             var unsaved = 0
             var savedAt = SystemClock.elapsedRealtime()
             var blocksPausedUntil = 0L
+            var failures = 0
             fileTranslationInfo = "Übersetzung startet …"
             try {
                 while (true) {
@@ -4708,8 +4709,22 @@ class PlayerActivity : ComponentActivity() {
                             if (!translator.online(target)) subtitleStatus = "${why ?: "DeepL nicht erreichbar"} – übersetze auf dem Gerät (langsamer)"
                             null
                         }
-                    } else smart.translate(texts, target, sourceLanguage, before)
+                    } else {
+                        try {
+                            smart.translate(texts, target, sourceLanguage, before)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            // Ein einzelner Fehlschlag (Aussetzer im Netz, Übersetzer gerade beschäftigt) beendete bisher die
+                            // Übersetzung des ganzen Films. Erst wenn es mehrmals hintereinander nicht geht, ist Schluss.
+                            if (e is de.ayutv.data.translate.RemoteTranslator.NoAnswer || ++failures > FILE_TRANSLATION_RETRIES) throw e
+                            subLog("Übersetzung stockt (${e.message ?: e.javaClass.simpleName}) – ${failures}. neuer Versuch")
+                            delay(FILE_TRANSLATION_RETRY_MS)
+                            null
+                        }
+                    }
                     if (result == null) continue
+                    failures = 0
                     chosen.forEachIndexed { k, range ->
                         val sentence = result.getOrNull(k)
                         if (sentence == null) {
@@ -5387,7 +5402,8 @@ class PlayerActivity : ComponentActivity() {
                     listOf("Fehler: ${error ?: "startet nicht"}", "Schritte: $steps", "Weg: ${routeText()}") + statusHistory.takeLast(15),
                 )
                 castStatus = null
-                handler.postDelayed({ message = null }, 20_000)
+                val shown = message
+                handler.postDelayed({ if (message == shown) message = null }, 20_000)
                 restartStream()
                 return@launch
             }
@@ -6414,7 +6430,8 @@ class PlayerActivity : ComponentActivity() {
             opened -> "Fernseher oder Beamer wählen – das Video läuft dann dort im Vollbild"
             else -> "Spiegeln über die Schnelleinstellungen des Handys starten"
         }
-        handler.postDelayed({ message = null }, 8_000)
+        val shown = message
+        handler.postDelayed({ if (message == shown) message = null }, 8_000)
     }
 
     private fun chooseChromecast() {
@@ -7958,6 +7975,9 @@ class PlayerActivity : ComponentActivity() {
 
         /** Nach einem gescheiterten DeepL-Block so lange nur in kleinen Schritten übersetzen. */
         private const val BLOCK_RETRY_MS = 60_000L
+        /** So oft hintereinander darf ein Stück der Datei-Übersetzung scheitern, bevor sie aufgibt, und die Pause dazwischen. */
+        private const val FILE_TRANSLATION_RETRIES = 3
+        private const val FILE_TRANSLATION_RETRY_MS = 3_000L
         /** Nur in den ersten Sekunden entscheidet sich, ob angehalten wird. */
         private const val PREROLL_DECIDE_MS = 3_000L
         /** DeepL: Vorlauf beim Start und nach dem Spulen, mindestens und höchstens. */

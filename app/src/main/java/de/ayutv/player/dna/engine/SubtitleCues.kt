@@ -15,7 +15,7 @@ class SubtitleCues(private val track: Track) {
 
     private val pgs = if (track.codec == Codec.PGS) PgsDecoder() else null
     private val dvb = if (track.codec == Codec.DVBSUB) {
-        val pages = track.extra ?: ByteArray(4)
+        val pages = track.extra?.takeIf { it.size >= 4 } ?: ByteArray(4)
         DvbSubtitleDecoder(((pages[0].toInt() and 0xFF) shl 8) or (pages[1].toInt() and 0xFF), ((pages[2].toInt() and 0xFF) shl 8) or (pages[3].toInt() and 0xFF))
     } else null
 

@@ -74,17 +74,23 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
     private var lastUrl: String? = null
     @Volatile private var subtitleDelayUs = 0L
     @Volatile private var speechRestart = true
+    /**
+     * Zählt jeden Start und jedes Anhalten. Meldungen der Engine gehen erst über die Warteschlange der Oberfläche: Eine
+     * noch wartende des vorigen Streams („Ende“, „Fehler“, seine Tonspuren) gilt dem neuen nicht.
+     */
+    @Volatile private var session = 0
 
     private val engine: DesktopEngine? = runCatching { DesktopEngine(de.ayutv.desktop.data.Network.http, Output()) }
         .onFailure { error = "DNA Engine startet nicht: ${it.message}" }.getOrNull()
 
     val available: Boolean get() = engine != null
 
+    /** Läuft bis [release]: Sonst hielte er jeden Player fest, auch die der Vorschau und der Multiview-Felder. */
+    private val ticker = javax.swing.Timer(100) { tick() }.apply { isRepeats = true }
+
     init {
         reconfigure(initialOptions)
         // Position, Untertitel und Ende 10× je Sekunde in die Oberfläche.
-        val ticker = javax.swing.Timer(100) { tick() }
-        ticker.isRepeats = true
         ticker.start()
     }
 
@@ -121,9 +127,9 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
     }
 
     private inner class Output : DesktopEngine.Output {
-        override fun onPrepared(durationMs: Long, seekable: Boolean, live: Boolean) = ui { this@VideoPlayer.durationMs = durationMs }
+        override fun onPrepared(durationMs: Long, seekable: Boolean, live: Boolean) = event { this@VideoPlayer.durationMs = durationMs }
 
-        override fun onTracks(video: Track?, audio: List<Track>, text: List<Track>, selectedAudio: Track?) = ui {
+        override fun onTracks(video: Track?, audio: List<Track>, text: List<Track>, selectedAudio: Track?) = event {
             engineTracks = audio
             textTracksNow = text
             hasVideo = video != null
@@ -137,8 +143,10 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
             framesRendered.incrementAndGet()
             val now = System.currentTimeMillis()
             lastFrameAt = now
+            val of = session
             ui {
                 if (old != null) retire(old)
+                if (of != session) return@ui
                 frameTick++
                 if (!hasFrame) hasFrame = true
                 if (startupMs == 0L && startedAt > 0) startupMs = (now - startedAt).coerceAtLeast(1)
@@ -147,7 +155,7 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
             }
         }
 
-        override fun onBuffering(buffering: Boolean) = ui {
+        override fun onBuffering(buffering: Boolean) = event {
             this@VideoPlayer.buffering = buffering
             if (!buffering) {
                 playing = !paused
@@ -155,12 +163,12 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
             }
         }
 
-        override fun onEnded() = ui {
+        override fun onEnded() = event {
             playing = false
             onFinished?.invoke()
         }
 
-        override fun onError(message: String) = ui {
+        override fun onError(message: String) = event {
             error = "Der Stream lässt sich nicht abspielen ($message)"
             playing = false
             de.ayutv.desktop.Log.warn("DNA Engine: $message")
@@ -192,8 +200,15 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
             .joinToString(" · ").ifBlank { "Spur ${t.id}" }
     }
 
-    fun play(url: String, userAgent: String? = null, startMs: Long = 0, @Suppress("UNUSED_PARAMETER") vararg extra: String) {
+    /**
+     * Startet [url]. [live] sagt, ob es ein Sender ist; ohne Angabe entscheidet die Adresse. Das genügt nicht immer: Eine
+     * Sendung aus dem Archiv endet auch auf „.ts“ – als Sender geöffnet ließ sie sich nicht spulen und fing am Ende von vorn an.
+     */
+    fun play(url: String, userAgent: String? = null, startMs: Long = 0, live: Boolean? = null) {
         val e = engine ?: return
+        // Erst den vorigen Stream beenden: Danach kommt von ihm nichts Neues mehr.
+        e.stop()
+        session++
         clearFrames()
         if (tapAudio) {
             speech.clear()
@@ -220,7 +235,7 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
         lastUrl = url
         subtitleText = null
         subtitleImages = emptyList()
-        val live = isLiveUrl(url)
+        val asLive = !File(url).isFile && (live ?: isLiveUrl(url))
         e.config = DesktopEngine.Config(
             liveBufferUs = (networkCacheMs * 3_000L).coerceIn(4_000_000, 20_000_000),
             vodBufferUs = (networkCacheMs * 12_000L).coerceIn(20_000_000, 90_000_000),
@@ -230,12 +245,11 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
         e.hdrMode = hdrMode
         e.setPaused(false)
         val path = if (File(url).isFile) File(url).absolutePath else url
-        e.open(path, userAgent, live, startMs * 1000)
+        e.open(path, userAgent, asLive, startMs * 1000)
     }
 
     /** Live-Sender (kein Film): Xtream „/live/“, „.m3u8“/„.ts“ ohne Filmordner, Adressen ohne Dateiendung. */
     private fun isLiveUrl(url: String): Boolean {
-        if (File(url).isFile) return false
         val path = url.substringBefore('?').lowercase()
         if ("/movie/" in path || "/series/" in path) return false
         val ext = path.substringAfterLast('/').substringAfterLast('.', "")
@@ -391,6 +405,7 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
     /** Aufgeben (Watchdog): anhalten und [message] zeigen. */
     fun stopWithError(message: String) {
         engine?.stop()
+        session++
         playing = false
         buffering = false
         error = message
@@ -398,14 +413,17 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
 
     fun stop() {
         engine?.stop()
+        session++
         lastUrl = null
         clearFrames()
         playing = false
     }
 
     fun release() {
-        clearFrames()
+        ticker.stop()
         engine?.release()
+        session++
+        clearFrames()
     }
 
     // ---------------------------------------------------------------- Bilder
@@ -450,6 +468,12 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
     }
 
     private inline fun ui(crossinline block: () -> Unit) = SwingUtilities.invokeLater { block() }
+
+    /** Meldung der Engine: nur, solange noch derselbe Stream läuft. */
+    private inline fun event(crossinline block: () -> Unit) {
+        val of = session
+        ui { if (of == session) block() }
+    }
 
     companion object {
         const val NETWORK_CACHE_MS = 2_500

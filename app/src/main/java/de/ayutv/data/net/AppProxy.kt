@@ -194,8 +194,9 @@ object AppProxy {
     /** Für OkHttp: der Proxy als einziger Weg (kein Ausweichen auf direkt) oder direkt. */
     val selector: ProxySelector = object : ProxySelector() {
         override fun select(uri: URI?): List<Proxy> {
-            // Gleich nach dem Start: kurz auf die Einstellungen warten, damit nichts vorher direkt rausgeht.
-            if (config == null) runCatching { loaded.await(5, TimeUnit.SECONDS) }
+            // Gleich nach dem Start: auf die Einstellungen warten, damit nichts vorher direkt rausgeht. Sie kommen immer
+            // (auch bei einem Fehler, siehe AppContainer), auf einem beschäftigten Stick aber nicht unbedingt in 5 Sekunden.
+            if (config == null) runCatching { loaded.await(30, TimeUnit.SECONDS) }
             val c = config
             return when {
                 c == null || !proxies(uri?.host) -> listOf(Proxy.NO_PROXY)

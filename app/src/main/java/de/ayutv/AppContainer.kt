@@ -159,7 +159,7 @@ class AppContainer(val context: Context) {
         scope.launch {
             settings.settings.collect { s ->
                 de.ayutv.data.parse.ChannelQuality.configure(s.minQuality.height, s.preferUhd, s.hideBrokenChannels)
-                de.ayutv.data.net.SecureDns.enabled = s.secureDns || AppProxy.current.active
+                de.ayutv.data.net.SecureDns.enabled = s.secureDns || s.proxyConfig.active
                 // Bei aktivem Proxy immer DoH, auch wenn der Nutzer es abgeschaltet hat
             }
         }

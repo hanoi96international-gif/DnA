@@ -7,6 +7,7 @@ import de.ayutv.data.db.AyuDatabase
 import de.ayutv.data.db.GroupKind
 import de.ayutv.data.db.LockedGroupEntity
 import de.ayutv.data.settingsDataStore
+import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -83,9 +84,10 @@ class ParentalControl(private val context: Context, private val db: AyuDatabase)
     suspend fun applyLocks() = mutex.withLock {
         val prefs = context.settingsDataStore.data.first()
         val active = !_unlocked.value && !prefs[pinKey].isNullOrEmpty()
-        db.lockedGroups().clear()
-        if (active) {
-            db.lockedGroups().insertAll(decode(prefs[groupsKey]).map { LockedGroupEntity(it.playlistId, it.kind, it.name) })
+        // In einem Zug: Sonst standen die gesperrten Gruppen kurz offen in den Listen (nach einem Abbruch bis zum nächsten Start).
+        db.withTransaction {
+            db.lockedGroups().clear()
+            if (active) db.lockedGroups().insertAll(decode(prefs[groupsKey]).map { LockedGroupEntity(it.playlistId, it.kind, it.name) })
         }
     }
 

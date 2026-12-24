@@ -1,6 +1,7 @@
 package de.ayutv.data.translate
 
 import android.util.Log
+import de.ayutv.data.attempt
 import de.ayutv.data.repo.Translator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -80,7 +81,7 @@ class HelperAwareTranslator(private val local: RemoteTranslator, http: OkHttpCli
         val address = PhoneHelper.address
         if (address != null && PhoneHelper.usable && texts.isNotEmpty()) {
             val pair = "${source ?: "en"}-$target"
-            val result = runCatching { withContext(Dispatchers.IO) { ask(address, HelperRequest(target, source, texts), cold = pair !in warm) } }
+            val result = attempt { withContext(Dispatchers.IO) { ask(address, HelperRequest(target, source, texts), cold = pair !in warm) } }
             result.onSuccess {
                 warm += pair
                 PhoneHelper.answered(texts.size)

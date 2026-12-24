@@ -334,9 +334,8 @@ fun SettingsScreen(app: AppState) {
                     }
                     ListRow("${r.channelName}: ${r.title}", {
                         if (r.state == de.ayutv.desktop.data.Recording.DONE) app.playRecording(r)
-                    }, subtitle = state, trailing = "☰ Löschen", onMenu = {
-                        app.removeRecording(r, deleteFile = r.state != de.ayutv.desktop.data.Recording.RUNNING)
-                        app.toast(if (r.state == de.ayutv.desktop.data.Recording.RUNNING) "Aufnahme beendet" else "Aufnahme gelöscht")
+                    }, subtitle = state, trailing = if (r.state == de.ayutv.desktop.data.Recording.RUNNING) "☰ Beenden" else "☰ Löschen", onMenu = {
+                        askRemoveRecording(app, r, { dialog = it }) { dialog = null }
                     })
                 }
             }
@@ -624,6 +623,22 @@ private fun RemoteSection(app: AppState) {
     }
 }
 
+/** Aufnahme beenden (läuft sie noch) bzw. löschen – erst nach Rückfrage, denn die Datei ist danach weg. */
+internal fun askRemoveRecording(app: AppState, r: de.ayutv.desktop.data.Recording, show: (@Composable () -> Unit) -> Unit, onDismiss: () -> Unit) {
+    val state = de.ayutv.desktop.data.Recording
+    val (question, yes, done) = when (r.state) {
+        state.RUNNING -> Triple("Aufnahme „${r.title}“ jetzt beenden? Was schon aufgenommen ist, bleibt.", "Beenden", "Aufnahme beendet")
+        state.PLANNED -> Triple("Geplante Aufnahme „${r.title}“ löschen?", "Löschen", "Aufnahme gelöscht")
+        else -> Triple("Aufnahme „${r.title}“ mit der Datei löschen?", "Löschen", "Aufnahme gelöscht")
+    }
+    show {
+        ConfirmDialog(app, question, yes, {
+            app.removeRecording(r, deleteFile = r.state != state.RUNNING)
+            app.toast(done)
+        }, onDismiss)
+    }
+}
+
 @Composable
 private fun PlaylistDialog(app: AppState, original: Playlist, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf(original.name) }
@@ -658,6 +673,7 @@ private fun PlaylistDialog(app: AppState, original: Playlist, onDismiss: () -> U
                         de.ayutv.data.parse.PlaylistIdentity.same(it.type.name, it.url, it.username, type.name, url, username)
                     }
                     val saved = (same ?: original).copy(
+                        id = same?.id ?: if (isNew) app.store.playlistIdFor(type, url, username) else original.id,
                         name = if (same != null && name.isBlank()) same.name else name.ifBlank { if (type == PlaylistType.XTREAM) "Xtream" else "M3U" }.trim(),
                         type = type,
                         url = url.trim(),

@@ -1,5 +1,6 @@
 package de.ayutv.data.net
 
+import de.ayutv.data.attempt
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
@@ -260,7 +261,7 @@ object LgWebOs {
                     put("uri", uri)
                     put("payload", payload)
                 }.toString())
-                val answer = runCatching { withTimeoutOrNull(10_000) { reply.await() } }.getOrNull()
+                val answer = attempt { withTimeoutOrNull(10_000) { reply.await() } }.getOrNull()
                 last = answer?.get("payload") as? JsonObject
                 when {
                     answer == null -> "keine Antwort"

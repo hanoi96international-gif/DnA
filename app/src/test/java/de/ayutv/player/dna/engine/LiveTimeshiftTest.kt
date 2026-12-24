@@ -114,4 +114,54 @@ class LiveTimeshiftTest {
             assertEquals(4, provider.connections.size)
         }
     }
+
+    /**
+     * Während der Sendung wird der Speicher des Geräts knapp (Aufnahme, Download): Die Aufzeichnung wächst nicht weiter,
+     * sondern überschreibt ab da ihr Ältestes. Das Bild läuft ohne Neuverbindung und in der richtigen Reihenfolge weiter.
+     */
+    @Test
+    fun fullDeviceStopsGrowingInsteadOfFailing() {
+        val packets = 90 * 1024 * 1024 / 188
+        Provider { _, socket ->
+            socket.answer()
+            val out = socket.getOutputStream()
+            val block = ByteArray(5_000 * 188)
+            var number = 0
+            while (number < packets) {
+                val count = minOf(5_000, packets - number)
+                val buffer = java.nio.ByteBuffer.wrap(block)
+                for (i in 0 until count) { buffer.put(i * 188, 0x47); buffer.putInt(i * 188 + 4, number++) }
+                out.write(block, 0, count * 188)
+                Thread.sleep(8)
+            }
+            Thread.sleep(20_000)
+        }.use { provider ->
+            val dir = Files.createTempDirectory("shift").toFile()
+            val drops = CopyOnWriteArrayList<String>()
+            LiveTimeshift(
+                provider.url, OkHttpClient(), null, dir, capacity = 200L * 1024 * 1024, maxBackMs = 60_000,
+                clock = { System.nanoTime() / 1_000_000 }, freeBytes = { 10L * 1024 * 1024 },
+            ).use { shift ->
+                shift.onDrop = { drops += it }
+                shift.reserveMs = { 60_000L }
+                val input = java.net.URL(shift.urlAt(0)).openStream().buffered(1 shl 20)
+                val packet = ByteArray(188)
+                var last = -1
+                while (last < packets - 1) {
+                    var got = 0
+                    while (got < 188) got += input.read(packet, got, 188 - got).also { check(it > 0) { "Strom zu Ende nach Paket $last" } }
+                    assertEquals("kein Paketanfang nach $last", 0x47, packet[0].toInt())
+                    val number = java.nio.ByteBuffer.wrap(packet).getInt(4)
+                    assertTrue("$number nach $last", number > last)
+                    last = number
+                }
+                input.close()
+                val size = dir.listFiles().orEmpty().single().length()
+                assertTrue("Datei ist $size Bytes groß", size in 32L * 1024 * 1024..40L * 1024 * 1024)
+                assertEquals(emptyList<String>(), drops.toList())
+                assertEquals(1, provider.connections.size)
+            }
+            dir.deleteRecursively()
+        }
+    }
 }

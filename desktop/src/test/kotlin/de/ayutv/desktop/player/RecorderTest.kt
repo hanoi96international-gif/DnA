@@ -72,6 +72,17 @@ class RecorderTest {
         waitFor("gilt als laufend") { !recorder.isRunning(7) }
     }
 
+    /** Laufwerk voll: gar nicht erst anfangen, statt endlos neu zu verbinden (das kostet beim Anbieter eine Leitung). */
+    @Test
+    fun fullDriveDoesNotRecord() {
+        val full = Recorder(dir, minFreeBytes = Long.MAX_VALUE)
+        val r = recording(stop = System.currentTimeMillis() + 60_000)
+        assertFalse(full.start(r, url, "test"))
+        assertFalse(full.busy)
+        assertFalse(File(r.file).exists())
+        assertTrue(recorder.start(r, url, "test"))
+    }
+
     @Test
     fun stoppedByHand() {
         val r = recording(stop = System.currentTimeMillis() + 60_000)

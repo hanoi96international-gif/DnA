@@ -143,7 +143,7 @@ class MainActivity : ComponentActivity() {
             // die ersten Bilder der Startseite (Kurzbericht 12.12.: 92 % der Bilder auf „Start“ über 25 ms). Erst, wenn
             // eine Weile keine Taste gedrückt wurde; wer vorher einen Film startet, schiebt es aufs nächste Mal.
             while (true) {
-                val quietMs = System.currentTimeMillis() - idle.lastInput
+                val quietMs = android.os.SystemClock.elapsedRealtime() - idle.lastInput
                 if (quietMs >= PREPARE_QUIET_MS) break
                 kotlinx.coroutines.delay(PREPARE_QUIET_MS - quietMs)
             }

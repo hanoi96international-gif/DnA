@@ -90,6 +90,6 @@ object LeagueTable {
                     goals = o.int("goals"), against = o.int("opponentGoals"), points = o.int("points"),
                 ).takeIf { it.team.isNotEmpty() }
             }.getOrNull()
-        }
+        }.distinctBy { it.team }
     }
 }

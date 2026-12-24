@@ -3,6 +3,7 @@ package de.ayutv.data.profile
 import android.content.Context
 import de.ayutv.AppContainer
 import de.ayutv.data.remote.DeviceSync
+import androidx.room.withTransaction
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -83,12 +84,16 @@ class Profiles(private val context: Context, private val container: AppContainer
                 fresh.copyTo(file, overwrite = true)
                 fresh.delete()
             }
-            db.favorites().clear()
-            db.history().clear()
+            // Leeren und Füllen in einem Zug: Endet die App dazwischen, stünde das alte Profil sonst leer da – und beim nächsten
+            // Wechsel würde dieser leere Stand über seine gesicherten Favoriten geschrieben.
+            db.withTransaction {
+                db.favorites().clear()
+                db.history().clear()
+                File(dir, "${target.id}.json").takeIf { it.isFile }?.let { f -> runCatching { sync.import(f.readText(), shared = false) } }
+            }
+            prefs.edit().putString("active", target.id).commit()
         }
-        File(dir, "${target.id}.json").takeIf { it.isFile }?.let { file -> runCatching { sync.import(file.readText(), shared = false) } }
         _active.value = target
-        prefs.edit().putString("active", target.id).apply()
         if (target.kids) container.parental.lock()
         true
     }

@@ -219,9 +219,10 @@ class AudioAhead(val levels: SpeechActivity) {
             return null
         }
         val created = MediaCodec.createByCodecName(name)
+        // Gleich merken: Lehnt der Decoder das Format ab, wird er so wieder freigegeben (sonst blieb er bis zum Ende der App liegen).
+        codec = created
         created.configure(mediaFormat, null, null, 0)
         created.start()
-        codec = created
         codecFormat = format
         expectedUs = Long.MIN_VALUE
         nextOutUs = Long.MIN_VALUE

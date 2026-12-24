@@ -21,7 +21,25 @@ object UhdSelfTest {
 
     fun start(context: Context) {
         val file = File(context.cacheDir, "uhd50.ts")
-        if (file.length() == 0L) context.assets.open(ASSET).use { input -> file.outputStream().use { input.copyTo(it) } }
+        // Erst unter anderem Namen, dann umbenennen: Eine halb geschriebene Datei (Speicher voll, App beendet) blieb sonst
+        // für immer liegen, und ohne freien Platz stürzte die App beim Antippen ab.
+        val ready = runCatching {
+            context.assets.open(ASSET).use { input ->
+                if (file.length() == input.available().toLong()) return@use true
+                val part = File(context.cacheDir, "uhd50.part")
+                try {
+                    part.outputStream().use { input.copyTo(it) }
+                    file.delete()
+                    part.renameTo(file)
+                } finally {
+                    part.delete()
+                }
+            }
+        }.getOrDefault(false)
+        if (!ready) {
+            android.widget.Toast.makeText(context, "4K-Test nicht möglich: zu wenig freier Speicher", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
         val request = VodRequest(KEY, HistoryKind.VOD, "4K-Test · HEVC 10 Bit · HDR10 · 50 Bilder/s", null, null, file.absolutePath)
         context.startActivity(PlayerActivity.vodIntent(context, request).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
     }

@@ -25,6 +25,11 @@ class RemoteService : Service() {
         super.onCreate()
         goForeground()
         running = true
+        // Zwischen Start und Anlaufen schon wieder abgeschaltet.
+        if (stopWanted) {
+            stopSelf()
+            return
+        }
         (application as AyuApp).container.remote.start()
     }
 
@@ -68,8 +73,10 @@ class RemoteService : Service() {
         private const val NOTIFICATION_ID = 4712
         @Volatile var running = false
             private set
+        @Volatile private var stopWanted = false
 
         fun start(context: Context) {
+            stopWanted = false
             val intent = Intent(context, RemoteService::class.java)
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent) else context.startService(intent)
@@ -77,7 +84,9 @@ class RemoteService : Service() {
         }
 
         fun stop(context: Context) {
-            runCatching { context.stopService(Intent(context, RemoteService::class.java)) }
+            stopWanted = true
+            // Noch nicht angelaufen: beendet sich beim Anlaufen selbst. Android beendet sonst die ganze App („startForeground fehlt“).
+            if (running) runCatching { context.stopService(Intent(context, RemoteService::class.java)) }
         }
     }
 }

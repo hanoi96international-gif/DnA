@@ -94,6 +94,18 @@ class OpenSubtitlesParsingTest {
         assertEquals("Dune" to 2021, OpenSubtitlesParsing.cleanTitle("[DE] |MULTI| Dune (2021)"))
     }
 
+    /** Eine Jahreszahl gehört manchmal zum Namen: Danach zu suchen fand den falschen oder gar keinen Film. */
+    @Test
+    fun yearThatIsPartOfTheName() {
+        assertEquals("2012" to null, OpenSubtitlesParsing.cleanTitle("2012"))
+        assertEquals("2012" to 2009, OpenSubtitlesParsing.cleanTitle("2012 (2009)"))
+        assertEquals(null, OpenSubtitlesParsing.cleanTitle("Blade Runner 2049").second)
+        assertEquals("Blade Runner 2049", OpenSubtitlesParsing.cleanTitle("Blade Runner 2049").first)
+        assertEquals("Blade Runner 2049" to 2017, OpenSubtitlesParsing.cleanTitle("Blade Runner 2049 (2017)"))
+        assertEquals("2001: Odyssee im Weltraum" to 1968, OpenSubtitlesParsing.cleanTitle("2001: Odyssee im Weltraum (1968)"))
+        assertEquals("2001: Odyssee im Weltraum" to null, OpenSubtitlesParsing.cleanTitle("2001: Odyssee im Weltraum"))
+    }
+
     @Test
     fun episodesFromTitles() {
         assertEquals(Triple("Dark", 1, 2), OpenSubtitlesParsing.episodeOf("Dark – S1 E2"))
