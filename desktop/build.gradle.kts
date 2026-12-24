@@ -96,6 +96,8 @@ sourceSets {
             "de/ayutv/player/dna/engine/Container.kt",
             "de/ayutv/player/dna/engine/MkvDemuxer.kt",
             "de/ayutv/player/dna/engine/Mp4Demuxer.kt",
+            "de/ayutv/player/dna/engine/AviDemuxer.kt",
+            "de/ayutv/player/dna/engine/AviFrames.kt",
             "de/ayutv/player/dna/engine/Hls.kt",
             "de/ayutv/player/dna/engine/TsDemuxer.kt",
             "de/ayutv/player/dna/engine/DvbSi.kt",

@@ -29,6 +29,7 @@ class AviDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         var blockAlign = 0
         var bits = 0
         var formatTag = 0
+        var bytesPerSecond = 0L
         var track: Track? = null
         /** Einheiten (Bilder, Rahmen) bzw. Bytes vor der jetzigen Stelle. */
         var done = 0L
@@ -43,6 +44,8 @@ class AviDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         var packed: PackedFrames? = null
         /** Verzeichnis nach OpenDML: Teile mit Stelle und Dauer. */
         var superIndex: List<IndexPart> = emptyList()
+        /** Einheiten bzw. Bytes vor jedem Teil, siehe [baseOf]. */
+        var partBases: LongArray? = null
 
         fun units(bytes: Long): Long = when {
             sampleSize > 0 -> bytes / sampleSize
@@ -62,6 +65,13 @@ class AviDemuxer(private val reader: SourceReader) : ContainerDemuxer {
 
         /** Menge vor der jetzigen Stelle als Zeit. */
         val nowUs: Long get() = timeUs(if (sampleSize > 0) done / sampleSize else done)
+
+        /** Einen Block mitzählen. */
+        fun count(bytes: Int) { done += if (sampleSize > 0) bytes.toLong() else units(bytes.toLong()) }
+
+        /** So weit ist dieser Ton in der Datei vor dem Bild, siehe [noteLead]. */
+        var leadUs = 0L
+        var leadKnown = false
     }
 
     private class IndexPart(val position: Long, val size: Long, val durationUnits: Long)
@@ -108,9 +118,9 @@ class AviDemuxer(private val reader: SourceReader) : ContainerDemuxer {
     private var skipVideoBelow = -1L
     /** Nächstes Bild ist laut Verzeichnis ein Schlüsselbild, auch wenn es sich im Bild selbst nicht ablesen lässt. */
     private var forceKey = true
-    /** Ohne Verzeichnis gespult: Bilder bis zum nächsten Schlüsselbild auslassen, die Zählung ist geschätzt. */
-    private var waitKey = false
     private var ended = false
+    /** Nach dem Spulen ohne Verzeichnis: Die Zählung ist geschätzt. */
+    private var estimated = false
 
     override fun init(): ContainerDemuxer.Info {
         if (fourCc() != "RIFF") throw IOException("kein AVI")
@@ -143,8 +153,11 @@ class AviDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         if (video != null && video.track == null) throw Unsupported(unknownVideo)
         if (tracks.isEmpty()) throw IOException("AVI ohne abspielbare Spur")
         val main = video ?: streams.first { it.track != null }
-        val units = maxOf(main.lengthUnits, if (video != null) totalFrames else 0L)
+        // Das Verzeichnis kennt alle Teile einer großen Datei; der Kopf nennt oft nur den ersten, manchmal auch Unsinn.
+        val parts = if (video != null) main.superIndex.sumOf { it.durationUnits } else 0L
+        val units = maxOf(main.lengthUnits, parts).takeIf { it > 0 } ?: if (video != null) totalFrames else 0L
         durationUs = if (units > 0) main.timeUs(units) else -1L
+        if (video != null && durationUs > 0) streams.forEach(::checkAudioRate)
         return ContainerDemuxer.Info(tracks, durationUs, durationUs > 0 && reader.length > 0)
     }
 
@@ -252,6 +265,7 @@ class AviDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         val channels = le16(format, 2)
         val rate = le32(format, 4).toInt()
         val bytesPerSecond = le32(format, 8)
+        s.bytesPerSecond = bytesPerSecond
         s.blockAlign = le16(format, 12)
         s.bits = if (format.size >= 16) le16(format, 14) else 16
         var extra = if (format.size >= 18) format.copyOfRange(18, minOf(format.size, 18 + le16(format, 16))) else ByteArray(0)
@@ -274,6 +288,21 @@ class AviDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         val csd = if (codec == Codec.AAC && extra.isNotEmpty()) listOf(extra) else emptyList()
         s.track = Track(s.index, codec, s.language, s.label, csd = csd, sampleRate = rate, channels = channels, isDefault = streams.none { it !== s && it.audio })
         if (codec != Codec.PCM && codec != Codec.AAC) s.framer = AudioFramer(s.track!!)
+    }
+
+    /**
+     * Ist der Ton laut Kopf viel länger oder kürzer als das Bild, stimmt seine Zeiteinheit nicht (kommt bei DTS vor): dann nach
+     * der Datenrate aus dem Tonformat.
+     */
+    private fun checkAudioRate(s: Stream) {
+        if (!s.audio || s.track == null || s.track?.codec == Codec.PCM || s.lengthUnits <= 0 || s.bytesPerSecond <= 0) return
+        val share = s.timeUs(s.lengthUnits).toDouble() / durationUs
+        if (share in 0.5..2.0) return
+        DnaLog.i(TAG, "AVI: Tonspur ${s.index} hat laut Kopf ${"%.1f".format(java.util.Locale.ROOT, share)}-mal die Länge des Bildes – rechne mit ${s.bytesPerSecond * 8 / 1000} kbit/s")
+        s.sampleSize = 1
+        s.scale = 1
+        s.rate = s.bytesPerSecond
+        s.start = 0
     }
 
     private fun readSuperIndex(end: Long): List<IndexPart> {
@@ -345,7 +374,7 @@ class AviDemuxer(private val reader: SourceReader) : ContainerDemuxer {
             val start = reader.position
             reader.readFully(head, 0, 8)
             if (!plausible(head, 0, start)) {
-                if (!resync(start + 1)) return null
+                if (!resync(start + 1, recount = true)) return null
                 continue
             }
             val id = String(head, 0, 4, Charsets.ISO_8859_1)
@@ -360,6 +389,25 @@ class AviDemuxer(private val reader: SourceReader) : ContainerDemuxer {
                 else -> reader.seek(start + 8 + padded(size))
             }
         }
+    }
+
+    /** Mengen vor der Stelle [at] aus dem Verzeichnis – nur wenn es dort wirklich einen Block nennt. */
+    private fun countUpTo(at: Long) {
+        val counts = orNull {
+            val all = readOldIndex()
+            val lists = streams.map { s -> (if (s.superIndex.isNotEmpty()) partAt(s, at) else null) ?: all?.get(s.index) }
+            var hit = false
+            val done = streams.mapIndexed { k, s ->
+                val list = lists[k] ?: return@mapIndexed null
+                var i = 0
+                while (i < list.count && list.positions[i] < at) i++
+                if (i < list.count && list.positions[i] == at) hit = true
+                if (i == list.count) null else amountBefore(s, list, i)
+            }
+            done.takeIf { hit }
+        } ?: return
+        streams.forEachIndexed { k, s -> counts[k]?.let { s.done = it } }
+        DnaLog.i(TAG, "AVI: Zeit nach dem Verzeichnis neu bestimmt")
     }
 
     private fun readSome(target: ByteArray, wanted: Int): Int {
@@ -394,9 +442,12 @@ class AviDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         return known && (reader.length < 0 || size <= rest)
     }
 
-    /** Beschädigte Stelle: zum nächsten glaubwürdigen Block. Die Zählung läuft weiter, der Ton setzt neu an. */
-    private fun resync(from: Long): Boolean {
-        DnaLog.w(TAG, "AVI: beschädigte Stelle bei ${from / (1024 * 1024)} MB – weiter beim nächsten Block")
+    /**
+     * Zum nächsten glaubwürdigen Block ab [from]. [recount]: Es ist eine beschädigte Stelle – mit dem Verzeichnis neu zählen,
+     * damit Bild und Ton danach wieder genau zusammenpassen; ohne läuft die Zählung einfach weiter.
+     */
+    private fun resync(from: Long, recount: Boolean): Boolean {
+        if (recount) DnaLog.w(TAG, "AVI: beschädigte Stelle bei ${from / (1024 * 1024)} MB – weiter beim nächsten Block")
         reader.seek(from)
         val window = ByteArray(8)
         try {
@@ -404,6 +455,7 @@ class AviDemuxer(private val reader: SourceReader) : ContainerDemuxer {
             var at = from
             while (true) {
                 if (streamOf(window, 0) != null && plausible(window, 0, at)) {
+                    if (recount && !estimated) countUpTo(at)
                     reader.seek(at)
                     streams.forEach { it.framer?.reset(); it.anchor = true; it.anchorUs = TsDemuxer.NO_TIME }
                     return true
@@ -420,6 +472,7 @@ class AviDemuxer(private val reader: SourceReader) : ContainerDemuxer {
     // ------------------------------------------------------------------ Bild
 
     private fun onVideo(s: Stream, data: ByteArray) {
+        noteLead(s)
         val unit = s.done++
         val track = s.track ?: return
         val single = s.packed?.next(data) ?: data
@@ -427,9 +480,8 @@ class AviDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         if (single.isEmpty()) return
         val type = VideoFrameType.of(track.codec, single, track.nalLengthSize)
         val key = type == VideoFrameType.KEY || forceKey && unit >= skipVideoBelow
-        if (unit < skipVideoBelow || waitKey && type != VideoFrameType.KEY) return
+        if (unit < skipVideoBelow) return
         skipVideoBelow = -1
-        waitKey = false
         forceKey = false
         val order = s.order
         val h264 = s.h264
@@ -452,7 +504,7 @@ class AviDemuxer(private val reader: SourceReader) : ContainerDemuxer {
     private fun onAudio(s: Stream, data: ByteArray) {
         val track = s.track
         val timeUs = s.nowUs
-        s.done += if (s.sampleSize > 0) data.size.toLong() else s.units(data.size.toLong())
+        s.count(data.size)
         if (track == null || data.isEmpty()) return
         val framer = s.framer
         when {
@@ -516,9 +568,9 @@ class AviDemuxer(private val reader: SourceReader) : ContainerDemuxer {
     }
 
     private fun toStart(): Long {
+        estimated = false
         streams.forEach { it.done = 0 }
         skipVideoBelow = -1
-        waitKey = false
         forceKey = true
         reader.seek(moviAt + 4)
         return 0
@@ -528,36 +580,51 @@ class AviDemuxer(private val reader: SourceReader) : ContainerDemuxer {
     private fun seekWithParts(s: Stream, unit: Long): Long? {
         if (s.superIndex.isEmpty()) return null
         var part = 0
-        var before = 0L
-        while (part < s.superIndex.size - 1 && before + s.superIndex[part].durationUnits <= unit) before += s.superIndex[part++].durationUnits
+        while (part < s.superIndex.size - 1 && (baseOf(s, part + 1) ?: return null) / maxOf(s.sampleSize, 1) <= unit) part++
         while (true) {
-            val entries = readPart(s, part)?.also { it.base = if (s.video) before else before * maxOf(s.sampleSize, 1) } ?: return null
+            val entries = readPart(s, part) ?: return null
             val key = keyAtOrBefore(s, entries, unit)
             if (key >= 0) return land(s, entries, key) { other, position -> partAt(other, position) }
-            if (part == 0) return toStart()
-            before -= s.superIndex[--part].durationUnits
+            if (part-- == 0) return toStart()
         }
+    }
+
+    /**
+     * Einheiten bzw. Bytes vor dem Teil [index] des Verzeichnisses. Die Dauer, die im Verzeichnis selbst steht, gilt nur, wenn sie
+     * zusammen zur Länge der Spur passt – bei MP3 mit wechselnder Datenrate ist sie oft falsch. Sonst die Blöcke zählen.
+     */
+    private fun baseOf(s: Stream, index: Int): Long? {
+        s.partBases?.let { return it[index] }
+        val durations = s.superIndex.map { it.durationUnits }
+        val exact = kotlin.math.abs(durations.sum() - s.lengthUnits) > s.superIndex.size
+        val bases = LongArray(s.superIndex.size)
+        for (i in 1 until bases.size) {
+            bases[i] = bases[i - 1] + if (exact) (readPart(s, i - 1, 0) ?: return null).let { amountBefore(s, it, it.count) }
+                else durations[i - 1] * maxOf(s.sampleSize, 1)
+        }
+        s.partBases = bases
+        return bases[index]
     }
 
     /** Teil des Verzeichnisses der Spur [s], in dem die Datei-Stelle [position] liegt. */
     private fun partAt(s: Stream, position: Long): Entries? {
-        var before = 0L
+        // Erst grob: Das Verzeichnis eines Teils steht bei seinen Daten.
         var last: Entries? = null
         for (i in s.superIndex.indices) {
+            if (i < s.superIndex.size - 1 && s.superIndex[i].position < position && s.superIndex[i + 1].position < position) continue
             val entries = readPart(s, i) ?: return last
-            entries.base = before * maxOf(s.sampleSize, 1)
             if (entries.count > 0 && entries.positions[entries.count - 1] >= position) return entries
             last = entries
-            before += s.superIndex[i].durationUnits
         }
         return last
     }
 
     private val partCache = HashMap<Long, Entries>()
 
-    private fun readPart(s: Stream, index: Int): Entries? {
+    private fun readPart(s: Stream, index: Int, base: Long? = null): Entries? {
         val part = s.superIndex.getOrNull(index) ?: return null
-        partCache[part.position]?.let { return it }
+        val before = base ?: baseOf(s, index) ?: return null
+        partCache[part.position]?.let { return it.also { e -> e.base = before } }
         reader.seek(part.position)
         val id = fourCc()
         if (!id.startsWith("ix")) return null
@@ -567,7 +634,7 @@ class AviDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         val type = reader.u8()
         val count = u32()
         reader.skip(4)
-        val base = u32() or (u32() shl 32)
+        val offsets = u32() or (u32() shl 32)
         reader.skip(4)
         if (type != 1 || longs < 2 || count > size / 8 || count * longs * 4 > SourceReader.MAX_ELEMENT) return null
         val entries = Entries()
@@ -575,8 +642,9 @@ class AviDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         for (i in 0 until count.toInt()) {
             val offset = le32(raw, i * longs * 4)
             val length = le32(raw, i * longs * 4 + 4)
-            entries.add(base + offset - 8, (length and 0x7FFF_FFFF).toInt(), length and 0x8000_0000L == 0L)
+            entries.add(offsets + offset - 8, (length and 0x7FFF_FFFF).toInt(), length and 0x8000_0000L == 0L)
         }
+        entries.base = before
         partCache[part.position] = entries
         return entries
     }
@@ -653,6 +721,7 @@ class AviDemuxer(private val reader: SourceReader) : ContainerDemuxer {
 
     /** Beim Eintrag [key] weiterlesen; [index] liefert das Verzeichnis der anderen Spuren um eine Stelle der Datei. */
     private fun land(s: Stream, entries: Entries, key: Int, index: (Stream, Long) -> Entries?): Long {
+        estimated = false
         val keyUnit = amountBefore(s, entries, key)
         val at = entries.positions[key]
         val keyUs = s.timeUs(if (s.sampleSize > 0) keyUnit / s.sampleSize else keyUnit)
@@ -679,7 +748,6 @@ class AviDemuxer(private val reader: SourceReader) : ContainerDemuxer {
             skipVideoBelow = keyUnit
             forceKey = true
         }
-        waitKey = false
         reader.seek(from)
         checkLanding(from)
         return keyUs
@@ -692,22 +760,88 @@ class AviDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         reader.seek(at)
     }
 
-    /** Ohne brauchbares Verzeichnis: nach dem Verhältnis von Zeit und Dateigröße, weiter ab dem nächsten Schlüsselbild. */
+    /**
+     * Ohne brauchbares Verzeichnis (abgebrochener Download, abgebrochene Aufnahme): die Stelle nach dem Verhältnis von Zeit und
+     * Dateigröße schätzen und dort zum letzten Schlüsselbild vor dem Ziel. Bild und Ton bekommen denselben Abstand wie am
+     * Anfang der Datei, damit sie zusammenbleiben.
+     */
     private fun seekByGuess(s: Stream, timeUs: Long): Long {
         if (durationUs <= 0 || reader.length <= 0) return toStart()
-        val share = (timeUs.toDouble() / durationUs).coerceIn(0.0, 0.999)
-        val from = moviAt + 4 + ((reader.length - moviAt) * share).toLong()
         DnaLog.i(TAG, "AVI: kein Verzeichnis – Stelle geschätzt")
-        if (!resync(from)) return toStart()
-        streams.forEach { other ->
-            val units = other.unitAt(timeUs)
-            other.done = if (other.sampleSize > 0) units * other.sampleSize else units
+        measureLead(s)
+        // Abgeschnitten: Der Kopf nennt noch die ganze Länge, auf die sich auch die Dauer bezieht.
+        val from = moviAt + 4
+        val whole = maxOf(moviEnd, reader.length) - from
+        fun positionOf(us: Long) = (from + (whole * (us.toDouble() / durationUs)).toLong()).coerceIn(from, maxOf(from, reader.length - 64_000))
+        val target = positionOf(timeUs)
+        val startUs = (timeUs - KEY_REACH_US).coerceAtLeast(0)
+        val start = positionOf(startUs)
+        // Nahe am Anfang: von dort zählen – dann ist nichts geschätzt.
+        val exact = start <= from
+        if (exact) toStart() else {
+            if (!resync(start, recount = false)) return toStart()
+            estimated = true
+            val shareUs = ((start - from).toDouble() / whole * durationUs).toLong()
+            streams.forEach { other ->
+                val units = other.unitAt((shareUs + if (other === s) 0 else other.leadUs).coerceAtLeast(0))
+                other.done = if (other.sampleSize > 0) units * other.sampleSize else units
+            }
         }
         skipVideoBelow = -1
-        // Nur Formate, bei denen sich ein Schlüsselbild erkennen lässt, können darauf warten.
-        waitKey = s.video && VideoFrameType.known(s.track!!.codec)
-        forceKey = !waitKey
-        return timeUs
+        // Nur bei Formaten, die ein Schlüsselbild erkennen lassen, danach suchen; sonst gleich hier weiter.
+        if (s.video && VideoFrameType.known(s.track!!.codec)) {
+            var best: Pair<Long, LongArray>? = null
+            while (best == null || exact || reader.position < target) {
+                val chunk = try { nextChunk() } catch (e: EOFException) { null } ?: break
+                val at = reader.position - 8
+                if (best != null && if (exact) chunk.stream === s && s.nowUs > timeUs else at >= target) break
+                if (chunk.stream === s) {
+                    val counts = LongArray(streams.size) { streams[it].done }
+                    val data = reader.readBytes(chunk.size)
+                    if (VideoFrameType.of(s.track!!.codec, data, s.track!!.nalLengthSize) == VideoFrameType.KEY) best = at to counts
+                    s.done++
+                } else {
+                    reader.skip(chunk.size.toLong())
+                    chunk.stream.count(chunk.size)
+                }
+                oddEnd = chunk.size and 1 == 1
+            }
+            val (at, counts) = best ?: return toStart()
+            streams.forEachIndexed { k, other -> other.done = counts[k] }
+            reader.seek(at)
+            oddEnd = false
+        }
+        forceKey = true
+        return s.nowUs.coerceAtMost(timeUs)
+    }
+
+    /** Vorsprung des Tons vor dem Bild in der Datei: beim Lesen gemessen, sonst jetzt am Anfang. */
+    private fun measureLead(s: Stream) {
+        if (streams.any { it.leadKnown } || !s.video) return
+        toStart()
+        val end = reader.position + LEAD_BYTES
+        try {
+            while (reader.position < end) {
+                val chunk = nextChunk() ?: break
+                reader.skip(chunk.size.toLong())
+                oddEnd = chunk.size and 1 == 1
+                if (chunk.stream === s) noteLead(s)
+                chunk.stream.count(chunk.size)
+            }
+        } catch (_: EOFException) {
+        }
+        oddEnd = false
+        toStart()
+    }
+
+    /** Vor jedem Bild: Wie weit ist der Ton in der Datei voraus? */
+    private fun noteLead(video: Stream) {
+        if (estimated || video.done < 8) return
+        streams.forEach { other ->
+            if (!other.audio || other.track == null) return@forEach
+            other.leadUs = other.nowUs - video.nowUs
+            other.leadKnown = true
+        }
     }
 
     // ------------------------------------------------------------------ Bausteine (alles Little Endian)
@@ -750,5 +884,8 @@ class AviDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         private val OTHER_KINDS = setOf("pc", "tx", "sb", "ix")
         /** So weit darf der Ton in der Datei vor dem zugehörigen Bild liegen. */
         private const val MAX_REACH = 16L * 1024 * 1024
+        /** So weit liegen Schlüsselbilder höchstens auseinander (XviD und DivX: 250–300 Bilder). */
+        private const val KEY_REACH_US = 12_000_000L
+        private const val LEAD_BYTES = 1024L * 1024
     }
 }

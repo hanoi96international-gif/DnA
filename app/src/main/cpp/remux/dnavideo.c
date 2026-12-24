@@ -191,6 +191,8 @@ int dna_video_convert(DnaVideo *v, uint8_t *y, int y_cap, uint8_t *u, uint8_t *v
     uint8_t *dst[4] = {y, u, vv, NULL};
     int stride[4] = {ow, cw, cw, 0};
     sws_scale(v->sws, (const uint8_t *const *)f->data, f->linesize, 0, h, dst, stride);
+    // MJPEG nennt sein Format „J“ (voller Wertebereich): swscale rechnet das dabei schon auf den üblichen um.
+    if (f->format == AV_PIX_FMT_YUVJ420P || f->format == AV_PIX_FMT_YUVJ422P || f->format == AV_PIX_FMT_YUVJ444P) info[4] = 0;
     dna_video_drop(v);
     return 1;
 }

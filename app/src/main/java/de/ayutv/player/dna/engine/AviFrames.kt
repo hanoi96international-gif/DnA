@@ -107,6 +107,38 @@ internal object Mpeg4 {
         return -1
     }
 
+    /**
+     * Breite zu Höhe der Bildpunkte aus den Kopfdaten (VOL, ISO 14496-2, 6.2.3); null = hier steht keiner. DVD-Filme als XviD sind
+     * oft so gespeichert, wie sie auf der DVD lagen.
+     */
+    fun pixelAspect(d: ByteArray): Float? {
+        val at = startCode(d, 0, 0x20..0x2F)
+        if (at < 0 || at + 9 >= d.size) return null
+        var bit = (at + 4) * 8
+        fun bits(n: Int): Int {
+            var v = 0
+            repeat(n) {
+                v = (v shl 1) or (if (bit / 8 < d.size) (d[bit / 8].toInt() shr (7 - bit % 8)) and 1 else 0)
+                bit++
+            }
+            return v
+        }
+        bits(9) // random_accessible_vol, Art
+        if (bits(1) == 1) bits(7) // Version, Priorität
+        return when (bits(4)) {
+            2 -> 12f / 11
+            3 -> 10f / 11
+            4 -> 16f / 11
+            5 -> 40f / 33
+            15 -> {
+                val w = bits(8)
+                val h = bits(8)
+                if (w > 0 && h > 0) w.toFloat() / h else 1f
+            }
+            else -> 1f
+        }
+    }
+
     /** Beginn des nächsten Bildes (VOP). */
     fun vopAt(d: ByteArray, from: Int): Int = startCode(d, from, 0xB6..0xB6)
 }

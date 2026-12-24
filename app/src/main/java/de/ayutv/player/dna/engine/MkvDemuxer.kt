@@ -270,6 +270,8 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         var channels = 1
         var bitDepth = 0
         var hdr = false
+        var displayWidth = 0L
+        var displayHeight = 0L
         var defaultDurationNs = 0L
         var codecDelayNs = 0L
         var seekPreRollNs = 0L
@@ -300,6 +302,8 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
                         when (vid) {
                             ID_PIXEL_WIDTH -> width = readUInt(vsize.toInt()).toInt()
                             ID_PIXEL_HEIGHT -> height = readUInt(vsize.toInt()).toInt()
+                            ID_DISPLAY_WIDTH -> displayWidth = readUInt(vsize.toInt())
+                            ID_DISPLAY_HEIGHT -> displayHeight = readUInt(vsize.toInt())
                             ID_COLOUR -> {
                                 val cEnd = reader.position + vsize
                                 while (reader.position < cEnd) {
@@ -366,6 +370,9 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         val track = buildTrack(
             number, type, codecId, private, lang, name, isDefault, forced, width, height, rate.toInt(), channels, bitDepth,
             hdr, codecDelayNs, seekPreRollNs, if (defaultDurationNs > 0) 1e9f / defaultDurationNs else 0f,
+            // Anzeigegröße (Bildpunkte oder Verhältnis): Daraus folgt, wie breit ein Bildpunkt ist.
+            if (displayWidth <= 0 || displayHeight <= 0 || width <= 0 || height <= 0) 0f
+            else (displayWidth.toDouble() * height / (displayHeight.toDouble() * width)).toFloat(),
         ) ?: return null
         val vfw = if (codecId == ID_VFW && track.codec == Codec.MPEG4_VIDEO) VfwFrames(track) else null
         return TrackState(track, stripPrefix, zlib, defaultDurationNs, vfw)
@@ -374,11 +381,11 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
     private fun buildTrack(
         number: Int, type: Int, codecId: String, private: ByteArray?, language: String?, name: String?, isDefault: Boolean,
         forced: Boolean, width: Int, height: Int, rate: Int, channels: Int, bitDepth: Int, hdr: Boolean, codecDelayNs: Long,
-        seekPreRollNs: Long, frameRate: Float,
+        seekPreRollNs: Long, frameRate: Float, pixelAspect: Float,
     ): Track? {
         fun video(codec: Codec, csd: List<ByteArray> = emptyList(), nal: Int = 0, w: Int = width, h: Int = height) =
             Track(number, codec, language, name, csd, w.takeIf { it > 0 } ?: width, h.takeIf { it > 0 } ?: height, nalLengthSize = nal,
-                isDefault = isDefault, forced = forced, hdr = hdr, frameRate = frameRate)
+                isDefault = isDefault, forced = forced, hdr = hdr, frameRate = frameRate, pixelAspect = pixelAspect)
         fun audio(codec: Codec, csd: List<ByteArray> = emptyList(), extra: ByteArray? = null) =
             Track(number, codec, language, name, csd, sampleRate = rate, channels = channels, isDefault = isDefault, forced = forced, extra = extra)
         fun text(codec: Codec, extra: ByteArray? = private) = Track(number, codec, language, name, isDefault = isDefault, forced = forced, extra = extra)
@@ -720,6 +727,8 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         private const val ID_SEEK_PRE_ROLL = 0x56BB
         private const val ID_VIDEO = 0xE0
         private const val ID_PIXEL_WIDTH = 0xB0
+        private const val ID_DISPLAY_WIDTH = 0x54B0
+        private const val ID_DISPLAY_HEIGHT = 0x54BA
         private const val ID_PIXEL_HEIGHT = 0xBA
         private const val ID_COLOUR = 0x55B0
         private const val ID_TRANSFER = 0x55BA

@@ -458,13 +458,13 @@ class FilmReaderTest {
         assertTrue(first.keyframe)
     }
 
-    /** AVI & Co.: sofort sagen, dass es nicht geht, statt den Film als MPEG-TS herunterzuladen. */
+    /** RealMedia & Co.: sofort sagen, dass es nicht geht, statt den Film als MPEG-TS herunterzuladen. */
     @Test
     fun foreignFormatIsNamedAtOnce() {
-        val film = "RIFF".toByteArray() + ByteArray(4) + "AVI LIST".toByteArray() + ByteArray(3_000_000)
+        val film = ".RMF".toByteArray() + ByteArray(3_000_000)
         FileServer { ex, _, at -> ex.part(film, at) }.use { server ->
-            val sink = play(server.url("film.avi"))
-            assertEquals("Dateiformat AVI nicht unterstützt", sink.error)
+            val sink = play(server.url("film.rm"))
+            assertEquals("Dateiformat RealMedia nicht unterstützt", sink.error)
             assertEquals(1, server.requests.get())
         }
         assertEquals("WMV", DnaReader.foreignFormat(String(byteArrayOf(0x30, 0x26, 0xB2.toByte(), 0x75, 0x8E.toByte(), 0x66, 0xCF.toByte(), 0x11), Charsets.ISO_8859_1)))

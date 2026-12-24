@@ -114,4 +114,25 @@ gcc -O1 -Wall -Werror -o audio_test "$ROOT/app/src/test/native/audio_test.c" "$R
 ./audio_test media/h264_eac3.mkv eac3 2 || fail=1
 ./audio_test media/h264_open_flac.mkv flac 1 || fail=1
 ./audio_test media/h264_mp2.ts mp2 2 || fail=1
+# Bild-Decoder der DNA Engine (dnavideo.c) für die alten Formate aus AVI: jedes Bild gleich dem, was ffmpeg daraus macht.
+gcc -O1 -Wall -Werror -o video_test "$ROOT/app/src/test/native/video_test.c" "$ROOT/app/src/main/cpp/remux/dnavideo.c" \
+  -I"$ROOT/app/src/main/cpp/remux" -Ihost/include -Lhost/lib -lavformat -lavcodec -lswscale -lswresample -lavutil -lm -lpthread
+video() {
+  local name=$1 decoder=$2
+  shift 2
+  ffmpeg -v error -y -f lavfi -i "testsrc2=s=640x352:r=25" -t 4 "$@" "media/$name.avi"
+  ffmpeg -v error -y -i "media/$name.avi" -fps_mode passthrough -pix_fmt yuv420p -f rawvideo "$name.yuv"
+  ./video_test "media/$name.avi" "$decoder" "$name.yuv" || fail=1
+  rm -f "$name.yuv"
+}
+video xvid mpeg4 -c:v mpeg4 -vtag XVID -bf 2 -g 50 -b:v 900k
+video div3 msmpeg4 -c:v msmpeg4 -g 50 -b:v 900k
+video mp42 msmpeg4v2 -c:v msmpeg4v2 -g 50 -b:v 900k
+video wmv1 wmv1 -c:v wmv1 -g 50 -b:v 900k
+video wmv2 wmv2 -c:v wmv2 -g 50 -b:v 900k
+video mjpeg mjpeg -c:v mjpeg -q:v 5
+video mpeg1 mpeg1video -c:v mpeg1video -bf 2 -g 25 -b:v 2M
+video mpeg2 mpeg2video -c:v mpeg2video -bf 2 -g 25 -b:v 2M
+video h263 h263 -c:v h263p -g 50 -b:v 900k
+video flv1 flv -c:v flv -g 50 -b:v 900k -vtag FLV1
 [ "$fail" = 0 ] && echo "Umverpacken: alles in Ordnung" || { echo "Umverpacken: FEHLER"; exit 1; }

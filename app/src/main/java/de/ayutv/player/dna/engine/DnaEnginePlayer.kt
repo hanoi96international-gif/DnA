@@ -161,9 +161,9 @@ class DnaEnginePlayer(
             tracks = buildTracks()
         }
 
-        override fun onVideoSize(width: Int, height: Int) = onMain {
+        override fun onVideoSize(width: Int, height: Int, pixelAspect: Float) = onMain {
             if (width > 0 && height > 0) {
-                videoSize = VideoSize(width, height)
+                videoSize = VideoSize(width, height, pixelAspect)
                 tracks = buildTracks()
             }
         }

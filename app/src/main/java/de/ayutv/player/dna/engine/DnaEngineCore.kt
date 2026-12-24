@@ -83,7 +83,8 @@ class DnaEngineCore(
         fun onPrepared(durationUs: Long, seekable: Boolean, live: Boolean)
         fun onBuffering(buffering: Boolean)
         fun onTracks(video: Track?, audio: List<Track>, text: List<Track>, selectedAudio: Track?)
-        fun onVideoSize(width: Int, height: Int)
+        /** [pixelAspect]: Breite eines Bildpunkts geteilt durch seine Höhe. */
+        fun onVideoSize(width: Int, height: Int, pixelAspect: Float)
         fun onFirstFrame()
         /** Untertitel-Probe (alle Spuren), Medienzeit; kommt beim Lesen, also vor der Einblendung. */
         fun onText(sample: Sample)
@@ -1512,7 +1513,8 @@ class DnaEngineCore(
                 return
             }
             video = decoder
-            listener.onVideoSize(cfg.width, cfg.height)
+            shownAspect = cfg.pixelAspect
+            showSize(cfg.width, cfg.height)
         }
         decoder.guarded { decoder.pump() }
     }
@@ -1575,6 +1577,27 @@ class DnaEngineCore(
         softVideo = null
     }
 
+    /** Zuletzt gemeldete Bildgröße und Breite zu Höhe der Bildpunkte. */
+    private var shownWidth = 0
+    private var shownHeight = 0
+    @Volatile private var shownAspect = 1f
+
+    private fun showSize(width: Int, height: Int) {
+        shownWidth = width
+        shownHeight = height
+        listener.onVideoSize(width, height, shownAspect)
+    }
+
+    /** SD-Sender wechseln im laufenden Strom zwischen 4:3 und 16:9: in jedem Schlüsselbild nachsehen. */
+    private fun noteAspect(sample: Sample) {
+        if (!sample.keyframe || !live || sample.track.pixelAspect > 0f) return
+        val aspect = VideoConfig.pixelAspect(sample.track, sample.data) ?: return
+        if (kotlin.math.abs(aspect - shownAspect) < 0.01f) return
+        DnaLog.i(TAG, "Bild: Seitenverhältnis wechselt (Bildpunkte %.2f → %.2f)".format(java.util.Locale.ROOT, shownAspect, aspect))
+        shownAspect = aspect
+        showSize(shownWidth, shownHeight)
+    }
+
     private fun startSoftVideo(cfg: VideoConfig, target: Surface) {
         if (softVideo != null) return
         val soft = runCatching { SoftVideo(cfg, target, generation) }
@@ -1584,7 +1607,8 @@ class DnaEngineCore(
             return
         }
         softVideo = soft
-        listener.onVideoSize(cfg.width, cfg.height)
+        shownAspect = cfg.pixelAspect
+        showSize(cfg.width, cfg.height)
     }
 
     /**
@@ -1680,6 +1704,7 @@ class DnaEngineCore(
                         continue
                     }
                     needKey = false
+                    noteAspect(sample)
                     adjustHurry()
                     decoder.hurry(if (sample.timeUs < seekTargetUs - 1_000) NativeVideo.HURRY_SEEK else hurry)
                     when (decoder.send(sample.data, sample.timeUs)) {
@@ -2234,7 +2259,7 @@ class DnaEngineCore(
                 // HDR10 über die GPU: dort auf SDR abbilden (sonst blass und dunkel).
                 if (format.containsKey(MediaFormat.KEY_COLOR_TRANSFER))
                     deinterlacer?.pq = format.getInteger(MediaFormat.KEY_COLOR_TRANSFER) == MediaFormat.COLOR_TRANSFER_ST2084
-                listener.onVideoSize(cw, ch)
+                showSize(cw, ch)
             }
         }
 
@@ -2354,6 +2379,7 @@ class DnaEngineCore(
                         in 0..31 -> if (!sample.keyframe) dropRasl = false
                     }
                 }
+                noteAspect(sample)
                 val data = if (stripDv) DolbyVision.strip(sample.data) else sample.data
                 val index = freeInputs.removeFirst()
                 val buffer = codec.getInputBuffer(index) ?: continue

@@ -78,6 +78,8 @@ class Track(
     val hdr: Boolean = false,
     /** Bilder je Sekunde laut Container, 0 = steht dort nicht. */
     val frameRate: Float = 0f,
+    /** Breite eines Bildpunkts geteilt durch seine Höhe laut Container, 0 = steht dort nicht (dann gilt der Strom). */
+    val pixelAspect: Float = 0f,
 ) {
     override fun equals(other: Any?) = other is Track && id == other.id && codec == other.codec && language == other.language
     override fun hashCode() = (id * 31 + codec.hashCode()) * 31 + (language?.hashCode() ?: 0)

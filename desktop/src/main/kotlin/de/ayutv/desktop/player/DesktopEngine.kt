@@ -608,7 +608,9 @@ class DesktopEngine(
                 return YuvVideo.copyPlane(buffer, pitch, YuvVideo.byteWidth(wanted, i, w), rows)
             }
             val sar = source.sample_aspect_ratio()
-            val aspect = if (h > 0) w.toFloat() / h * (if (sar.num() > 0 && sar.den() > 0) sar.num().toFloat() / sar.den() else 1f) else 16f / 9f
+            // Was im Container steht (MKV, MP4), geht vor – wie bei anderen Playern.
+            val pixel = track.pixelAspect.takeIf { it in 0.4f..2.5f } ?: if (sar.num() > 0 && sar.den() > 0) sar.num().toFloat() / sar.den() else 1f
+            val aspect = if (h > 0) w.toFloat() / h * pixel else 16f / 9f
             val pts = source.best_effort_timestamp().takeIf { it != AV_NOPTS_VALUE } ?: source.pts()
             val trc = f.color_trc()
             val hdr = when (hdrMode) {
@@ -990,6 +992,18 @@ class DesktopEngine(
             Codec.VP8 -> AV_CODEC_ID_VP8
             Codec.VP9 -> AV_CODEC_ID_VP9
             Codec.AV1 -> AV_CODEC_ID_AV1
+            // Alte Formate aus AVI.
+            Codec.MPEG1_VIDEO -> AV_CODEC_ID_MPEG1VIDEO
+            Codec.MSMPEG4V1 -> AV_CODEC_ID_MSMPEG4V1
+            Codec.MSMPEG4V2 -> AV_CODEC_ID_MSMPEG4V2
+            Codec.MSMPEG4V3 -> AV_CODEC_ID_MSMPEG4V3
+            Codec.WMV1 -> AV_CODEC_ID_WMV1
+            Codec.WMV2 -> AV_CODEC_ID_WMV2
+            Codec.WMV3 -> AV_CODEC_ID_WMV3
+            Codec.VC1 -> AV_CODEC_ID_VC1
+            Codec.MJPEG -> AV_CODEC_ID_MJPEG
+            Codec.H263 -> AV_CODEC_ID_H263
+            Codec.FLV1 -> AV_CODEC_ID_FLV1
             else -> AV_CODEC_ID_NONE
         }
 
