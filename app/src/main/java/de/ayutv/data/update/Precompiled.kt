@@ -4,35 +4,16 @@ import android.content.Context
 import android.os.Build
 import java.io.File
 import java.io.RandomAccessFile
-import java.util.zip.ZipEntry
-import java.util.zip.ZipFile
-import java.util.zip.ZipOutputStream
 
 /**
- * Übersetzung der App in schnellen Maschinencode auf Android 9–11 (Fire TV).
+ * Ist die App auf Android 9–11 (Fire TV) schon in schnellen Maschinencode übersetzt? Für den Kurzbericht.
  *
- * Diese Geräte übersetzen Apps ohne Store erst nachts im Ruhezustand – nach jedem Update liefen die Menüs bis dahin im
- * langsamen Modus (Kurzbericht 23.12.: jedes zweite Menübild zu spät, eine halbe Stunde nach dem Update). Liegt neben der APK
- * eine „base.dm“ mit dem Profil der App, übersetzt Android gleich beim Installieren.
+ * Diese Geräte übersetzen Apps ohne Store im Ruhezustand; bis dahin laufen die Menüs im langsameren Modus. Android sagt der App dort
+ * nicht, wie weit es ist, deshalb liest sie es aus der übersetzten Datei.
  */
 object Precompiled {
-    /** Nur diese Android-Versionen brauchen es und lesen das Profil im Format der APK. */
+    /** Nur auf diesen Android-Versionen muss die App selbst nachsehen. */
     val supported: Boolean get() = Build.VERSION.SDK_INT in Build.VERSION_CODES.P..Build.VERSION_CODES.R
-
-    /** Schreibt das Profil aus der [apk] als „base.dm“ nach [target]; false = die APK bringt kein passendes mit. */
-    fun writeProfile(apk: File, target: File): Boolean {
-        val profile = ZipFile(apk).use { zip ->
-            val entry = zip.getEntry("assets/dexopt/baseline.prof") ?: return false
-            zip.getInputStream(entry).use { it.readBytes() }
-        }
-        if (profile.size <= FORMAT_P.size || !profile.copyOf(FORMAT_P.size).contentEquals(FORMAT_P)) return false
-        ZipOutputStream(target.outputStream().buffered()).use { out ->
-            out.putNextEntry(ZipEntry("primary.prof"))
-            out.write(profile)
-            out.closeEntry()
-        }
-        return true
-    }
 
     /** Für den Kurzbericht: ob und wobei diese Fassung übersetzt wurde; null = nicht feststellbar. */
     fun status(context: Context): String? {
@@ -52,6 +33,7 @@ object Precompiled {
             "noch nicht – das System übersetzt einmal am Tag, wenn das Gerät eine Weile ruht ($filter)"
         else -> "ja, " + when (reason) {
             "install-dm" -> "beim Update"
+            "install" -> "beim Installieren"
             "bg-dexopt" -> "im Ruhezustand"
             null -> "wann unbekannt"
             else -> reason
@@ -67,7 +49,5 @@ object Precompiled {
         return String(head, start, end - start, Charsets.ISO_8859_1).takeIf { it.isNotEmpty() }
     }
 
-    /** Kennung des Profil-Formats von Android 9–11: „pro“, Version 010. */
-    private val FORMAT_P = byteArrayOf(0x70, 0x72, 0x6F, 0, 0x30, 0x31, 0x30, 0)
     private const val HEAD_BYTES = 256L * 1024
 }

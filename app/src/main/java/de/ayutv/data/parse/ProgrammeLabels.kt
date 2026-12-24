@@ -62,11 +62,13 @@ object ProgrammeLabels {
 
     private fun compute(p: ProgrammeEntity): ProgrammeLabel {
         val headline = p.headline()
-        val shownPairing = ProgrammeText.pairing(headline.substringBefore(" ("), null)
+        val teams = ProgrammeText.pairing(headline.substringBefore(" ("), null)?.let { Teams.ofPairing(it) }?.takeIf { it.size == 2 }
+        // Gleich hier nachsehen, ob es Länder sind: Die Zeile fragt sonst beim Aufbau danach (Flagge statt Wappen).
+        teams?.forEach { de.ayutv.data.sport.NationalTeams.code(it) }
         return ProgrammeLabel(
             headline = (if (p.isLive()) "🔴 LIVE  " else "") + headline,
             plain = headline,
-            teams = shownPairing?.let { Teams.ofPairing(it) }?.takeIf { it.size == 2 },
+            teams = teams,
             pairing = p.pairing() ?: runCatching { ProgrammeText.scheduleHint?.invoke(p.title, p.subtitle, p.description, p.start, p.stop) }.getOrNull(),
             description = ProgrammeText.description(p.description),
         )

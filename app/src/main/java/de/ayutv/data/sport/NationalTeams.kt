@@ -13,6 +13,10 @@ object NationalTeams {
     /** Zusätze, die nichts am Land ändern („U21“, „Frauen“, „Women“, „(F)“, „Olympia“). */
     private val SUFFIX = Regex("""(?i)\s*(\(.*\)|\bu ?\d{2}\b|\bfrauen\b|\bdamen\b|\bwomen\b|\bwomen's\b|\bladies\b|\bolympia\w*\b|\bnationalmannschaft\b|\bnational team\b|\bteam\b)\s*""")
 
+    // Vor CODES: dessen Aufbau braucht sie schon.
+    private val MARKS = Regex("""\p{M}+""")
+    private val NON_WORD = Regex("""[^a-z0-9]+""")
+
     private val CODES: Map<String, String> = buildMap {
         fun add(code: String, vararg names: String) = names.forEach { put(key(it), code) }
         add("de", "Deutschland", "Germany", "DFB")
@@ -115,14 +119,21 @@ object NationalTeams {
     }
 
     private fun key(name: String): String =
-        Normalizer.normalize(name, Normalizer.Form.NFKD).replace(Regex("""\p{M}+"""), "").lowercase()
-            .replace("ß", "ss").replace(Regex("""[^a-z0-9]+"""), " ").trim()
+        Normalizer.normalize(name, Normalizer.Form.NFKD).replace(MARKS, "").lowercase()
+            .replace("ß", "ss").replace(NON_WORD, " ").trim()
+
+    /** Schon nachgesehene Namen („“ = keine Nationalmannschaft): Jede Zeile der Senderliste fragt beim Aufbau nach beiden Vereinen. */
+    private val seen = object : LinkedHashMap<String, String>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: Map.Entry<String, String>) = size > 500
+    }
 
     /** Länderkürzel (flagcdn) für einen Mannschaftsnamen, wenn es eine Nationalmannschaft ist, sonst null. */
     fun code(team: String): String? {
+        synchronized(seen) { seen[team] }?.let { return it.ifEmpty { null } }
         val bare = team.replace(SUFFIX, " ").trim()
-        if (bare.isEmpty()) return null
-        return CODES[key(bare)]
+        val code = if (bare.isEmpty()) null else CODES[key(bare)]
+        synchronized(seen) { seen[team] = code.orEmpty() }
+        return code
     }
 
     /** Flagge als Bild (PNG, 160 Pixel breit), wenn [team] eine Nationalmannschaft ist. */
