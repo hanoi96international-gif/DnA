@@ -19,6 +19,7 @@ class PrecompiledTest {
         assertEquals("ja, beim Update (speed-profile)", Precompiled.describe("speed-profile", "install-dm"))
         assertTrue(Precompiled.describe("speed-profile", "install").startsWith("noch nicht"))
         assertEquals("ja, im Ruhezustand (speed-profile)", Precompiled.describe("speed-profile", "bg-dexopt"))
+        assertEquals("ja, von der App selbst angestoßen (speed-profile)", Precompiled.describe("speed-profile", "unknown"))
         assertTrue(Precompiled.describe("quicken", "install").startsWith("noch nicht"))
         assertTrue(Precompiled.isTranslated("speed-profile", "bg-dexopt") && Precompiled.isTranslated("speed", null))
         assertTrue(!Precompiled.isTranslated("speed-profile", "install") && !Precompiled.isTranslated("verify", "bg-dexopt"))

@@ -46,7 +46,7 @@ class UpdateInstallTest {
         fail("nach einer Minute noch nicht installiert: ${app.container.updates.state.value}")
     }
 
-    /** Danach, in der installierten Release-Fassung und vom Skript übersetzt: Der Kurzbericht erkennt es. */
+    /** Danach, in der installierten Release-Fassung, die sich im Hintergrund selbst übersetzt hat: Der Kurzbericht erkennt es. */
     @Test
     fun reportsCompilation() {
         val status = Precompiled.status(instrumentation.targetContext).orEmpty()

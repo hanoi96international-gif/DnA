@@ -16,7 +16,9 @@ object Precompiled {
     val supported: Boolean get() = Build.VERSION.SDK_INT in Build.VERSION_CODES.P..Build.VERSION_CODES.R
 
     /** Für den Kurzbericht: ob und wobei diese Fassung übersetzt wurde; null = nicht feststellbar. */
-    fun status(context: Context): String? = read(context)?.let { (filter, reason) -> describe(filter, reason) }
+    fun status(context: Context): String? = read(context)?.let { (filter, reason) ->
+        describe(filter, reason) + if (isTranslated(filter, reason)) "" else SelfCompile.refusal(context)?.let { ", selbst angefragt: „$it“" }.orEmpty()
+    }
 
     /** Läuft die App schon übersetzt? null = nicht feststellbar. Liest eine Datei: nicht im Hauptthread. */
     fun translated(context: Context): Boolean? =
@@ -43,10 +45,12 @@ object Precompiled {
 
     fun describe(filter: String, reason: String?): String = when {
         !isTranslated(filter, reason) ->
-            "noch nicht – das System übersetzt einmal am Tag, wenn das Gerät eine Weile ruht ($filter)"
+            "noch nicht – passiert von selbst, wenn die App eine Weile nicht benutzt wird ($filter)"
         else -> "ja, " + when (reason) {
             "install-dm" -> "beim Update"
             "bg-dexopt" -> "im Ruhezustand"
+            // So nennt Android 11 eine Übersetzung auf Anfrage (siehe [SelfCompile]).
+            "unknown", "cmdline" -> "von der App selbst angestoßen"
             null -> "wann unbekannt"
             else -> reason
         } + " ($filter)"

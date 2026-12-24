@@ -81,8 +81,16 @@ for i in $(seq 1 30); do
   grep -q "de.ayutv/.MainActivity" ci-out/update_reopened.txt && break
   sleep 1
 done
-adb shell cmd package compile -f -m speed-profile de.ayutv || true
-adb logcat -d -v time DnAUpdate:I PackageManager:I PackageInstaller:I PackageInstallerSession:I dex2oat:I ActivityTaskManager:W AndroidRuntime:E '*:S' > ci-out/update_log.txt 2>&1 || true
+# Danach übersetzt sich die App selbst, sobald sie eine Minute nicht zu sehen ist (SelfCompile): Home drücken und zusehen.
+sleep 15
+adb shell input keyevent KEYCODE_HOME
+for i in $(seq 1 90); do
+  adb logcat -d -v time DnASelfCompile:I '*:S' > ci-out/update_compiled.txt 2>&1 || true
+  grep -q "angefragt" ci-out/update_compiled.txt && break
+  sleep 5
+done
+cat ci-out/update_compiled.txt
+adb logcat -d -v time DnASelfCompile:I DnAUpdate:I PackageManager:I PackageInstaller:I PackageInstallerSession:I dex2oat:I ActivityTaskManager:W AndroidRuntime:E '*:S' > ci-out/update_log.txt 2>&1 || true
 timeout 120 adb shell am instrument -w -e class de.ayutv.UpdateInstallTest#reportsCompilation de.ayutv.test/androidx.test.runner.AndroidJUnitRunner | tee ci-out/update_status.txt
 
 # Release-APK (R8-optimiert) über die Debug-Version installieren: gleiche Signatur, Daten bleiben erhalten.
@@ -132,6 +140,7 @@ grep -q "^OK (" ci-out/instrument.txt || { echo "::error::Rundgang im Emulator f
   { echo "::error::Neustart der App bei hängendem Bild-Decoder klappt nicht (siehe restart.txt, restart_log.txt, restart_back.txt)"; status=1; }
 grep -qi 'text="open"' ci-out/update_window.xml || { echo "::error::Update aus der App: nicht installiert oder kein Knopf „Öffnen“ (siehe update_window.xml, update_open.png, update_log.txt)"; status=1; }
 grep -q "de.ayutv/.MainActivity" ci-out/update_reopened.txt || { echo "::error::Update aus der App: „Öffnen“ führt nicht zurück in die App (siehe update_reopened.txt)"; status=1; }
+grep -q "übersetzt: true" ci-out/update_compiled.txt || { echo "::error::Nach dem Update übersetzt sich die App nicht selbst (siehe update_compiled.txt, update_log.txt)"; status=1; }
 grep -q "^OK (" ci-out/update_status.txt || { echo "::error::Kurzbericht erkennt die Übersetzung nicht (siehe update_status.txt)"; status=1; }
 grep -q "FATAL EXCEPTION" ci-out/release_crash.txt && { echo "::error::Release-APK abgestürzt"; status=1; }
 grep -qE "FATAL EXCEPTION|Fatal signal" ci-out/release_play.txt && { echo "::error::Release-APK beim Abspielen abgestürzt"; status=1; }
