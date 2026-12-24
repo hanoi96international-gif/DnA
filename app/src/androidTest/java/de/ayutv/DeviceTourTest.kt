@@ -1136,6 +1136,35 @@ class DeviceTourTest {
                 assertTrue("Falsche Untertitel wurden 'ausgerichtet': $history", !alignedBefore)
             }
         }
+        // 4e2. Spulen, während die Übersetzung den Film kurz anhält: Er läuft an der neuen Stelle weiter. Am 24.12. stand er nach einem
+        // Sprung zurück bis zu 40 s – der Vorlauf wartete auf Zeilen der alten Stelle, die nicht mehr geladen wurden.
+        if (movie != null) section("seek_in_preroll") {
+            // Eigener Schlüssel: keine früher übersetzten Zeilen, sonst gibt es keinen Vorlauf.
+            val request = VodRequest(movie.key + "#vorlauf", HistoryKind.VOD, movie.name, movie.category, movie.poster, movie.url)
+            launchPlayer(PlayerActivity.vodIntent(app, request)).use { scenario ->
+                assertTrue("Film startet nicht", waitFor(25_000) { scenario.read { it.player?.playbackState } == Player.STATE_READY })
+                scenario.onActivity { it.player?.seekTo(120_000) }
+                assertTrue("Film läuft nach dem Spulen nicht", waitFor(20_000) { scenario.read { it.player?.isPlaying } == true })
+                scenario.onActivity { it.loadSubtitles("de") }
+                assertTrue("Übersetzung hält den Film nicht an: ${scenario.read { it.statusHistory.toList() }}",
+                    waitFor(60_000) { scenario.read { it.prerollProgress != null && it.player?.playWhenReady == false } })
+                val held = System.currentTimeMillis()
+                scenario.onActivity { it.player?.seekTo(5_000) }
+                val runs = waitFor(30_000) { scenario.read { it.player?.isPlaying == true && it.prerollProgress == null } }
+                val ms = System.currentTimeMillis() - held
+                val state = scenario.read { "zustand=${it.player?.playbackState} spielt=${it.player?.isPlaying} vorlauf=${it.prerollProgress} stelle=${it.player?.currentPosition}" }
+                log("seek_in_preroll: runs=$runs nach_ms=$ms $state")
+                assertTrue("Film steht nach dem Spulen im Vorlauf der Übersetzung ($ms ms, $state)", runs && ms < 15_000)
+                // Angehalten und gespult: Das Bild der neuen Stelle steht, „lädt …“ darf nicht darüber liegen.
+                scenario.onActivity { it.player?.playWhenReady = false }
+                Thread.sleep(500)
+                scenario.onActivity { it.player?.seekTo(60_000) }
+                val picture = waitFor(20_000) { scenario.read { it.pausedPicture } == true }
+                shot("23d_paused_seek")
+                log("seek_paused: picture=$picture")
+                assertTrue("Angehalten gespult: Das Bild der neuen Stelle fehlt", picture)
+            }
+        }
         // 4f. Schnell hin und her spulen: Bild und Ton müssen danach an derselben Stelle weiterlaufen. Am 23.12. lagen sie nach einem
         // Rücksprung 40 s bzw. 108 s auseinander, weil der alte Lese-Thread seine letzte Probe noch in den neuen Vorrat gab.
         if (movie != null) section("seek_storm") {
@@ -1154,10 +1183,13 @@ class DeviceTourTest {
                     var apart = Long.MAX_VALUE
                     val together = waitFor(20_000) {
                         scenario.read { a ->
+                            // Hier geht es um Bild und Ton: Hält die Übersetzung den Film erst nach dem letzten Sprung an (bis 40 s),
+                            // weiter wie mit OK. Das Spulen mitten im Vorlauf prüft „seek_in_preroll“.
+                            if (a.prerollProgress != null) { log("seek_storm: Vorlauf nach dem Spulen übersprungen"); a.endPreroll() }
                             val dna = a.player as? de.ayutv.player.dna.engine.DnaEnginePlayer
                             val shown = dna?.shownMs ?: -1L
                             val position = dna?.currentPosition ?: -1L
-                            state = "ziel=$target bild=$shown uhr=$position zustand=${dna?.playbackState}"
+                            state = "ziel=$target bild=$shown uhr=$position zustand=${dna?.playbackState} angehalten=${dna?.playWhenReady == false} vorlauf=${a.prerollProgress}"
                             apart = kotlin.math.abs(shown - position)
                             shown >= 0 && dna?.playbackState == Player.STATE_READY && dna.isPlaying && apart < 3_000 && position - target in -2_500L..30_000L
                         }

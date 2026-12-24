@@ -149,6 +149,8 @@ class PlayerActivity : ComponentActivity() {
     var numberInput by mutableStateOf(""); private set
     var message by mutableStateOf<String?>(null); private set
     var buffering by mutableStateOf(true); private set
+    /** Angehalten, und das Bild dieser Stelle steht schon: Der Ton läuft erst beim Weiterschauen los, geladen ist aber alles. */
+    var pausedPicture by mutableStateOf(false); private set
     /** Endgültiger Fehler: Bild schwarz statt des letzten Bildes vom vorigen Sender. */
     var fatalError by mutableStateOf(false); private set
     var showTech by mutableStateOf(false); private set
@@ -863,6 +865,7 @@ class PlayerActivity : ComponentActivity() {
                 p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
                 (p.playbackState == Player.STATE_READY || p.playbackState == Player.STATE_BUFFERING)
             ) watchActiveMs += 1_000
+            pausedPicture = !p.playWhenReady && (dna?.shownMs ?: -1L) >= 0
             sampleNetRate()
             refreshEngineStats()
             if (isLive) {
@@ -7154,6 +7157,13 @@ class PlayerActivity : ComponentActivity() {
                     seekRecheckFrom = newPosition.positionMs
                     speechStable = 0
                 }
+                // Mitten im Vorlauf der Übersetzung gespult: Er wartete weiter auf die Zeilen der alten Stelle, die nach einem Sprung
+                // zurück nie mehr geladen werden – der Film stand bis zu 40 s (Rundgang 24.12., „Film hängt nach dem Spulen“). Wer
+                // spult, will an der neuen Stelle schauen: weiterlaufen lassen, DeepL holt dort gleich seinen eigenen kurzen Vorlauf.
+                if (prerollJob != null && abs(newPosition.positionMs - oldPosition.positionMs) >= PREROLL_SEEK_JUMP_MS) {
+                    subLog("Gespult – Vorlauf der Übersetzung beendet, der Film läuft weiter")
+                    endPreroll()
+                }
                 // Übersetzung mit DeepL: An der neuen Stelle sind die Zeilen noch nicht gelesen. Kurz anhalten, bis
                 // sie übersetzt sind, statt erst Englisch und dann Deutsch zu zeigen.
                 val format = aheadFormat
@@ -7965,6 +7975,8 @@ class PlayerActivity : ComponentActivity() {
         /** Größe des Player-Vorrats beim letzten Start (MB), für den Kurzbericht. */
         @Volatile @JvmStatic var lastBufferBudgetMb = 0
         private const val PREROLL_WINDOW_MS = 60_000L
+        /** Ab so einem Sprung gilt der Vorlauf nicht mehr (kleinere: dieselbe Stelle neu geladen). */
+        private const val PREROLL_SEEK_JUMP_MS = 1_000L
         private const val PREROLL_MAX_MS = 40_000L
         /** So oft wird ein hängender Übersetzer neu gestartet, bevor die Spur im Original bleibt. */
         private const val MAX_TRANSLATOR_RESTARTS = 2

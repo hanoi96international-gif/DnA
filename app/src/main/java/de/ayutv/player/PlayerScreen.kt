@@ -243,7 +243,9 @@ fun PlayerScreen(activity: PlayerActivity) {
             )
         }
 
-        if (activity.buffering && activity.message == null) {
+        // Nicht über einem angehaltenen Bild: Wer anhielt und dann spulte, sah „lädt …“ bis zum Weiterschauen, obwohl das Bild der
+        // neuen Stelle längst stand – ebenso im Vorlauf der Übersetzung, der an derselben Stelle seinen eigenen Hinweis zeigt.
+        if (activity.buffering && activity.message == null && !activity.pausedPicture && activity.prerollProgress == null) {
             Text(
                 "DNA Player  ·  lädt …",
                 modifier = Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(8.dp)).padding(16.dp),
