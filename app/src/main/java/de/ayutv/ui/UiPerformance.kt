@@ -49,10 +49,21 @@ object UiPerformance {
         reduced = automatic || chosen
         prefs = context.getSharedPreferences("ui_performance", Context.MODE_PRIVATE)
         glides = prefs?.getInt(KEY_NO_GLIDE, 0) != de.ayutv.BuildConfig.VERSION_CODE
+        app = context.applicationContext
+        // Fiel die Entscheidung gegen das Gleiten kurz nach einem Update, als die App noch nicht übersetzt war (alles langsamer):
+        // Ist sie es jetzt, zählt sie nicht mehr.
+        if (!glides && prefs?.getBoolean(KEY_JUDGED_EARLY, false) == true) Thread({
+            if (de.ayutv.data.update.Precompiled.translated(context) == true) {
+                prefs?.edit()?.remove(KEY_NO_GLIDE)?.remove(KEY_JUDGED_EARLY)?.apply()
+                glides = true
+            }
+        }, "GlideAgain").start()
     }
 
     // ------------------------------------------------------------------ Gleiten oder springen
 
+    @android.annotation.SuppressLint("StaticFieldLeak") // Die App selbst, kein Bildschirm.
+    private var app: Context? = null
     private var prefs: android.content.SharedPreferences? = null
     /**
      * Gleiten Listen beim Blättern an ihren Platz? Auf einem schwachen Gerät nur, solange es das ohne Auslassen schafft (gemessen,
@@ -72,7 +83,9 @@ object UiPerformance {
     private fun judgeGlide(startNs: Long, skipped: Int) {
         if (!reduced || !glides || startNs > glidingUntil || !judge.frame(skipped)) return
         glides = false
-        prefs?.edit()?.putInt(KEY_NO_GLIDE, de.ayutv.BuildConfig.VERSION_CODE)?.apply()
+        // Läuft im Hintergrund (Handler der Bildmessung), darf also nachlesen.
+        val early = app?.let { de.ayutv.data.update.Precompiled.translated(it) } == false
+        prefs?.edit()?.putInt(KEY_NO_GLIDE, de.ayutv.BuildConfig.VERSION_CODE)?.putBoolean(KEY_JUDGED_EARLY, early)?.apply()
     }
 
     /** Nur für Tests. */
@@ -599,6 +612,8 @@ object UiPerformance {
     private const val SLOW_MS = 25L
     /** In dieser App-Version gleiten Listen nicht mehr (zu langsam). */
     private const val KEY_NO_GLIDE = "no_glide_version"
+    /** Entschieden, solange die App noch nicht übersetzt war. */
+    private const val KEY_JUDGED_EARLY = "no_glide_early"
     /** So lange nach einem Tastendruck gehört ein Bild zum Gleiten der Liste. */
     private const val GLIDE_MS = 160L
     private const val LONG_TASK_MS = 30L

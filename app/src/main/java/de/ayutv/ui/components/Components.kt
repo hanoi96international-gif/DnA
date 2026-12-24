@@ -1,6 +1,5 @@
 package de.ayutv.ui.components
 
-import de.ayutv.data.parse.headline
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -423,7 +422,7 @@ fun EveningCard(
                 }
             }
             Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                val title = remember(programme) { programme.headline().ifEmpty { programme.title } }
+                val title = rememberLabel(programme)?.plain?.ifEmpty { null } ?: programme.title
                 Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     channel.name + " · " + (if (focused) (if (reminded) "OK: Erinnerung weg · lange OK: jetzt" else "OK: erinnern · lange OK: jetzt") else "${formatTime(programme.start)} – ${formatTime(programme.stop)}"),

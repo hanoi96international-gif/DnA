@@ -175,6 +175,15 @@ class PlaylistRepository(
     @Volatile private var importing: Long? = null
     @Volatile private var importJob: kotlinx.coroutines.Job? = null
 
+    /**
+     * Der laufende Import wurde abgebrochen (Playlist gelöscht): hier aufhören. Der Import läuft auf einem eigenen Thread, der
+     * vom Abbruch sonst nichts merkt – [fetch] hielt die gekappte Verbindung für eine Störung und lud alles noch einmal, so
+     * lange blieb die gelöschte Playlist stehen.
+     */
+    private fun stopIfCancelled() {
+        if (importJob?.isActive == false) throw kotlinx.coroutines.CancellationException("Import abgebrochen")
+    }
+
     private suspend fun deleteNow(id: Long) {
         withContext(Dispatchers.IO) {
             db.runInTransaction(Runnable {
@@ -349,7 +358,7 @@ class PlaylistRepository(
                             url = entry.url,
                             added = 0,
                         )
-                        if (vod.size >= BATCH) db.vod().insertAll(vod.drain())
+                        if (vod.size >= BATCH) { stopIfCancelled(); db.vod().insertAll(vod.drain()) }
                     } else {
                         channels += ChannelEntity(
                             key = "${playlist.id}:c:${entry.tvgId ?: entry.name}:${entry.url}",
@@ -365,7 +374,7 @@ class PlaylistRepository(
                             catchupType = entry.catchupType,
                             catchupSource = entry.catchupSource,
                         )
-                        if (channels.size >= BATCH) db.channels().insertAll(channels.drain())
+                        if (channels.size >= BATCH) { stopIfCancelled(); db.channels().insertAll(channels.drain()) }
                     }
                     if (position % 5000 == 0) _state.value = SyncState.Running("${playlist.name}: $position Einträge …")
                 }
@@ -421,7 +430,7 @@ class PlaylistRepository(
                     number = live.number ?: position,
                     catchupDays = live.archiveDays,
                 )
-                if (channels.size >= BATCH) db.channels().insertAll(channels.drain())
+                if (channels.size >= BATCH) { stopIfCancelled(); db.channels().insertAll(channels.drain()) }
             } }
             SparseSync.requireNotLost(position, before, "Sender")
             db.channels().insertAll(channels)
@@ -491,7 +500,7 @@ class PlaylistRepository(
                         url = client.vodUrl(item.streamId, item.extension),
                         added = item.added,
                     )
-                    if (vod.size >= BATCH) db.vod().insertAll(vod.drain())
+                    if (vod.size >= BATCH) { stopIfCancelled(); db.vod().insertAll(vod.drain()) }
                 } }
                 SparseSync.requireNotLost(count, vodBefore, "Filme")
                 db.vod().insertAll(vod)
@@ -531,7 +540,7 @@ class PlaylistRepository(
                         rating = item.rating,
                         added = item.added,
                     )
-                    if (series.size >= BATCH) db.series().insertAll(series.drain())
+                    if (series.size >= BATCH) { stopIfCancelled(); db.series().insertAll(series.drain()) }
                 } }
                 SparseSync.requireNotLost(count, seriesBefore, "Serien")
                 db.series().insertAll(series)
@@ -708,6 +717,7 @@ class PlaylistRepository(
         // Mit „Internet bevorzugen“ kommt das freie EPG zuerst, der Anbieter füllt nur noch auf.
         val sources = if (preferExtra) extra.map { it to true } + own.map { it to false } else own.map { it to false } + extra.map { it to true }
         for ((index, entry) in sources.withIndex()) {
+            stopIfCancelled()
             val (url, isPublic) = entry
             val open = channels.filter { it.id !in covered } +
                 // Ohne die fragliche Kennung: Ein Treffer im freien EPG bekommt dessen Kennung (setEpgId).
@@ -1073,6 +1083,7 @@ class PlaylistRepository(
                     if (p.stop + shift + offset > from && p.start + shift + offset < until) emit(storage, offset)
                 }
                 if (batch.size >= BATCH) {
+                    stopIfCancelled()
                     count += batch.size
                     db.programmes().insertAll(batch.drain())
                     if (count % 10_000 < BATCH) _state.value = SyncState.Running("${playlist.name}: TV-Guide, $count Sendungen …")
@@ -1114,6 +1125,7 @@ class PlaylistRepository(
         val target = File(importDir, name)
         var wait = 2_000L
         repeat(attempts) { attempt ->
+            stopIfCancelled()
             try {
                 val call = importHttp.newCall(Request.Builder().url(url).build())
                 if (limitMinutes > 0) call.timeout().timeout(limitMinutes, TimeUnit.MINUTES)
@@ -1139,10 +1151,9 @@ class PlaylistRepository(
                 }
                 return target
             } catch (e: IOException) {
-                if (attempt == attempts - 1) {
-                    target.delete()
-                    throw e
-                }
+                if (importJob?.isActive == false || attempt == attempts - 1) target.delete()
+                stopIfCancelled()
+                if (attempt == attempts - 1) throw e
                 Thread.sleep(wait)
                 wait *= 3
             }

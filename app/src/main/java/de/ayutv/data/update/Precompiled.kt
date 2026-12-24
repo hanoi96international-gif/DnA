@@ -16,7 +16,13 @@ object Precompiled {
     val supported: Boolean get() = Build.VERSION.SDK_INT in Build.VERSION_CODES.P..Build.VERSION_CODES.R
 
     /** Für den Kurzbericht: ob und wobei diese Fassung übersetzt wurde; null = nicht feststellbar. */
-    fun status(context: Context): String? {
+    fun status(context: Context): String? = read(context)?.let { (filter, reason) -> describe(filter, reason) }
+
+    /** Läuft die App schon übersetzt? null = nicht feststellbar. Liest eine Datei: nicht im Hauptthread. */
+    fun translated(context: Context): Boolean? =
+        if (!supported) null else runCatching { read(context) }.getOrNull()?.let { (filter, reason) -> isTranslated(filter, reason) }
+
+    private fun read(context: Context): Pair<String, String?>? {
         val dir = File(context.applicationInfo.sourceDir ?: return null).parentFile ?: return null
         // Der Ordner lässt sich nicht auflisten, die Dateien darin aber lesen: die möglichen Namen durchprobieren.
         val odex = listOf("arm", "arm64", "x86", "x86_64").map { File(dir, "oat/$it/base.odex") }.firstOrNull { it.canRead() }
@@ -25,15 +31,21 @@ object Precompiled {
             ByteArray(minOf(file.length(), HEAD_BYTES).toInt()).also { file.readFully(it) }
         }
         val filter = value(head, "compiler-filter") ?: return null
-        return describe(filter, value(head, "compilation-reason"))
+        return filter to value(head, "compilation-reason")
     }
 
+    /**
+     * Gewöhnlich installiert („install“) heißt der Modus schon „speed-profile“, ein Profil gibt es da aber noch nicht: Übersetzt ist
+     * dann nichts (nachgesehen auf Android 11: 0,6 MB für 37 MB Programmcode). Bis 0.74.5 stand im Kurzbericht trotzdem „ja“.
+     */
+    fun isTranslated(filter: String, reason: String?): Boolean =
+        filter !in setOf("assume-verified", "extract", "verify", "quicken") && !(filter == "speed-profile" && reason == "install")
+
     fun describe(filter: String, reason: String?): String = when {
-        filter in setOf("assume-verified", "extract", "verify", "quicken") ->
+        !isTranslated(filter, reason) ->
             "noch nicht – das System übersetzt einmal am Tag, wenn das Gerät eine Weile ruht ($filter)"
         else -> "ja, " + when (reason) {
             "install-dm" -> "beim Update"
-            "install" -> "beim Installieren"
             "bg-dexopt" -> "im Ruhezustand"
             null -> "wann unbekannt"
             else -> reason

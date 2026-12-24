@@ -1,5 +1,6 @@
 package de.ayutv.ui.home
 
+import de.ayutv.data.attempt
 import de.ayutv.ui.components.focusNow
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.focus.focusRequester
@@ -111,7 +112,7 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
     var liveSport by remember { mutableStateOf<List<de.ayutv.data.repo.ContentRepository.SportEvent>>(emptyList()) }
     LaunchedEffect(minute / SPORT_REFRESH_MS) {
         val now = System.currentTimeMillis()
-        liveSport = runCatching { content.sportEvents(hours = 1, now = now) }.getOrDefault(emptyList())
+        liveSport = attempt { content.sportEvents(hours = 1, now = now) }.getOrDefault(emptyList())
             .filter { it.programme.start <= now && it.programme.stop > now }
             .distinctBy { it.channel.key } // Schlüssel der Reihe müssen eindeutig sein
             .take(20)
@@ -127,7 +128,8 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
             set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
         }.timeInMillis
         val now = System.currentTimeMillis()
-        primetime = if (now >= evening) emptyList() else runCatching {
+        // attempt: Ein abgelöster Lauf (Favoriten geändert) räumte die Reihe sonst leer, bis der neue fertig war.
+        primetime = if (now >= evening) emptyList() else attempt {
             val channels = (favorites + recentChannels + recommendations.flatMap { it.channels }).distinctBy { it.key }
             val shows = content.nowPlaying(channels, evening + 60_000)
             channels.mapNotNull { c -> c.epgId?.let { shows[it] }?.let { c to it } }
@@ -183,7 +185,7 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
         } ?: (recentChannels.firstOrNull() ?: favorites.firstOrNull())?.let { c ->
             val now = c.epgId?.let { nowMap[it] }
             Spotlight(
-                label = "LIVE · ${c.name}", title = now?.headline()?.ifEmpty { null } ?: c.name,
+                label = "LIVE · ${c.name}", title = now?.let(::readyTitle)?.ifEmpty { null } ?: c.name,
                 subtitle = now?.let { "${formatTime(it.start)} – ${formatTime(it.stop)}" } ?: c.groupTitle,
                 image = now?.icon?.takeIf { it.isNotBlank() }, logo = c.logo,
                 progress = now?.let { p -> ((System.currentTimeMillis() - p.start).toFloat() / (p.stop - p.start).coerceAtLeast(1)).coerceIn(0f, 1f) },
@@ -193,7 +195,7 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
         val sport = liveSport.firstOrNull()?.let { e ->
             val p = e.programme
             Spotlight(
-                label = "LIVE · ${e.channel.name}", title = p.headline().ifEmpty { e.channel.name },
+                label = "LIVE · ${e.channel.name}", title = readyTitle(p).ifEmpty { e.channel.name },
                 subtitle = "${formatTime(p.start)} – ${formatTime(p.stop)}" + if (e.otherChannels > 0) " · auch auf ${e.otherChannels} weiteren Sendern" else "",
                 image = p.icon?.takeIf { it.isNotBlank() }, logo = e.channel.logo,
                 progress = ((System.currentTimeMillis() - p.start).toFloat() / (p.stop - p.start).coerceAtLeast(1)).coerceIn(0f, 1f),
@@ -203,7 +205,7 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
         val evening = primetime.firstOrNull { it.second.icon?.isNotBlank() == true } ?: primetime.firstOrNull()
         val tonight = evening?.let { (c, p) ->
             Spotlight(
-                label = "HEUTE ${formatTime(p.start)} · ${c.name}", title = p.headline().ifEmpty { c.name },
+                label = "HEUTE ${formatTime(p.start)} · ${c.name}", title = readyTitle(p).ifEmpty { c.name },
                 subtitle = p.description?.take(140)?.ifBlank { null } ?: "${formatTime(p.start)} – ${formatTime(p.stop)}",
                 image = p.icon?.takeIf { it.isNotBlank() }, logo = c.logo, progress = null,
                 play = { PlayerActivity.startLive(context, c.key, c.groupTitle) },
@@ -700,3 +702,6 @@ private fun SpotlightCard(spot: Spotlight) {
         }
     }
 }
+
+/** Titel aus den vorbereiteten Texten; bestimmt wird er hier nur, wenn der Spielplan gerade neu kam und sie verworfen sind. */
+private fun readyTitle(p: ProgrammeEntity): String = de.ayutv.data.parse.ProgrammeLabels.cached(p)?.plain ?: p.headline()

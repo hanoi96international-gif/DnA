@@ -50,6 +50,7 @@ import de.ayutv.data.SubtitlePosition
 import de.ayutv.data.AudioOutput
 import de.ayutv.data.BufferProfile
 import de.ayutv.data.Languages
+import de.ayutv.data.attempt
 import de.ayutv.data.record.Recording
 import de.ayutv.data.LiveFormat
 import de.ayutv.data.parse.Episodes
@@ -425,7 +426,11 @@ class PlayerActivity : ComponentActivity() {
             val text = "App neu gestartet, weil der Bild-Decoder hing ($it)"
             statusHistory += text
             de.ayutv.player.dna.engine.DnaLog.w(TAG, text)
-            if (DecoderQuarantine.active(this)) handler.postDelayed({ showNotice(QUARANTINE_TEXT, 20_000) }, 4_000)
+            // Nicht über den Handler: Den räumt der Senderstart leer, bei Live-TV kam der Hinweis deshalb nie.
+            if (DecoderQuarantine.active(this)) lifecycleScope.launch {
+                delay(4_000)
+                showNotice(QUARANTINE_TEXT, 20_000)
+            }
         }
 
         if (hasTouchscreen()) hideSystemBars()
@@ -737,12 +742,11 @@ class PlayerActivity : ComponentActivity() {
     private fun dnaShiftLive(p: de.ayutv.player.dna.engine.DnaEnginePlayer, deltaMs: Long) {
         val ts = dnaTimeshift
         if (ts == null || !ts.hasData) {
-            message = when {
+            showNotice(when {
                 ts != null -> "Zeitversatz startet gerade …"
                 dnaPendingShift != null -> "Zurückspulen erst nach dem Anhalten (Einstellungen → Bedienung → Zwischenspeichern)"
                 else -> "Zurückspulen ist aus (Einstellungen → Bedienung → Live-TV anhalten und zurückspulen)"
-            }
-            handler.postDelayed({ message = null }, 3_000)
+            }, 3_000)
             return
         }
         val now = SystemClock.elapsedRealtime()
@@ -752,10 +756,7 @@ class PlayerActivity : ComponentActivity() {
             return
         }
         val oldest = now - ts.rewindableMs
-        if (target < oldest) {
-            message = "Weiter zurück geht nicht – Anfang des Zwischenspeichers"
-            handler.postDelayed({ message = null }, 3_000)
-        }
+        if (target < oldest) showNotice("Weiter zurück geht nicht – Anfang des Zwischenspeichers", 3_000)
         dnaReopenAt(p, maxOf(target, oldest + 1_000))
     }
 
@@ -1469,6 +1470,36 @@ class PlayerActivity : ComponentActivity() {
         return true
     }
 
+    /**
+     * Live-Sender fallen beim Anbieter oder auf dem Proxy-Weg oft nur kurz aus: in größeren Abständen selbst weiter versuchen,
+     * statt aufzugeben. Umschalten geht jederzeit. (Bis 0.74.5 griff das nie: Die Suche nach einer anderen Fassung gab vorher
+     * auf, und das Bild blieb nach einem Ausfall von einer Minute für immer schwarz.)
+     */
+    private fun retrySlowly(reason: String, errorCode: Int) {
+        val wait = if (isLive) LiveRetry.waitSeconds(slowRetries, errorCode) else null
+        if (wait == null) {
+            fatalError = true
+            message = if (isLive || isPhoneDevice) reason else "$reason\nOK versucht es noch einmal"
+            return
+        }
+        slowRetries++
+        retries = 0
+        presenceNote("Sender liefert nichts, neuer Versuch in $wait s ($slowRetries.)")
+        message = "$reason – neuer Versuch in $wait s (▲▼ anderer Sender)"
+        val generation = streamGeneration
+        handler.postDelayed({
+            if (generation != streamGeneration) return@postDelayed
+            // Alle Fassungen sind ausgefallen, also lag es nicht an ihnen: wieder mit dem gewählten Sender anfangen.
+            failedVariants.clear()
+            val chosen = chosenChannel?.takeIf { it.key != playing?.key && !castingRemote && player?.playWhenReady == true }
+            if (chosen == null) restartStream(keepPaused = true)
+            else {
+                switchingVariant = true
+                try { playChannel(chosen) } finally { switchingVariant = false }
+            }
+        }, wait * 1000L)
+    }
+
     private fun retryLater() {
         val generation = streamGeneration
         handler.postDelayed({ if (generation == streamGeneration) restartStream(keepPaused = true) }, 800L * retries.coerceAtLeast(1))
@@ -1498,6 +1529,9 @@ class PlayerActivity : ComponentActivity() {
     /** Fassungen dieses Senders, die schon ausgefallen sind (beim Wechsel auf die nächste Fassung). */
     private val failedVariants = HashSet<String>()
     private var switchingVariant = false
+    /** Der selbst gewählte Sender – läuft gerade eine Ausweich-Fassung, geht es nach einem Ausfall wieder mit ihm los. */
+    private var chosenChannel: ChannelEntity? = null
+    private val failedChannels = FailedChannels()
     /**
      * Andere Sender mit derselben Übertragung (aus dem Sport-Guide: „auch auf …“). Fallen alle Fassungen des laufenden
      * Senders aus, geht es dort weiter. Gilt, bis man selbst einen anderen Sender wählt.
@@ -1511,11 +1545,16 @@ class PlayerActivity : ComponentActivity() {
      * Sender fällt aus: auf die nächste Fassung desselben Senders wechseln (HD → 4K → SD → Backup), statt
      * nur einen Fehler zu zeigen. Liefert false, wenn es keine gibt (dann zeigt der Aufrufer [reason]).
      */
-    private fun tryNextVariant(reason: String, countFailure: Boolean = true): Boolean {
+    private fun tryNextVariant(
+        reason: String, countFailure: Boolean = true,
+        /** Auch keine andere Fassung läuft: Was dann? Ohne Angabe bleibt [reason] stehen. */
+        exhausted: () -> Unit = { fatalError = true; message = reason },
+    ): Boolean {
         // Diese Fassung ist ausgefallen: beim nächsten Mal weiter hinten einsortieren. Nicht, wenn nur der Decoder dieses
         // Geräts sie nicht schafft ([countFailure] false): Der Sender ist dann in Ordnung – etwa 4K, das das Handy nicht
         // dekodiert, der Fernseher beim Übertragen aber schon. Sonst bekäme auch der Fernseher nur noch HD.
-        if (isLive && countFailure) playing?.let { de.ayutv.data.parse.ChannelQuality.recordFailure(it.key) }
+        // Es zählt erst, wenn gleich danach etwas anderes läuft ([FailedChannels]): Sonst ist die Leitung oder der Anbieter weg.
+        if (isLive && countFailure) playing?.let { failedChannels.failed(it.key, SystemClock.elapsedRealtime()) }
         if (vod != null || (!settings.mergeVariants && alternatives.isEmpty())) return false
         val channel = playing ?: return false
         failedVariants += channel.key
@@ -1529,8 +1568,7 @@ class PlayerActivity : ComponentActivity() {
                 }
             if (generation != streamGeneration || playing?.key != channel.key) return@launch
             if (next == null) {
-                fatalError = true
-                message = reason
+                exhausted()
                 return@launch
             }
             Log.i(TAG, "${channel.name} gestört ($reason), wechsle auf ${next.name}")
@@ -1865,6 +1903,8 @@ class PlayerActivity : ComponentActivity() {
         watchErrorsAtStart = playerErrors
         resetWatchStats()
         if (!switchingVariant) {
+            chosenChannel = channel
+            slowRetries = 0
             failedVariants.clear()
             // Selbst einen anderen Sender gewählt (nicht eine der Ausweich-Übertragungen): kein Ausweichen mehr.
             if (channel.key !in alternatives && playing != null) alternatives = emptyList()
@@ -1882,7 +1922,6 @@ class PlayerActivity : ComponentActivity() {
         streamGeneration++
         resetStreamState()
         retries = 0
-        slowRetries = 0
         triedHls = false
         message = null
         notice = null
@@ -2410,7 +2449,7 @@ class PlayerActivity : ComponentActivity() {
             // Übersetzung ausdrücklich gewählt, aber keine eigene Spur: gleich eine Datei in anderer Sprache (meist
             // Englisch) übersetzen (DeepL bzw. Gerät), statt erst OpenSubtitles in der Zielsprache zu nehmen.
             if (request != null && embeddedSource == null && settings.translationEnabled && chosen == PlayerMemory.SOURCE_TRANSLATE) {
-                val template = runCatching {
+                val template = attempt {
                     container.subtitles.findSource(request.key, request.url, request.title, language, settings, filmInfo()) { subtitleStatus = it }
                 }.onFailure { Log.w(SUBTITLE_TAG, "Vorlage fehlgeschlagen", it) }.getOrNull()
                 if (template != null) {
@@ -2425,7 +2464,7 @@ class PlayerActivity : ComponentActivity() {
             if (request != null) {
                 if (settings.onlineSubtitlesEnabled) subtitleStatus = "Suche Untertitel ($label) …"
                 subtitleSearchStartedAt = SystemClock.elapsedRealtime()
-                val found = runCatching {
+                val found = attempt {
                     container.subtitles.find(request.key, request.url, request.title, language, settings, filmInfo()) { subtitleStatus = it }
                 }.onFailure {
                     Log.w(SUBTITLE_TAG, "Suche fehlgeschlagen", it)
@@ -2472,7 +2511,7 @@ class PlayerActivity : ComponentActivity() {
             }
             // 5. Vorlage (gespeichert oder online) vorausschauend übersetzen
             if (request != null) {
-                val template = runCatching {
+                val template = attempt {
                     container.subtitles.findSource(request.key, request.url, request.title, language, settings, filmInfo()) { subtitleStatus = it }
                 }.onFailure { Log.w(SUBTITLE_TAG, "Vorlage fehlgeschlagen", it) }.getOrNull()
                 if (template != null) {
@@ -2617,8 +2656,7 @@ class PlayerActivity : ComponentActivity() {
         container.epgOverrides.set(channel.key, guideId)
         epgPicker = false
         closeOverlay()
-        message = if (guideId == null) "Zuordnung zurückgesetzt – TV-Guide wird neu geladen …" else "TV-Guide wird neu zugeordnet …"
-        handler.postDelayed({ message = null }, 3_000)
+        showNotice(if (guideId == null) "Zuordnung zurückgesetzt – TV-Guide wird neu geladen …" else "TV-Guide wird neu zugeordnet …", 3_000)
         container.scope.launch {
             container.playlists.syncEpg(channel.playlistId)
             container.content.channel(channel.key)?.let { fresh -> withContext(Dispatchers.Main) { if (current?.key == fresh.key) loadChannelInfo(fresh) } }
@@ -2813,7 +2851,9 @@ class PlayerActivity : ComponentActivity() {
         }
         val (group, index) = source
         val format = group.getTrackFormat(index)
-        selectTrack(group, index)
+        // Nur die Vorlage: Gemerkt wird die gewünschte Sprache. Sonst zeigte die nächste Folge die Spur in der Fremdsprache.
+        selectTrack(group, index, remember = false)
+        if (vod != null) memoryKey()?.let { key -> container.playerMemory.update(key) { it.copy(text = null, load = target) } }
         liveSourceLanguage = Languages.normalize(format.language)
         unlabelledTexts.clear()
         cueTranslations.clear()
@@ -4378,7 +4418,7 @@ class PlayerActivity : ComponentActivity() {
                 if (compareCandidates(language, references, 0)) return@launch
             }
             var problem: String? = null
-            val found = runCatching { container.subtitles.find(request.key, request.url, request.title, language, settings, filmInfo()) }
+            val found = attempt { container.subtitles.find(request.key, request.url, request.title, language, settings, filmInfo()) }
                 .onFailure { Log.w(SUBTITLE_TAG, "Suche fehlgeschlagen", it); problem = describeOnlineProblem(it) }.getOrNull()
             if (found != null) {
                 attachLoaded(language, found)
@@ -4388,7 +4428,7 @@ class PlayerActivity : ComponentActivity() {
             // Sprache (meist Englisch, davon gibt es viele, sie passen oft zur Fassung) übersetzen – mit DeepL bzw. Gerät.
             if (settings.translationEnabled) {
                 de.ayutv.data.repo.SubtitleJournal.add("Keine weitere Datei in $language – übersetze eine Vorlage")
-                val template = runCatching {
+                val template = attempt {
                     container.subtitles.findSource(request.key, request.url, request.title, language, settings, filmInfo()) { subtitleStatus = it }
                 }.onFailure { problem = describeOnlineProblem(it) }.getOrNull()
                 if (template != null) {
@@ -4721,7 +4761,8 @@ class PlayerActivity : ComponentActivity() {
 
     // ---------------------------------------------------------------- Spuren (Audio/Untertitel)
 
-    fun selectTrack(group: Tracks.Group, index: Int) {
+    /** Spur wählen. [remember]: als Wahl für diesen Sender bzw. diese Serie merken (nicht, wenn die Spur nur Vorlage zum Übersetzen ist). */
+    fun selectTrack(group: Tracks.Group, index: Int, remember: Boolean = true) {
         val p = player ?: return
         p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(group.type, false)
@@ -4736,6 +4777,7 @@ class PlayerActivity : ComponentActivity() {
             textDisabled = false
             stopLiveTranslation()
         }
+        if (!remember) return
         // Für diesen Sender / diese Serie merken.
         val language = group.getTrackFormat(index).language?.takeIf { it != "und" }
         if (language != null) memoryKey()?.let { key ->
@@ -5085,7 +5127,7 @@ class PlayerActivity : ComponentActivity() {
             if (switching && vod == null && channel != null && running != null && running.liveWindow && castMode == CastMode.RELAY &&
                 de.ayutv.data.net.LgWebOs.isLg(renderer.name)
             ) {
-                val target = runCatching { container.content.bestForSport(channel) }.getOrDefault(channel)
+                val target = attempt { container.content.bestForSport(channel) }.getOrDefault(channel)
                 // Die eigene Liste nimmt HLS wie TS: immer im laufenden Mediaplayer umschalten (1–3 s statt Neustart).
                 val switchUrl = if (running.isHlsSource) {
                     de.ayutv.data.net.DlnaCast.liveUrls(target.url).firstOrNull { it.substringBefore('?').endsWith(".m3u8") } ?: target.url
@@ -5120,7 +5162,7 @@ class PlayerActivity : ComponentActivity() {
             releaseCastRelay()
             // Volle Bildqualität: beim Sender die beste Fassung (4K/UHD vor Full HD, auch wenn das Handy eine kleinere
             // spielt), als Original-Stream ohne Umwandlung; Filme in der Originaldatei.
-            val best = channel?.takeIf { vod == null }?.let { runCatching { container.content.bestForSport(it) }.getOrDefault(it) }
+            val best = channel?.takeIf { vod == null }?.let { attempt { container.content.bestForSport(it) }.getOrDefault(it) }
             val title = vod?.title ?: best?.name ?: "DnA-TV"
             val source = vod?.url ?: best!!.url
             val agent = best?.userAgent ?: settings.userAgent
@@ -5420,8 +5462,9 @@ class PlayerActivity : ComponentActivity() {
         castJob?.cancel()
         castStatus = "Schalte um auf ${channel.name} …"
         castJob = lifecycleScope.launch {
-            val best = runCatching { container.content.bestForSport(channel) }.getOrDefault(channel)
-            runCatching {
+            // Schnell weitergeschaltet: Der abgelöste Auftrag hört hier auf, statt „nicht erreichbar“ zu melden.
+            val best = attempt { container.content.bestForSport(channel) }.getOrDefault(channel)
+            attempt {
                 client.play(de.ayutv.data.remote.RemotePlay(live = true, url = best.url, title = best.name, image = best.logo, userAgent = best.userAgent ?: settings.userAgent))
             }.onSuccess { castStatus = "${channel.name} läuft" }
                 .onFailure { castStatus = "Fernseher: ${it.message ?: "nicht erreichbar"}" }
@@ -6034,8 +6077,7 @@ class PlayerActivity : ComponentActivity() {
         val main = playing
         // Konto mit nur einer Verbindung: Zwei Sender desselben Anbieters gleichzeitig gehen nicht.
         if (main != null && main.playlistId == channel.playlistId && container.accountLimits.maxConnections(channel.playlistId) == 1) {
-            message = "Dein Konto erlaubt nur 1 Verbindung: zwei Sender gleichzeitig gehen bei diesem Anbieter nicht."
-            handler.postDelayed({ message = null }, 8_000)
+            showNotice("Dein Konto erlaubt nur 1 Verbindung: zwei Sender gleichzeitig gehen bei diesem Anbieter nicht.", 8_000)
             return
         }
         pipAgent = channel.userAgent ?: settings.userAgent
@@ -6049,10 +6091,9 @@ class PlayerActivity : ComponentActivity() {
                     }
                     val limit = Regex("HTTP (\\d+)").find(error.message.orEmpty())?.groupValues?.get(1)?.toIntOrNull()
                     closePip()
-                    message = if (limit != null && limit in 400..499) {
+                    showNotice(if (limit != null && limit in 400..499) {
                         "Zweiter Sender abgelehnt (HTTP $limit) – vermutlich erlaubt das Konto nur eine Verbindung."
-                    } else "Zweites Bild nicht möglich: ${error.errorCodeName}"
-                    handler.postDelayed({ message = null }, 8_000)
+                    } else "Zweites Bild nicht möglich: ${error.errorCodeName}", 8_000)
                 }
                 override fun onPlaybackStateChanged(state: Int) {
                     if (state == Player.STATE_READY) pipRetries = 0
@@ -6224,7 +6265,8 @@ class PlayerActivity : ComponentActivity() {
                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).clearOverridesOfType(C.TRACK_TYPE_TEXT).build()
                 textDisabled = true
             }
-            text != null && externalLanguage == null && hasTextTrack(text) -> selectTextLanguage(text)
+            // „Aus“ gilt bei Sendern für alle: auch für den, bei dem früher einmal eine Spur gewählt wurde.
+            text != null && externalLanguage == null && (!isLive || settings.liveSubtitlesAuto) && hasTextTrack(text) -> selectTextLanguage(text)
         }
     }
 
@@ -6986,6 +7028,7 @@ class PlayerActivity : ComponentActivity() {
             if (small == null || playing?.key != channel.key) return@launch
             switchingVariant = true
             try { playChannel(small) } finally { switchingVariant = false }
+            chosenChannel = small
         }
     }
 
@@ -7025,6 +7068,9 @@ class PlayerActivity : ComponentActivity() {
                 if (message != notice) message = null
                 everReady = true
                 fatalError = false
+                if (isLive && !timeshifted) playing?.let { channel ->
+                    failedChannels.works(channel.key, SystemClock.elapsedRealtime()).forEach { de.ayutv.data.parse.ChannelQuality.recordFailure(it) }
+                }
                 if (!isLive) maybeAutoSubtitles()
             }
             if (state == Player.STATE_ENDED && !isLive && shadowing) {
@@ -7255,20 +7301,7 @@ class PlayerActivity : ComponentActivity() {
                             (if (streamViaProxy()) " (Anbieter oder Proxy-Weg)" else " (Anbieter)")
                         else -> "Stream nicht verfügbar (${error.errorCodeName})"
                     }.let { base -> de.ayutv.data.net.AppProxy.recentFailure()?.let { "$it (Einstellungen → Netz & Daten → Proxy)" } ?: base }
-                    if (tryNextVariant(reason)) return
-                    // Live-Sender fallen beim Anbieter oft nur kurz aus: in größeren Abständen selbst weiter versuchen,
-                    // statt aufzugeben. Umschalten geht jederzeit.
-                    if (isLive && slowRetries < SLOW_RETRY_SECONDS.size && error.errorCode !in NO_SLOW_RETRY) {
-                        val wait = SLOW_RETRY_SECONDS[slowRetries++]
-                        retries = 0
-                        statusHistory += "Sender liefert nichts, neuer Versuch in $wait s (${slowRetries}/${SLOW_RETRY_SECONDS.size})"
-                        message = "$reason – neuer Versuch in $wait s (▲▼ anderer Sender)"
-                        val generation = streamGeneration
-                        handler.postDelayed({ if (generation == streamGeneration) restartStream(keepPaused = true) }, wait * 1000L)
-                        return
-                    }
-                    fatalError = true
-                    message = if (isLive || isPhoneDevice) reason else "$reason\nOK versucht es noch einmal"
+                    if (!tryNextVariant(reason) { retrySlowly(reason, error.errorCode) }) retrySlowly(reason, error.errorCode)
                 }
             }
         }
@@ -7876,10 +7909,6 @@ class PlayerActivity : ComponentActivity() {
         private const val BEACON_LINES = 14
         /** So lange vor dem Ende einer Folge die Untertitel der nächsten suchen. */
         private const val NEXT_SUBTITLE_PREFETCH_MS = 150_000L
-        /** Nach den schnellen Versuchen: Live-Sender noch so oft in diesen Abständen neu versuchen (zusammen gut 1,5 Minuten). */
-        private val SLOW_RETRY_SECONDS = intArrayOf(10, 20, 30, 45)
-        /** Ablehnung durch den Anbieter (Konto, Verbindungen): langes Warten hilft nicht. */
-        private val NO_SLOW_RETRY = setOf(PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS)
         private const val ZAP_BURST_MS = 600L
         /** So lange läuft ein Sender, bevor sein TV-Guide mit der Sendung im Strom verglichen wird. */
         private const val GUIDE_CHECK_DELAY_MS = 12_000L

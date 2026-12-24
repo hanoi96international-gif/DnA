@@ -1,5 +1,6 @@
 package de.ayutv.ui.sport
 
+import de.ayutv.data.attempt
 import de.ayutv.ui.components.focusNow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.background
@@ -138,7 +139,8 @@ fun SportScreen() {
     // nicht. Beim Öffnen und mit der Liste neu; geladen wird höchstens stündlich (siehe LiveScores.current).
     var scores by remember { mutableStateOf<List<de.ayutv.data.sport.LiveScores.Match>>(emptyList()) }
     LaunchedEffect(minute / SPORT_REFRESH_MS) {
-        scores = runCatching { container.liveScores.current() }.getOrDefault(emptyList())
+        // Kein Netz: die bisherigen Paarungen behalten.
+        scores = attempt { container.liveScores.current() }.getOrDefault(scores)
         de.ayutv.data.sport.MatchHints.update(scores)
     }
     /**

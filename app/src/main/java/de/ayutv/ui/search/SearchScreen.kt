@@ -1,6 +1,5 @@
 package de.ayutv.ui.search
 
-import de.ayutv.data.parse.headline
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -299,7 +298,7 @@ private fun ProgrammeResult(programme: ProgrammeEntity, channelName: String?, on
                 color = if (live) AyuColors.Live else AyuColors.TextSecondary,
                 fontSize = 13.sp,
             )
-            Text(programme.headline(), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(de.ayutv.ui.components.rememberLabel(programme)?.plain ?: programme.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(channelName ?: programme.channelEpgId, color = AyuColors.TextSecondary, fontSize = 13.sp, maxLines = 1)
         }
     }

@@ -731,7 +731,7 @@ class Mp4Demuxer(
         }
         Codec.TX3G -> {
             val length = if (data.size >= 2) ((data[0].toInt() and 0xFF) shl 8) or (data[1].toInt() and 0xFF) else 0
-            Sample(track, data.copyOfRange(2, (2 + length).coerceAtMost(data.size)), timeUs, true)
+            Sample(track, if (data.size <= 2) ByteArray(0) else data.copyOfRange(2, (2 + length).coerceAtMost(data.size)), timeUs, true)
         }
         Codec.WEBVTT -> Sample(track, webvttText(data).toByteArray(), timeUs, true)
         else -> Sample(track, data, timeUs, keyframe)
@@ -847,7 +847,7 @@ class Mp4Demuxer(
                     while (inner + 8 <= pos + size) {
                         val s = ((data[inner].toInt() and 0xFF) shl 24) or ((data[inner + 1].toInt() and 0xFF) shl 16) or ((data[inner + 2].toInt() and 0xFF) shl 8) or (data[inner + 3].toInt() and 0xFF)
                         val t = String(data, inner + 4, 4, Charsets.ISO_8859_1)
-                        if (s < 8) break
+                        if (s < 8 || s > pos + size - inner) break
                         if (t == "payl") lines += String(data, inner + 8, s - 8, Charsets.UTF_8)
                         inner += s
                     }

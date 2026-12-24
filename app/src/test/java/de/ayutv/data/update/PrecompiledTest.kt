@@ -17,8 +17,10 @@ class PrecompiledTest {
         assertNull(Precompiled.value(compiled, "filter"))
         assertNull(Precompiled.value(ByteArray(5), "compiler-filter"))
         assertEquals("ja, beim Update (speed-profile)", Precompiled.describe("speed-profile", "install-dm"))
-        assertEquals("ja, beim Installieren (speed-profile)", Precompiled.describe("speed-profile", "install"))
+        assertTrue(Precompiled.describe("speed-profile", "install").startsWith("noch nicht"))
         assertEquals("ja, im Ruhezustand (speed-profile)", Precompiled.describe("speed-profile", "bg-dexopt"))
         assertTrue(Precompiled.describe("quicken", "install").startsWith("noch nicht"))
+        assertTrue(Precompiled.isTranslated("speed-profile", "bg-dexopt") && Precompiled.isTranslated("speed", null))
+        assertTrue(!Precompiled.isTranslated("speed-profile", "install") && !Precompiled.isTranslated("verify", "bg-dexopt"))
     }
 }
