@@ -48,10 +48,11 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
         val process = processName()
         CrashReport.install(this, process)
         // Der Übersetzer-Prozess braucht nichts davon (keine Datenbank, keine Synchronisierung).
-        if (process.endsWith(":mt")) return
+        if (process.endsWith(":mt")) return DispatcherNudge.start { 2_000 }
         // Der Neustart-Prozess auch nicht: Er beendet nur die App und öffnet sie wieder.
         if (process.endsWith(":restart")) return
         AppTime.follow(this)
+        DispatcherNudge.start { if (visible || openPlayers > 0) 2_000 else 10_000 }
         de.ayutv.ui.UiPerformance.init(this)
         de.ayutv.data.repo.OpenSubtitlesQuota.init(this)
         de.ayutv.data.translate.DeepLUsage.init(this)

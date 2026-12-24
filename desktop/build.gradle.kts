@@ -45,6 +45,7 @@ sourceSets {
         kotlin.srcDir("../app/src/main/java")
         kotlin.include(
             "de/ayutv/desktop/**",
+            "de/ayutv/DispatcherNudge.kt",
             "de/ayutv/data/parse/M3uParser.kt",
             "de/ayutv/data/parse/XtreamParsing.kt",
             "de/ayutv/data/parse/XmltvParser.kt",
