@@ -35,7 +35,7 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
         if (container.recordings.running || de.ayutv.player.CastService.relay != null) return
         de.ayutv.player.dna.engine.DnaLog.w("AyuApp", "Bild-Decoder hängt, App nicht zu sehen: Prozess endet, damit Android ihn abräumt")
         runCatching { de.ayutv.data.Diagnostics.saveDecoderHang(this, de.ayutv.player.dna.engine.DnaEngineCore.journal().takeLast(120)) }
-        android.os.Process.killProcess(android.os.Process.myPid())
+        de.ayutv.player.AppRestart.end()
     }
 
     override fun onCreate() {

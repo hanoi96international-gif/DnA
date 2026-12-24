@@ -65,6 +65,17 @@ python3 "$here/make-pgs.py" subs.en.sup && ffmpeg -loglevel error -y -f lavfi -i
   -i subs.dvb.ts -t 90 -map 0 -map 1 -map 2 -c:v libx264 -preset veryfast -b:v 1500k -g 50 -pix_fmt yuv420p -c:a mp2 -b:a 192k \
   -c:s copy -metadata:s:s:0 language=deu -f mpegts dvbsub.ts || echo "DVB-Untertitel-Testsender konnte nicht erzeugt werden"
 
+# Alte Filme als AVI: XviD mit B-Bildern und MP3 (wechselnde Datenrate), DivX 3 mit AC-3, H.264 mit AC-3, und einer ohne
+# Verzeichnis (abgebrochener Download).
+avi() { ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=$2:rate=$3" -f lavfi -i "sine=frequency=620:sample_rate=48000" -t 40 -pix_fmt yuv420p "${@:4}" "movie/test/test/$1.avi"; }
+avi 3001 720x400 24000/1001 -c:v mpeg4 -vtag XVID -bf 2 -g 120 -b:v 1200k -c:a libmp3lame -q:a 4 -ac 2
+avi 3002 640x352 25 -c:v msmpeg4 -g 100 -b:v 1000k -c:a ac3 -b:a 192k -ac 2
+avi 3003 1280x720 24 -c:v libx264 -preset veryfast -bf 3 -g 96 -c:a ac3 -b:a 384k -ac 6
+python3 - <<'PY'
+data = open("movie/test/test/3001.avi", "rb").read()
+open("movie/test/test/3004.avi", "wb").write(data[:data.rindex(b"idx1")])
+PY
+
 # Echte Tonspuren aus den offiziellen Media3-Testdaten (DTS, DTS-HD MA, DTS:X, Dolby Atmos).
 # Unverändert vervielfacht (-c copy), damit die Wiedergabe lange genug für die Prüfung läuft.
 media3=https://raw.githubusercontent.com/androidx/media/1.11.1/libraries/test_data/src/test/assets/media
@@ -113,6 +124,14 @@ http://10.0.2.2:8000/movie/test/test/2003.mkv
 http://10.0.2.2:8000/movie/test/test/1003.mkv
 #EXTINF:-1 group-title="Filme Test",Bilduntertitel Test (2024)
 http://10.0.2.2:8000/movie/test/test/1004.mkv
+#EXTINF:-1 group-title="Filme Test",Avitest XviD mit MP3 (2003)
+http://10.0.2.2:8000/movie/test/test/3001.avi
+#EXTINF:-1 group-title="Filme Test",Avitest DivX 3 mit AC3 (2001)
+http://10.0.2.2:8000/movie/test/test/3002.avi
+#EXTINF:-1 group-title="Filme Test",Avitest H264 mit AC3 5.1 (2008)
+http://10.0.2.2:8000/movie/test/test/3003.avi
+#EXTINF:-1 group-title="Filme Test",Avitest ohne Verzeichnis (2004)
+http://10.0.2.2:8000/movie/test/test/3004.avi
 M3U
 
 python3 - <<'PY'

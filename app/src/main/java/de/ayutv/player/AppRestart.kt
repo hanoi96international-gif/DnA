@@ -45,6 +45,9 @@ internal object AppRestart {
     /** Austauschbar für den Rundgang: Dort darf der Prozess nicht enden. */
     @Volatile var open: (Activity, Intent) -> Unit = { activity, intent -> activity.startActivity(intent) }
 
+    /** Prozess beenden, damit Android einen hängenden Decoder abräumt (im Rundgang ausgetauscht, sonst endete er mit). */
+    @Volatile var end: () -> Unit = { android.os.Process.killProcess(android.os.Process.myPid()) }
+
     private fun prefs(context: Context) = context.getSharedPreferences("app_restart", Context.MODE_PRIVATE)
     private const val LAST = "last"
 }
