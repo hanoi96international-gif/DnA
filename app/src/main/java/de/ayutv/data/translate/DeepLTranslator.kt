@@ -151,8 +151,11 @@ class DeepLTranslator(
                 val text = response.body.string()
                 when (response.code) {
                     200 -> {
-                        val out = Json.parseToJsonElement(text).jsonObject["translations"]?.jsonArray
-                            ?.map { it.jsonObject["text"]?.jsonPrimitive?.content.orEmpty() }.orEmpty()
+                        // Eine Anmeldeseite (Hotel-WLAN) antwortet auch mit 200: wie „unvollständig“ behandeln, damit das Gerät einspringt.
+                        val out = runCatching {
+                            Json.parseToJsonElement(text).jsonObject["translations"]?.jsonArray
+                                ?.map { it.jsonObject["text"]?.jsonPrimitive?.content.orEmpty() }
+                        }.getOrNull().orEmpty()
                         if (out.size != texts.size) throw IOException("DeepL: unvollständige Antwort")
                         problem = null
                         DeepLUsage.record(purpose, texts.sumOf { it.length }.toLong())

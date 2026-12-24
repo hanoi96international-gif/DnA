@@ -135,7 +135,7 @@ fun HomeScreen(app: AppState) {
             is HomeItem.Rec -> listOf(
                 MenuItem("▶ Abspielen") { open(item) },
                 MenuItem(if (item.recording.state == de.ayutv.desktop.data.Recording.RUNNING) "⏹ Aufnahme beenden" else "🗑 Löschen") {
-                    app.removeRecording(item.recording, deleteFile = item.recording.state != de.ayutv.desktop.data.Recording.RUNNING)
+                    askRemoveRecording(app, item.recording, { dialog = it }) { dialog = null }
                 },
             )
         }

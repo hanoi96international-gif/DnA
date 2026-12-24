@@ -38,6 +38,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.ayutv.ui.components.ClickableSurfaceDefaults
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import de.ayutv.data.attempt
 import de.ayutv.data.profile.Profile
 import de.ayutv.data.profile.Profiles
 import de.ayutv.ui.LocalContainer
@@ -79,13 +80,19 @@ fun ProfilePicker(onClose: () -> Unit) {
     var pendingDelete by remember { mutableStateOf<String?>(null) }
     val first = remember { FocusRequester() }
 
+    suspend fun switch(p: Profile, pin: String? = null) {
+        attempt { profiles.switchTo(p, pin) }
+            .onSuccess { if (it) onClose() else info = "Falsche PIN" }
+            .onFailure { info = "Das Profil lässt sich gerade nicht wechseln (Speicher voll?)" }
+    }
+
     fun choose(p: Profile) {
         scope.launch {
             if (profiles.needsPin()) {
                 pinFor = p
                 return@launch
             }
-            if (profiles.switchTo(p)) onClose()
+            switch(p)
         }
     }
 
@@ -158,7 +165,7 @@ fun ProfilePicker(onClose: () -> Unit) {
                 TvTextField(pin, { pin = it.filter(Char::isDigit).take(8) }, "PIN", Modifier.fillMaxWidth(), password = true, keyboardType = KeyboardType.NumberPassword)
                 Button(onClick = {
                     scope.launch {
-                        if (profiles.switchTo(target, pin)) onClose() else info = "Falsche PIN"
+                        switch(target, pin)
                     }
                 }) { Text("Wechseln") }
             }

@@ -480,6 +480,45 @@ class DeviceTourTest {
             }
         }
 
+        // Senderliste auf dem schwachen Stick: Ein Tastendruck ändert die Markierung und danach einmal die Infospalte. Titel und Partien
+        // dürfen dafür nicht in der Oberfläche entstehen (Kurzbericht 24.12., 11:53: über 0,2 s je Sport-Sendung).
+        section("ui_live_frames") {
+            de.ayutv.ui.UiPerformance.force(true)
+            de.ayutv.ui.UiPerformance.forceGlide(false)
+            val frames = java.util.concurrent.atomic.AtomicInteger()
+            val listener = android.view.Window.OnFrameMetricsAvailableListener { _, _, dropped -> frames.addAndGet(1 + dropped) }
+            val onMain = java.util.concurrent.atomic.AtomicInteger()
+            val hint = de.ayutv.data.parse.ProgrammeText.scheduleHint
+            de.ayutv.data.parse.ProgrammeText.scheduleHint = { title, subtitle, description, start, stop ->
+                if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) onMain.incrementAndGet()
+                hint?.invoke(title, subtitle, description, start, stop)
+            }
+            try {
+                ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                    Thread.sleep(3_000)
+                    key(KeyEvent.KEYCODE_DPAD_DOWN); key(KeyEvent.KEYCODE_DPAD_CENTER); Thread.sleep(1_500)
+                    key(KeyEvent.KEYCODE_DPAD_RIGHT); Thread.sleep(2_500)
+                    scenario.onActivity { it.window.addOnFrameMetricsAvailableListener(listener, android.os.Handler(it.mainLooper)) }
+                    Thread.sleep(1_000)
+                    val idle = frames.getAndSet(0)
+                    repeat(2) {
+                        key(KeyEvent.KEYCODE_DPAD_DOWN); Thread.sleep(700)
+                        key(KeyEvent.KEYCODE_DPAD_UP); Thread.sleep(700)
+                    }
+                    val drawn = frames.get()
+                    shot("02r_live_keys")
+                    log("ui_live_frames: $drawn Bilder für 4 Tasten (ohne Taste $idle in 1 s), Partien im Hauptthread bestimmt: ${onMain.get()}")
+                    assertTrue("kein Bild für 4 Tasten: Die Senderliste reagiert nicht", drawn >= 4)
+                    assertTrue("$drawn Bilder für 4 Tasten", drawn <= 32 + 3 * idle)
+                    assertEquals("Partien im Hauptthread bestimmt", 0, onMain.get())
+                }
+            } finally {
+                de.ayutv.data.parse.ProgrammeText.scheduleHint = hint
+                de.ayutv.ui.UiPerformance.forceGlide(true)
+                de.ayutv.ui.UiPerformance.force(false)
+            }
+        }
+
         // Player öffnen und nach verschieden langer Zeit verlassen, so wie auf dem Fernseher (die Menüs bleiben sichtbar, bis er steht;
         // er schließt, sobald sie stehen). Er muss immer schließen – auch wenn er noch gar nichts geladen hatte.
         section("player_handover") {

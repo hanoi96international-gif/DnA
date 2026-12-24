@@ -48,14 +48,32 @@ object Teams {
     fun keywords(text: String): Set<String> = words(text).filter { it !in GENERIC && it.length >= 4 }.toSet()
 
     /** Text als Wortmenge, klein, ohne Akzente; „Schüco-Arena“ ergibt zusätzlich „schucoarena“ (Wörter verbunden). */
-    fun textWords(text: String): Set<String> {
+    fun textWords(text: String): Set<String> = remembered(joinedWords, text) {
         val plain = words(text)
         val joined = Normalizer.normalize(text.lowercase().replace("ß", "ss"), Normalizer.Form.NFKD).replace(MARKS, "")
             .split(Regex("""\s+""")).map { it.replace(NON_WORD, "") }.filter { it.isNotEmpty() }
-        return plain + joined
+        plain + joined
     }
 
-    private fun words(text: String): Set<String> =
+    private fun words(text: String): Set<String> = remembered(singleWords, text) {
         Normalizer.normalize(text.lowercase().replace("ß", "ss"), Normalizer.Form.NFKD).replace(MARKS, "")
             .split(NON_WORD).filter { it.isNotEmpty() }.toSet()
+    }
+
+    /**
+     * Wörter kurzer Texte (Vereins-, Stadion- und Städtenamen) gemerkt: Jede Sport-Sendung wird mit dem ganzen Spielplan verglichen,
+     * dabei kommen dieselben Namen immer wieder (Kurzbericht 24.12., 11:53: über 0,2 s je Sendung).
+     */
+    private val singleWords = WordCache()
+    private val joinedWords = WordCache()
+
+    private class WordCache : LinkedHashMap<String, Set<String>>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: Map.Entry<String, Set<String>>) = size > 1_500
+    }
+
+    private inline fun remembered(cache: WordCache, text: String, compute: () -> Set<String>): Set<String> {
+        if (text.length > 60) return compute()
+        synchronized(cache) { cache[text] }?.let { return it }
+        return compute().also { synchronized(cache) { cache[text] = it } }
+    }
 }

@@ -24,6 +24,8 @@ object TsSplitter {
     private const val JUMP_AHEAD_SECONDS = 10.0
     /** So viele Paketanfänge im richtigen Abstand müssen nach einem Aussetzer aufeinander folgen. */
     private const val RESYNC_PACKETS = 3
+    /** So viel muss da sein, bevor feststeht, dass gar kein TS kommt: Die erste Lieferung kann mitten im Paket beginnen und winzig sein. */
+    private const val MIN_JUDGED = 64 * PACKET
     /** So viel ohne Schnittstelle: Der Strom lässt sich nicht teilen (siehe [Progressive.unusable]). */
     private const val MAX_HELD = 48 * 1024 * 1024
 
@@ -144,7 +146,7 @@ object TsSplitter {
                     // Aus dem Tritt (Aussetzer beim Anbieter): bis zum nächsten Paketanfang weglassen. Früher galt der Strom
                     // ab hier nicht mehr als TS, und es kam kein Teil mehr heraus.
                     if (!resync(o)) {
-                        if (scanned == 0 && emitted == 0) plain = true
+                        if (scanned == 0 && emitted == 0 && size >= MIN_JUDGED) plain = true
                         return out
                     }
                     packets = size / PACKET

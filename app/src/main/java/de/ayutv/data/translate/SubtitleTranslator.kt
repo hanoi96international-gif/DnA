@@ -1,6 +1,7 @@
 package de.ayutv.data.translate
 
 import android.content.Context
+import de.ayutv.data.attempt
 import de.ayutv.data.repo.Translator
 
 /**
@@ -31,7 +32,7 @@ class SubtitleTranslator(private val base: Translator, private val names: Set<St
             p != null && p.first.isNotBlank() && p.second.isNotBlank() && SubtitleContext.isShort(texts[i]) && !SubtitleContext.isShort(p.first)
         }
         if (short.isEmpty()) return out
-        val combined = runCatching {
+        val combined = attempt {
             translateProtected(short.map { SubtitleContext.joined(previous[it]!!.first, texts[it]) }, target, source, fallback = false)
         }.getOrNull() ?: return out
         short.forEachIndexed { k, i ->

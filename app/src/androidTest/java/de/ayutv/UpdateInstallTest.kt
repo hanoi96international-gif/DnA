@@ -7,8 +7,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import de.ayutv.data.update.Precompiled
 import de.ayutv.data.update.Updater
-import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
@@ -29,9 +27,9 @@ class UpdateInstallTest {
         return (0 until node.childCount).any { confirm(node.getChild(it)) }
     }
 
-    /** Gelingt es, beendet Android die App und damit diesen Test; ob übersetzt wurde, prüft das Skript. */
+    /** Gelingt es, beendet Android die App und damit diesen Test; ob der Installer danach „Öffnen“ anbietet, prüft das Skript. */
     @Test
-    fun installsWithProfile() {
+    fun installsWithTheDevicesInstaller() {
         val app = instrumentation.targetContext.applicationContext as AyuApp
         val apk = File(app.cacheDir, "update/test.apk")
         assumeTrue("keine APK bereitgelegt", apk.isFile)
@@ -39,8 +37,8 @@ class UpdateInstallTest {
         automation.serviceInfo = automation.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
         ActivityScenario.launch(MainActivity::class.java)
         val release = Updater.Release(BuildConfig.VERSION_NAME, "", apk.length(), "")
-        assertTrue("Sitzung nicht angelegt", runBlocking { app.container.updates.installPrecompiled(release, apk) { app.startActivity(it) } })
-        assertTrue(app.container.updates.state.value is Updater.State.Installing)
+        app.container.updates.install(release, apk) { app.startActivity(it) }
+        assertTrue("Installer nicht geöffnet: ${app.container.updates.state.value}", app.container.updates.state.value is Updater.State.Ready)
         repeat(120) {
             confirm(automation.rootInActiveWindow)
             Thread.sleep(500)
@@ -48,9 +46,10 @@ class UpdateInstallTest {
         fail("nach einer Minute noch nicht installiert: ${app.container.updates.state.value}")
     }
 
-    /** Danach, in der installierten Release-Fassung: Der Kurzbericht erkennt, dass beim Update übersetzt wurde. */
+    /** Danach, in der installierten Release-Fassung, die sich im Hintergrund selbst übersetzt hat: Der Kurzbericht erkennt es. */
     @Test
     fun reportsCompilation() {
-        assertEquals("ja, beim Update (speed-profile)", Precompiled.status(instrumentation.targetContext))
+        val status = Precompiled.status(instrumentation.targetContext).orEmpty()
+        assertTrue(status, status.startsWith("ja, ") && status.endsWith("(speed-profile)"))
     }
 }

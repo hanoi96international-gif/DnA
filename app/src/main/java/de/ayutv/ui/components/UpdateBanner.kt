@@ -27,7 +27,6 @@ fun UpdateBanner(modifier: Modifier = Modifier) {
     val release = when (val s = state) {
         is Updater.State.Available -> s.release
         is Updater.State.Ready -> s.release
-        is Updater.State.Installing -> s.release
         else -> null
     }
     Surface(
@@ -47,7 +46,6 @@ fun updateText(state: Updater.State): String? = when (state) {
     is Updater.State.Available -> "⬆ Update auf ${state.release.version} verfügbar – OK zum Installieren"
     is Updater.State.Downloading -> "Update ${state.release.version} wird geladen … ${state.percent} %"
     is Updater.State.Ready -> "Update ${state.release.version} geladen – OK zum Installieren"
-    is Updater.State.Installing -> "Update ${state.release.version} wird installiert – DnA-TV schließt sich dabei, danach einfach neu öffnen"
     is Updater.State.Failed -> "Update: ${state.message}"
     else -> null
 }

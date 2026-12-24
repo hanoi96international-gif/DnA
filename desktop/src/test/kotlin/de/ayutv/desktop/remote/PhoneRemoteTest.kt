@@ -22,6 +22,31 @@ class PhoneRemoteTest {
         return code to body
     }
 
+    /** Vier Ziffern sind schnell durchprobiert: Nach zu vielen falschen Adressen gilt eine neue. */
+    @Test
+    fun guessingThePinChangesIt() {
+        val store = Store(Files.createTempDirectory("dna-pin").toFile())
+        val remote = PhoneRemote(store, de.ayutv.desktop.input.RemoteInput(), onPlay = {})
+        remote.start()
+        try {
+            val base = "http://127.0.0.1:${PhoneRemote.PORT}"
+            val pin = remote.pin()
+            // Das Symbol der Seite zählt nicht, und die richtige Adresse setzt den Zähler zurück.
+            repeat(PhoneRemote.MAX_FAILURES + 5) { assertEquals(404, get("$base/favicon.ico").first) }
+            repeat(PhoneRemote.MAX_FAILURES) { assertEquals(403, get("$base/x$it").first) }
+            assertEquals(200, get("$base/$pin").first)
+            repeat(PhoneRemote.MAX_FAILURES) { assertEquals(403, get("$base/x$it").first) }
+            assertEquals(pin, remote.pin())
+            assertEquals(403, get("$base/x").first)
+            // Bei 9000 Möglichkeiten kommt zufällig dieselbe heraus: dann sagt der Test nichts, statt fehlzuschlagen.
+            val fresh = remote.pin()
+            assertEquals(200, get("$base/$fresh").first)
+            if (fresh != pin) assertEquals(403, get("$base/$pin").first)
+        } finally {
+            remote.stop()
+        }
+    }
+
     @Test
     fun servesPageOnlyWithPinAndFindsChannels() {
         val store = Store(Files.createTempDirectory(Hid.s("IAAgACYzejW3bA==")).toFile())

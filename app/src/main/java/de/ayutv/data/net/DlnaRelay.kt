@@ -915,6 +915,7 @@ class DlnaRelay(
                         if (n < 0) break
                         fetched.addAndGet(n.toLong())
                         for (part in splitter.feed(buffer, 0, n)) synchronized(window) {
+                            failures = 0
                             if (generation == switchGeneration) {
                                 val discontinuity = pendingDiscontinuity || part.jump
                                 pendingDiscontinuity = false

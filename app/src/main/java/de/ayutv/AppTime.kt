@@ -25,9 +25,28 @@ object AppTime {
     fun fixZone() {
         val device = TimeZone.getDefault()
         deviceZone = device.id
-        val zone = replacement(device.id, Locale.getDefault()) ?: return
-        TimeZone.setDefault(TimeZone.getTimeZone(zone))
-        corrected = true
+        val zone = replacement(device.id, Locale.getDefault())
+        corrected = zone != null
+        if (zone != null) TimeZone.setDefault(TimeZone.getTimeZone(zone))
+    }
+
+    /**
+     * Stellt jemand die Zeitzone um, solange DnA-TV läuft (die Einstellungen schicken einen genau dorthin): neu bestimmen.
+     * Vorher galten bis zum nächsten Neustart der App die alte Zone und der alte Hinweis.
+     */
+    fun follow(context: android.content.Context) {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: android.content.Context, intent: android.content.Intent) {
+                TimeZone.setDefault(null)
+                fixZone()
+            }
+        }
+        runCatching {
+            androidx.core.content.ContextCompat.registerReceiver(
+                context, receiver, android.content.IntentFilter(android.content.Intent.ACTION_TIMEZONE_CHANGED),
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }
     }
 
     /** Ersatzzone für [deviceZone], oder null, wenn die Gerätezeitzone bleiben soll. */

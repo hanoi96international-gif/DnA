@@ -256,8 +256,8 @@ class RemuxSession(
         runCatching { source.close() }
         // Der Film wird erst geschlossen, wenn kein Stück mehr entsteht (sonst liefe nativer Code auf freigegebenem Speicher).
         Thread({
-            runCatching { worker.awaitTermination(30, TimeUnit.SECONDS) }
-            film.close()
+            // Arbeitet er dann immer noch, bleibt die Datei offen: Sie ihm unter den Füßen zu schließen, hieße Absturz.
+            if (runCatching { worker.awaitTermination(30, TimeUnit.SECONDS) }.getOrDefault(false)) film.close()
         }, "dna-remux-close").apply { isDaemon = true }.start()
     }
 

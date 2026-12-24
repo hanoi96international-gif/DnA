@@ -25,6 +25,13 @@ class LeagueTableTest {
         assertEquals(2, rows[1].rank)
     }
 
+    /** Derselbe Verein zweimal in der Antwort: Die Liste braucht eindeutige Zeilen (sonst Absturz beim Anzeigen). */
+    @Test
+    fun repeatedTeamAppearsOnce() {
+        val twice = "[" + body.trim().removePrefix("[").removeSuffix("]") + "," + body.trim().removePrefix("[")
+        assertEquals(listOf("Bayern", "Leipzig"), LeagueTable.parse(twice).map { it.short })
+    }
+
     @Test
     fun brokenBodyGivesNothing() {
         assertEquals(emptyList<LeagueTable.Row>(), LeagueTable.parse("<html>"))

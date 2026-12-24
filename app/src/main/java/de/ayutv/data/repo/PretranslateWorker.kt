@@ -1,5 +1,6 @@
 package de.ayutv.data.repo
 
+import de.ayutv.data.attempt
 import de.ayutv.data.parse.Hid
 
 import android.content.Context
@@ -169,7 +170,8 @@ class Pretranslation(private val context: Context, private val container: AppCon
             val film = SubtitleRepository.FilmInfo(durationMs = item.durationMs)
             // 1. Fertige Untertitel in der Sprache (ein Download, höchstens das Tagesbudget)
             if (settings.onlineSubtitlesEnabled && takeDownload(settings.openSubtitlesUser.isNotBlank())) {
-                val found = runCatching { container.subtitles.find(item.key, item.url, item.title, item.language, settings, film) }
+                // attempt: Vom System gestoppt, dann aufhören – sonst verbrauchte jeder übrige Film das nächtliche Kontingent, ohne zu laden.
+                val found = attempt { container.subtitles.find(item.key, item.url, item.title, item.language, settings, film) }
                     .onFailure { Log.w(PretranslateWorker.TAG, "Suche ${item.title}", it) }.getOrNull()
                 if (found != null) {
                     done += "${item.title}: Untertitel geladen"
@@ -179,7 +181,7 @@ class Pretranslation(private val context: Context, private val container: AppCon
             // 2. Aus einer anderen Sprache auf dem Gerät übersetzen (nicht, solange DeepL übersetzt: siehe oben)
             if (translator == null) continue
             if (container.subtitles.cachedAll(item.key).isEmpty() && !(settings.onlineSubtitlesEnabled && takeDownload(settings.openSubtitlesUser.isNotBlank()))) continue
-            val source = runCatching { container.subtitles.findSource(item.key, item.url, item.title, item.language, settings, film) }
+            val source = attempt { container.subtitles.findSource(item.key, item.url, item.title, item.language, settings, film) }
                 .getOrNull() ?: continue
             if (source.language == item.language) continue
             val finished = translate(item, source, translator, timeLeft = ::timeLeft) ?: break
@@ -253,7 +255,7 @@ class Pretranslation(private val context: Context, private val container: AppCon
             if (entry.kind == HistoryKind.EPISODE) {
                 // Mit großem Kontingent (VIP) die nächsten Folgen, sonst nur die nächste.
                 val ahead = if (OpenSubtitlesQuota.generous) EPISODES_AHEAD_GENEROUS else 1
-                for (next in runCatching { container.content.nextEpisodes(entry.key, ahead) }.getOrDefault(emptyList())) {
+                for (next in attempt { container.content.nextEpisodes(entry.key, ahead) }.getOrDefault(emptyList())) {
                     if (out.size >= maxItems) break
                     val key = Episodes.key(next.series.key, next.episode.id)
                     language(key)?.let { out.putIfAbsent(key, Item(key, next.url, Episodes.title(next.series.name, next.episode), 0L, it)) }

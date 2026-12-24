@@ -34,4 +34,16 @@ class TeamsTest {
         assertTrue(Teams.plays("SV Werder Bremen", "SV Werder Bremen – SC Freiburg", "Fußball: Bundesliga"))
         assertTrue(Teams.plays("Borussia Dortmund U19", "FC Schalke 04 U19 – Borussia Dortmund U19"))
     }
+
+    /** Gemerkte Wörter: beim zweiten Mal dasselbe Ergebnis, auch bei langen Texten und gleichen Namen in beiden Formen. */
+    @Test
+    fun rememberedWordsAreTheSame() {
+        val long = "Aus der Schüco-Arena in Bielefeld. " + "Kommentator und Experte begleiten die Partie. ".repeat(3)
+        repeat(3) {
+            assertEquals(setOf("schuco", "arena", "schucoarena"), Teams.textWords("Schüco-Arena"))
+            assertEquals(emptySet<String>(), Teams.keywords("1. FC"))
+            assertTrue("schucoarena" in Teams.textWords(long))
+            assertEquals(setOf("dortmund"), Teams.keywords("Borussia Dortmund"))
+        }
+    }
 }

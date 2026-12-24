@@ -175,6 +175,15 @@ class PlaylistRepository(
     @Volatile private var importing: Long? = null
     @Volatile private var importJob: kotlinx.coroutines.Job? = null
 
+    /**
+     * Der laufende Import wurde abgebrochen (Playlist gelöscht): hier aufhören. Der Import läuft auf einem eigenen Thread, der
+     * vom Abbruch sonst nichts merkt – [fetch] hielt die gekappte Verbindung für eine Störung und lud alles noch einmal, so
+     * lange blieb die gelöschte Playlist stehen.
+     */
+    private fun stopIfCancelled() {
+        if (importJob?.isActive == false) throw kotlinx.coroutines.CancellationException("Import abgebrochen")
+    }
+
     private suspend fun deleteNow(id: Long) {
         withContext(Dispatchers.IO) {
             db.runInTransaction(Runnable {
@@ -349,7 +358,7 @@ class PlaylistRepository(
                             url = entry.url,
                             added = 0,
                         )
-                        if (vod.size >= BATCH) db.vod().insertAll(vod.drain())
+                        if (vod.size >= BATCH) { stopIfCancelled(); db.vod().insertAll(vod.drain()) }
                     } else {
                         channels += ChannelEntity(
                             key = "${playlist.id}:c:${entry.tvgId ?: entry.name}:${entry.url}",
@@ -365,7 +374,7 @@ class PlaylistRepository(
                             catchupType = entry.catchupType,
                             catchupSource = entry.catchupSource,
                         )
-                        if (channels.size >= BATCH) db.channels().insertAll(channels.drain())
+                        if (channels.size >= BATCH) { stopIfCancelled(); db.channels().insertAll(channels.drain()) }
                     }
                     if (position % 5000 == 0) _state.value = SyncState.Running("${playlist.name}: $position Einträge …")
                 }
@@ -421,7 +430,7 @@ class PlaylistRepository(
                     number = live.number ?: position,
                     catchupDays = live.archiveDays,
                 )
-                if (channels.size >= BATCH) db.channels().insertAll(channels.drain())
+                if (channels.size >= BATCH) { stopIfCancelled(); db.channels().insertAll(channels.drain()) }
             } }
             SparseSync.requireNotLost(position, before, "Sender")
             db.channels().insertAll(channels)
@@ -491,7 +500,7 @@ class PlaylistRepository(
                         url = client.vodUrl(item.streamId, item.extension),
                         added = item.added,
                     )
-                    if (vod.size >= BATCH) db.vod().insertAll(vod.drain())
+                    if (vod.size >= BATCH) { stopIfCancelled(); db.vod().insertAll(vod.drain()) }
                 } }
                 SparseSync.requireNotLost(count, vodBefore, "Filme")
                 db.vod().insertAll(vod)
@@ -531,7 +540,7 @@ class PlaylistRepository(
                         rating = item.rating,
                         added = item.added,
                     )
-                    if (series.size >= BATCH) db.series().insertAll(series.drain())
+                    if (series.size >= BATCH) { stopIfCancelled(); db.series().insertAll(series.drain()) }
                 } }
                 SparseSync.requireNotLost(count, seriesBefore, "Serien")
                 db.series().insertAll(series)
@@ -704,10 +713,12 @@ class PlaylistRepository(
         // Einem TV-Guide-Sender zugeordnet, der im Zeitraum keine Sendungen hat (für den Bericht, siehe [writeStatus]).
         val idle = HashSet<Long>()
         var cleared = false
+        var empty = false
         var firstError: Exception? = null
         // Mit „Internet bevorzugen“ kommt das freie EPG zuerst, der Anbieter füllt nur noch auf.
         val sources = if (preferExtra) extra.map { it to true } + own.map { it to false } else own.map { it to false } + extra.map { it to true }
         for ((index, entry) in sources.withIndex()) {
+            stopIfCancelled()
             val (url, isPublic) = entry
             val open = channels.filter { it.id !in covered } +
                 // Ohne die fragliche Kennung: Ein Treffer im freien EPG bekommt dessen Kennung (setEpgId).
@@ -734,8 +745,10 @@ class PlaylistRepository(
                 db.runInTransaction(Runnable {
                     if (!cleared) db.programmes().deleteForPlaylist(playlist.id)
                     importEpgSource(playlist, source, open, shift, taken, found, storages, if (isPublic) null else suspects, forced, guideIndex, EpgSources.label(url), idle = idle)
+                    // Lesbar, aber ohne eine einzige Sendung (Anbieter liefert gerade einen leeren TV-Guide): Löschen zurücknehmen.
+                    if (!cleared && found.isEmpty()) throw NothingInGuide()
+                    cleared = true
                 })
-                cleared = true
                 covered += found
                 taken += storages
                 if (isPublic) suspects -= found
@@ -757,7 +770,16 @@ class PlaylistRepository(
                     memory?.set("pause:$url", null)
                     used += url
                 }
+            } catch (e: NothingInGuide) {
+                Log.i(TAG, "EPG-Quelle ${index + 1} (${EpgSources.label(url)}): keine Sendung für ${open.size} Sender")
+                counts += EpgSources.label(url) to 0
+                empty = true
+                if (isPublic && memory != null) {
+                    memory["pause:$url"] = SparseSync.pause(now, names)
+                    runCatching { File(publicDir, EpgSources.cacheName(url)).delete() }
+                }
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 Log.w(TAG, "EPG-Quelle ${index + 1} nicht lesbar", e)
                 degraded = true
                 if (!isPublic) firstError = firstError ?: e
@@ -767,8 +789,12 @@ class PlaylistRepository(
         }
         if (!cleared) {
             // Nichts zu tun (keine Live-Sender, keine eigene Quelle, keine passende freie): kein Fehler.
-            if (firstError == null) return GuideRun(used, complete = !degraded)
-            throw firstError ?: IOException("Kein TV-Guide geladen")
+            if (firstError == null && !empty) return GuideRun(used, complete = !degraded)
+            firstError?.let { throw it }
+            // Alle Quellen waren leer: Der bisherige TV-Guide bleibt, solange er noch etwas zeigt, und beim nächsten Abgleich
+            // wird neu geladen. Vorher löschte eine leere Antwort des Anbieters das ganze Programm.
+            if (db.programmes().realCountsByChannel(playlist.id, now, now + 24 * HOUR).isNotEmpty()) return GuideRun(emptyList(), complete = false)
+            db.programmes().deleteForPlaylist(playlist.id)
         }
         // Event-Sender (PPV): das Spiel aus dem Sendernamen als Programm, damit es im TV-Guide und im Sport erscheint.
         val events = runCatching { eventProgrammes(playlist, channels.filter { it.id !in covered }, taken) }
@@ -783,6 +809,9 @@ class PlaylistRepository(
         runCatching { File(statusDir, "epg-guide-${playlist.id}.tsv").writeText(guideIndex.joinToString("\n")) }
         return GuideRun(used, complete = !degraded)
     }
+
+    /** Eine Quelle ohne Sendung für die offenen Sender; nimmt das Löschen des bisherigen TV-Guides zurück (siehe [importEpg]). */
+    private class NothingInGuide : RuntimeException()
 
     /** Ergebnis eines Einlesens: genutzte Quellen; [complete] = keine Quelle fiel aus (sonst beim nächsten Mal sicher neu). */
     private class GuideRun(val used: List<String>, val complete: Boolean)
@@ -1073,6 +1102,7 @@ class PlaylistRepository(
                     if (p.stop + shift + offset > from && p.start + shift + offset < until) emit(storage, offset)
                 }
                 if (batch.size >= BATCH) {
+                    stopIfCancelled()
                     count += batch.size
                     db.programmes().insertAll(batch.drain())
                     if (count % 10_000 < BATCH) _state.value = SyncState.Running("${playlist.name}: TV-Guide, $count Sendungen …")
@@ -1114,6 +1144,7 @@ class PlaylistRepository(
         val target = File(importDir, name)
         var wait = 2_000L
         repeat(attempts) { attempt ->
+            stopIfCancelled()
             try {
                 val call = importHttp.newCall(Request.Builder().url(url).build())
                 if (limitMinutes > 0) call.timeout().timeout(limitMinutes, TimeUnit.MINUTES)
@@ -1139,10 +1170,9 @@ class PlaylistRepository(
                 }
                 return target
             } catch (e: IOException) {
-                if (attempt == attempts - 1) {
-                    target.delete()
-                    throw e
-                }
+                if (importJob?.isActive == false || attempt == attempts - 1) target.delete()
+                stopIfCancelled()
+                if (attempt == attempts - 1) throw e
                 Thread.sleep(wait)
                 wait *= 3
             }

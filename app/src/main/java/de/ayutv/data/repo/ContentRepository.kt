@@ -1,5 +1,6 @@
 package de.ayutv.data.repo
 
+import de.ayutv.data.attempt
 import de.ayutv.data.parse.Episodes
 import de.ayutv.data.db.ChannelEntity
 import de.ayutv.data.db.FavoriteEntity
@@ -114,7 +115,7 @@ class ContentRepository(
     private suspend fun guideIds(): Set<String> {
         val now = System.currentTimeMillis()
         if (now - guideIdsAt > 5 * 60_000L || guideIds.isEmpty()) {
-            guideIds = runCatching { db.programmes().epgIdsFrom(now).toHashSet() }.getOrDefault(guideIds)
+            guideIds = attempt { db.programmes().epgIdsFrom(now).toHashSet() }.getOrDefault(guideIds)
             guideIdsAt = now
         }
         return guideIds

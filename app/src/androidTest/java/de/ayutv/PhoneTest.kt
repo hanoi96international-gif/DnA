@@ -164,8 +164,14 @@ class PhoneTest {
                 // Die Navigation liegt unten, wo das System seine Knöpfe einblendet. Sind die nach dem Start noch zu sehen,
                 // trifft der Tipp die Home-Taste statt „Live TV“ (Rundgang 18.11.: danach war der Startbildschirm von
                 // Android zu sehen). Erst tippen, wenn die Systemleiste ausgeblendet ist.
-                val barsHidden = waitUntil(8_000) { navigationBarsHidden(scenario) }
-                if (!barsHidden) log("live_tippen: Systemleiste nach 8 s noch sichtbar")
+                // Und zwar dauerhaft: Unter Last blendet das System sie nach dem ersten „ausgeblendet“ noch einmal kurz ein (Lauf vom
+                // 24.12.: Der Tipp traf „Zurück“, die App war zu).
+                var quiet = 0
+                val barsHidden = waitUntil(20_000) {
+                    quiet = if (navigationBarsHidden(scenario)) quiet + 1 else 0
+                    quiet >= 10
+                }
+                if (!barsHidden) log("live_tippen: Systemleiste nach 20 s noch sichtbar")
                 tap("Live TV")
                 // Kam der Tipp nicht an (Emulator unter Last), einmal nachtippen – und festhalten, was zu sehen war.
                 if (runCatching { waitFor(channels.first().name, 8_000) }.isFailure) {

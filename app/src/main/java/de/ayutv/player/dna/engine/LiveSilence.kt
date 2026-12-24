@@ -18,6 +18,8 @@ class LiveSilence(
     private val maxMs: Long = 15_000,
     /** So viel Vorrat braucht es, um noch rechtzeitig neu zu verbinden (gemessen über den Proxy: gut 5 s bis zum nächsten Bild). */
     private val enoughMs: Long = 6_000,
+    /** Mehr Vorrat wird dafür nie verlangt, auch wenn das Neuverbinden länger dauerte (siehe [reconnected]). */
+    private val enoughAtMostMs: Long = 14_000,
     /** Ab dieser Länge ist eine Lücke eine Pause. */
     private val pauseMs: Long = 2_500,
     /** So lange ohne Pause: Der Sender liefert fortlaufend. */
@@ -26,6 +28,8 @@ class LiveSilence(
     private val surelySteadyMs: Long = 60_000,
     /** Zuschlag auf die längste der letzten Pausen (dazu ein Viertel). */
     private val slackMs: Long = 1_500,
+    /** So lange dauerte zuletzt das Neuverbinden, auch bei anderen Sendern (0 = unbekannt), siehe [reconnected]. */
+    private var reconnectMs: Long = 0,
 ) {
     private var hasData = false
     private var lastDataAt = 0L
@@ -71,11 +75,25 @@ class LiveSilence(
     @Synchronized fun limitMs(reserveMs: Long): Long {
         if (!hasData) return baseMs
         pauses.maxOrNull()?.let { return (it * 5 / 4 + slackMs).coerceIn(baseMs, maxMs) }
-        if (lastDataAt - flowingSince >= steadyMs) return if (blindCuts >= if (reserveMs >= enoughMs) 1 else 2) maxMs else baseMs
+        val enough = reserveMs >= neededMs()
+        if (lastDataAt - flowingSince >= steadyMs) return if (blindCuts >= if (enough) 1 else 2) maxMs else baseMs
         // Zweimal blind getrennt: einmal abwarten, auch wenn der Vorrat knapp ist – sonst fände die App nie heraus, dass der
         // Sender in Abschnitten liefert.
-        return if (reserveMs >= enoughMs || blindCuts >= 2) maxMs else baseMs
+        return if (enough || blindCuts >= 2) maxMs else baseMs
     }
+
+    /**
+     * Vom Abriss bis zu den nächsten Daten vergingen [tookMs]. Gibt der Anbieter die alte Verbindung nur langsam frei, lehnt er die
+     * neue erst ab, und 6 s Vorrat reichen nicht: Kurzbericht 24.12. (11:53), Sky Sport – zwei Ablehnungen, 8 s Standbild. Dann
+     * beginnt das Neuverbinden beim nächsten Mal früher. Ging es wieder schnell, sinkt die Reserve nach und nach. Liefert den Wert,
+     * mit dem der nächste Sender beginnt.
+     */
+    @Synchronized fun reconnected(tookMs: Long): Long {
+        reconnectMs = maxOf(tookMs, reconnectMs / 2)
+        return reconnectMs
+    }
+
+    private fun neededMs(): Long = (reconnectMs + slackMs).coerceIn(enoughMs, enoughAtMostMs)
 
     /** Wie lange schon nichts mehr kommt. */
     @Synchronized fun silentMs(now: Long): Long = now - lastDataAt

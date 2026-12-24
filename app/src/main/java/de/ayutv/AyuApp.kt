@@ -26,6 +26,10 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
     /** DnA-TV ist zu sehen (Spielplan nur dann auffrischen). */
     @Volatile private var visible = false
 
+    /** Offene Player (auch im Hintergrund). */
+    @Volatile private var openPlayers = 0
+    private var selfCompile: de.ayutv.data.update.SelfCompile? = null
+
     /**
      * Hängt ein Bild-Decoder dieser App, während niemand mehr zuschaut, endet ihr Prozess: Nur so räumt Android ihn ab. Sonst
      * bliebe er liegen und nähme anderen Apps und der Oberfläche des Fire TV das Bild. Läuft eine Aufnahme oder Übertragung, bleibt sie.
@@ -47,6 +51,7 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
         if (process.endsWith(":mt")) return
         // Der Neustart-Prozess auch nicht: Er beendet nur die App und öffnet sie wieder.
         if (process.endsWith(":restart")) return
+        AppTime.follow(this)
         de.ayutv.ui.UiPerformance.init(this)
         de.ayutv.data.repo.OpenSubtitlesQuota.init(this)
         de.ayutv.data.translate.DeepLUsage.init(this)
@@ -59,6 +64,7 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
         // Spielplan (OpenLigaDB) für die Partie im TV-Guide und in der Vorschau, wenn der TV-Guide nur „Live: 2. BL“ nennt.
         // Nur solange DnA-TV zu sehen ist und Sport läuft oder bald kommt; geladen wird höchstens stündlich.
         de.ayutv.data.sport.MatchHints.install(container.liveScores)
+        de.ayutv.data.sport.MatchHints.onChange = { de.ayutv.data.parse.ProgrammeLabels.clear() }
         container.scope.launch {
             // Nicht gleich beim Start (da lädt die Oberfläche), und die Sport-Sendungen nur alle 10 Minuten durchsuchen:
             // Das Durchsuchen kostet auf dem Stick spürbar Rechenzeit.
@@ -115,6 +121,8 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
             // wenn DnA-TV nicht zu sehen ist (Übergabe vom Handy startet den Player von selbst).
             if (event == Lifecycle.Event.ON_START) visible = true
             if (event == Lifecycle.Event.ON_STOP) visible = false
+            if (event == Lifecycle.Event.ON_START) selfCompile?.onVisible()
+            if (event == Lifecycle.Event.ON_STOP) selfCompile?.onHidden()
             if (event == Lifecycle.Event.ON_STOP) listOf(6_000L, 15_000L).forEach { ms ->
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(::endIfDecoderHangs, ms)
             }
@@ -126,6 +134,17 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
                 else -> Unit
             }
         })
+        selfCompile = de.ayutv.data.update.SelfCompile(
+            this, container.scope,
+            quiet = {
+                !visible && !container.recordings.running && de.ayutv.player.CastService.relay == null &&
+                    container.playlists.state.value !is de.ayutv.data.repo.SyncState.Running
+            },
+            // Ein angehaltener Film im Hintergrund bliebe sonst nicht an seiner Stelle stehen. Handys übersetzen im Hintergrund
+            // vielleicht gerade für den Fernseher; dort endet die App ohnehin oft genug.
+            canEnd = { openPlayers == 0 && !de.ayutv.data.DeviceInfo.isPhone(this) },
+            end = { de.ayutv.player.AppRestart.end() },
+        ).also { it.onHidden() }
         registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             /** Name der Seite für den Kurzbericht („Seitenwechsel: Player onPause“). */
             fun page(activity: Activity) = when (activity) {
@@ -145,12 +164,17 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
                 if (container.foreground?.get() === activity) container.foreground = null
                 de.ayutv.ui.UiPerformance.unwatch(activity)
             }
-            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) =
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                if (activity is de.ayutv.player.PlayerActivity) openPlayers++
                 de.ayutv.ui.UiPerformance.lifecycle(page(activity), "onCreate")
+            }
             override fun onActivityStarted(activity: Activity) = de.ayutv.ui.UiPerformance.lifecycle(page(activity), "onStart")
             override fun onActivityStopped(activity: Activity) = de.ayutv.ui.UiPerformance.lifecycle(page(activity), "onStop")
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
-            override fun onActivityDestroyed(activity: Activity) = de.ayutv.ui.UiPerformance.lifecycle(page(activity), "onDestroy")
+            override fun onActivityDestroyed(activity: Activity) {
+                if (activity is de.ayutv.player.PlayerActivity) openPlayers--
+                de.ayutv.ui.UiPerformance.lifecycle(page(activity), "onDestroy")
+            }
         })
         // Kindersicherung: Nach jedem Start ist wieder alles gesperrt (vor allem anderen anwenden).
         container.scope.launch {

@@ -40,10 +40,15 @@ class PhoneRemote(
         return "http://$ip:$PORT/${pin()}"
     }
 
-    fun pin(): String = store.user.value.remotePin.ifEmpty {
-        val fresh = (1000..9999).random().toString()
+    fun pin(): String = store.user.value.remotePin.ifEmpty { newPin() }
+
+    private val failures = java.util.concurrent.atomic.AtomicInteger()
+
+    private fun newPin(): String {
+        failures.set(0)
+        val fresh = java.security.SecureRandom().nextInt(1000, 10_000).toString()
         store.updateUser { it.copy(remotePin = fresh) }
-        fresh
+        return fresh
     }
 
     @Synchronized
@@ -64,7 +69,14 @@ class PhoneRemote(
 
     private fun handle(exchange: HttpExchange) {
         val parts = exchange.requestURI.path.trim('/').split('/')
-        if (parts.firstOrNull() != pin()) return exchange.reply(403, "text/plain", "Falsche Adresse. Bitte die Adresse vom PC eingeben.")
+        // Das Symbol der Seite fragt jeder Browser von selbst ab: kein Versuch, die PIN zu erraten.
+        if (parts.firstOrNull() == "favicon.ico") return exchange.reply(404, "text/plain", "")
+        if (parts.firstOrNull() != pin()) {
+            // Vier Ziffern wären im Heimnetz in Sekunden durchprobiert: Nach zu vielen Versuchen gilt eine neue PIN (wie auf dem Fire TV).
+            if (failures.incrementAndGet() > MAX_FAILURES) newPin()
+            return exchange.reply(403, "text/plain", "Falsche Adresse. Bitte die Adresse vom PC eingeben.")
+        }
+        failures.set(0)
         val query = exchange.requestURI.rawQuery.orEmpty().split('&').filter { '=' in it }
             .associate { URLDecoder.decode(it.substringBefore('='), "UTF-8") to URLDecoder.decode(it.substringAfter('='), "UTF-8") }
         when (parts.getOrNull(1)) {
@@ -121,6 +133,8 @@ class PhoneRemote(
 
     companion object {
         const val PORT = 8096
+        /** So viele falsche Adressen hintereinander, dann gilt eine neue PIN. */
+        const val MAX_FAILURES = 20
 
         private val BUTTONS = mapOf(
             "up" to RemoteButton.UP, "down" to RemoteButton.DOWN, "left" to RemoteButton.LEFT, "right" to RemoteButton.RIGHT,

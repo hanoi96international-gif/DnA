@@ -4,6 +4,7 @@ import android.util.Log
 import de.ayutv.BuildConfig
 import de.ayutv.data.AppSettings
 import de.ayutv.data.Languages
+import de.ayutv.data.attempt
 import de.ayutv.data.parse.MovieHash
 import de.ayutv.data.parse.OpenSubtitlesParsing
 import de.ayutv.data.parse.Srt
@@ -231,7 +232,7 @@ class SubtitleRepository(
         val apiKey = settings.openSubtitlesApiKey.ifEmpty { return null }
         val early = language?.let { pending.remove("$key|$it") }
         // Leere Vorab-Suche (etwa kurz „zu viele Anfragen“): noch einmal suchen.
-        val prepared = early?.let { runCatching { it.await() }.getOrNull() }?.takeIf { it.list.isNotEmpty() }
+        val prepared = early?.let { attempt { it.await() }.getOrNull() }?.takeIf { it.list.isNotEmpty() }
         if (prepared != null) Log.i(TAG, "Vorab-Suche übernommen: ${prepared.list.size} Treffer (${prepared.source})")
         val found = prepared ?: searchCandidates(key, videoUrl, title, language, settings)
         return fetchBest(key, title, videoUrl, language, settings, film, apiKey, found)
@@ -569,7 +570,8 @@ class SubtitleRepository(
         if (target != "en") cached(key, "en")?.let { return@withContext cachedResult(it) }
         if (settings.onlineSubtitlesEnabled && target != "en") {
             progress("Lade Vorlage für die Übersetzung …")
-            runCatching { download(key, videoUrl, title, "en", settings, film) }.getOrNull()?.let { return@withContext it }
+            // attempt: Sucht der Zuschauer inzwischen etwas anderes, nicht noch eine zweite Datei laden (Tageskontingent).
+            attempt { download(key, videoUrl, title, "en", settings, film) }.getOrNull()?.let { return@withContext it }
         }
         cachedAny(key, except = target)?.let { return@withContext cachedResult(it) }
         if (!settings.onlineSubtitlesEnabled) return@withContext null

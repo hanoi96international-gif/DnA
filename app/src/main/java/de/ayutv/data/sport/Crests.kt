@@ -68,6 +68,11 @@ class Crests(
         // Nationalmannschaft: Flagge (Vereinsdatenbanken haben dafür oft nichts oder das Verbandswappen).
         NationalTeams.flag(team)?.let { return it }
         known[key]?.let { return it.ifEmpty { null } }
+        // Der Vergleich mit allen Vereinen der Listen dauert auf dem Stick 0,2 s: nicht im Hauptthread (Kurzbericht 24.12., 11:53).
+        return withContext(Dispatchers.Default) { search(team, key) }
+    }
+
+    private suspend fun search(team: String, key: String): String? {
         val found = fromIntl(team) ?: fromGerman(team) ?: lookups.withPermit {
             known[key]?.let { return@withPermit it.ifEmpty { null } }
             // Deutscher Name („Inter Mailand“, „SSC Neapel“) → Name in der Datenbank, sonst ohne Kürzel davor.

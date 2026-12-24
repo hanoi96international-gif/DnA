@@ -51,7 +51,8 @@ object NativeCrashLog {
     private fun isRecent(line: String, atMs: Long?): Boolean {
         val m = Regex("""^(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)""").find(line) ?: return true
         val (mo, d, h, mi, se) = m.destructured
-        val now = java.util.Calendar.getInstance()
+        // Das Protokoll schreibt das System in der Zeitzone des Geräts, nicht in der von DnA-TV angenommenen (AppTime).
+        val now = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone(AppTime.deviceZone))
         val at = (now.clone() as java.util.Calendar).apply {
             set(java.util.Calendar.MONTH, mo.toInt() - 1)
             set(java.util.Calendar.DAY_OF_MONTH, d.toInt())

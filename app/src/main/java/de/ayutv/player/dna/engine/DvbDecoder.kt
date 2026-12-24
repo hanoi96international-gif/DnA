@@ -164,7 +164,8 @@ class DvbSubtitleDecoder(private val compositionPage: Int, private val ancillary
         val images = ArrayList<SubtitleImage>()
         for (ref in regionRefs) {
             val region = regions[ref.id] ?: continue
-            if (region.width <= 0 || region.height <= 0 || region.width > 4096 || region.height > 4096) continue
+            // Gestörter Empfang: Unsinnige Maße nicht anlegen (bis zu 64 MB je Bild, der Stick hätte dafür keinen Speicher).
+            if (region.width <= 0 || region.height <= 0 || region.width.toLong() * region.height > MAX_REGION_PIXELS) continue
             val clut = cluts[region.clutId] ?: defaultClut
             val palette = when (region.depth) { 3 -> clut.c8; 2 -> clut.c4; else -> clut.c2 }
             val pixels = IntArray(region.width * region.height)
@@ -294,6 +295,9 @@ class DvbSubtitleDecoder(private val compositionPage: Int, private val ancillary
     }
 
     companion object {
+        /** Eine ganze Full-HD-Fläche; Untertitel sind immer kleiner. */
+        private const val MAX_REGION_PIXELS = 1920L * 1088
+
         private val MAP_2_TO_4 = intArrayOf(0x00, 0x07, 0x08, 0x0F)
         private val MAP_2_TO_8 = intArrayOf(0x00, 0x77, 0x88, 0xFF)
         private val MAP_4_TO_8 = IntArray(16) { it * 0x11 }

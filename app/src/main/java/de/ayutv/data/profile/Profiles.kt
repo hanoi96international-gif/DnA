@@ -3,6 +3,7 @@ package de.ayutv.data.profile
 import android.content.Context
 import de.ayutv.AppContainer
 import de.ayutv.data.remote.DeviceSync
+import androidx.room.withTransaction
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -65,6 +66,7 @@ class Profiles(private val context: Context, private val container: AppContainer
      * Zum Profil [target] wechseln: Favoriten und Verlauf tauschen. [pin] nur aus einem Kinderprofil heraus. Einmal
      * begonnen, läuft der Wechsel zu Ende, auch wenn die Auswahl geschlossen wird: Abgebrochen zwischen Leeren und
      * Einlesen stand das alte Profil leer da, und der nächste Wechsel hätte seine Favoriten endgültig überschrieben.
+     * false = falsche PIN; geht es gar nicht (Speicher voll), ein Fehler, und das alte Profil bleibt.
      */
     suspend fun switchTo(target: Profile, pin: String? = null): Boolean = withContext(NonCancellable) { swap(target, pin) }
 
@@ -83,12 +85,24 @@ class Profiles(private val context: Context, private val container: AppContainer
                 fresh.copyTo(file, overwrite = true)
                 fresh.delete()
             }
-            db.favorites().clear()
-            db.history().clear()
+            // Vor dem Leeren lesen: Lässt sich die Datei gerade nicht lesen, bleibt alles, wie es ist.
+            val saved = File(dir, "${target.id}.json").takeIf { it.isFile }?.readText()
+            // Leeren und Füllen in einem Zug: Endet die App dazwischen, stünde das alte Profil sonst leer da – und beim nächsten
+            // Wechsel würde dieser leere Stand über seine gesicherten Favoriten geschrieben.
+            db.withTransaction {
+                db.favorites().clear()
+                db.history().clear()
+                // Nur über unverständlichen Inhalt hinweggehen. Ein Fehler der Datenbank (Speicher voll) muss heraus: Sie nimmt
+                // dann alles zurück, und die Favoriten des alten Profils stünden sonst unter dem neuen.
+                if (saved != null) try {
+                    sync.import(saved, shared = false)
+                } catch (e: IllegalArgumentException) {
+                    android.util.Log.w("AyuProfiles", "Profil ${target.id} unlesbar", e)
+                }
+            }
+            prefs.edit().putString("active", target.id).commit()
         }
-        File(dir, "${target.id}.json").takeIf { it.isFile }?.let { file -> runCatching { sync.import(file.readText(), shared = false) } }
         _active.value = target
-        prefs.edit().putString("active", target.id).apply()
         if (target.kids) container.parental.lock()
         true
     }

@@ -702,7 +702,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                 pausedAt = 0
                 player.play(playback.channel.url, Sync.USER_AGENT, 0)
             }
-            is Playback.Vod -> player.play(playback.url, Sync.USER_AGENT, atMs ?: playback.startMs)
+            is Playback.Vod -> player.play(playback.url, Sync.USER_AGENT, atMs ?: playback.startMs, live = false)
         }
     }
 
@@ -745,7 +745,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                     triedVariants.add(next.key)
                     playerStatus = "Weiche aus auf „${next.name}“ …"
                     // In der Liste bleibt der ursprüngliche Sender stehen (Zappen geht von dort weiter).
-                    val switched = Playback.Live(next, live.list.map { if (it.key == live.channel.key) next else it })
+                    val switched = Playback.Live(next, live.list.map { if (it.key == live.channel.key) next else it }.distinctBy { it.key })
                     playing = switched
                     start(switched)
                     watch(switched)
@@ -826,6 +826,10 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
 
     /** Sendung aufnehmen (geplant oder laufend). Läuft sie schon, beginnt die Aufnahme sofort. */
     fun record(channel: Channel, programme: de.ayutv.desktop.data.Programme) {
+        val states = de.ayutv.desktop.data.Recording
+        store.user.value.recordings.firstOrNull {
+            it.channelKey == channel.key && it.start == programme.start && (it.state == states.PLANNED || it.state == states.RUNNING)
+        }?.let { return toast(if (it.state == states.RUNNING) "Diese Sendung wird schon aufgenommen" else "Diese Aufnahme ist schon geplant") }
         val r = de.ayutv.desktop.data.Recording(
             id = System.currentTimeMillis(),
             channelKey = channel.key, channelName = channel.name, title = programme.title,
@@ -855,6 +859,9 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         play(Playback.Vod("rec:${r.id}", "${r.channelName}: ${r.title}", file.absolutePath, store.user.value.positions["rec:${r.id}"] ?: 0))
     }
 
+    /** Aufnahmen, zu denen „kein Platz mehr“ schon gemeldet wurde. */
+    private val toldFull = HashSet<Long>()
+
     /** Fällige Aufnahmen starten (1 Minute vorher) und beenden (2 Minuten nach Ende). */
     private fun runRecordings(now: Long) = synchronized(recorder) {
         val list = store.user.value.recordings
@@ -866,7 +873,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                     val channel = store.channel(r.channelKey)
                     val ok = channel != null && recorder.start(r, channel.url, Sync.USER_AGENT)
                     changes[r.id] = if (ok) de.ayutv.desktop.data.Recording.RUNNING else de.ayutv.desktop.data.Recording.FAILED
-                    if (!ok) toast("Aufnahme „${r.title}“ ließ sich nicht starten")
+                    if (!ok) toast("Aufnahme „${r.title}“ ließ sich nicht starten" + if (recorder.full(java.io.File(r.file))) ": kein Platz auf dem Laufwerk" else "")
                 } else if (now >= r.stop) changes[r.id] = de.ayutv.desktop.data.Recording.FAILED
                 de.ayutv.desktop.data.Recording.RUNNING -> {
                     if (now > r.stop + de.ayutv.desktop.player.Recorder.AFTER_END_MS) {
@@ -878,7 +885,9 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                         // Nach einem Neustart von DnA-TV weiter aufnehmen, in dieselbe Datei (der Recorder hängt an). Eine
                         // zweite Datei stand nirgends in der Liste, und „fertig“ richtete sich nach der ersten.
                         val channel = store.channel(r.channelKey)
-                        if (channel != null) recorder.start(r, channel.url, Sync.USER_AGENT)
+                        if (channel != null && !recorder.start(r, channel.url, Sync.USER_AGENT) && toldFull.add(r.id)) {
+                            toast("Aufnahme „${r.title}“ angehalten: kein Platz mehr auf dem Laufwerk")
+                        }
                     }
                 }
             }
@@ -1137,7 +1146,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             if (!player.tapAudio) {
                 player.tapAudio = true
                 val position = player.positionMs
-                player.play(vod.url, Sync.USER_AGENT, position)
+                player.play(vod.url, Sync.USER_AGENT, position, live = false)
                 delay(1_500)
                 showFile(language, file, text)
             }

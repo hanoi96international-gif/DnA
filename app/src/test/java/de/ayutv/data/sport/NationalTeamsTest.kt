@@ -28,4 +28,12 @@ class NationalTeamsTest {
         assertNull(NationalTeams.code("Holland Park FC"))
         assertNull(NationalTeams.code("Hertha BSC"))
     }
+
+    /** Beim zweiten Mal kommt die Antwort aus dem Gedächtnis – auch „keine Nationalmannschaft“. */
+    @Test
+    fun rememberedAnswersAreTheSame() = repeat(2) {
+        assertEquals("ci", NationalTeams.code("Côte d'Ivoire U21"))
+        assertNull(NationalTeams.code("Hannover 96"))
+        assertNull(NationalTeams.code("(Frauen)"))
+    }
 }

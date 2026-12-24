@@ -240,7 +240,7 @@ object OpenSubtitlesParsing {
         val episode = (m.groupValues[2].ifEmpty { m.groupValues[4].ifEmpty { m.groupValues[5].ifEmpty { m.groupValues[6] } } }).toIntOrNull()
             ?: return null
         val name = title.substring(0, m.range.first).trim().trimEnd('-', '–', ':', '|').trim()
-        return if (name.length >= 2 && (season != null || episode != null)) {
+        return if (name.length >= 2) {
             Triple(cleanTitle(name).first, season ?: 1, episode)
         } else null
     }
@@ -453,14 +453,18 @@ object OpenSubtitlesParsing {
 
     private fun JsonObject.primitive(key: String): JsonPrimitive? = this[key] as? JsonPrimitive
 
+    private val YEAR = Regex("""\b(?:19[3-9]\d|20[0-4]\d)\b""")
     private val PREFIX = Regex("""^\s*(?:\[[^\]]*\]|\|[^|]*\||(?:4K|UHD|FHD|HD|SD|[A-Z]{2,3})(?:[-_ ](?:4K|UHD|FHD|HD|SD|[A-Z]{2,3}))*\s*[-|:])\s*""")
 
     /**
      * Titel aus IPTV-Listen sind oft "DE - Film Name (2019) [4K]". Für die Suche nach Name
      * werden Präfixe, Qualitätsangaben und Klammern entfernt, das Jahr wird separat erkannt.
+     * Zahlen, die zum Namen gehören, bleiben: „2012“, „2001: Odyssee im Weltraum“ (am Anfang, ohne weiteres Jahr) und
+     * „Blade Runner 2049“ (liegt in der Zukunft). Vorher blieb davon ein leerer oder falscher Name für die Suche.
      */
     fun cleanTitle(raw: String): Pair<String, Int?> {
-        val year = Regex("""\b(19[3-9]\d|20[0-4]\d)\b""").findAll(raw).lastOrNull()?.value?.toInt()
+        val newest = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR) + 1
+        var year = YEAR.findAll(raw).map { it.value.toInt() }.lastOrNull { it <= newest }
         // Vorsätze der Anbieter, auch mehrere: "4K-DE - ", "DE: ", "[DE] ", "|DE| ", "EN | "
         var title = raw
         while (true) {
@@ -473,6 +477,7 @@ object OpenSubtitlesParsing {
             // Mehr IPTV-typischen Müll entfernen
             .replace(Regex("""\b(4K|UHD|FHD|HD|SD|HEVC|H\.?26[45]|x26[45]|1080p|2160p|720p|HDR(?:10)?|DV|MULTI|DUAL|LIVE|SAT|MOBIL|FHD|SD|WEB-DL|WEBRip|BluRay|BDRip)\b""", RegexOption.IGNORE_CASE), " ")
             .replace(Regex("""\b(DE|EN|FR|ES|IT|NL|PL|TR|RU|AR|PT)\b\s*[-|:]\s*""", RegexOption.IGNORE_CASE), " ")
+        if (year != null && title.trimStart(' ', '-', '|', ':', '–', '.', '_').startsWith(year.toString()) && YEAR.findAll(raw).count() == 1) year = null
         if (year != null) title = title.replace(year.toString(), " ")
         title = title.replace(Regex("""[._]"""), " ").replace(Regex("""\s+"""), " ").trim(' ', '-', '|', ':', '–')
         return title to year

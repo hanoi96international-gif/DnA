@@ -150,17 +150,19 @@ int dna_audio_decode(DnaAudio *a, const uint8_t *data, int len) {
     if (!a) return -1;
     a->out_len = 0;
     if (!data || len <= 0) return 0;
+    // FFmpeg liest bis zu AV_INPUT_BUFFER_PADDING_SIZE über das Ende hinaus: mit Polster kopieren. Auch für den Parser: Er
+    // hängt den Rest eines Rahmens samt Polster an – große Java-Felder liegen auf 32-Bit-Geräten in einem eigenen
+    // Speicherbereich, der direkt dahinter enden kann (Absturz).
+    uint8_t *copy = av_malloc(len + AV_INPUT_BUFFER_PADDING_SIZE);
+    if (!copy) return -1;
+    memcpy(copy, data, len);
+    memset(copy + len, 0, AV_INPUT_BUFFER_PADDING_SIZE);
     if (!a->parser) {
-        // FFmpeg liest bis zu AV_INPUT_BUFFER_PADDING_SIZE über das Ende hinaus: mit Polster kopieren.
-        uint8_t *copy = av_malloc(len + AV_INPUT_BUFFER_PADDING_SIZE);
-        if (!copy) return -1;
-        memcpy(copy, data, len);
-        memset(copy + len, 0, AV_INPUT_BUFFER_PADDING_SIZE);
         decode_packet(a, copy, len);
         av_free(copy);
         return a->out_len;
     }
-    const uint8_t *in = data;
+    const uint8_t *in = copy;
     int left = len;
     while (left > 0) {
         uint8_t *frame = NULL;
@@ -172,6 +174,7 @@ int dna_audio_decode(DnaAudio *a, const uint8_t *data, int len) {
         if (frame_size > 0) decode_packet(a, frame, frame_size);
         if (used == 0 && frame_size == 0) break;
     }
+    av_free(copy);
     return a->out_len;
 }
 

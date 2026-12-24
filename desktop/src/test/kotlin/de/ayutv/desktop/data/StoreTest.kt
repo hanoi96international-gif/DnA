@@ -31,6 +31,29 @@ class StoreTest {
         assertEquals(listOf("1:c:3"), s.allVisible().map { it.key })
     }
 
+    /** Favoriten hängen an der Nummer der Playlist: Ein anderer Anbieter darf nie die eines gelöschten bekommen. */
+    @Test
+    fun deletedPlaylistNumberComesBackOnlyForTheSameAccess() {
+        val dir = Files.createTempDirectory("dna-nummern").toFile()
+        val s = Store(dir)
+        assertEquals(1, s.playlistIdFor(PlaylistType.XTREAM, "http://a.example:8080", "anna"))
+        s.savePlaylist(Playlist(1, "A", PlaylistType.XTREAM, "http://a.example:8080", "anna", "geheim"))
+        s.savePlaylist(Playlist(2, "B", PlaylistType.M3U, "http://b.example/liste.m3u?token=abc"))
+        s.deletePlaylist(2)
+        s.deletePlaylist(1)
+        // Auch nach einem Neustart; gemerkt wird weder Adresse noch Benutzername.
+        val again = Store(dir)
+        val saved = dir.walk().filter { it.isFile }.joinToString { it.readText() }
+        assertTrue(saved, listOf("a.example", "b.example", "anna", "geheim", "abc").none { it in saved })
+        assertEquals(3, again.playlistIdFor(PlaylistType.XTREAM, "http://c.example", "anna"))
+        assertEquals(3, again.playlistIdFor(PlaylistType.XTREAM, "http://a.example:8080", "bert"))
+        assertEquals(1, again.playlistIdFor(PlaylistType.XTREAM, "http://A.example:8080/", " anna "))
+        assertEquals(2, again.playlistIdFor(PlaylistType.M3U, "http://b.example/liste.m3u?token=abc", null))
+        // Wieder eingetragen: Die Nummer ist vergeben, ein zweiter gleicher Zugang bekäme eine neue.
+        again.savePlaylist(Playlist(1, "A", PlaylistType.XTREAM, "http://a.example:8080", "anna", "geheim"))
+        assertEquals(3, again.playlistIdFor(PlaylistType.XTREAM, "http://a.example:8080", "anna"))
+    }
+
     @Test
     fun orderSurvivesReloadAndNewChannelsGoLast() {
         val dir = Files.createTempDirectory(Hid.s("IAAgACcieCim")).toFile()
@@ -274,6 +297,18 @@ class StoreTest {
         Store(dir).toggleFavorite("1:c:2")
         assertEquals(broken, java.io.File(dir, "user.json.defekt").readText())
         assertEquals(listOf("1:c:2"), Store(dir).user.value.favorites)
+    }
+
+    @Test
+    fun unreadableSettingsComeBackFromTheLastStart() {
+        val dir = Files.createTempDirectory("dna-store").toFile()
+        Store(dir).toggleFavorite("1:c:1")
+        // Beim nächsten Start gelesen: Dieser Stand ist gesichert.
+        Store(dir).toggleFavorite("1:c:2")
+        for (broken in listOf("", "\u0000\u0000\u0000", "{\"favorites\":[")) {
+            java.io.File(dir, "user.json").writeText(broken)
+            assertEquals(listOf("1:c:1"), Store(dir).user.value.favorites)
+        }
     }
 
     @Test

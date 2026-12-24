@@ -3,7 +3,6 @@
 package de.ayutv.player
 
 import de.ayutv.ui.components.focusNow
-import de.ayutv.data.parse.headlineWithBadge
 import de.ayutv.data.parse.headline
 import android.graphics.Color as AndroidColor
 import android.view.View
@@ -100,7 +99,6 @@ import de.ayutv.ui.components.ChannelLogo
 import de.ayutv.ui.components.ProgressLine
 import de.ayutv.ui.components.formatDuration
 import de.ayutv.ui.components.formatTime
-import de.ayutv.ui.components.progress
 import de.ayutv.ui.theme.AyuColors
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -473,8 +471,9 @@ private fun LiveInfoBar(activity: PlayerActivity) {
                 listOfNotNull(de.ayutv.data.parse.StreamBadges.audio(stats.audioCodec, stats.audioChannels))
         }
     }
-    val headline = remember(now) { now?.headlineWithBadge() }
-    val description = remember(now) { now?.let { de.ayutv.data.parse.ProgrammeText.description(it.description) } }
+    val label = de.ayutv.ui.components.rememberLabel(now)
+    val headline = label?.headline ?: now?.title
+    val description = label?.description
     Column(
         Modifier.fillMaxWidth().background(bottomScrim).padding(start = 48.dp, end = 48.dp, top = 80.dp, bottom = 36.dp)
     ) {
@@ -516,7 +515,7 @@ private fun LiveInfoBar(activity: PlayerActivity) {
                     }
                     Text(headline.orEmpty(), color = Color.White, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(6.dp))
-                    ProgressLine(now.progress())
+                    de.ayutv.ui.components.RunningProgress(now)
                     description?.let {
                         Spacer(Modifier.height(8.dp))
                         Text(it, color = AyuColors.TextSecondary, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -526,7 +525,7 @@ private fun LiveInfoBar(activity: PlayerActivity) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("DANACH", color = AyuColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.width(10.dp))
-                            Text("${formatTime(next.start)}  ${next.headline()}", color = AyuColors.TextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${formatTime(next.start)}  ${de.ayutv.ui.components.rememberLabel(next)?.headline ?: next.title}", color = AyuColors.TextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -1880,7 +1879,7 @@ private fun CastRemote(activity: PlayerActivity) {
                     maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
                 )
                 programme?.let {
-                    val headline = remember(it) { it.headline() }
+                    val headline = de.ayutv.ui.components.rememberLabel(it)?.plain ?: it.title
                     Text(headline, color = AyuColors.TextSecondary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                 }
                 activity.castStatus?.let {

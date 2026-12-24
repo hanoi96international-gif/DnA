@@ -2,6 +2,7 @@
 
 package de.ayutv.player
 
+import de.ayutv.data.attempt
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.C
@@ -55,6 +56,14 @@ class EmbeddedReader(private val http: OkHttpClient, private val userAgent: Stri
         var reachedUs = resumeUs
         var ocrFromMs = 0L
         var total = -1L
+        var recognized = 0
+        var failed = 0
+        // Abgebrochen: nicht als leere Zeile merken. Und geht die Texterkennung gar nicht (Modell lädt nicht), aufhören statt den
+        // ganzen Film ohne Text zu lesen – er galt sonst als fertig vorbereitet und kam nie wieder dran.
+        suspend fun ocr(image: EmbeddedSubtitles.GrayImage): String = attempt { recognize(image) }.fold({ recognized++; it }) {
+            if (++failed >= 5 && recognized == 0) throw IllegalStateException("Texterkennung geht nicht: ${it.message}")
+            ""
+        }
         try {
             source.connect()
             total = source.length
@@ -91,7 +100,7 @@ class EmbeddedReader(private val http: OkHttpClient, private val userAgent: Stri
                 // Bild-Untertitel gleich lesen: so liegen nie viele Bilder im Speicher.
                 for (entry in store.upcoming(format, ocrFromMs, 50) { it.image != null }) {
                     val image = entry.image ?: continue
-                    entry.text = runCatching { recognize(image) }.getOrDefault("")
+                    entry.text = ocr(image)
                     entry.image = null
                     ocrFromMs = entry.startMs
                 }
@@ -100,7 +109,7 @@ class EmbeddedReader(private val http: OkHttpClient, private val userAgent: Stri
             }
             for (entry in store.upcoming(format, ocrFromMs, Int.MAX_VALUE) { it.image != null }) {
                 val image = entry.image ?: continue
-                entry.text = runCatching { recognize(image) }.getOrDefault("")
+                entry.text = ocr(image)
                 entry.image = null
             }
         } catch (_: Stop) {

@@ -246,13 +246,16 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                     attempt = 0
                     refusals = 0
                     connectedAt = (System.nanoTime() / 1_000_000)
-                    while (sink.alive(gen)) {
-                        sink.awaitRoom(gen, if (live) config.liveBufferUs else config.vodBufferUs)
-                        val n = input.read(buffer)
-                        if (n < 0) break
-                        demuxer.feed(buffer, 0, n)
+                    // Immer schließen, auch wenn das Warten auf Platz unterbrochen wird (angehaltenen Sender verlassen): Sein Thread
+                    // wartete sonst für immer auf einen freien Ring und hielt ihn fest – bis zu 48 MB.
+                    input.use {
+                        while (sink.alive(gen)) {
+                            sink.awaitRoom(gen, if (live) config.liveBufferUs else config.vodBufferUs)
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            demuxer.feed(buffer, 0, n)
+                        }
                     }
-                    input.close()
                 }
                 demuxer.flush()
                 if (!sink.alive(gen)) return

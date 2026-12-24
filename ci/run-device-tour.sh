@@ -60,24 +60,37 @@ for i in 1 2 3 4; do
 done
 adb shell am force-stop de.ayutv
 
-# Update aus der App heraus: Die Release-APK als Sitzung mit Profil über die Debug-Version installieren, wie es der Updater auf
-# dem Fire TV tut (Android 11). Das beendet den Test mitten im Lauf – geprüft wird, was Android danach daraus gemacht hat.
+# Update aus der App heraus: Die Release-APK über den Installer des Geräts über die Debug-Version installieren, wie es der Updater
+# tut (Android 11). Das beendet den Test mitten im Lauf – geprüft wird, ob danach „Öffnen“ zu sehen ist und zurück in die App führt.
 adb shell appops set de.ayutv REQUEST_INSTALL_PACKAGES allow
 adb push app/build/outputs/apk/release/app-release.apk /data/local/tmp/update.apk
 adb shell "run-as de.ayutv mkdir -p cache/update && cat /data/local/tmp/update.apk | run-as de.ayutv sh -c 'cat > cache/update/test.apk'"
 adb logcat -c
-timeout 240 adb shell am instrument -w -e class de.ayutv.UpdateInstallTest#installsWithProfile de.ayutv.test/androidx.test.runner.AndroidJUnitRunner | tee ci-out/update_install.txt
+timeout 240 adb shell am instrument -w -e class de.ayutv.UpdateInstallTest#installsWithTheDevicesInstaller de.ayutv.test/androidx.test.runner.AndroidJUnitRunner | tee ci-out/update_install.txt
 for i in $(seq 1 30); do adb shell dumpsys package de.ayutv | grep -q "flags=.*DEBUGGABLE" || break; sleep 2; done
-# Android übersetzt nach dem Einspielen noch (auf dem Emulator mal 3, mal 10 s): warten, bis das Ergebnis eingetragen ist, statt
-# nach festen 5 s nachzusehen (Rundgang 23.12.: 3 s zu früh gelesen, der Abschnitt war rot, obwohl alles stimmte).
-for i in $(seq 1 45); do
-  adb shell dumpsys package dexopt | grep -F -A 6 "[de.ayutv]" | grep -q "install-dm" && break
-  sleep 2
+for i in $(seq 1 30); do
+  adb shell uiautomator dump /data/local/tmp/fenster.xml >/dev/null 2>&1
+  adb shell cat /data/local/tmp/fenster.xml > ci-out/update_window.xml 2>/dev/null
+  grep -qi 'text="open"' ci-out/update_window.xml && break
+  sleep 1
 done
-sleep 3
-adb shell dumpsys activity activities | grep -m3 -i "ResumedActivity" > ci-out/update_reopened.txt || true
-adb shell dumpsys package dexopt | grep -F -A 6 "[de.ayutv]" | tee ci-out/update_dexopt.txt
-adb logcat -d -v time DnAUpdate:I PackageManager:I PackageInstaller:I PackageInstallerSession:I dex2oat:I ActivityTaskManager:W AndroidRuntime:E '*:S' > ci-out/update_log.txt 2>&1 || true
+adb exec-out screencap -p > ci-out/update_open.png
+adb shell input tap $(sed -nE 's/.*text="(Open|OPEN)"[^>]*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\2 \3 \4 \5/p' ci-out/update_window.xml | awk '{print int(($1+$3)/2), int(($2+$4)/2)}')
+for i in $(seq 1 30); do
+  adb shell dumpsys activity activities | grep -m3 -i "ResumedActivity" > ci-out/update_reopened.txt || true
+  grep -q "de.ayutv/.MainActivity" ci-out/update_reopened.txt && break
+  sleep 1
+done
+# Danach übersetzt sich die App selbst, sobald sie eine Minute nicht zu sehen ist (SelfCompile): Home drücken und zusehen.
+sleep 15
+adb shell input keyevent KEYCODE_HOME
+for i in $(seq 1 90); do
+  adb logcat -d -v time DnASelfCompile:I '*:S' > ci-out/update_compiled.txt 2>&1 || true
+  grep -q "angefragt" ci-out/update_compiled.txt && break
+  sleep 5
+done
+cat ci-out/update_compiled.txt
+adb logcat -d -v time DnASelfCompile:I DnAUpdate:I PackageManager:I PackageInstaller:I PackageInstallerSession:I dex2oat:I ActivityTaskManager:W AndroidRuntime:E '*:S' > ci-out/update_log.txt 2>&1 || true
 timeout 120 adb shell am instrument -w -e class de.ayutv.UpdateInstallTest#reportsCompilation de.ayutv.test/androidx.test.runner.AndroidJUnitRunner | tee ci-out/update_status.txt
 
 # Release-APK (R8-optimiert) über die Debug-Version installieren: gleiche Signatur, Daten bleiben erhalten.
@@ -125,7 +138,9 @@ grep -q "^OK (" ci-out/instrument.txt || { echo "::error::Rundgang im Emulator f
   grep "erstes Bild gezeigt" ci-out/restart_log.txt | grep -q " $NEW_PID " && ! grep -q "FATAL EXCEPTION" ci-out/restart_log.txt && \
   grep -q "ResumedActivity.*MainActivity" ci-out/restart_back.txt || \
   { echo "::error::Neustart der App bei hängendem Bild-Decoder klappt nicht (siehe restart.txt, restart_log.txt, restart_back.txt)"; status=1; }
-grep -q "speed-profile" ci-out/update_dexopt.txt && grep -q "install-dm" ci-out/update_dexopt.txt || { echo "::error::Update aus der App: nicht installiert oder nicht übersetzt (siehe update_dexopt.txt, update_log.txt)"; status=1; }
+grep -qi 'text="open"' ci-out/update_window.xml || { echo "::error::Update aus der App: nicht installiert oder kein Knopf „Öffnen“ (siehe update_window.xml, update_open.png, update_log.txt)"; status=1; }
+grep -q "de.ayutv/.MainActivity" ci-out/update_reopened.txt || { echo "::error::Update aus der App: „Öffnen“ führt nicht zurück in die App (siehe update_reopened.txt)"; status=1; }
+grep -q "übersetzt: true" ci-out/update_compiled.txt || { echo "::error::Nach dem Update übersetzt sich die App nicht selbst (siehe update_compiled.txt, update_log.txt)"; status=1; }
 grep -q "^OK (" ci-out/update_status.txt || { echo "::error::Kurzbericht erkennt die Übersetzung nicht (siehe update_status.txt)"; status=1; }
 grep -q "FATAL EXCEPTION" ci-out/release_crash.txt && { echo "::error::Release-APK abgestürzt"; status=1; }
 grep -qE "FATAL EXCEPTION|Fatal signal" ci-out/release_play.txt && { echo "::error::Release-APK beim Abspielen abgestürzt"; status=1; }

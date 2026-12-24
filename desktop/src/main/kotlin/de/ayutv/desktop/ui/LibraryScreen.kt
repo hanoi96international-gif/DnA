@@ -156,7 +156,7 @@ private fun EpisodesView(app: AppState, series: Series, onClose: () -> Unit) {
     LaunchedEffect(series.key) {
         runCatching { app.sync.episodes(series) }
             .onSuccess { list -> episodes = list; season = list.firstOrNull()?.first?.season }
-            .onFailure { failed = it.message }
+            .onFailure { failed = it.message ?: it.javaClass.simpleName }
     }
 
     fun play(episode: XtreamEpisode, url: String, all: List<Pair<XtreamEpisode, String>>) {

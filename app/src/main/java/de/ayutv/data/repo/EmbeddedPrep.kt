@@ -2,6 +2,7 @@ package de.ayutv.data.repo
 
 import android.content.Context
 import android.util.Log
+import de.ayutv.data.attempt
 import de.ayutv.AppContainer
 import de.ayutv.data.translate.SubtitleSentences
 import de.ayutv.player.EmbeddedReader
@@ -50,17 +51,20 @@ class EmbeddedPrep(private val context: Context, private val container: AppConta
             "none" -> return Outcome.NONE
             "target-$language" -> return Outcome.HAS_TARGET
         }
-        if (status == "done-$language") return Outcome.DONE
-        val read = status == "read"
         var track = state?.getOrNull(1).orEmpty()
         var source = state?.getOrNull(2)
+        if (status == "done-$language" && container.subtitles.lineTranslations(key, track, language).isNotEmpty()) return Outcome.DONE
+        // Das Aufräumen löscht alte Zeilen: dann von vorn, statt „fertig“ zu melden, ohne dass es eine Übersetzung gibt. Für eine
+        // weitere Sprache den Film nicht noch einmal laden, die gelesenen Zeilen reichen.
+        val kept = linesFile(key).isFile
+        val read = kept && (status == "read" || status?.startsWith("done-") == true)
         if (!read) {
-            val resumeUs = state?.getOrNull(3)?.toLongOrNull() ?: 0L
+            val resumeUs = if (kept) state?.getOrNull(3)?.toLongOrNull() ?: 0L else 0L
             // Neuer Film (nicht weiterlesen): zählt gegen die Grenze je Nacht.
             if (resumeUs == 0L && !takeRead()) return Outcome.LIMIT
             val settings = container.settings.current()
             val reader = EmbeddedReader(container.http, settings.userAgent)
-            val result = runCatching {
+            val result = attempt {
                 withContext(Dispatchers.IO) {
                     reader.read(
                         url = url,
