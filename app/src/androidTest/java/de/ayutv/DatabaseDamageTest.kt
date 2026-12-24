@@ -98,7 +98,7 @@ class DatabaseDamageTest {
     }
 
     @Test
-    fun damagedDatabaseComesBack() = runBlocking {
+    fun damagedDatabaseComesBack() = runBlocking<Unit> {
         for (kind in listOf("kopf", "mitte", "abgeschnitten", "alles", "leer")) {
             val name = "schaden-$kind.db"
             val file = fill(name, copy = true)
@@ -116,7 +116,7 @@ class DatabaseDamageTest {
 
     /** Erster Start nach dem Update: Noch gibt es keine zweite Fassung. Dann zählt, was sich retten lässt – und die App startet. */
     @Test
-    fun withoutACopyTheAppStillStarts() = runBlocking {
+    fun withoutACopyTheAppStillStarts() = runBlocking<Unit> {
         for (kind in listOf("kopf", "mitte")) {
             val name = "schaden-ohne-$kind.db"
             val file = fill(name, copy = false)
@@ -135,7 +135,7 @@ class DatabaseDamageTest {
 
     /** Die App endete, als die neue Datenbank gerade angelegt, aber noch nicht gefüllt war. */
     @Test
-    fun interruptedRepairStartsOver() = runBlocking {
+    fun interruptedRepairStartsOver() = runBlocking<Unit> {
         val name = "schaden-abbruch.db"
         val file = fill(name, copy = true)
         app.getDatabasePath(name).delete()
@@ -152,7 +152,7 @@ class DatabaseDamageTest {
 
     /** Eine heile Datenbank bleibt, wie sie ist. */
     @Test
-    fun healthyDatabaseIsLeftAlone() = runBlocking {
+    fun healthyDatabaseIsLeftAlone() = runBlocking<Unit> {
         val name = "heil.db"
         fill(name, copy = true)
         assertEquals(null, start(name))

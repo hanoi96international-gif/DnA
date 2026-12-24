@@ -17,6 +17,12 @@ object SparseSync {
     /** Freie TV-Guide-Quelle ohne einen einzigen Treffer: so lange nicht mehr laden. */
     const val PAUSE_MS = 7 * 24 * 60 * 60_000L
 
+    /**
+     * Ist nach [maxAgeMs] wieder ein Abgleich fällig? Auch dann, wenn der letzte in der Zukunft liegt: Ging die Uhr des Geräts
+     * einmal vor, kamen sonst bis zu diesem Tag keine neuen Sender und kein TV-Guide mehr.
+     */
+    fun due(last: Long, maxAgeMs: Long, now: Long): Boolean = now - last > maxAgeMs || last - now > 24 * 60 * 60_000L
+
     /** Gespeicherter Stand einer Liste: Prüfsumme und Zahl der Einträge danach in der Datenbank. */
     fun stored(digest: String, count: Int) = "$digest\t$count"
 

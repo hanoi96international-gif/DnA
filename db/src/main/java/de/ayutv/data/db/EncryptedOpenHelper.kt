@@ -61,7 +61,8 @@ class EncryptedOpenHelperFactory(
                     Log.w(TAG, "Schlüssel der Datenbank verloren – sie wird neu angelegt (alte Datei beiseitegelegt)")
                     listOf("", "-wal", "-shm").forEach { File(file.path + it).renameTo(File(file.path + ".unlesbar" + it)) }
                 }
-                if (file != null && mark?.exists() == true) refill = setAside(file, key)
+                // Nur einmal: Hat [database] sie eben beiseitegelegt, steht die Markierung noch, das Gerettete aber schon in refill.
+                if (file != null && refill == null && mark?.exists() == true) refill = setAside(file, key)
                 // Verschwunden oder leer, obwohl es sie schon gab: aus der zweiten Fassung füllen.
                 if (file != null && refill == null && (!file.exists() || file.length() == 0L)) {
                     refill = safeCopy?.read()?.let { SafeCopy.merge(emptyMap(), it) }?.also { runCatching { mark?.createNewFile() } }
@@ -98,7 +99,11 @@ class EncryptedOpenHelperFactory(
                         recovered = "Datenbank war beschädigt und wurde neu angelegt: " +
                             tables.entries.joinToString { "${it.key} ${it.value.rows.size}" }.ifEmpty { "nichts zu retten" }
                     }
-                    .onFailure { recovered = "Datenbank war beschädigt, die zweite Fassung ließ sich nicht einspielen: $it" }
+                    .onFailure {
+                        recovered = "Datenbank war beschädigt, die zweite Fassung ließ sich nicht einspielen: $it"
+                        // Nur bei vollem Speicher lohnt ein neuer Versuch; sonst finge jeder Start wieder von vorn an.
+                        if (it !is android.database.sqlite.SQLiteFullException) mark?.delete()
+                    }
                 Log.w(TAG, recovered.orEmpty())
             }
             db
@@ -120,7 +125,7 @@ class EncryptedOpenHelperFactory(
 
     /**
      * Beschädigte Datenbank aus dem Weg räumen; liefert, was davon wieder in die neue kommt. Ließ sich gar nichts retten, bleibt
-     * die alte Datei liegen („.unlesbar“), sonst würde sie auf dem kleinen Speicher nur Platz kosten.
+     * die alte Datei liegen („.unlesbar“), sonst wird sie gelöscht: Auf dem kleinen Speicher kostet sie nur Platz.
      */
     private fun setAside(file: File, key: ByteArray): Map<String, SafeCopy.Table> {
         File(file.path + DAMAGED).createNewFile()
@@ -128,8 +133,10 @@ class EncryptedOpenHelperFactory(
         // Erst das Gerettete sichern, dann die alte Datei löschen.
         runCatching { safeCopy?.save(tables) }.onFailure { Log.w(TAG, "Gerettetes ließ sich nicht sichern", it) }
         val old = File(file.path + ".unlesbar")
-        deleteFiles(old)
-        if (tables["playlists"]?.rows.isNullOrEmpty()) listOf("", "-wal", "-shm").forEach { File(file.path + it).renameTo(File(old.path + it)) }
+        val saved = !tables["playlists"]?.rows.isNullOrEmpty()
+        if (saved) deleteFiles(old)
+        // Eine schon aufgehobene nicht ersetzen: Nach einer abgebrochenen Reparatur wäre die neue nur leer.
+        else if (!old.isFile) listOf("", "-wal", "-shm").forEach { File(file.path + it).renameTo(File(old.path + it)) }
         deleteFiles(file)
         return tables
     }
@@ -244,7 +251,12 @@ class EncryptedOpenHelperFactory(
                     val use = table.columns.indices.filter { table.columns[it] in known }
                     if (use.isEmpty()) continue
                     val sql = "INSERT OR REPLACE INTO `$name` (" + use.joinToString { "`${table.columns[it]}`" } + ") VALUES (" + use.joinToString { "?" } + ")"
-                    for (row in table.rows) db.execSQL(sql, Array(use.size) { row[use[it]] })
+                    for (row in table.rows) try {
+                        db.execSQL(sql, Array(use.size) { row[use[it]] })
+                    } catch (e: android.database.sqlite.SQLiteConstraintException) {
+                        // Eine Zeile passt nicht mehr (Fassung einer älteren App): Die übrigen sollen trotzdem hinein.
+                        Log.w(TAG, "$name: eine Zeile passt nicht", e)
+                    }
                 }
                 db.setTransactionSuccessful()
             } finally {
