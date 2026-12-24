@@ -59,4 +59,24 @@ class XtreamParsingTest {
         val body = """{"episodes":{"1":[{"id":"5","episode_num":1,"season":1},{"id":"5","episode_num":1,"season":1},{"id":"6","episode_num":2,"season":1}]}}"""
         assertEquals(listOf("5", "6"), XtreamParsing.episodes(body.byteInputStream()).map { it.id })
     }
+
+    /** Manche Panels schicken Objekte statt Listen: Bisher hieß das „keine Sender“ bzw. alles unter „Ohne Gruppe“. */
+    @Test
+    fun readsObjectsInsteadOfLists() {
+        assertEquals(
+            mapOf("1" to "Sport", "7" to "Filme"),
+            XtreamParsing.categories("""{"0":{"category_id":"1","category_name":"Sport"},"3":{"category_id":7,"category_name":"Filme"}}""".byteInputStream()),
+        )
+        assertEquals(emptyMap<String, String>(), XtreamParsing.categories("""{"user_info":{"auth":0}}""".byteInputStream()))
+        val ids = ArrayList<String>()
+        XtreamParsing.liveStreams("""{"0":{"stream_id":1,"name":"A"},"2":{"stream_id":"5","name":"B"}}""".byteInputStream()) { ids += it.streamId }
+        assertEquals(listOf("1", "5"), ids)
+    }
+
+    /** Fehlt die Staffel bei der Folge, zählt die, unter der sie steht. */
+    @Test
+    fun seasonFromTheSurroundingKey() {
+        val body = """{"episodes":{"1":[{"id":"5","episode_num":1}],"2":[{"id":"6","episode_num":1},{"id":"7","episode_num":1,"season":3}]}}"""
+        assertEquals(listOf(1, 2, 3), XtreamParsing.episodes(body.byteInputStream()).map { it.season })
+    }
 }

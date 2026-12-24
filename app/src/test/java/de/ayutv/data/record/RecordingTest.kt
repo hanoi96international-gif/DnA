@@ -43,4 +43,12 @@ class RecordingTest {
         // Läuft die Aufnahme schon, wird nie aufgegeben.
         assertEquals(false, Recordings.givesUp(500, empty = false, start, now = start + 60 * 60_000))
     }
+
+    /** Hinter einer HLS-Adresse steht nur eine Liste: weder Aufnahme noch Download. */
+    @Test
+    fun hlsIsRecognized() {
+        assertEquals(true, Recordings.isHls("http://h/movie/u/p/12.m3u8?token=1"))
+        assertEquals(true, Recordings.isHls("http://h/live/u/p/12.M3U8"))
+        assertEquals(false, Recordings.isHls("http://h/movie/u/p/12.mkv"))
+    }
 }

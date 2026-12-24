@@ -490,7 +490,13 @@ class SettingsStore(private val context: Context) {
 
     suspend fun update(transform: (AppSettings) -> AppSettings) {
         context.settingsDataStore.edit { prefs ->
-            val next = transform(prefs.toSettings())
+            val before = prefs.toSettings()
+            val next = transform(before)
+            // Unveränderte Geheimnisse nicht anfassen: Antwortet der Keystore gerade nicht (kurz nach dem Einschalten kommt das
+            // vor), liest sich das Passwort als leer – und jede andere Änderung hätte es damit endgültig gelöscht.
+            fun secret(key: Preferences.Key<String>, old: String, new: String) {
+                if (new != old) prefs[key] = Credentials.protect(new).orEmpty()
+            }
             prefs[Keys.buffer] = next.bufferProfile.name
             prefs[Keys.filmDiskBuffer] = next.filmDiskBuffer
             prefs[Keys.tunneling] = next.tunneling
@@ -536,7 +542,7 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.osKey] = next.openSubtitlesKey.trim()
             prefs[Keys.osOn] = next.onlineSubtitles
             prefs[Keys.osUser] = next.openSubtitlesUser.trim()
-            prefs[Keys.osPassword] = Credentials.protect(next.openSubtitlesPassword).orEmpty()
+            secret(Keys.osPassword, before.openSubtitlesPassword, next.openSubtitlesPassword)
             prefs[Keys.timeshift] = next.liveTimeshift
             prefs[Keys.timeshiftMinutes] = next.timeshiftMinutes
             prefs[Keys.timeshiftOnPause] = next.timeshiftOnPause
@@ -561,7 +567,7 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.proxyHost] = next.proxyHost.trim()
             prefs[Keys.proxyPort] = next.proxyPort
             prefs[Keys.proxyUser] = next.proxyUser.trim()
-            prefs[Keys.proxyPassword] = Credentials.protect(next.proxyPassword).orEmpty()
+            secret(Keys.proxyPassword, before.proxyPassword, next.proxyPassword)
             prefs[Keys.proxyPlaylists] = next.proxyPlaylists
             prefs[Keys.proxyStreams] = next.proxyStreams
             prefs[Keys.proxyRoute] = next.proxyRoute.name
@@ -572,8 +578,8 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.proxy2Host] = next.proxy2Host.trim()
             prefs[Keys.proxy2Port] = next.proxy2Port
             prefs[Keys.proxy2User] = next.proxy2User.trim()
-            prefs[Keys.proxy2Password] = Credentials.protect(next.proxy2Password).orEmpty()
-            prefs[Keys.deeplKey] = Credentials.protect(next.deeplKey.trim()).orEmpty()
+            secret(Keys.proxy2Password, before.proxy2Password, next.proxy2Password)
+            secret(Keys.deeplKey, before.deeplKey, next.deeplKey.trim())
         }
     }
 

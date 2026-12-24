@@ -274,9 +274,11 @@ class PlaylistRepository(
                         PlaylistType.XTREAM -> importXtream(playlist, periodic)
                     }
                 }
-                // Während des Imports umgeschaltet oder umbenannt? Den aktuellen Stand behalten.
-                val now = db.playlists().byId(playlistId)
-                db.playlists().update(updated.copy(enabled = now?.enabled ?: updated.enabled, name = now?.name ?: updated.name))
+                // Während des Imports geändert (umgeschaltet, umbenannt, neues Passwort, andere EPG-Adresse)? Den aktuellen Stand
+                // behalten und nur eintragen, was der Import herausgefunden hat.
+                db.playlists().byId(playlistId)?.let { now ->
+                    db.playlists().update(now.copy(lastSync = updated.lastSync, timezone = updated.timezone, epgUrl = now.epgUrl ?: updated.epgUrl))
+                }
                 rewritten = channelsRewritten
                 _state.value = SyncState.Idle
                 true
@@ -495,8 +497,12 @@ class PlaylistRepository(
                 db.vod().insertAll(vod)
         })
             memory["vod"] = vodDigest?.let { SparseSync.stored(it, db.vod().countFor(playlist.id)) }
-        } catch (e: SparseSync.LostAll) {
-            Log.w(TAG, "${playlist.name}: ${e.message}")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Alles weg ([SparseSync.LostAll]) oder unlesbar (Fehlerseite, abgeschnitten): Die Transaktion ist zurückgenommen, die
+            // bisherigen Filme bleiben. Früher galt dann der ganze Abgleich als gescheitert: kein TV-Guide, und alles von vorn.
+            Log.w(TAG, "${playlist.name}: Filme nicht übernommen", e)
             complete = false
         } finally { discard(vodFile) }
 
@@ -531,8 +537,12 @@ class PlaylistRepository(
                 db.series().insertAll(series)
         })
             memory["series"] = seriesDigest?.let { SparseSync.stored(it, db.series().countFor(playlist.id)) }
-        } catch (e: SparseSync.LostAll) {
-            Log.w(TAG, "${playlist.name}: ${e.message}")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Alles weg ([SparseSync.LostAll]) oder unlesbar (Fehlerseite, abgeschnitten): Die Transaktion ist zurückgenommen, die
+            // bisherigen Serien bleiben. Früher galt dann der ganze Abgleich als gescheitert: kein TV-Guide, und alles von vorn.
+            Log.w(TAG, "${playlist.name}: Serien nicht übernommen", e)
             complete = false
         } finally { discard(seriesFile) }
         // Erst wenn beide Listen kamen, gilt die Bibliothek als geladen (sonst beim nächsten Abgleich wieder versuchen).

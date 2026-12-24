@@ -189,6 +189,9 @@ class Recordings(private val context: Context) {
         internal const val MAX_FAILURES = 30
         private const val LATE_START_MS = 20 * 60_000L
 
+        /** Nur eine Liste von Teilen, keine fortlaufende Datei: lässt sich nicht einfach mitschreiben. */
+        internal fun isHls(url: String): Boolean = url.contains(".m3u8", ignoreCase = true)
+
         fun extensionOf(url: String): String =
             Regex("""\.([A-Za-z0-9]{2,4})(?:\?.*)?$""").find(url)?.groupValues?.get(1)?.let { ".$it" } ?: ".mp4"
     }

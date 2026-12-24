@@ -149,4 +149,38 @@ class SyncTest {
             server.stop(0)
         }
     }
+
+    /** Umbenannt, ausgeschaltet oder gelöscht, während geladen wird: Das gilt, nicht der Stand vom Anfang. */
+    @Test
+    fun changesDuringLoadingStay() = runBlocking {
+        lateinit var store: Store
+        var during: () -> Unit = {}
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/list") { exchange ->
+            during()
+            val body = "#EXTM3U\n#EXTINF:-1,Eins\nhttp://h/1.ts\n".toByteArray()
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            store = Store(Files.createTempDirectory("dna").toFile())
+            store.updateUser { it.copy(publicEpg = false) }
+            val playlist = Playlist(1, "Alt", PlaylistType.M3U, "http://127.0.0.1:${server.address.port}/list")
+            store.savePlaylist(playlist)
+            val sync = Sync(store, okhttp3.OkHttpClient())
+            during = { store.savePlaylist(playlist.copy(name = "Neu", enabled = false)) }
+            sync.syncPlaylist(1)
+            val now = store.playlists.value.single()
+            assertEquals("Neu", now.name)
+            assertEquals(false, now.enabled)
+            assertTrue(now.lastSync > 0)
+            during = { store.deletePlaylist(1) }
+            sync.syncPlaylist(1)
+            assertEquals(emptyList<Playlist>(), store.playlists.value)
+            assertEquals(null, store.content.value[1])
+        } finally {
+            server.stop(0)
+        }
+    }
 }
