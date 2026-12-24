@@ -37,7 +37,7 @@ import java.util.concurrent.TimeUnit
  * Zählt beim Anbieter als eigene Verbindung (wie ein zweites Gerät).
  */
 class RecordingService : Service() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + de.ayutv.BackgroundErrors.handler)
     private val jobs = HashMap<String, Job>()
     private var watcher: Job? = null
     @Volatile private var lastStartId = 0

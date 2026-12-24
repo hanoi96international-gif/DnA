@@ -24,7 +24,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -165,7 +164,7 @@ object AppLauncher {
 fun AppsScreen() {
     val container = LocalContainer.current
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val scope = de.ayutv.ui.components.rememberTaskScope()
     val settings by container.settings.settings.collectAsStateWithLifecycle(initialValue = null)
     val order = settings?.appsOrder.orEmpty().split(',').filter { it.isNotBlank() }
     val hidden = settings?.appsHidden.orEmpty().split(',').filter { it.isNotBlank() }.toSet()

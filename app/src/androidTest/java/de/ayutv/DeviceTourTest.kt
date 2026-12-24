@@ -2251,6 +2251,33 @@ class DeviceTourTest {
             }
         }
 
+        // Speicher des Geräts voll: Der Verlauf lässt sich nicht schreiben. Das Bild muss weiterlaufen, auch nach dem Umschalten
+        // (bis 0.74.6 endete damit die ganze App). Die Datenbank meldet den Fehler hier auf Kommando.
+        section("storage_full") {
+            val db = container.db.openHelper.writableDatabase
+            fun failed() = BackgroundErrors.recent().count { "disk is full" in it }
+            val before = failed()
+            for (event in listOf("INSERT", "UPDATE")) {
+                db.execSQL("CREATE TRIGGER voll_$event BEFORE $event ON history BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END")
+            }
+            try {
+                launchPlayer(PlayerActivity.liveIntent(app, live.first { "4K" !in it.name && "UHD" !in it.name }.key, null)).use { scenario ->
+                    val ready = waitFor(25_000) { scenario.read { it.player?.playbackState } == Player.STATE_READY }
+                    val noted = waitFor(5_000) { failed() > before }
+                    val first = scenario.read { it.current?.key }
+                    val afterFirst = failed()
+                    key(KeyEvent.KEYCODE_DPAD_UP)
+                    val zapped = waitFor(15_000) { scenario.read { it.current?.key } != first }
+                    val notedAgain = waitFor(10_000) { failed() > afterFirst }
+                    log("storage_full: ready=$ready gemeldet=$noted umgeschaltet=$zapped wieder_gemeldet=$notedAgain ${BackgroundErrors.recent().lastOrNull()}")
+                    assertTrue("Speicher voll: ready=$ready gemeldet=$noted umgeschaltet=$zapped", ready && noted && zapped && notedAgain)
+                    assertTrue("Player beendet", !scenario.read { it.isFinishing })
+                }
+            } finally {
+                for (event in listOf("INSERT", "UPDATE")) db.execSQL("DROP TRIGGER IF EXISTS voll_$event")
+            }
+        }
+
         // Der 4K-Test aus den Einstellungen: läuft durch und meldet ein Ergebnis mit Bild (im Emulator in Software, also
         // eher „nicht flüssig“ – auf Geräten mit 4K-Decoder „flüssig“).
         section("uhd_selftest") {

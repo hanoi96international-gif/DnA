@@ -51,7 +51,6 @@ import de.ayutv.ui.components.SectionTitle
 import de.ayutv.ui.components.TvTextField
 import de.ayutv.ui.components.formatTime
 import de.ayutv.ui.theme.AyuColors
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.Color
@@ -63,7 +62,7 @@ fun SearchScreen(onOpenSeries: (SeriesEntity) -> Unit) {
     val container = LocalContainer.current
     val content = container.content
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val scope = de.ayutv.ui.components.rememberTaskScope()
     val history by container.settings.searchHistory.collectAsStateWithLifecycle(emptyList())
     var query by rememberSaveable { mutableStateOf("") }
     // Wer einen Treffer öffnet oder die Suche bestätigt, findet den Begriff später unter „Letzte Suchen“.

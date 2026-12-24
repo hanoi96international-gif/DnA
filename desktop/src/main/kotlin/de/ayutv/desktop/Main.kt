@@ -106,7 +106,7 @@ fun main(args: Array<String>) {
             placement = if (store.user.value.fullscreen || store.user.value.tvMode || "--tv" in args) WindowPlacement.Fullscreen else WindowPlacement.Floating,
         )
         val scope = rememberCoroutineScope()
-        val app = remember { AppState(store, Sync(store), scope, input) }
+        val app = remember { AppState(store, Sync(store), scope.guarded(), input) }
         Window(
             onCloseRequest = { app.close(); exitApplication() },
             state = window,

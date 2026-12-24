@@ -252,6 +252,11 @@ object Diagnostics {
         if (!short) file(SELFTEST_FILE)?.let { out.append("Letzter Test:\n").append(it).append('\n') }
         NativeCrashLog.lastRecent(context.filesDir, 48 * 3_600_000L)?.let { out.append("Letzter nativer Absturz (letzte 48 h) am ").append(if (short) it.take(1_500) else it).append('\n') }
 
+        de.ayutv.BackgroundErrors.recent().takeIf { it.isNotEmpty() }?.let { errors ->
+            section("Fehlgeschlagene Aufgaben im Hintergrund")
+            errors.forEach { out.append(it).append('\n') }
+        }
+
         // Nur Abstürze der letzten 48 h, mit Datum: Ein alter, längst behobener Absturz las sich sonst wie ein neuer.
         File(context.filesDir, CRASH_FILE).takeIf { it.isFile && System.currentTimeMillis() - it.lastModified() <= 48 * 3_600_000L }?.let { crash ->
             val text = runCatching { crash.readText() }.getOrNull() ?: return@let

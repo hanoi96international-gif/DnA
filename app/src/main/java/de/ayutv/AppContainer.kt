@@ -25,7 +25,7 @@ import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
 class AppContainer(val context: Context) {
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + BackgroundErrors.handler)
     val settings = SettingsStore(context)
     /** Ganze Datenbank verschlüsselt (SQLCipher); der Schlüssel ist durch den Android-Keystore geschützt. */
     val db = de.ayutv.data.security.DatabaseKey.obtain(context).let { AyuDatabase.build(context, it.key, keyLost = it.lost) }

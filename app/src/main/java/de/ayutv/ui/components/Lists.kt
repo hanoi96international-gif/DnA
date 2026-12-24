@@ -68,7 +68,7 @@ fun ChannelListItem(
     // Ausgewählt: zu lange Namen und Sendungstitel laufen durch, statt mit „…“ abgeschnitten zu bleiben. Im Fokus erst, wenn er
     // eine Weile auf der Zeile ruht.
     val rests = remember { mutableStateOf(false) }
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val scope = de.ayutv.ui.components.rememberTaskScope()
     val resting = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
     val scroll = rests.value || selected
     val running = if (scroll) Modifier.marqueeWhenLong(initialDelayMs = if (rests.value) 300 else 1_000) else Modifier

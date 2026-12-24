@@ -34,7 +34,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -101,7 +100,7 @@ import java.util.Date
 @Composable
 fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -> Unit, onChooseCountries: () -> Unit = {}) {
     val container = LocalContainer.current
-    val scope = rememberCoroutineScope()
+    val scope = de.ayutv.ui.components.rememberTaskScope()
     val playlists by container.playlists.playlists.collectAsStateWithLifecycle(emptyList())
     val settings by container.settings.settings.collectAsStateWithLifecycle(AppSettings())
     val sync by container.playlists.state.collectAsStateWithLifecycle()
@@ -1679,7 +1678,7 @@ private fun UserAgentRow(current: String, onChange: (String) -> Unit) {
 @Composable
 fun AddPlaylistScreen(onDone: () -> Unit, onCancel: (() -> Unit)?) {
     val container = LocalContainer.current
-    val scope = rememberCoroutineScope()
+    val scope = de.ayutv.ui.components.rememberTaskScope()
     var type by remember { mutableStateOf(PlaylistType.XTREAM) }
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
@@ -1930,7 +1929,7 @@ private fun ActiveToggle(enabled: Boolean, onToggle: () -> Unit) {
 @Composable
 private fun ParentalSettings() {
     val container = LocalContainer.current
-    val scope = rememberCoroutineScope()
+    val scope = de.ayutv.ui.components.rememberTaskScope()
     val hasPin by container.parental.hasPin.collectAsStateWithLifecycle(false)
     val unlocked by container.parental.unlocked.collectAsStateWithLifecycle()
     val locked by container.parental.lockedGroups.collectAsStateWithLifecycle(emptySet())

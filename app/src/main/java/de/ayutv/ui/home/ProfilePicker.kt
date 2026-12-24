@@ -24,7 +24,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,7 +71,7 @@ fun ProfilePicker(onClose: () -> Unit) {
     val profiles = container.profiles
     val all by profiles.all.collectAsStateWithLifecycle()
     val active by profiles.active.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
+    val scope = de.ayutv.ui.components.rememberTaskScope()
     var adding by remember { mutableStateOf(false) }
     var pinFor by remember { mutableStateOf<Profile?>(null) }
     var info by remember { mutableStateOf<String?>(null) }

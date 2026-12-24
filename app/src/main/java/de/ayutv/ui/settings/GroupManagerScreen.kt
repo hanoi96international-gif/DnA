@@ -23,7 +23,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -76,7 +75,7 @@ fun GroupManagerScreen(playlist: PlaylistEntity, onBack: () -> Unit) {
     val hasPin by container.parental.hasPin.collectAsStateWithLifecycle(false)
     val unlocked by container.parental.unlocked.collectAsStateWithLifecycle()
     var lockHint by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
+    val scope = de.ayutv.ui.components.rememberTaskScope()
     BackHandler(onBack = onBack)
 
     val live by remember(playlist.id) { content.groupToggles(playlist.id, GroupKind.LIVE) }.collectAsStateWithLifecycle(emptyList())

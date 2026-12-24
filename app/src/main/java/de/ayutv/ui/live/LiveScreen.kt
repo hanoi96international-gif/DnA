@@ -26,7 +26,6 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -105,7 +104,7 @@ fun LiveScreen() {
     val appSettings by LocalContainer.current.settings.settings.collectAsStateWithLifecycle(initialValue = null)
     val merge = appSettings?.mergeVariants != false
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val scope = de.ayutv.ui.components.rememberTaskScope()
 
     val groups by content.groups.collectAsStateWithLifecycle(emptyList())
     val customGroups by content.customGroups.collectAsStateWithLifecycle(emptyList())

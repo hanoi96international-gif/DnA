@@ -198,7 +198,7 @@ class SubtitleRepository(
 
     /** Schon beim Start des Films begonnene Suchen ([prefetch]), je Film und Sprache. */
     private val pending = java.util.concurrent.ConcurrentHashMap<String, Deferred<Candidates?>>()
-    private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + de.ayutv.BackgroundErrors.handler)
 
     /**
      * Suche bei OpenSubtitles schon beginnen, während der Film noch verbindet (kostet kein Download-Kontingent, nur

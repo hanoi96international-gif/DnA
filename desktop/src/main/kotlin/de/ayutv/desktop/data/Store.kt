@@ -626,11 +626,19 @@ class Store(val dir: File) {
         val target = File(dir, name)
         val temp = File(dir, "$name.tmp")
         val text = JSON.encodeToString(serializer, value)
-        if (name.endsWith(".gz")) GZIPOutputStream(temp.outputStream()).bufferedWriter().use { it.write(text) }
-        else temp.outputStream().use {
-            it.write(text.toByteArray())
-            // Erst auf der Platte, dann tauschen: Nach einem Stromausfall stand sonst eine leere Datei da.
-            it.fd.sync()
+        // Platte voll oder Ordner gesperrt: Die Änderung gilt bis zum Beenden, gespeichert bleibt der letzte Stand. Vorher
+        // endete die App mitten im Klick.
+        try {
+            if (name.endsWith(".gz")) GZIPOutputStream(temp.outputStream()).bufferedWriter().use { it.write(text) }
+            else temp.outputStream().use {
+                it.write(text.toByteArray())
+                // Erst auf der Platte, dann tauschen: Nach einem Stromausfall stand sonst eine leere Datei da.
+                it.fd.sync()
+            }
+        } catch (e: IOException) {
+            // Eine halbe „.tmp“ stört nicht: [read] nimmt sie nur, wenn sie vollständig ist.
+            de.ayutv.desktop.Log.warn("$name ließ sich nicht speichern: $e")
+            return
         }
         // Unteilbar ersetzen. Hält ein Virenscanner die Datei kurz fest, noch einmal; bleibt es dabei, liest [read] die
         // „.tmp“. Früher wurde die alte Datei dann erst gelöscht – ging auch das Umbenennen schief, war alles weg.

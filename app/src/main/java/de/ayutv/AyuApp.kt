@@ -96,6 +96,15 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
         }
         // Einstellung „Flüssige Bedienung“ (weniger Bewegung) laufend übernehmen.
         container.scope.launch { container.settings.settings.collect { de.ayutv.ui.UiPerformance.setSmooth(it.smoothUi) } }
+        // Ließ sich etwas nicht speichern, weil der Speicher des Geräts voll ist: gleich aufräumen, höchstens alle 10 Minuten.
+        val cleanedAt = java.util.concurrent.atomic.AtomicLong(-1L)
+        BackgroundErrors.onStorageFull = {
+            val now = android.os.SystemClock.elapsedRealtime()
+            val last = cleanedAt.get()
+            if ((last < 0 || now - last > 10 * 60_000L) && cleanedAt.compareAndSet(last, now)) container.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                android.util.Log.i("AyuStorage", de.ayutv.data.StorageCleaner.clean(this@AyuApp))
+            }
+        }
         // Bildwiederholrate: „Fest 50 Hz“ laufend übernehmen (die Menüs stellen den Fernseher dann einmal auf 50 Hz).
         container.scope.launch {
             container.settings.settings.collect { s ->
