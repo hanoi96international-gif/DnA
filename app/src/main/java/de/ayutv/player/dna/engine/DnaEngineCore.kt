@@ -396,6 +396,7 @@ class DnaEngineCore(
         clockJumps = 0
         worstClockJumpMs = 0L
         clock.distrusts = 0
+        jumpLoop.reset()
         start(startUs.coerceAtLeast(0), first = true)
     }
 
@@ -1544,7 +1545,7 @@ class DnaEngineCore(
                 }
             }
             decoder = try {
-                VideoDecoder(cfg, target, name, generation)
+                VideoDecoder(cfg, target, name, generation, fieldParity(cfg, first.data) != null)
             } catch (e: Exception) {
                 DnaLog.w(TAG, "Video-Decoder $name: ${e.message}")
                 // Gerätedecoder beim Anlegen belegt: einmal kurz warten und denselben noch einmal – erst danach der nächste
@@ -1565,6 +1566,31 @@ class DnaEngineCore(
             showSize(cfg.width, cfg.height)
         }
         decoder.guarded { decoder.pump() }
+    }
+
+    /** Immer wieder Sprünge zum Schlüsselbild trotz Vorrat (siehe [JumpLoop]); gilt für den ganzen Strom, über Decoder hinweg. */
+    private val jumpLoop = JumpLoop()
+
+    /** Auf dem Bild-Thread: den Decoder frisch anlegen und mit dem Schlüsselbild beginnen, das zur Uhr passt. */
+    private fun restartAtClock(reason: String) {
+        videoHandler?.post {
+            if (video == null || !running.get()) return@post
+            DnaLog.w(TAG, "Bild-Decoder neu: $reason")
+            releaseVideo()
+            // Bis der neue Decoder das erste Bild zeigt, vergeht ein Moment: Was dann schon vorbei ist, gar nicht erst dekodieren.
+            val limit = clock.nowUs() + RESTART_AHEAD_US
+            synchronized(lock) {
+                val target = videoQueue.lastOrNull { it.keyframe && it.timeUs <= limit }
+                while (target != null && videoQueue.first() !== target) {
+                    val dropped = videoQueue.removeFirst()
+                    queuedBytes -= dropped.data.size
+                    droppedFrames++
+                    dropToKey++
+                }
+                lock.notifyAll()
+            }
+            feedVideo()
+        }
     }
 
     /** Dolby-Vision-Decoder für den laufenden Strom (nur bei Profil 5, siehe [DolbyVision.needsDvDecoder]). */
@@ -1973,7 +1999,11 @@ class DnaEngineCore(
      * Ein Video-Decoder für eine Konfiguration. Eingabe aus [videoQueue], Ausgabe zum Darstellungszeitpunkt an die
      * Bildfläche. Läuft auf dem Video-Thread (Rückrufe kommen dort an). Jeder Aufruf an MediaCodec ist abgesichert.
      */
-    private inner class VideoDecoder(val config: VideoConfig, surface: Surface, val name: String, val gen: Int) {
+    private inner class VideoDecoder(
+        val config: VideoConfig, surface: Surface, val name: String, val gen: Int,
+        /** Der Sender schickt die Halbbilder einzeln (1080i), nicht als Vollbild. */
+        separateFields: Boolean,
+    ) {
         private val surfaceForRate: Surface? = surface
         private val codec: MediaCodec
         private val freeInputs = ArrayDeque<Int>()
@@ -2025,6 +2055,14 @@ class DnaEngineCore(
 
         /** GPU-Umrechnung der Halbbilder (nur 1080i, wenn eingeschaltet). */
         private var deinterlacer: GlDeinterlacer? = null
+        /** Was der Decoder aus den Halbbildern macht (nur bei Halbbild-Sendern). */
+        private val interlace: InterlaceFlow? = if (config.interlaced) InterlaceFlow() else null
+        private val fieldPairs = FieldPairs()
+        private var firstFieldDropped = false
+        /** Unter diesem Schlüssel gilt, ob der Decoder die Halbbilder selbst umrechnet ([convertsFields]). */
+        private val fieldsKey = "$name/${config.mime}/${if (separateFields) "einzeln" else "voll"}"
+        /** Er rechnet selbst um: ohne Umweg über die Grafik direkt auf die Bildfläche. */
+        private var directFields = false
         /** Über die GPU-Umrechnung erst kurz vor der Zeit freigeben (sie nimmt nur ein Bild auf einmal an). */
         private val holdUs get() = if (deinterlacer != null) DEINTERLACE_HOLD_US else HOLD_US
         // Gleichmäßige Anzeigezeiten: Bezugspunkt (Bildzeit → Systemzeit), an dem die Bilder im festen Abstand ihrer
@@ -2194,7 +2232,9 @@ class DnaEngineCore(
             // Halbbilder (1080i): Der Decoder schreibt in die Fläche der GPU-Umrechnung, die 50 Bilder/s zeigt. Klappt das
             // Einrichten nicht, direkt (wie bisher). Nicht mit Tunneling (dort zeigt der Decoder selbst).
             val viaGpu = variant == VARIANT_GPU && !tunneled
-            deinterlacer = if (viaGpu || config.interlaced && this@DnaEngineCore.config.deinterlace && !tunneled) {
+            val wantsFields = config.interlaced && this@DnaEngineCore.config.deinterlace && !tunneled
+            directFields = wantsFields && !viaGpu && convertsFields[fieldsKey] == true
+            deinterlacer = if (viaGpu || wantsFields && !directFields) {
                 runCatching { GlDeinterlacer(surface, config.height, deinterlace = !viaGpu) }
                     .onFailure { DnaLog.w(TAG, "Deinterlacing aus: ${it.message}") }.getOrNull()
             } else null
@@ -2234,7 +2274,8 @@ class DnaEngineCore(
             }
             DnaLog.i(TAG, "Video: $name ${config.mime} ${config.width}×${config.height} ${config.bitDepth} Bit" +
                 (when (variant) { VARIANT_GPU -> " (über die GPU)"; VARIANT_PLAIN -> " (schlicht wie VLC)"; else -> " ($how)" }) +
-                (if (config.interlaced) ", Halbbilder" + (if (deinterlacer != null) " (GPU-Deinterlacing)" else "") else ""))
+                (if (config.interlaced) ", Halbbilder" + (if (separateFields) " einzeln" else "") +
+                    (if (deinterlacer != null) " (GPU-Deinterlacing)" else if (directFields) " (rechnet der Decoder selbst um)" else "") else ""))
             listener.onInfo("DNA Engine · $name")
         }
 
@@ -2397,6 +2438,7 @@ class DnaEngineCore(
                     }
                     return
                 }
+                val part = if (interlace != null) fieldPairs.next(fieldParity(config, sample.data)) else FieldPairs.Part.WHOLE
                 if (skipToKey) {
                     // Zeitsprung zurück im Strom (Live: Neuverbinden): Das Ziel gilt nicht mehr – nächstes Schlüsselbild.
                     if (skipPrevUs != Long.MIN_VALUE && sample.timeUs < skipPrevUs - JUMP_US) skipTargetUs = Long.MIN_VALUE
@@ -2412,9 +2454,16 @@ class DnaEngineCore(
                     leadingBeforeUs = sample.timeUs
                     leadingRun = 0
                 }
-                // Nur so viele, wie nötig (siehe HurryPacer): jedes Bild zählt, nur Bilder ohne Bezug fallen weg.
-                if (hurryInput && h264 && pacer.next() && !sample.keyframe && h264Disposable(sample.data)) {
-                    pacer.take()
+                // Nur so viele, wie nötig (siehe HurryPacer): jedes Bild zählt, nur Bilder ohne Bezug fallen weg. Halbbilder nur
+                // als Paar: das zweite genau dann, wenn schon das erste wegfiel.
+                val due = hurryInput && h264 && pacer.next()
+                val drop = if (part == FieldPairs.Part.SECOND) firstFieldDropped else due
+                firstFieldDropped = false
+                if (drop && !sample.keyframe && h264Disposable(sample.data)) {
+                    if (part == FieldPairs.Part.FIRST) {
+                        firstFieldDropped = true
+                        pacer.take(2)
+                    } else if (part == FieldPairs.Part.WHOLE) pacer.take()
                     droppedFrames++
                     dropNonRef++
                     droppedNonRef++
@@ -2455,6 +2504,8 @@ class DnaEngineCore(
                 buffer.put(data)
                 codec.queueInputBuffer(index, 0, data.size, sample.timeUs, if (sample.keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
                 inputsQueued++
+                windowIn++
+                interlace?.input(field = part != FieldPairs.Part.WHOLE)
                 if (firstFrameShown || live || fedBeforeFirstFrame.size >= MAX_GIVE_BACK) {
                     fedBeforeFirstFrame.clear()
                     giveBackPossible = false
@@ -2481,6 +2532,14 @@ class DnaEngineCore(
         private fun render(index: Int, ptsUs: Long, first: Boolean = true) {
             // Schon gespult oder umgeschaltet: Das Bild gehört nicht mehr dazu (die Freigabe des Decoders läuft gleich).
             if (released || gen != generation) return
+            if (first) {
+                windowOut++
+                if (interlace?.output(ptsUs) == false) {
+                    // Dieselbe Stelle noch einmal: nicht zeichnen (kostet nur Zeit) und nicht als verworfen zählen.
+                    codec.releaseOutputBuffer(index, false)
+                    return
+                }
+            }
             noteDecodeSpeed(ptsUs)
             if (ptsUs < seekTargetUs - 1_000) {
                 // Vor der Spulstelle: dekodiert, aber nicht gezeigt.
@@ -2525,6 +2584,7 @@ class DnaEngineCore(
             lastEarlyUs = earlyUs
             if (first && firstFrameShown && !catchUpHold) noteLead(earlyUs)
             if (firstFrameShown) noteLateness(earlyUs)
+            if (first) noteFieldConversion()
             val nowNs = System.nanoTime()
             if (first) noteOutput(clockUs, nowNs)
             // Anhaltend zu spät (über LATE_US, länger als eine Sekunde) oder weit zurück: Ton kurz anhalten statt Bilder
@@ -2589,7 +2649,7 @@ class DnaEngineCore(
             when {
                 // Während des Halts: jedes Bild sofort zeigen – die Uhr steht, das Bild läuft im Takt des Decoders weiter.
                 catchUpHold && firstFrameShown -> {
-                    deinterlacer?.expect(ptsUs, nowNs)
+                    deinterlacer?.expect(ptsUs, nowNs, pictureIntervalUs)
                     codec.releaseOutputBuffer(index, true)
                     noteFrameRate(ptsUs)
                     lastRenderNs = nowNs
@@ -2615,6 +2675,12 @@ class DnaEngineCore(
                     keyJumps++
                     skippedToKey++
                     val now = clock.nowUs()
+                    val reserveUs = synchronized(lock) { videoQueue.lastOrNull()?.let { it.timeUs - now } ?: 0L }
+                    if (jumpLoop.jumped(SystemClock.elapsedRealtime(), reserveUs)) {
+                        codec.releaseOutputBuffer(index, false)
+                        restartAtClock("${JumpLoop.JUMPS} Sprünge zum Schlüsselbild in ${JumpLoop.WINDOW_MS / 1000} s trotz ${reserveUs / 1000} ms Vorrat")
+                        return
+                    }
                     skipTargetUs = keyframeTarget(now)
                     skipPrevUs = Long.MIN_VALUE
                     val target = if (skipTargetUs == Long.MIN_VALUE) "dem nächsten Schlüsselbild" else "dem Schlüsselbild bei ${skipTargetUs / 1000} ms"
@@ -2644,7 +2710,7 @@ class DnaEngineCore(
                     val deint = deinterlacer
                     if (deint != null) {
                         // Über die GPU: jetzt freigeben, die Umrechnung zeigt beide Halbbilder zu ihren Zeitpunkten.
-                        deint.expect(ptsUs, releaseTimeNs(ptsUs, wantedNs, snap = false))
+                        deint.expect(ptsUs, releaseTimeNs(ptsUs, wantedNs, snap = false), pictureIntervalUs)
                         codec.releaseOutputBuffer(index, true)
                     } else codec.releaseOutputBuffer(index, releaseTimeNs(ptsUs, wantedNs))
                     noteFrameRate(ptsUs)
@@ -2667,6 +2733,32 @@ class DnaEngineCore(
             }
         }
 
+        /** Abstand der Bilder aus dem Decoder (µs), für die Umrechnung der Halbbilder. */
+        private val pictureIntervalUs: Long get() = interlace?.intervalUs ?: InterlaceFlow.DEFAULT_US
+
+        /**
+         * Rechnet der Decoder die Halbbilder nachweislich selbst um, merken: Der nächste mit derselben Art Sender schreibt dann direkt auf
+         * die Bildfläche. Der Umweg über die Grafik ändert dort nichts am Bild und kostet auf dem Stick viel. Im laufenden Strom
+         * bleibt es, wie es ist (ein Wechsel wäre zu sehen). Liefert ein direkt angeschlossener Decoder doch nur Vollbilder, zurück.
+         */
+        private fun noteFieldConversion() {
+            val flow = interlace ?: return
+            if (flow.decoderConverts) {
+                if (convertsFields.putIfAbsent(fieldsKey, true) == null) {
+                    DnaLog.i(TAG, "$name rechnet Halbbilder selbst um (${if (flow.separateFields) "einzeln" else "als Vollbild"} hinein, " +
+                        "${1_000_000 / flow.intervalUs} Bilder/s heraus) – nächstes Mal direkt auf die Bildfläche")
+                }
+            } else if (directFields && flow.decoderConvertsNot) {
+                directFields = false
+                convertsFields[fieldsKey] = false // in dieser Sitzung nicht noch einmal versuchen
+                restartAtClock("$name rechnet diese Halbbilder doch nicht um – wieder über die Grafik")
+            }
+        }
+
+        // Proben in den Decoder und Bilder heraus seit der letzten Zeile im Protokoll (siehe noteLateness).
+        private var windowIn = 0
+        private var windowOut = 0
+        private var windowDuplicates = 0L
         /** Wie spät die Bilder aus dem Decoder kommen (alle 5 s ins Protokoll, zur Fehlersuche auf Geräten). */
         // Warum Bilder verworfen wurden (für das Protokoll): zu spät einzeln bzw. Sprung zum nächsten Schlüsselbild.
         private var droppedLate = 0
@@ -2869,6 +2961,7 @@ class DnaEngineCore(
                 // langsam ist (Vorrat voll), der Strom zu spät kommt (Vorrat leer) oder das Display nicht passt.
                 val period = VsyncSampler.periodNs
                 val resample = displaySync.appliedPercent
+                val seconds = if (lateLogAt > 0L) (now - lateLogAt) / 1000.0 else 0.0
                 DnaLog.routine(TAG, "Bild: im Mittel ${lateSumUs / lateCount / 1000} ms spät" +
                     (if (leadCount > 0) ", Vorsprung Ø ${leadSumUs / leadCount / 1000} ms, knappster ${leadMinUs / 1000} ms" else "") +
                     // Längste Pause zwischen zwei Bildern aus dem Decoder, und ob die Uhr dabei vorsprang (siehe noteOutput).
@@ -2878,11 +2971,23 @@ class DnaEngineCore(
                     (if (droppedLate + skippedToKey > 0) " (zu spät $droppedLate, bis Schlüsselbild $skippedToKey, am weitesten zurück ${maxBehindUs / 1000} ms)" else "") +
                     (if (droppedNonRef > 0) ", ohne Bezug ausgelassen $droppedNonRef" else "") +
                     ", Decoder ${(decodeSpeed * 100).toInt()} % Echtzeit, Vorrat ${synchronized(lock) { videoQueue.size }} Bilder" +
+                    (if (seconds > 0) ", je Sekunde ${perSecond(windowIn, seconds)} hinein, ${perSecond(windowOut, seconds)} heraus" else "") +
+                    (interlace?.let { flow ->
+                        val twice = flow.duplicates - windowDuplicates
+                        windowDuplicates = flow.duplicates
+                        " (Halbbilder ${if (flow.separateFields) "einzeln" else "als Vollbild"}, Abstand ${flow.intervalUs / 1000} ms" +
+                            (if (twice > 0) ", doppelt $twice" else "") + ")"
+                    } ?: "") +
+                    (deinterlacer?.takeStats()?.let { (count, slowest) ->
+                        if (seconds > 0) ", gezeichnet ${perSecond(count, seconds)}/s, längstes $slowest ms" else ""
+                    } ?: "") +
                     (if (period > 0) ", Display ${"%.1f".format(java.util.Locale.GERMANY, 1e9 / period)} Hz" else "") +
                     // Ton an die Bildwechsel angeglichen (DisplaySync): Steht das dauerhaft an der Grenze (±0,30 %), laufen
                     // Uhr und Display weiter auseinander, als der Ausgleich schafft.
                     (if (kotlin.math.abs(resample) >= 0.005) ", Ton an Bildwechsel ${"%+.2f".format(java.util.Locale.GERMANY, resample)} %" else "") +
                     (if (playSpeed != 1f) ", Tempo ${"%.1f".format(java.util.Locale.GERMANY, playSpeed * 100)} %" else ""))
+                windowIn = 0
+                windowOut = 0
                 leadSumUs = 0
                 leadCount = 0
                 leadMinUs = Long.MAX_VALUE
@@ -2897,6 +3002,8 @@ class DnaEngineCore(
                 lateCount = 0
             }
         }
+
+        private fun perSecond(count: Int, seconds: Double): String = "%.0f".format(java.util.Locale.GERMANY, count / seconds)
 
         private fun keyframeQueued(): Boolean = synchronized(lock) { videoQueue.any { it.keyframe } }
 
@@ -4100,6 +4207,16 @@ class DnaEngineCore(
             ctx.getSharedPreferences("dna_decoders_$version", android.content.Context.MODE_PRIVATE)
         }
 
+        /** Rechnet ein Decoder Halbbilder selbst um (siehe [InterlaceFlow])? Je Decoder und Art, für diese App-Sitzung. */
+        private val convertsFields = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+        /** Welches Halbbild ist [data] (0 oben, 1 unten), null = Vollbild oder nicht erkennbar. */
+        private fun fieldParity(cfg: VideoConfig, data: ByteArray): Int? {
+            if (!cfg.interlaced || cfg.mime != Codec.H264.mime) return null
+            val sps = cfg.h264Info ?: return null
+            return runCatching { H264Sps.fieldParity(data, sps) }.getOrNull()
+        }
+
         private fun rememberVariant(key: String, variant: Int) {
             if (workingVariant[key] == variant) return
             workingVariant[key] = variant
@@ -4180,6 +4297,8 @@ class DnaEngineCore(
         private const val FIRST_SPEED_WINDOW_MS = 1_000L
         /** Sprung zum Schlüsselbild: so weit (µs) darf es nach der Uhr liegen (der Decoder braucht bis zum ersten Bild). */
         private const val SKIP_AHEAD_US = 300_000L
+        /** Decoder frisch anlegen ([restartAtClock]): so viel länger als beim Sprung dauert es bis zum ersten Bild (µs). */
+        private const val RESTART_AHEAD_US = 700_000L
         /**
          * So lange (ns) und mindestens so viele Bilder hinein beim Auslassen, ohne dass eins ohne Bezug dabei war: Der Strom hat
          * keine, das Auslassen hilft nicht (die Zahl, damit ein leerer Vorrat nicht als „keine“ gilt).

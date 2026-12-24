@@ -30,6 +30,9 @@ data class VideoConfig(
     /** H.264 mit 10 Bit oder feinerer Farbabtastung (High 10, 4:2:2, 4:4:4): kann kaum ein Decoder im Gerät. */
     val h264HighProfile: Boolean get() = mime == Codec.H264.mime && (bitDepth > 8 || chroma > 1)
 
+    /** H.264: der gelesene Parametersatz (für die Köpfe der einzelnen Bilder), null = nicht lesbar. */
+    internal val h264Info: H264Sps.Info? by lazy(LazyThreadSafetyMode.PUBLICATION) { csd0?.takeIf { mime == Codec.H264.mime }?.let(H264Sps::infoIn) }
+
     companion object {
         /**
          * Aus der Spur (MKV/MP4: Parametersätze im Container) oder, wenn dort nichts steht, aus dem Schlüsselbild.
@@ -271,15 +274,18 @@ internal object H264Sps {
      * Ist das Bild in [data] (mit Startcodes) nur ein Halbbild (field_pic_flag)? 1080i-Sender schicken die beiden Halbbilder eines
      * Bildes oft einzeln – meist nur das erste mit Zeitstempel.
      */
-    fun isField(data: ByteArray, info: Info): Boolean {
-        if (!info.interlaced) return false
+    fun isField(data: ByteArray, info: Info): Boolean = fieldParity(data, info) != null
+
+    /** Welches Halbbild ist das Bild in [data]: 0 = oberes, 1 = unteres, null = ein Vollbild (siehe [isField]). */
+    fun fieldParity(data: ByteArray, info: Info): Int? {
+        if (!info.interlaced) return null
         val at = nalAt(data) { it == 1 || it == 5 }
-        if (at < 0) return false
+        if (at < 0) return null
         val r = ExpGolomb(unescape(data.copyOfRange(at, minOf(data.size, at + 40))), 1)
         r.ue(); r.ue(); r.ue() // first_mb, slice_type, pps id
         if (info.separateColour) r.bits(2)
         r.bits(info.frameNumBits)
-        return r.bits(1) == 1
+        return if (r.bits(1) == 1) r.bits(1) else null
     }
 
     /** Parametersatz aus einem Bild mit Startcodes (nur vor der ersten Scheibe gesucht), null = keiner darin oder kaputt. */
