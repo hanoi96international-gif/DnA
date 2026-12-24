@@ -404,6 +404,34 @@ class DeviceTourTest {
             }
         }
 
+        // Dieselben Seiten wie oben („ui“) mit den sparsamen Zeilen: Sie müssen genauso aussehen und sich genauso bedienen lassen.
+        section("ui_reduced_pages") {
+            de.ayutv.ui.UiPerformance.force(true)
+            try {
+                ActivityScenario.launch(MainActivity::class.java).use {
+                    Thread.sleep(3_000)
+                    key(KeyEvent.KEYCODE_DPAD_DOWN); key(KeyEvent.KEYCODE_DPAD_CENTER); Thread.sleep(1_500)
+                    shot("02r_live_reduced")
+                    key(KeyEvent.KEYCODE_DPAD_RIGHT); Thread.sleep(800)
+                    shot("03r_live_focus_reduced")
+                    fun next(name: String, photo: Boolean = true) {
+                        key(KeyEvent.KEYCODE_DPAD_LEFT, 4)
+                        key(KeyEvent.KEYCODE_DPAD_DOWN); key(KeyEvent.KEYCODE_DPAD_CENTER); Thread.sleep(1_500)
+                        if (photo) shot(name)
+                    }
+                    next("04r_guide", photo = false)
+                    next("04br_sport_reduced")
+                    next("05r_movies_reduced")
+                    next("05br_series_reduced")
+                    next("06r_search_reduced")
+                    next("06br_apps", photo = false)
+                    next("07r_settings_reduced")
+                }
+            } finally {
+                de.ayutv.ui.UiPerformance.force(false)
+            }
+        }
+
         // Ein Tastendruck in einer Liste zeichnet auf schwachen Geräten höchstens ein paar Bilder. Bis 0.74.4 baute die Bibliothek
         // die alte und die neue Zeile rund neun Bilder lang neu auf (Kurzbericht 24.12.: Start und Live-TV ruckeln).
         section("ui_row_frames") {
