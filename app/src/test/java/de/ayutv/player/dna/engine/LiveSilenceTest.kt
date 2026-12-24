@@ -173,4 +173,31 @@ class LiveSilenceTest {
         const val START_MS = 1_500L
         const val RECONNECT_MS = 2_900L
     }
+
+    /** Lehnte der Anbieter beim letzten Mal erst ab (Kurzbericht 24.12., Sky Sport: 8 s Standbild), beginnt das Neuverbinden früher. */
+    @Test
+    fun slowReconnectNeedsMoreReserve() {
+        val silence = LiveSilence()
+        fun flow(from: Long) { silence.connected(from); for (t in from..from + 5_000 step 500) silence.data(t) }
+        flow(0)
+        assertEquals("8 s Vorrat reichen zunächst zum Abwarten", 15_000, silence.limitMs(8_000))
+        silence.reconnected(10_000)
+        flow(20_000)
+        assertEquals("8 s Vorrat reichen nicht mehr: gleich neu verbinden", 6_000, silence.limitMs(8_000))
+        assertEquals(15_000, silence.limitMs(12_000))
+        // Der nächste Sender weiß es schon.
+        assertEquals(6_000, LiveSilence(reconnectMs = 10_000).run { connected(0); data(0); data(500); limitMs(8_000) })
+        // Ging es wieder schnell, sinkt die Reserve.
+        silence.reconnected(800)
+        assertEquals(15_000, silence.limitMs(8_000))
+    }
+
+    /** War das Netz minutenlang weg, verlangt die App trotzdem höchstens 14 s Vorrat (der Puffer fasst rund 20 s). */
+    @Test
+    fun reserveStaysWithinTheBuffer() {
+        val silence = LiveSilence(reconnectMs = 180_000)
+        silence.connected(0); silence.data(0); silence.data(500)
+        assertEquals(15_000, silence.limitMs(14_000))
+        assertEquals(6_000, silence.limitMs(13_900))
+    }
 }

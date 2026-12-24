@@ -40,7 +40,7 @@ class LiveTimeshift(
      */
     private val startDelayMs: Long = 0,
     /** Wann eine stille Verbindung als hängend gilt. */
-    private val silence: LiveSilence = LiveSilence(),
+    private val silence: LiveSilence = LiveSilence(reconnectMs = lastReconnectMs),
     /** So lange darf der Anbieter nach der Anfrage bis zur Antwort brauchen. */
     private val answerMs: Long = ANSWER_MS,
     private val pollMs: Long = WATCH_POLL_MS,
@@ -190,6 +190,7 @@ class LiveTimeshift(
                         if (droppedAt != 0L) {
                             reconnects++
                             DnaLog.i(TAG, "Anbieter: wieder Daten nach ${clock() - droppedAt} ms ($reconnects. Neuverbindung, ${failures} Fehlversuche)")
+                            lastReconnectMs = silence.reconnected(clock() - droppedAt)
                             droppedAt = 0L
                         }
                         write(buffer, n)
@@ -324,6 +325,8 @@ class LiveTimeshift(
 
     companion object {
         private const val TAG = "AyuDnaTs"
+        /** So lange dauerte das Neuverbinden zuletzt: Wie schnell der Anbieter die alte Verbindung freigibt, gilt für alle Sender. */
+        @Volatile private var lastReconnectMs = 0L
         /** So lange darf die Antwort des Anbieters auf sich warten lassen. */
         private const val ANSWER_MS = 6_000L
         private const val WATCH_POLL_MS = 500L
