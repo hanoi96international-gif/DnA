@@ -169,6 +169,7 @@ class OpenSubtitlesParsingTest {
         assertEquals(listOf("Recess", Hid.s("AAcyQzEvZHqEeyut3kh0BnYvsGw="), "Große Pause"), OpenSubtitlesParsing.seriesQueries(Hid.s("AAcyQzEvZHqEeyut3kh0BnYvsGw="), "Recess"))
         assertEquals(listOf("DuckTales"), OpenSubtitlesParsing.seriesQueries("DuckTales"))
         assertEquals("1234", OpenSubtitlesParsing.seriesIdOf("3:s:1234:e:5678"))
+        assertEquals("1234", OpenSubtitlesParsing.seriesIdOf("3:s:1234@DE: Neu:e:5678"))
         assertEquals(null, OpenSubtitlesParsing.seriesIdOf("3:m:99"))
     }
 
