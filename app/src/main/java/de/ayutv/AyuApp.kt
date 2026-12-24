@@ -209,6 +209,11 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
         }
     }
 
+    /** Diese Fassung wurde eben installiert (meldet Android, meist noch während der Installer „Öffnen“ zeigt). */
+    fun onUpdated() {
+        selfCompile?.onUpdated()
+    }
+
     private fun processName(): String =
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) getProcessName()
         else runCatching { java.io.File("/proc/self/cmdline").readText().trimEnd('\u0000') }.getOrDefault(packageName)

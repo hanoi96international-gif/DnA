@@ -17,7 +17,11 @@ object Precompiled {
 
     /** Für den Kurzbericht: ob und wobei diese Fassung übersetzt wurde; null = nicht feststellbar. */
     fun status(context: Context): String? = read(context)?.let { (filter, reason) ->
-        describe(filter, reason) + if (isTranslated(filter, reason)) "" else SelfCompile.refusal(context)?.let { ", selbst angefragt: „$it“" }.orEmpty()
+        describe(filter, reason) + when {
+            // Wichtig beim Lesen der Messwerte: Dieser Prozess läuft noch mit dem langsamen Code.
+            isTranslated(filter, reason) -> if (SelfCompile.fresh) ", gilt nach dem nächsten Verlassen der App" else ""
+            else -> SelfCompile.refusal(context)?.let { ", selbst angefragt: „$it“" }.orEmpty()
+        }
     }
 
     /** Läuft die App schon übersetzt? null = nicht feststellbar. Liest eine Datei: nicht im Hauptthread. */

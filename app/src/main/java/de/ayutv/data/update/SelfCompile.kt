@@ -2,6 +2,7 @@ package de.ayutv.data.update
 
 import android.content.Context
 import android.util.Log
+import androidx.profileinstaller.ProfileInstaller
 import de.ayutv.BuildConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,35 +17,46 @@ import java.io.File
  *
  * Der Installer des Geräts bietet nach einem Update sofort „Öffnen“ an, übersetzt die App dabei aber nicht in schnellen
  * Maschinencode – das holt Android erst nach, wenn das Gerät lange ruht. Beim Installieren mitübersetzen (0.74.3 bis 0.74.5) ging,
- * sperrte die App aber eine Minute lang und zeigte kein „Öffnen“. Deshalb bittet die App hier selbst darum: sobald sie eine Weile
- * nicht zu sehen ist und nichts spielt oder aufnimmt. Lehnt das Gerät ab, bleibt alles wie zuvor.
+ * sperrte die App aber eine Minute lang und zeigte kein „Öffnen“. Deshalb bittet die App hier selbst darum: gleich nach dem
+ * Installieren, noch während „Öffnen“ zu sehen ist ([onUpdated]). Sie lässt sich dabei ganz normal öffnen und benutzen; Android
+ * übersetzt mit niedriger Priorität. Kam es dazu nicht, holt sie es nach, sobald sie eine Weile nicht zu sehen ist und nichts
+ * spielt oder aufnimmt. Den schnellen Code benutzt erst ein neu gestarteter Prozess: Der alte endet, sobald die App das nächste
+ * Mal nicht zu sehen ist. Lehnt das Gerät ab, bleibt alles wie zuvor.
  */
-class SelfCompile(
-    private val context: Context,
+class SelfCompile internal constructor(
     private val scope: CoroutineScope,
     /** Nicht zu sehen, nichts läuft: Jetzt stört das Übersetzen niemanden. */
     private val quiet: () -> Boolean,
     /** Darf der Prozess enden? Nur ein neu gestarteter benutzt den schnellen Code. */
     private val canEnd: () -> Boolean,
     private val end: () -> Unit,
+    private val quietMs: Long,
+    private val soonMs: Long,
+    /** Übersetzen lassen; true = jetzt übersetzt. */
+    private val translate: () -> Boolean,
 ) {
+    constructor(context: Context, scope: CoroutineScope, quiet: () -> Boolean, canEnd: () -> Boolean, end: () -> Unit) :
+        this(scope, quiet, canEnd, { android.os.Handler(android.os.Looper.getMainLooper()).post { if (quiet() && canEnd()) end() } }, QUIET_MS, SOON_MS, { translate(context) })
+
     private var waiting: Job? = null
     @Volatile private var working = false
-    /** Übersetzt, seit dieser Prozess läuft – er selbst arbeitet noch mit dem langsamen Code. */
-    @Volatile private var fresh = false
 
     /** Die App ist nicht mehr zu sehen (oder im Hintergrund gestartet). */
     @Synchronized fun onHidden() {
-        // Debug-Fassungen übersetzt Android nie so; Testläufe soll es nicht stören.
-        if (BuildConfig.DEBUG || !Precompiled.supported) return
         waiting?.cancel()
         waiting = scope.launch {
-            delay(QUIET_MS)
+            // Schon übersetzt: Es fehlt nur der neue Prozess. Kurz warten, falls jemand gleich zurückkommt.
+            delay(if (fresh) soonMs else quietMs)
             // Läuft gerade noch etwas (Aufnahme, Playlist), später noch einmal nachsehen.
-            while (!quiet()) delay(QUIET_MS)
+            while (!quiet()) delay(if (fresh) soonMs else quietMs)
             // Ab hier nicht mehr abbrechen: Das System arbeitet weiter, auch wenn hier niemand mehr zuhört.
             scope.launch { work() }
         }
+    }
+
+    /** Diese Fassung wurde eben installiert: sofort übersetzen, ob die App schon wieder offen ist oder nicht. */
+    fun onUpdated() {
+        scope.launch { work() }
     }
 
     @Synchronized fun onVisible() {
@@ -53,8 +65,10 @@ class SelfCompile(
     }
 
     private suspend fun work() {
-        if (working) return
-        working = true
+        synchronized(this) {
+            if (working) return
+            working = true
+        }
         try {
             if (!fresh) fresh = withContext(Dispatchers.IO) { translate() }
         } finally {
@@ -62,30 +76,8 @@ class SelfCompile(
         }
         if (fresh && quiet() && canEnd()) {
             Log.i(TAG, "Übersetzt – Neustart im Hintergrund, damit der schnelle Code gilt")
-            withContext(Dispatchers.Main) { if (quiet() && canEnd()) end() }
+            end()
         }
-    }
-
-    /** true = jetzt übersetzt. Dauert je nach Gerät eine bis mehrere Minuten. */
-    private fun translate(): Boolean {
-        if (Precompiled.translated(context) != false) return false
-        // Ohne Profil übersetzte Android nichts. Es liegt ab dem ersten Start der neuen Fassung bereit (ProfileInstaller).
-        if (File("/data/misc/profiles/cur/0/${context.packageName}/primary.prof").length() == 0L) return false
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val tried = if (prefs.getInt(VERSION, 0) == BuildConfig.VERSION_CODE) prefs.getInt(TRIES, 0) else 0
-        if (tried >= MAX_TRIES) return false
-        prefs.edit().putInt(VERSION, BuildConfig.VERSION_CODE).putInt(TRIES, tried + 1).remove(ANSWER).commit()
-        val started = System.nanoTime()
-        val answer = runCatching {
-            val process = ProcessBuilder("/system/bin/cmd", "package", "compile", "-m", "speed-profile", "-f", context.packageName)
-                .redirectErrorStream(true).start()
-            process.outputStream.close()
-            process.inputStream.bufferedReader().use { it.readText() }.trim().also { process.waitFor() }
-        }.getOrElse { it.message ?: it.javaClass.simpleName }
-        val done = Precompiled.translated(context) == true
-        Log.i(TAG, "Übersetzen angefragt: „$answer“ nach ${(System.nanoTime() - started) / 1_000_000_000} s, übersetzt: $done")
-        if (!done) prefs.edit().putString(ANSWER, answer.lineSequence().firstOrNull().orEmpty().take(120)).apply()
-        return done
     }
 
     companion object {
@@ -95,10 +87,43 @@ class SelfCompile(
         private const val TRIES = "tries"
         private const val ANSWER = "answer"
         private const val QUIET_MS = 60_000L
+        private const val SOON_MS = 5_000L
         private const val MAX_TRIES = 3
+
+        /** Übersetzt, seit dieser Prozess läuft – er selbst arbeitet noch mit dem langsamen Code. */
+        @Volatile var fresh = false
+            private set
+
+        /** Für Tests. */
+        internal fun reset() { fresh = false }
 
         /** Für den Kurzbericht: Antwort des Geräts, wenn es das Übersetzen dieser Fassung abgelehnt hat. */
         fun refusal(context: Context): String? = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .takeIf { it.getInt(VERSION, 0) == BuildConfig.VERSION_CODE }?.getString(ANSWER, null)
+
+        /** true = jetzt übersetzt. Dauert je nach Gerät eine bis mehrere Minuten. */
+        private fun translate(context: Context): Boolean {
+            // Debug-Fassungen übersetzt Android nie so; Testläufe soll es nicht stören.
+            if (BuildConfig.DEBUG) return false
+            if (Precompiled.translated(context) != false) return false
+            // Ohne Profil übersetzte Android nichts. Von selbst läge es erst einige Sekunden nach dem ersten Öffnen bereit.
+            runCatching { ProfileInstaller.writeProfile(context) }
+            if (File("/data/misc/profiles/cur/0/${context.packageName}/primary.prof").length() == 0L) return false
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val tried = if (prefs.getInt(VERSION, 0) == BuildConfig.VERSION_CODE) prefs.getInt(TRIES, 0) else 0
+            if (tried >= MAX_TRIES) return false
+            prefs.edit().putInt(VERSION, BuildConfig.VERSION_CODE).putInt(TRIES, tried + 1).remove(ANSWER).commit()
+            val started = System.nanoTime()
+            val answer = runCatching {
+                val process = ProcessBuilder("/system/bin/cmd", "package", "compile", "-m", "speed-profile", "-f", context.packageName)
+                    .redirectErrorStream(true).start()
+                process.outputStream.close()
+                process.inputStream.bufferedReader().use { it.readText() }.trim().also { process.waitFor() }
+            }.getOrElse { it.message ?: it.javaClass.simpleName }
+            val done = Precompiled.translated(context) == true
+            Log.i(TAG, "Übersetzen angefragt: „$answer“ nach ${(System.nanoTime() - started) / 1_000_000_000} s, übersetzt: $done")
+            if (!done) prefs.edit().putString(ANSWER, answer.lineSequence().firstOrNull().orEmpty().take(120)).apply()
+            return done
+        }
     }
 }
