@@ -11,7 +11,9 @@ import android.os.PowerManager
 class DeviceHeat {
     private var manager: PowerManager? = null
     private var listener: PowerManager.OnThermalStatusChangedListener? = null
-    private var last = 0
+    @Volatile private var last = 0
+    /** Drosselt das System gerade? Dann ruht, was nicht zum Abspielen gehört. */
+    val hot: Boolean get() = last >= HOT
 
     /** Meldet jede Änderung (auf dem Hauptthread), beim Start nur, wenn das Gerät schon warm ist. */
     fun start(context: Context, onChange: (level: Int, text: String) -> Unit) {

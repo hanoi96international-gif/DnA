@@ -8,7 +8,7 @@
 
 #define FN(name) Java_de_ayutv_player_dna_engine_NativeVideo_##name
 
-JNIEXPORT jlong JNICALL FN(nativeOpen)(JNIEnv *env, jclass cls, jstring codec, jbyteArray extra, jint maxW, jint maxH, jint threads) {
+JNIEXPORT jlong JNICALL FN(nativeOpen)(JNIEnv *env, jclass cls, jstring codec, jbyteArray extra, jint width, jint height, jint maxW, jint maxH, jint threads) {
     (void)cls;
     const char *name = (*env)->GetStringUTFChars(env, codec, NULL);
     if (!name) return 0;
@@ -18,7 +18,7 @@ JNIEXPORT jlong JNICALL FN(nativeOpen)(JNIEnv *env, jclass cls, jstring codec, j
         extra_len = (*env)->GetArrayLength(env, extra);
         extra_bytes = (*env)->GetByteArrayElements(env, extra, NULL);
     }
-    DnaVideo *v = dna_video_open(name, (const uint8_t *)extra_bytes, extra_len, maxW, maxH, threads);
+    DnaVideo *v = dna_video_open(name, (const uint8_t *)extra_bytes, extra_len, width, height, maxW, maxH, threads);
     if (extra_bytes) (*env)->ReleaseByteArrayElements(env, extra, extra_bytes, JNI_ABORT);
     (*env)->ReleaseStringUTFChars(env, codec, name);
     return (jlong)(intptr_t)v;

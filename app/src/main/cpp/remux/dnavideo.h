@@ -15,7 +15,7 @@ typedef struct DnaVideo DnaVideo;
 #define DNA_VIDEO_SEND_ERROR (-1)
 
 /** codec: "hevc" oder "h264". extra: Parametersätze (Annex B) oder NULL. threads: Decoder-Threads (0 = alle Kerne). */
-DnaVideo *dna_video_open(const char *codec, const uint8_t *extra, int extra_len, int max_w, int max_h, int threads);
+DnaVideo *dna_video_open(const char *codec, const uint8_t *extra, int extra_len, int width, int height, int max_w, int max_h, int threads);
 
 /**
  * Eine Zugriffseinheit (Annex B) mit Zeitstempel hinein. DNA_VIDEO_SEND_FULL: erst Bilder mit dna_video_receive

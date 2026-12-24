@@ -26,6 +26,18 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
     /** DnA-TV ist zu sehen (Spielplan nur dann auffrischen). */
     @Volatile private var visible = false
 
+    /**
+     * Hängt ein Bild-Decoder dieser App, während niemand mehr zuschaut, endet ihr Prozess: Nur so räumt Android ihn ab. Sonst
+     * bliebe er liegen und nähme anderen Apps und der Oberfläche des Fire TV das Bild. Läuft eine Aufnahme oder Übertragung, bleibt sie.
+     */
+    private fun endIfDecoderHangs() {
+        if (visible || !de.ayutv.player.dna.engine.DnaEngineCore.decoderHangs) return
+        if (container.recordings.running || de.ayutv.player.CastService.relay != null) return
+        de.ayutv.player.dna.engine.DnaLog.w("AyuApp", "Bild-Decoder hängt, App nicht zu sehen: Prozess endet, damit Android ihn abräumt")
+        runCatching { de.ayutv.data.Diagnostics.saveDecoderHang(this, de.ayutv.player.dna.engine.DnaEngineCore.journal().takeLast(120)) }
+        android.os.Process.killProcess(android.os.Process.myPid())
+    }
+
     override fun onCreate() {
         super.onCreate()
         AppTime.fixZone()
@@ -103,6 +115,9 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
             // wenn DnA-TV nicht zu sehen ist (Übergabe vom Handy startet den Player von selbst).
             if (event == Lifecycle.Event.ON_START) visible = true
             if (event == Lifecycle.Event.ON_STOP) visible = false
+            if (event == Lifecycle.Event.ON_STOP) listOf(6_000L, 15_000L).forEach { ms ->
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(::endIfDecoderHangs, ms)
+            }
             when (event) {
                 Lifecycle.Event.ON_START -> container.scope.launch {
                     if (!hasTouchscreen() && container.settings.current().phoneRemote) container.remote.start()

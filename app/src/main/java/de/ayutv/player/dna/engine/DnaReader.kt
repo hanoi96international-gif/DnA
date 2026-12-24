@@ -7,7 +7,7 @@ import kotlin.concurrent.thread
 
 /**
  * Lesen für die DNA Engine – gleich auf Android und Windows: Live-TV als MPEG-TS (Neuverbinden, Zeit lückenlos), TS-Dateien,
- * MKV/WebM und MP4 (HTTP-Range, Spulen über das Verzeichnis), HLS (Live und Filme, AES-128, TS- und fMP4-Abschnitte).
+ * MKV/WebM, MP4 und AVI (HTTP-Range, Spulen über das Verzeichnis), HLS (Live und Filme, AES-128, TS- und fMP4-Abschnitte).
  * Alle Zeiten werden auf eine Medienzeit ab 0 gebracht. Die Proben gehen an den [Sink] (die Wiedergabe der Plattform).
  */
 class DnaReader(private val http: OkHttpClient, private val config: Config, private val sink: Sink) {
@@ -140,7 +140,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
         val ext = path.substringAfterLast('/').substringAfterLast('.', "")
         return when {
             ext == "m3u8" || ext == "m3u" -> SourceKind.HLS
-            ext in setOf("mkv", "webm", "mk3d", "mka", "mp4", "m4v", "mov", "m4a", "3gp") -> SourceKind.CONTAINER
+            ext in setOf("mkv", "webm", "mk3d", "mka", "mp4", "m4v", "mov", "m4a", "3gp", "avi", "divx") -> SourceKind.CONTAINER
             ext in setOf("ts", "mts", "m2ts", "trp") -> if (liveHint) SourceKind.LIVE_TS else SourceKind.TS_FILE
             liveHint && target.startsWith("http://127.0.0.1") -> SourceKind.LIVE_TS
             else -> sniff(gen, target, liveHint)
@@ -170,7 +170,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 }
                 when {
                     text.startsWith("#EXTM3U") -> SourceKind.HLS
-                    MkvDemuxer.sniff(head) || Mp4Demuxer.sniff(head) -> SourceKind.CONTAINER
+                    MkvDemuxer.sniff(head) || AviDemuxer.sniff(head) || Mp4Demuxer.sniff(head) -> SourceKind.CONTAINER
                     else -> if (liveHint) SourceKind.LIVE_TS else SourceKind.TS_FILE
                 }
             }
@@ -310,9 +310,11 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 val head = ByteArray(16)
                 reader.readFully(head)
                 reader.seek(0)
-                demuxer = if (MkvDemuxer.sniff(head)) MkvDemuxer(reader) else {
+                demuxer = when {
+                    MkvDemuxer.sniff(head) -> MkvDemuxer(reader)
+                    AviDemuxer.sniff(head) -> AviDemuxer(reader)
                     // Etwas unter dem Vorrat bleiben: Sonst gälte er als voll, bevor die spätere Spur an der Reihe ist.
-                    Mp4Demuxer(reader, config.filmReachBytes, config.vodBufferUs - REACH_MARGIN_US)
+                    else -> Mp4Demuxer(reader, config.filmReachBytes, config.vodBufferUs - REACH_MARGIN_US)
                 }
                 // Kopf und Verzeichnis: nur springen, wenn der Server das kann – sonst lüde die App die halbe Datei, bevor sie anfängt.
                 val remote = byteSource as? HttpByteSource
@@ -345,6 +347,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
             if (!sink.alive(gen)) return
             DnaLog.i(TAG, "Datei: ${e.javaClass.simpleName} ${e.message}")
             when {
+                container == null && e is AviDemuxer.Unsupported -> sink.onError("Dateiformat ${e.message} nicht unterstützt", fatal = true)
                 container == null -> sink.onError("Datei lässt sich nicht lesen (${e.message})", fatal = true)
                 // Datei hört mitten in einer Probe auf (unvollständig hochgeladen): Mehr gibt es nicht.
                 e is java.io.EOFException -> sink.onEnded(gen)
@@ -504,7 +507,6 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
     companion object {
         /** Film in einem Format, das die Engine nicht liest – erkannt am Dateianfang; null = lesbar oder unbekannt. */
         internal fun foreignFormat(head: String): String? = when {
-            head.startsWith("RIFF") && head.startsWith("AVI ", 8) -> "AVI"
             head.startsWith("FLV") -> "FLV"
             head.startsWith("0&\u00B2u\u008Ef\u00CF\u0011") -> "WMV"
             head.startsWith(".RMF") -> "RealMedia"

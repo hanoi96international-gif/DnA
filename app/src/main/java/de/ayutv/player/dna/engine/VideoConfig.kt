@@ -199,7 +199,23 @@ internal object H264Sps {
 
     fun size(nal: ByteArray): Pair<Int, Int> = info(nal).let { it.width to it.height }
 
-    class Info(val width: Int, val height: Int, val interlaced: Boolean, val bitDepth: Int, val chroma: Int)
+    class Info(
+        val width: Int, val height: Int, val interlaced: Boolean, val bitDepth: Int, val chroma: Int,
+        /** Für die Bildzählung im Bildkopf (siehe [pictureOrderLsb]); [pocLsbBits] = 0: Der Strom zählt anders. */
+        val frameNumBits: Int = 0, val pocLsbBits: Int = 0, val separateColour: Boolean = false,
+    )
+
+    /** Bildzählung (pic_order_cnt_lsb) aus dem Kopf des Bildteils [slice] (ohne Startcode), null = anders gezählt. */
+    fun pictureOrderLsb(slice: ByteArray, info: Info): Int? {
+        if (info.pocLsbBits == 0) return null
+        val r = ExpGolomb(unescape(slice.copyOf(minOf(slice.size, 40))), 1)
+        r.ue(); r.ue(); r.ue() // first_mb, slice_type, pps id
+        if (info.separateColour) r.bits(2)
+        r.bits(info.frameNumBits)
+        if (info.interlaced && r.bits(1) == 1) r.bits(1)
+        if (slice[0].toInt() and 0x1F == 5) r.ue()
+        return r.bits(info.pocLsbBits)
+    }
 
     fun info(nal: ByteArray): Info {
         val r = ExpGolomb(unescape(nal), 1)
@@ -208,9 +224,10 @@ internal object H264Sps {
         r.ue() // sps id
         var chromaFormat = 1
         var bitDepth = 8
+        var separateColour = false
         if (profile in setOf(100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135)) {
             chromaFormat = r.ue()
-            if (chromaFormat == 3) r.bits(1)
+            if (chromaFormat == 3) separateColour = r.bits(1) == 1
             bitDepth = 8 + maxOf(r.ue(), r.ue())
             r.bits(1)
             if (r.bits(1) == 1) { // scaling matrices
@@ -226,9 +243,10 @@ internal object H264Sps {
                 }
             }
         }
-        r.ue() // log2_max_frame_num
+        val frameNumBits = r.ue() + 4
+        var pocLsbBits = 0
         when (r.ue()) { // pic_order_cnt_type
-            0 -> r.ue()
+            0 -> pocLsbBits = r.ue() + 4
             1 -> {
                 r.bits(1); r.se(); r.se()
                 repeat(r.ue()) { r.se() }
@@ -250,7 +268,7 @@ internal object H264Sps {
             width -= (left + right) * cropX
             height -= (top + bottom) * cropY
         }
-        return Info(width, height, frameMbsOnly == 0, bitDepth, chromaFormat)
+        return Info(width, height, frameMbsOnly == 0, bitDepth, chromaFormat, frameNumBits, pocLsbBits, separateColour)
     }
 
     private fun unescape(nal: ByteArray): ByteArray {

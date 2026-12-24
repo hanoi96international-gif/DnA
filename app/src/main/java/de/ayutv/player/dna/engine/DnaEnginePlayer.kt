@@ -273,6 +273,14 @@ class DnaEnginePlayer(
     val videoSurfaceView: SurfaceView? get() = videoOutput as? SurfaceView
     /** Bild-Decoder im laufenden Strom frisch anlegen (ab dem nächsten Schlüsselbild). */
     fun restartVideo(reason: String) = core.restartVideo(reason)
+    /** Siehe [DnaEngineCore.checkDecoderStuck]. */
+    fun checkDecoderStuck(): Boolean = core.checkDecoderStuck()
+    /** Neue Bildfläche anlegen: Ein hängender Decoder gibt die alte nicht mehr her, und in eine Fläche kann nur einer schreiben. */
+    fun renewSurface() {
+        val view = videoSurfaceView ?: return
+        view.visibility = android.view.View.GONE
+        view.post { view.visibility = android.view.View.VISIBLE }
+    }
     /** Für diesen Strom selbst dekodieren, weil der Decoder des Geräts nichts Brauchbares liefert; false = geht hier nicht (4K). */
     fun switchToSoftwareVideo(reason: String): Boolean = core.switchToSoftwareVideo(reason)
     /** Ton geht an Receiver/Soundbar (nicht im Gerät dekodiert). */

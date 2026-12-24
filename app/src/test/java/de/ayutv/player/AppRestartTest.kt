@@ -7,15 +7,22 @@ import org.junit.Test
 class AppRestartTest {
     private val now = 1_766_500_000_000L
 
-    private fun decide(last: Long = 0, recording: Boolean = false, visible: Boolean = true) = AppRestart.decide(now, last, recording, visible)
+    private fun decide(last: Long = 0, recording: Boolean = false, visible: Boolean = true, blocked: Boolean = false) =
+        AppRestart.decide(now, last, recording, visible, blocked)
 
     @Test
-    fun restartsOnceThenAsksForTheDevice() {
+    fun restartsOnceThenLeavesTheDecoderAlone() {
         assertEquals(Decision.RESTART, decide())
         // Hängt er gleich wieder, hilft es nicht: nicht im Kreis neu starten.
-        assertEquals(Decision.TRIED, decide(last = now))
-        assertEquals(Decision.TRIED, decide(last = now - AppRestart.AGAIN_AFTER_MS + 1))
+        assertEquals(Decision.QUARANTINE, decide(last = now))
+        assertEquals(Decision.QUARANTINE, decide(last = now - AppRestart.AGAIN_AFTER_MS + 1))
         assertEquals(Decision.RESTART, decide(last = now - AppRestart.AGAIN_AFTER_MS))
+    }
+
+    @Test
+    fun neverRestartsAgainOnceBlocked() {
+        assertEquals(Decision.GIVE_UP, decide(blocked = true))
+        assertEquals(Decision.GIVE_UP, decide(last = now, recording = true, blocked = true))
     }
 
     @Test
@@ -23,7 +30,7 @@ class AppRestartTest {
 
     @Test
     fun neverInterruptsARecordingOrStartsUnseen() {
-        assertEquals(Decision.BUSY, decide(recording = true))
+        assertEquals(Decision.SOFTWARE, decide(recording = true))
         assertEquals(Decision.NOT_VISIBLE, decide(visible = false))
         assertEquals(Decision.NOT_VISIBLE, decide(recording = true, visible = false))
     }

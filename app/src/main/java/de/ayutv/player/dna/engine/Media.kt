@@ -12,6 +12,19 @@ enum class Codec(val kind: Kind, val mime: String) {
     VP8(Kind.VIDEO, "video/x-vnd.on2.vp8"),
     VP9(Kind.VIDEO, "video/x-vnd.on2.vp9"),
     AV1(Kind.VIDEO, "video/av01"),
+    MPEG1_VIDEO(Kind.VIDEO, "video/mpeg"),
+    /** Alte Formate (AVI), die kein Decoder im Gerät kann: nur über den eigenen, siehe [NativeVideo]. */
+    MSMPEG4V1(Kind.VIDEO, "video/x-dna-msmpeg4v1"),
+    MSMPEG4V2(Kind.VIDEO, "video/x-dna-msmpeg4v2"),
+    /** DivX 3. */
+    MSMPEG4V3(Kind.VIDEO, "video/x-dna-msmpeg4v3"),
+    WMV1(Kind.VIDEO, "video/x-dna-wmv1"),
+    WMV2(Kind.VIDEO, "video/x-dna-wmv2"),
+    WMV3(Kind.VIDEO, "video/x-dna-wmv3"),
+    VC1(Kind.VIDEO, "video/x-dna-vc1"),
+    MJPEG(Kind.VIDEO, "video/x-dna-mjpeg"),
+    H263(Kind.VIDEO, "video/x-dna-h263"),
+    FLV1(Kind.VIDEO, "video/x-dna-flv1"),
     AAC_ADTS(Kind.AUDIO, "audio/mp4a-latm"),
     AAC_LATM(Kind.AUDIO, "audio/mp4a-latm"),
     /** Rohes AAC aus MP4/MKV (AudioSpecificConfig in [Track.csd]). */
@@ -63,6 +76,8 @@ class Track(
     val extra: ByteArray? = null,
     /** HDR (aus dem Container), für die Anzeige. */
     val hdr: Boolean = false,
+    /** Bilder je Sekunde laut Container, 0 = steht dort nicht. */
+    val frameRate: Float = 0f,
 ) {
     override fun equals(other: Any?) = other is Track && id == other.id && codec == other.codec && language == other.language
     override fun hashCode() = (id * 31 + codec.hashCode()) * 31 + (language?.hashCode() ?: 0)

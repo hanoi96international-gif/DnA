@@ -20,10 +20,30 @@ internal object NativeVideo {
         }.getOrDefault(false)
     }
 
-    fun supports(mime: String): Boolean = available && when (mime) {
-        Codec.HEVC.mime, Codec.H264.mime -> true
-        else -> false
-    }
+    fun supports(mime: String): Boolean = available && mime in DECODERS
+
+    /**
+     * Alte Formate (XviD, DivX …): immer selbst dekodieren. Die Decoder der Geräte können davon nur den einfachen Teil und liefern
+     * sonst Blöcke oder nichts; für das kleine Bild dieser Filme reicht die Rechenleistung überall.
+     */
+    fun preferred(mime: String): Boolean = mime in PREFERRED && supports(mime)
+
+    private val PREFERRED = mapOf(
+        Codec.MPEG4_VIDEO.mime to "mpeg4",
+        Codec.MPEG1_VIDEO.mime to "mpeg1video",
+        Codec.MSMPEG4V1.mime to "msmpeg4v1",
+        Codec.MSMPEG4V2.mime to "msmpeg4v2",
+        Codec.MSMPEG4V3.mime to "msmpeg4",
+        Codec.WMV1.mime to "wmv1",
+        Codec.WMV2.mime to "wmv2",
+        Codec.WMV3.mime to "wmv3",
+        Codec.VC1.mime to "vc1",
+        Codec.MJPEG.mime to "mjpeg",
+        Codec.H263.mime to "h263",
+        Codec.FLV1.mime to "flv",
+    )
+    /** MIME-Typ → Name des Decoders in FFmpeg. */
+    private val DECODERS = PREFERRED + mapOf(Codec.HEVC.mime to "hevc", Codec.H264.mime to "h264", Codec.MPEG2_VIDEO.mime to "mpeg2video")
 
     /** Sparstufe bis zum Sprungziel (ohne Folgen für die Bilder danach), siehe [Decoder.hurry]. */
     const val HURRY_SEEK = 9
@@ -136,18 +156,15 @@ internal object NativeVideo {
         }
     }
 
-    fun open(mime: String, extra: ByteArray?, maxWidth: Int, maxHeight: Int, threads: Int): Decoder? {
+    /** [width] × [height]: Bildgröße laut Container (DivX 3 und WMV nennen sie nicht im Bild), 0 = steht im Strom. */
+    fun open(mime: String, extra: ByteArray?, width: Int, height: Int, maxWidth: Int, maxHeight: Int, threads: Int): Decoder? {
         if (!available) return null
-        val name = when (mime) {
-            Codec.HEVC.mime -> "hevc"
-            Codec.H264.mime -> "h264"
-            else -> return null
-        }
-        val handle = runCatching { nativeOpen(name, extra, maxWidth, maxHeight, threads) }.getOrDefault(0L)
+        val name = DECODERS[mime] ?: return null
+        val handle = runCatching { nativeOpen(name, extra, width, height, maxWidth, maxHeight, threads) }.getOrDefault(0L)
         return if (handle == 0L) null else Decoder(handle)
     }
 
-    @JvmStatic private external fun nativeOpen(codec: String, extra: ByteArray?, maxW: Int, maxH: Int, threads: Int): Long
+    @JvmStatic private external fun nativeOpen(codec: String, extra: ByteArray?, width: Int, height: Int, maxW: Int, maxH: Int, threads: Int): Long
     @JvmStatic private external fun nativeSend(handle: Long, data: ByteArray, len: Int, pts: Long): Int
     @JvmStatic private external fun nativeReceive(handle: Long): Long
     @JvmStatic private external fun nativeConvert(handle: Long, y: ByteBuffer, u: ByteBuffer, v: ByteBuffer, info: IntArray): Int

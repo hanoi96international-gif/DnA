@@ -417,6 +417,7 @@ class PlayerActivity : ComponentActivity() {
             val text = "App neu gestartet, weil der Bild-Decoder hing ($it)"
             statusHistory += text
             de.ayutv.player.dna.engine.DnaLog.w(TAG, text)
+            if (DecoderQuarantine.active(this)) handler.postDelayed({ showNotice(QUARANTINE_TEXT, 20_000) }, 4_000)
         }
 
         if (hasTouchscreen()) hideSystemBars()
@@ -864,6 +865,11 @@ class PlayerActivity : ComponentActivity() {
                 stalledSeconds = 0
                 continue
             }
+            // Der Bild-Decoder hängt mitten im Stream (Bild steht, der Bild-Thread antwortet nicht mehr).
+            if (dna?.checkDecoderStuck() == true) {
+                onDecoderHung("hängt mitten im Bild")
+                continue
+            }
             probeFrame(p)
             beacon(p)
             val active = p.playWhenReady && p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE
@@ -1030,14 +1036,14 @@ class PlayerActivity : ComponentActivity() {
         if (step == PictureFault.Step.RESTART) engine.restartVideo(what)
         else if (!software) {
             // Nicht weiter gegen einen kaputten Decoder anspielen: anhalten, bevor die ganze Bildausgabe hängt.
-            onDecoderHung("liefert nur leere Bilder")
+            onDecoderHung(EMPTY_PICTURES)
         }
     }
 
     /**
      * Der Bild-Decoder des Geräts ist blockiert: Wiedergabe anhalten und die App einmal komplett neu starten – mit ihrem Prozess
-     * räumt Android auch den hängenden Decoder ab, danach läuft dasselbe weiter. Geht das nicht oder half es eben schon nicht,
-     * bleibt sie angehalten und sagt, dass das Gerät einen Neustart braucht.
+     * räumt Android auch den hängenden Decoder ab, danach läuft dasselbe weiter. Half das eben schon nicht, bleibt der Decoder
+     * bis zum Neustart des Geräts gesperrt, und die App dekodiert bis Full HD selbst. Während einer Aufnahme gleich hier.
      */
     internal fun onDecoderHung(what: String) {
         val again = resumeIntent()
@@ -1049,27 +1055,52 @@ class PlayerActivity : ComponentActivity() {
             now, AppRestart.lastMs(this), recording = container.recordings.running,
             visible = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && !inPip && castTarget == null && castingTo == null &&
                 !UhdSelfTest.isTest(vod?.key),
+            blocked = de.ayutv.player.dna.engine.DnaEngineCore.hardwareBlocked(),
         )
         de.ayutv.player.dna.engine.DnaLog.w(TAG, "Bild-Decoder $what – " + when (decision) {
             AppRestart.Decision.RESTART -> "App startet neu"
-            AppRestart.Decision.TRIED -> "Neustart der App half eben nicht, Gerät braucht einen Neustart"
-            AppRestart.Decision.BUSY -> "kein Neustart der App, eine Aufnahme läuft"
+            AppRestart.Decision.QUARANTINE -> "Neustart der App half eben nicht: Decoder gesperrt, bis das Gerät neu startet, App dekodiert selbst"
+            AppRestart.Decision.SOFTWARE -> "kein Neustart der App, eine Aufnahme läuft: App dekodiert selbst"
+            AppRestart.Decision.GIVE_UP -> "schon gesperrt, und dieses Bild ist für den eigenen zu groß"
             AppRestart.Decision.NOT_VISIBLE -> "angehalten"
         })
         // Das Engine-Protokoll geht mit dem Prozess verloren; die Ursache steht aber genau darin.
         val appContext = applicationContext
         val lines = de.ayutv.player.dna.engine.DnaEngineCore.journal().takeLast(120)
         container.scope.launch(Dispatchers.IO) { de.ayutv.data.Diagnostics.saveDecoderHang(appContext, lines) }
-        if (decision != AppRestart.Decision.RESTART) {
-            message = if (decision == AppRestart.Decision.BUSY) {
-                "Der Bild-Decoder dieses Geräts hängt. Damit die Aufnahme nicht abbricht, startet DnA-TV nicht von selbst neu. " +
-                    "Bitte danach das Gerät neu starten."
-            } else RestartActivity.DECODER_RESTART_TEXT
-            return
+        when (decision) {
+            AppRestart.Decision.NOT_VISIBLE -> {
+                message = RestartActivity.DECODER_RESTART_TEXT
+                return
+            }
+            // 4K: auf die HD-Fassung desselben Senders, sonst sagen, was hilft.
+            AppRestart.Decision.GIVE_UP -> {
+                val text = if (what == EMPTY_PICTURES) RestartActivity.DECODER_RESTART_TEXT else RestartActivity.NO_4K_TEXT
+                if (!isLive || !tryNextVariant(text, countFailure = false)) message = text
+                return
+            }
+            AppRestart.Decision.SOFTWARE -> {
+                de.ayutv.player.dna.engine.DnaEngineCore.blockHardware = true
+                // Der hängende Decoder hält die alte Bildfläche noch fest: Das Bild braucht eine neue.
+                dna?.renewSurface()
+                fatalError = false
+                streamGeneration++
+                restartStream()
+                showNotice("Der Bild-Decoder dieses Geräts hängt. DnA-TV dekodiert selbst weiter, damit die Aufnahme nicht abbricht. " +
+                    "Bitte das Gerät danach neu starten.", 20_000)
+                return
+            }
+            AppRestart.Decision.QUARANTINE -> DecoderQuarantine.start(this)
+            AppRestart.Decision.RESTART -> Unit
         }
         AppRestart.mark(this, now)
         AppRestart.open(this, RestartActivity.intent(this, again.putExtra(EXTRA_RESTARTED, what)))
         finish()
+    }
+
+    private fun showNotice(text: String, ms: Long) {
+        message = text
+        handler.postDelayed({ if (message == text) message = null }, ms)
     }
 
     /** Aufruf, mit dem ein neuer Player genau hier weitermacht: derselbe Sender oder Film an derselben Stelle. */
@@ -2182,7 +2213,7 @@ class PlayerActivity : ComponentActivity() {
         val format = player?.audioFormat
         val searching = !externalExact && !syncedByReference
         val forSubtitles = vod != null && externalLanguage != null && (searching || hashUnproven)
-        val wanted = (forcedAhead || forSubtitles) && format != null
+        val wanted = (forcedAhead || forSubtitles) && format != null && !heat.hot
         audioAhead.untilMs = Long.MAX_VALUE
         // Für die Ausrichtung weit vorausladen: Der Ton von ~2,5 Minuten liegt dann nach wenigen Sekunden ausgewertet
         // vor – Versatz und passende Datei stehen fest, bevor viel vom Film gelaufen ist.
@@ -3885,6 +3916,8 @@ class PlayerActivity : ComponentActivity() {
                 updateAudioAhead()
                 val p = player ?: continue
                 if (!p.isPlaying) continue
+                // Gerät heiß: Rechnen nebenbei ruht, bis es abgekühlt ist. Das Abspielen geht vor.
+                if (heat.hot) continue
                 playedMs += step
                 if (hashUnproven) checkHashBySpeech(p.currentPosition, playedMs)
                 if (syncedByReference) {
@@ -6404,6 +6437,9 @@ class PlayerActivity : ComponentActivity() {
     fun runDecoderTest() {
         val channel = decoderFailedChannel ?: playing ?: return
         closeOverlay()
+        if (de.ayutv.player.dna.engine.DnaEngineCore.let { it.hardwareBlocked() || it.decoderHangs }) {
+            return showNotice("Kein Decoder-Test: Der Bild-Decoder hängt gerade. Bitte erst das Gerät neu starten.", 15_000)
+        }
         // Angehalten statt nur gestoppt: Die Störungserkennung (Watchdog) verbindet sonst während des Tests neu – das
         // bräuchte eine zweite Verbindung, die viele Konten nicht haben.
         player?.playWhenReady = false
@@ -7819,6 +7855,9 @@ class PlayerActivity : ComponentActivity() {
         private const val EXTRA_FROM_START = "from_start"
         /** Nach dem Neustart der App wegen eines hängenden Decoders: was der Decoder tat (siehe [onDecoderHung]). */
         private const val EXTRA_RESTARTED = "restarted_because"
+        private const val EMPTY_PICTURES = "liefert nur leere Bilder"
+        internal const val QUARANTINE_TEXT = "Der Bild-Decoder dieses Geräts hängt. DnA-TV dekodiert deshalb selbst (bis Full HD), bis " +
+            "das Gerät neu gestartet ist. Beim Fire TV bei Gelegenheit den Stecker kurz ziehen."
         /** Startposition in ms (vom Handy übergeben). */
         const val EXTRA_START_AT = "start_at"
         private const val EXTRA_LIVE_URL = "live_url"

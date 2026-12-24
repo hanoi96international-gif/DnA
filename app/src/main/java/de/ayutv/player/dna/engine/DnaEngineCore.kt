@@ -1303,9 +1303,10 @@ class DnaEngineCore(
      */
     fun switchToSoftwareVideo(reason: String): Boolean {
         val cfg = videoConfig ?: return false
-        if (!emergencySoftwareSupported(cfg)) return false
+        // Sticks: erst die App neu starten (räumt den Decoder ab), siehe PlayerActivity.onDecoderHung.
+        if (softVideo != null || isTv && !hardwareBlocked() || !emergencySoftwareSupported(cfg)) return false
         return videoHandler?.post {
-            if (softVideo != null || surface == null) return@post
+            if (surface == null) return@post
             DnaLog.w(TAG, "Bild: eigener Software-Decoder statt des Geräts: $reason")
             emergencySoftware = true
             releaseVideo()
@@ -1314,8 +1315,40 @@ class DnaEngineCore(
         } == true
     }
 
+    /** Läuft gerade ein Lebenszeichen auf dem Bild-Thread? Und so viele Nachfragen lang steht er schon. */
+    @Volatile private var pingOpen = false
+    private var stuckTicks = 0
+    private var pingGeneration = -1
+
+    /**
+     * Hängt der Decoder des Geräts mitten in diesem Strom (beim Anlegen, beim Ersetzen, beim Ausgeben)? Der Bild-Thread steht
+     * dann selbst und kann es nicht melden – der Player fragt jede Sekunde. Gezählt werden die Nachfragen, nicht die Zeit: War
+     * die ganze App kurz eingefroren, ist das kein Hänger.
+     */
+    fun checkDecoderStuck(): Boolean {
+        val handler = videoHandler
+        // Anderer Strom, anderer Thread: von vorn.
+        if (pingGeneration != generation) {
+            pingGeneration = generation
+            stuckTicks = 0
+            pingOpen = false
+        }
+        if (!running.get() || surface == null || softVideo != null || hardwareBlocked() || handler == null) {
+            stuckTicks = 0
+            pingOpen = false
+            return false
+        }
+        if (!pingOpen) {
+            stuckTicks = 0
+            pingOpen = true
+            if (!handler.post { pingOpen = false }) pingOpen = false
+        } else stuckTicks++
+        return stuckTicks >= (if (decoderReleases.hung) 2 else STUCK_TICKS)
+    }
+
     /** Start des Stroms (siehe [generation]), für den der hängende Decoder schon gemeldet ist. */
     private var hungGeneration = -1
+    private var hungConfirmed = false
     /** Gilt für den laufenden Strom, siehe [switchToSoftwareVideo]. */
     @Volatile private var emergencySoftware = false
 
@@ -1388,10 +1421,12 @@ class DnaEngineCore(
                 // gleich der eigene – sonst kostet jeder Senderwechsel wieder mehrere Sekunden Fehlversuche.
                 // 10-Bit-H.264, das kein Decoder im Gerät kann: gleich der eigene (die anderen bleiben sonst ~20 s stumm).
                 val noDecoder = cfg.h264HighProfile && videoCandidates.isEmpty()
-                useSoftwareVideo = (noDecoder || hardwareFailedRecently(softwareKey(cfg, live))) && softVideoSupported(cfg) ||
+                useSoftwareVideo = NativeVideo.preferred(cfg.mime) && softVideoSupported(cfg) || 
+                    (noDecoder || hardwareFailedRecently(softwareKey(cfg, live))) && softVideoSupported(cfg) ||
                     emergencySoftware && emergencySoftwareSupported(cfg)
                 if (noDecoder) DnaLog.i(TAG, "Bild: H.264 mit ${cfg.bitDepth} Bit, Farbformat ${cfg.chroma} – kein Decoder im Gerät" +
                     (if (useSoftwareVideo) ", eigener Software-Decoder" else ""))
+                else if (useSoftwareVideo && NativeVideo.preferred(cfg.mime)) DnaLog.i(TAG, "Bild: ${cfg.mime} dekodiert die App selbst")
                 else if (useSoftwareVideo) DnaLog.i(TAG, "Bild: Decoder des Geräts scheiterten hieran schon – gleich eigener Software-Decoder")
                 val sps = if (cfg.mime == Codec.HEVC.mime) cfg.csd0?.let { runCatching { de.ayutv.player.HevcSps.find(it)?.describe() }.getOrNull() } else null
                 DnaLog.i(TAG, "Bild: ${cfg.mime} ${cfg.width}×${cfg.height} ${cfg.bitDepth} Bit" + (sps?.let { " · HEVC-Kopf: $it" } ?: "") +
@@ -1422,17 +1457,34 @@ class DnaEngineCore(
             if (waited > 1) DnaLog.i(TAG, "Bild: auf die Freigabe des vorigen Decoders gewartet ($waited ms)")
             // Kommt der vorige gar nicht mehr zurück, ist der Decoder des Geräts blockiert. Ein weiterer daneben lieferte nur
             // leere (grüne) Bilder und riss die ganze Bildausgabe des Fire TV mit. Deshalb nie einen zweiten anlegen: Handys
-            // dekodieren bis Full HD selbst, sonst anhalten und sagen, was hilft.
+            // dekodieren bis Full HD selbst. Sticks starten erst die App neu (der Player entscheidet das) und dekodieren danach selbst.
             if (isHardwareName(name)) {
-                if (decoderReleases.hung) {
+                val hung = decoderReleases.hung
+                // War die App kurz eingefroren, sieht eine gerade fertige Freigabe wie ein Hänger aus: ein zweites Mal nachsehen.
+                if (hung && !hungConfirmed && !hardwareBlocked()) {
+                    hungConfirmed = true
+                    videoHandler?.postDelayed({ feedVideo() }, 500)
+                    return
+                }
+                if (!hung) hungConfirmed = false
+                if (hung || hardwareBlocked()) {
                     // Jede weitere Probe ruft hier an, bis der Player angehalten hat: einmal melden genügt.
                     if (hungGeneration == generation) return
                     hungGeneration = generation
-                    DnaLog.w(TAG, "Bild: Der vorige Decoder hängt seit ${decoderReleases.oldestMs() / 1000} s in der Freigabe – kein neuer daneben")
-                    if (emergencySoftwareSupported(cfg)) {
+                    DnaLog.w(TAG, if (hung) "Bild: Der vorige Decoder hängt seit ${decoderReleases.oldestMs() / 1000} s – kein neuer daneben"
+                        else "Bild: Der Decoder des Geräts hing und bleibt aus, bis das Gerät neu startet")
+                    if ((!isTv || hardwareBlocked()) && emergencySoftwareSupported(cfg)) {
                         emergencySoftware = true
                         useSoftwareVideo = true
                         startSoftVideo(cfg, target)
+                        return
+                    }
+                    // Format, das der eigene nicht kann (VP9, AV1): dann der Software-Decoder von Android.
+                    val plain = videoCandidates.indexOfFirst { !isHardwareName(it) }
+                    if (hardwareBlocked() && plain >= 0 && cfg.width.toLong() * cfg.height <= 1920L * 1088) {
+                        videoCandidateIndex = plain
+                        hungGeneration = -1
+                        videoHandler?.post { feedVideo() }
                     } else listener.onError(DECODER_HUNG, fatal = true)
                     return
                 }
@@ -1566,7 +1618,8 @@ class DnaEngineCore(
 
         // Sparstufe (nur auf dem Dekodier-Thread): 4K ab Stufe 1 (Entblockung nur bei Bildern ohne Bezug aus) –
         // so macht es VLC auf schnellen Handys immer, ohne sichtbaren Unterschied.
-        private val minHurry = if (config.width.toLong() * config.height > 1920L * 1088) 1 else 0
+        // Stick als Ersatz für seinen Decoder: ab 720p genauso, sonst reicht die Rechenleistung nicht.
+        private val minHurry = if (config.width.toLong() * config.height > (if (isTv) 1280L * 736 else 1920L * 1088)) 1 else 0
         private var hurry = minHurry
         private var lateInWindow = 0
         private var lateWindowMs = 0L
@@ -1582,8 +1635,10 @@ class DnaEngineCore(
             // Höchstens Full HD: reicht fürs Handy, und Fernseher rechnen ohnehin hoch – 4K in Software umzurechnen
             // kostet mehr, als die Kerne neben dem Dekodieren übrig haben. Alle Kerne zum Dekodieren (wie VLC).
             val extra = ((config.csd0 ?: ByteArray(0)) + (config.csd1 ?: ByteArray(0))).takeIf { it.isNotEmpty() }
-            val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 8)
-            decoder = NativeVideo.open(config.mime, extra, 1920, 1080, threads)
+            // Auf dem Stick bleibt ein Kern frei (Ton, Netz, Bedienung), und er wird weniger warm.
+            val threads = (Runtime.getRuntime().availableProcessors() - if (isTv) 1 else 0).coerceIn(2, 8)
+            val old = NativeVideo.preferred(config.mime)
+            decoder = NativeVideo.open(config.mime, extra, if (old) config.width else 0, if (old) config.height else 0, 1920, 1080, threads)
                 ?: throw IllegalStateException("FFmpeg ${config.mime} öffnet nicht")
             videoDecoderName = "FFmpeg-Software"
             DnaLog.i(TAG, "Video: eigener Software-Decoder (FFmpeg) ${config.mime} ${config.width}×${config.height} ${config.bitDepth} Bit, $threads Threads")
@@ -2112,8 +2167,11 @@ class DnaEngineCore(
 
         /** Decoder anlegen und starten; null bei Fehler (mit [last] = wirft den Fehler weiter). [what]: Einrichtung fürs Protokoll. */
         private fun startCodec(name: String, format: MediaFormat, surface: Surface, last: Boolean = false, what: String = ""): MediaCodec? {
-            val codec = MediaCodec.createByCodecName(name)
+            val starting = decoderReleases.begin(DecoderReleases.START_HUNG_MS)
+            var created: MediaCodec? = null
             try {
+                val codec = MediaCodec.createByCodecName(name)
+                created = codec
                 // Wie Media3: asynchron erst ab Android 12. Davor (alle Fire-OS-Versionen, ältere Handys) synchron im
                 // Takt abfragen – die Rückrufe sind dort bei manchen Decodern (MediaTek, Amlogic) unzuverlässig.
                 if (!syncMode) codec.setCallback(object : MediaCodec.Callback() {
@@ -2135,10 +2193,12 @@ class DnaEngineCore(
                 codec.start()
                 return codec
             } catch (e: Exception) {
-                runCatching { codec.release() }
+                runCatching { created?.release() }
                 if (last) throw e
                 DnaLog.w(TAG, "Video-Decoder $name lehnt ${what.ifEmpty { "die Einrichtung" }} ab (${e.javaClass.simpleName}) – nächster Versuch")
                 return null
+            } finally {
+                decoderReleases.done(starting)
             }
         }
 
@@ -2779,8 +2839,11 @@ class DnaEngineCore(
         fun release() {
             if (released) return
             released = true
-            runCatching { codec.stop() }
-            runCatching { codec.release() }
+            // Auch hier zählen: Hängt der Decoder beim Ersetzen mitten im Stream, steht dieser Thread – [decoderStuck] merkt es.
+            decoderReleases.track {
+                runCatching { codec.stop() }
+                runCatching { codec.release() }
+            }
             deinterlacer?.release()
         }
     }
@@ -3795,6 +3858,10 @@ class DnaEngineCore(
         private const val DETACH_WAIT_MS = 2_000L
         /** Abbruch, weil der Decoder des Geräts blockiert ist – Wiederholen ändert daran nichts, nur ein Neustart. */
         const val DECODER_HUNG = "Bild-Decoder des Geräts hängt"
+        /** So viele Nachfragen (je 1 s) ohne Antwort des Bild-Threads gelten als Hänger, auch ohne laufende Freigabe. */
+        private const val STUCK_TICKS = 15
+        /** Nur für den Rundgang: die Decoder des Emulators behandeln wie die eines echten Geräts. */
+        @Volatile internal var emulatorCounts = false
         /** So lange läuft die Freigabe des vorigen Bild-Decoders schon (ms), 0 = keine (Rundgang, Bericht). */
         fun decoderReleaseMs(): Long = decoderReleases.oldestMs()
         /** So lange höchstens auf die Freigabe warten, ehe der neue Decoder trotzdem angelegt wird. */
@@ -3838,18 +3905,28 @@ class DnaEngineCore(
         }
 
         /**
-         * Notlösung, wenn der Decoder des Geräts hängt oder nur leere Bilder liefert: auf Handys bis Full HD selbst dekodieren.
-         * Nicht auf Fernseher-Sticks: Volle Last auf allen Kernen macht ein Gerät noch wärmer, das ohnehin neu starten muss.
+         * Notlösung, wenn der Decoder des Geräts hängt oder nur leere Bilder liefert: bis Full HD selbst dekodieren. Auf
+         * Fernseher-Sticks erst, wenn auch ein Neustart der App nicht half (siehe [hardwareBlocked]): nicht ganz so flüssig, aber
+         * mit Bild – und der hängende Decoder bleibt unberührt, der sonst die ganze Bildausgabe mitreißt.
          */
-        internal fun emergencySoftwareSupported(cfg: VideoConfig): Boolean = !isTv &&
-            (softVideoSupported(cfg) || NativeVideo.supports(cfg.mime) && cfg.width.toLong() * cfg.height <= 1920L * 1088)
+        internal fun emergencySoftwareSupported(cfg: VideoConfig): Boolean =
+            softVideoSupported(cfg) || NativeVideo.supports(cfg.mime) && cfg.width.toLong() * cfg.height <= 1920L * 1088
+
+        /** In dieser App-Sitzung den Decoder des Geräts nicht mehr anfassen (er hängt, und die App kann gerade nicht neu starten). */
+        @Volatile var blockHardware = false
+
+        /** Decoder des Geräts gesperrt: für diese Sitzung oder bis zum Neustart des Geräts. */
+        fun hardwareBlocked(): Boolean = blockHardware || appContext?.let { de.ayutv.player.DecoderQuarantine.active(it) } == true
+
+        /** Hängt gerade ein Decoder (auch der eines schon geschlossenen Players)? */
+        val decoderHangs: Boolean get() = decoderReleases.hung
 
         /**
-         * Auf Fernseher-Sticks nur für H.264 mit 10 Bit bis Full HD: Das kann dort kein Decoder im Gerät (es gäbe gar kein
-         * Bild), und in dieser Größe reicht die Rechenleistung meist.
+         * Auf Fernseher-Sticks nur, was dort kein Decoder im Gerät kann: H.264 mit 10 Bit und die alten Formate aus AVI
+         * ([NativeVideo.preferred]), bis Full HD – in dieser Größe reicht die Rechenleistung meist.
          */
         internal fun softVideoSupported(cfg: VideoConfig): Boolean = NativeVideo.supports(cfg.mime) &&
-            (softVideoAllowed || cfg.h264HighProfile && cfg.width.toLong() * cfg.height <= 1920L * 1088)
+            (softVideoAllowed || (cfg.h264HighProfile || NativeVideo.preferred(cfg.mime)) && cfg.width.toLong() * cfg.height <= 1920L * 1088)
 
         /** Kann das eingebaute Display HDR10 zeigen (Handy mit HDR-Bildschirm)? */
         fun displayHdr10(): Boolean = runCatching {
@@ -4258,7 +4335,7 @@ class DnaEngineCore(
             }
         }
 
-        fun isHardwareName(name: String): Boolean =
+        fun isHardwareName(name: String): Boolean = emulatorCounts ||
             codecList.firstOrNull { it.name == name }?.let(::isHardware) ?: !(name.startsWith("OMX.google.") || name.startsWith("c2.android."))
 
         private fun isHardware(info: MediaCodecInfo): Boolean =
