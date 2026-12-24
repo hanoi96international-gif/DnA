@@ -1,7 +1,12 @@
 package de.ayutv.data.parse
 
 import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserException
+import java.io.BufferedInputStream
+import java.io.FilterInputStream
+import java.io.IOException
 import java.io.InputStream
+import java.io.SequenceInputStream
 
 data class XmltvProgramme(
     val channelId: String,
@@ -26,6 +31,14 @@ class XmltvParser(private val parser: XmlPullParser) {
         const val REPEAT = 1
         const val LIVE = 2
         const val PREMIERE = 4
+        /** Mehr kaputte Stellen: Das ist kein TV-Guide mehr. */
+        const val MAX_SKIPPED = 500
+    }
+
+    /** Gibt höchstens 2 KB auf einmal heraus: Was der XML-Leser schon geholt hat, geht an einer kaputten Stelle verloren. */
+    private class SmallReads(input: InputStream) : FilterInputStream(input) {
+        override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, minOf(len, 2048))
+        override fun available() = 0
     }
 
     /** Sender des EPGs (Kennung → Anzeigenamen), um Sender der Playlist zuzuordnen ([EpgMatcher]). */
@@ -34,15 +47,71 @@ class XmltvParser(private val parser: XmlPullParser) {
     /** Senderlogo laut EPG (`<channel><icon src>`), für Sender, deren Playlist kein Logo hat. */
     val channelIcons = HashMap<String, String>()
 
+    /** So viele kaputte Stellen wurden übersprungen. */
+    var skipped = 0
+        private set
+
+    /**
+     * Liest den ganzen TV-Guide. Eine kaputte Stelle (loses „<“ im Text, verdrehte Zeichen) kostet nur die Sendungen gleich
+     * dahinter: Es geht beim nächsten Eintrag weiter. Vorher verwarf sie die ganze Datei, bei jedem Abgleich aufs Neue. Fehler
+     * beim Laden und eine abgeschnittene Datei kommen weiter beim Aufrufer an (dann bleibt der bisherige TV-Guide).
+     */
     fun parse(
         input: InputStream,
+        wanted: (channelId: String, start: Long, stop: Long) -> Boolean,
+        onProgramme: (XmltvProgramme) -> Unit,
+    ) {
+        val source = BufferedInputStream(input, 32 * 1024)
+        // Fehler aus den Aufrufen des Imports (Abbruch, Datenbank) sind keine kaputte Stelle.
+        var foreign: Throwable? = null
+        fun <T> outside(block: () -> T): T = try { block() } catch (e: Throwable) { foreign = e; throw e }
+        var part: InputStream = source
+        var encoding: String? = null
+        while (true) {
+            try {
+                return parsePart(part, encoding, { id, start, stop -> outside { wanted(id, start, stop) } }) { outside { onProgramme(it) } }
+            } catch (e: Exception) {
+                if (foreign != null || e is IOException) throw e
+                encoding = encoding ?: runCatching { parser.inputEncoding }.getOrNull() ?: "UTF-8"
+                val next = if (skipped < MAX_SKIPPED) nextEntry(source) else null
+                if (next == null) throw if (e is XmlPullParserException) e else IOException("TV-Guide unlesbar", e)
+                skipped++
+                part = SequenceInputStream("<tv>$next".byteInputStream(), source)
+            }
+        }
+    }
+
+    /** Bis zum nächsten Sender oder zur nächsten Sendung lesen; liefert den Anfang des Elements, null am Ende der Datei. */
+    private fun nextEntry(source: InputStream): String? {
+        val tag = StringBuilder(12)
+        var open = false
+        while (true) {
+            val b = source.read()
+            when {
+                b < 0 -> return null
+                b == '<'.code -> { tag.setLength(0); open = true }
+                !open -> Unit
+                b <= ' '.code -> {
+                    val name = tag.toString()
+                    if (name == "programme" || name == "channel") return "<$name "
+                    open = false
+                }
+                tag.length >= 9 -> open = false
+                else -> tag.append(b.toChar())
+            }
+        }
+    }
+
+    private fun parsePart(
+        input: InputStream,
+        encoding: String?,
         wanted: (channelId: String, start: Long, stop: Long) -> Boolean,
         onProgramme: (XmltvProgramme) -> Unit,
     ) {
         parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
         // Viele EPGs enthalten "&nbsp;" oder ein loses "&": tolerant lesen statt den ganzen Import abzubrechen.
         runCatching { parser.setFeature("http://xmlpull.org/v1/doc/features.html#relaxed", true) }
-        parser.setInput(input, null)
+        parser.setInput(SmallReads(input), encoding)
 
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
@@ -56,12 +125,22 @@ class XmltvParser(private val parser: XmlPullParser) {
         }
     }
 
+    /**
+     * Nächstes Teil innerhalb eines Eintrags. Beginnt darin ein neuer Eintrag, ist die Verschachtelung kaputt (loses „<“ im Text:
+     * Der Leser von Android hält es für ein Element und meldet nichts) – sonst schluckte dieser Eintrag den ganzen Rest der Datei.
+     */
+    private fun inner(): Int = parser.next().also {
+        if (it == XmlPullParser.START_TAG && (parser.name == "programme" || parser.name == "channel")) {
+            throw XmlPullParserException("${parser.name} in einem anderen Eintrag")
+        }
+    }
+
     private fun readChannel() {
         val id = parser.getAttributeValue(null, "id")?.trim()?.takeIf { it.isNotEmpty() } ?: return
         val names = channels.getOrPut(id) { ArrayList(2) }
         val depth = parser.depth
         while (true) {
-            val event = parser.next()
+            val event = inner()
             if (event == XmlPullParser.END_DOCUMENT) return
             if (event == XmlPullParser.END_TAG && parser.depth == depth) return
             if (event == XmlPullParser.START_TAG && parser.name == "display-name") {
@@ -90,7 +169,7 @@ class XmltvParser(private val parser: XmlPullParser) {
         var category: String? = null
         val depth = parser.depth
         while (true) {
-            val event = parser.next()
+            val event = inner()
             if (event == XmlPullParser.END_DOCUMENT) break
             if (event == XmlPullParser.END_TAG && parser.depth == depth) break
             if (event == XmlPullParser.START_TAG) {
@@ -123,7 +202,7 @@ class XmltvParser(private val parser: XmlPullParser) {
         val builder = StringBuilder()
         val depth = parser.depth
         while (true) {
-            when (parser.next()) {
+            when (inner()) {
                 XmlPullParser.TEXT, XmlPullParser.CDSECT -> builder.append(parser.text)
                 XmlPullParser.END_TAG -> if (parser.depth == depth) return builder.toString()
                 XmlPullParser.END_DOCUMENT -> return builder.toString()
@@ -134,7 +213,7 @@ class XmltvParser(private val parser: XmlPullParser) {
     private fun skipElement() {
         val depth = parser.depth
         while (true) {
-            val event = parser.next()
+            val event = inner()
             if (event == XmlPullParser.END_DOCUMENT) return
             if (event == XmlPullParser.END_TAG && parser.depth == depth) return
         }

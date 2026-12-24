@@ -1109,6 +1109,7 @@ class PlaylistRepository(
                 }
             }
         }
+        if (parser.skipped > 0) Log.w(TAG, "TV-Guide ${sourceLabel.ifEmpty { "des Anbieters" }}: ${parser.skipped} kaputte Stellen übersprungen")
         db.programmes().insertAll(batch)
         for ((channelId, guideId) in assign) if (channelId in found) db.channels().setEpgId(channelId, guideId)
         // Sender ohne Logo vom Anbieter: das Logo aus dem TV-Guide (statt eines Kästchens mit „HD“).

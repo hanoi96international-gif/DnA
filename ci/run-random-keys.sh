@@ -8,7 +8,7 @@ adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 status=0
 # Zuerst: Beschädigte Datenbank – die App muss starten, Playlists und Favoriten müssen zurückkommen (DatabaseDamageTest).
 adb logcat -c
-timeout 300 adb shell am instrument -w -e class de.ayutv.DatabaseDamageTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/schaden.txt
+timeout 300 adb shell am instrument -w -e class de.ayutv.DatabaseDamageTest,de.ayutv.GuideDamageTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/schaden.txt
 adb logcat -d -v time > ci-keys/logcat_schaden.txt 2>&1 || true
 grep -E "AyuSchaden" ci-keys/logcat_schaden.txt | cut -c1-500
 grep -q "^OK (" ci-keys/schaden.txt || { echo "::error::Beschädigte Datenbank: App erholt sich nicht"; tail -30 ci-keys/schaden.txt; status=1; }

@@ -44,4 +44,45 @@ class XmltvParserTest {
         assertEquals(951_782_400_000L, XmltvTime.parse("20000229000000 +0000"))
         assertNull(XmltvTime.parse(Hid.s("Lw8xWCAi")))
     }
+
+    private fun guide(count: Int, title: (Int) -> String) = buildString {
+        append("<?xml version=\"1.0\" encoding=\"UTF-8\"?><tv><channel id=\"a\"><display-name>A</display-name></channel><channel id=\"b\"><display-name>B</display-name></channel>")
+        repeat(count) { append("<programme start=\"20240101190000 +0000\" stop=\"20240101200000 +0000\" channel=\"a\"><title>${title(it)}</title><desc>Größe ${"x".repeat(300)}</desc></programme>\n") }
+        append("</tv>")
+    }
+
+    private fun titles(xml: ByteArray, parser: XmltvParser = XmltvParser(KXmlParser())): List<String> =
+        ArrayList<String>().also { list -> parser.parse(xml.inputStream(), wanted = { _, _, _ -> true }) { list += it.title } }
+
+    /** Eine kaputte Stelle kostet nur ein paar Sendungen, nicht den ganzen TV-Guide. */
+    @Test
+    fun aDamagedSpotIsSkipped() {
+        val clean = titles(guide(1_000) { "Sendung ü $it" }.toByteArray())
+        assertEquals(1_000, clean.size)
+        for (bad in listOf("A < B", "A <3 B", "A <\"> B", "<title", "&#xZZ;<")) {
+            val parser = XmltvParser(KXmlParser())
+            val found = titles(guide(1_000) { if (it == 300 || it == 700) bad else "Sendung ü $it" }.toByteArray(), parser)
+            org.junit.Assert.assertTrue("$bad: ${found.size}, ${parser.skipped} Stellen", found.size >= 970)
+            assertEquals("Sendung ü 999", found.last())
+            assertEquals(listOf("a", "b"), parser.channels.keys.toList())
+        }
+    }
+
+    /** Fehler beim Laden und Abbruch durch den Import sind keine kaputte Stelle. */
+    @Test
+    fun loadingErrorsAndCancellingComeThrough() {
+        val xml = guide(200) { "S $it" }.toByteArray()
+        org.junit.Assert.assertThrows(java.io.IOException::class.java) {
+            val broken = java.io.SequenceInputStream(xml.copyOf(40_000).inputStream(), object : java.io.InputStream() {
+                override fun read(): Int = throw java.io.IOException("Verbindung weg")
+            })
+            XmltvParser(KXmlParser()).parse(broken, wanted = { _, _, _ -> true }) { }
+        }
+        val calls = intArrayOf(0)
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) {
+            XmltvParser(KXmlParser()).parse(xml.inputStream(), wanted = { _, _, _ -> true }) { calls[0]++; error("abgebrochen") }
+        }
+        assertEquals(1, calls[0])
+        assertEquals(0, runCatching { titles("<html><body>Wartung</body></html>".toByteArray()) }.getOrDefault(emptyList()).size)
+    }
 }

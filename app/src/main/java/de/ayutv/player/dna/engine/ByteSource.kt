@@ -314,7 +314,11 @@ class SourceReader(val source: ByteSource, bufferSize: Int = 256 * 1024) {
         source.seek(to)
     }
 
-    fun skip(count: Long) = seek(position + count)
+    /** Weiter vor; nie zurück: Eine unsinnige Länge in einer kaputten Datei ließ den Leser sonst dieselbe Stelle endlos lesen. */
+    fun skip(count: Long) {
+        if (count < 0 || count > Long.MAX_VALUE - position) throw java.io.IOException("unplausible Länge $count")
+        seek(position + count)
+    }
 
     /** Ein Byte (0..255), -1 am Ende. */
     fun readByte(): Int {
