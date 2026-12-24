@@ -190,7 +190,7 @@ fun PinDialog(app: AppState, title: String, onPin: (String) -> Boolean, onDismis
                     pin = ""
                 }
             }
-            Field("PIN", pin, { pin = it.filter(Char::isDigit).take(8) }, secret = true, focusRequester = field, onSubmit = submit)
+            Field("PIN", pin, { pin = it.filter(Char::isDigit) }, secret = true, focusRequester = field, onSubmit = submit)
             Spacer(Modifier.height(12.dp))
             Row {
                 TextButton("OK", submit, primary = true)

@@ -19,6 +19,12 @@ ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=3840x2160:rate=25" -f lavfi
 # HLS (wie bei vielen Anbietern)
 ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=1280x720:rate=25" -f lavfi -i "sine=frequency=550:sample_rate=48000" \
   -t 60 -c:v libx264 -preset veryfast -g 50 -pix_fmt yuv420p -c:a aac -f hls -hls_time 2 -hls_list_size 0 hls/index.m3u8
+# HLS, bei dem der Ton in eigenen Listen steht (öffentliche Sender, Mediatheken)
+mkdir -p hls_ton && (cd hls_ton && ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=1280x720:rate=25" -f lavfi -i "sine=frequency=550:sample_rate=48000" \
+  -f lavfi -i "sine=frequency=700:sample_rate=48000" -t 60 -map 0:v -map 1:a -map 2:a -c:v libx264 -preset veryfast -g 50 -pix_fmt yuv420p -c:a aac \
+  -f hls -hls_time 2 -hls_list_size 0 -master_pl_name master.m3u8 \
+  -var_stream_map "v:0,agroup:ton,name:bild a:0,agroup:ton,language:eng,default:yes,name:en a:1,agroup:ton,language:deu,name:de" \
+  -hls_segment_filename '%v_%d.ts' '%v.m3u8')
 
 # Film mit eingebetteten englischen Untertiteln
 python3 - <<'PY'
@@ -65,6 +71,43 @@ python3 "$here/make-pgs.py" subs.en.sup && ffmpeg -loglevel error -y -f lavfi -i
   -i subs.dvb.ts -t 90 -map 0 -map 1 -map 2 -c:v libx264 -preset veryfast -b:v 1500k -g 50 -pix_fmt yuv420p -c:a mp2 -b:a 192k \
   -c:s copy -metadata:s:s:0 language=deu -f mpegts dvbsub.ts || echo "DVB-Untertitel-Testsender konnte nicht erzeugt werden"
 
+# Sender, bei denen der Ton nach 12 s für 20 s ausbleibt, das Bild aber weiterläuft – einmal ganz ohne Ton, einmal mit einer zweiten
+# Tonspur, die durchläuft (Kurzbericht 24.12.: Das Bild stand trotz 22 s Vorrat).
+# Die Pakete fallen erst nach dem Kodieren weg: Ein Filter davor (aselect) reicht nicht, ffmpeg 8 schließt die Lücke dann wieder.
+# Die Spuren tragen keine Sprache: Sonst nimmt die App die in der Sprache des Geräts (im Emulator Englisch), nicht die mit der Lücke.
+gap="noise=amount=0:drop='between(pts*tb\,12\,32)'"
+ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=1280x720:rate=25" -f lavfi -i "sine=frequency=470:sample_rate=48000" \
+  -t 60 -c:v libx264 -preset veryfast -b:v 3M -g 25 -pix_fmt yuv420p -c:a aac -b:a 128k -bsf:a "$gap" -f mpegts tongap.ts
+ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=1280x720:rate=25" -f lavfi -i "sine=frequency=470:sample_rate=48000" \
+  -f lavfi -i "sine=frequency=880:sample_rate=48000" -t 60 -map 0:v -map 1:a -map 2:a \
+  -c:v libx264 -preset veryfast -b:v 3M -g 25 -pix_fmt yuv420p -c:a:0 aac -b:a:0 128k -bsf:a:0 "$gap" -c:a:1 mp2 -b:a:1 192k \
+  -f mpegts tonspur.ts
+# Ohne die Lücke prüfte der Rundgang das Falsche und gäbe der App die Schuld: lieber gleich hier abbrechen.
+python3 - <<'PY'
+import subprocess, sys
+def longest(file, stream):
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", stream, "-show_entries", "packet=pts_time", "-of", "csv=p=0", file],
+                         capture_output=True, text=True, check=True).stdout
+    times = sorted(float(line.split(",")[0]) for line in out.split() if line.split(",")[0])
+    return max(b - a for a, b in zip(times, times[1:]))
+for file, stream, wanted in (("tongap.ts", "a:0", 20), ("tongap.ts", "v:0", 0), ("tonspur.ts", "a:0", 20), ("tonspur.ts", "a:1", 0)):
+    gap = longest(file, stream)
+    print(f"{file} {stream}: längste Lücke {gap:.2f} s")
+    if abs(gap - wanted) > 0.5:
+        sys.exit(f"Testsender {file} ({stream}): Lücke {gap:.2f} s statt {wanted} s")
+PY
+
+# Alte Filme als AVI: XviD mit B-Bildern und MP3 (wechselnde Datenrate), DivX 3 mit AC-3, H.264 mit AC-3, und einer ohne
+# Verzeichnis (abgebrochener Download).
+avi() { ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=$2:rate=$3" -f lavfi -i "sine=frequency=620:sample_rate=48000" -t 40 -pix_fmt yuv420p "${@:4}" "movie/test/test/$1.avi"; }
+avi 3001 720x400 24000/1001 -c:v mpeg4 -vtag XVID -bf 2 -g 120 -b:v 1200k -c:a libmp3lame -q:a 4 -ac 2
+avi 3002 640x352 25 -c:v msmpeg4 -g 100 -b:v 1000k -c:a ac3 -b:a 192k -ac 2
+avi 3003 1280x720 24 -c:v libx264 -preset veryfast -bf 3 -g 96 -c:a ac3 -b:a 384k -ac 6
+python3 - <<'PY'
+data = open("movie/test/test/3001.avi", "rb").read()
+open("movie/test/test/3004.avi", "wb").write(data[:data.rindex(b"idx1")])
+PY
+
 # Echte Tonspuren aus den offiziellen Media3-Testdaten (DTS, DTS-HD MA, DTS:X, Dolby Atmos).
 # Unverändert vervielfacht (-c copy), damit die Wiedergabe lange genug für die Prüfung läuft.
 media3=https://raw.githubusercontent.com/androidx/media/1.11.1/libraries/test_data/src/test/assets/media
@@ -97,6 +140,12 @@ http://10.0.2.2:8000/flaky.ts
 http://10.0.2.2:8000/stall.ts
 #EXTINF:-1 tvg-chno="8" group-title="Test Untertitel",DVB Untertitel Test
 http://10.0.2.2:8000/dvbsub.ts
+#EXTINF:-1 tvg-chno="9" group-title="Test Ton",Ton setzt aus
+http://10.0.2.2:8000/tongap.ts
+#EXTINF:-1 tvg-chno="10" group-title="Test Ton",Tonspur setzt aus
+http://10.0.2.2:8000/tonspur.ts
+#EXTINF:-1 tvg-chno="11" group-title="Test Ton",HLS Ton getrennt
+http://10.0.2.2:8000/hls_ton/master.m3u8
 #EXTINF:-1 group-title="Filme Test",Testfilm (2024)
 http://10.0.2.2:8000/movie/test/test/1001.mkv
 #EXTINF:-1 group-title="Tontest",Tontest TrueHD 5.1 (2025)
@@ -113,6 +162,14 @@ http://10.0.2.2:8000/movie/test/test/2003.mkv
 http://10.0.2.2:8000/movie/test/test/1003.mkv
 #EXTINF:-1 group-title="Filme Test",Bilduntertitel Test (2024)
 http://10.0.2.2:8000/movie/test/test/1004.mkv
+#EXTINF:-1 group-title="Filme Test",Avitest XviD mit MP3 (2003)
+http://10.0.2.2:8000/movie/test/test/3001.avi
+#EXTINF:-1 group-title="Filme Test",Avitest DivX 3 mit AC3 (2001)
+http://10.0.2.2:8000/movie/test/test/3002.avi
+#EXTINF:-1 group-title="Filme Test",Avitest H264 mit AC3 5.1 (2008)
+http://10.0.2.2:8000/movie/test/test/3003.avi
+#EXTINF:-1 group-title="Filme Test",Avitest ohne Verzeichnis (2004)
+http://10.0.2.2:8000/movie/test/test/3004.avi
 M3U
 
 python3 - <<'PY'

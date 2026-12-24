@@ -37,8 +37,10 @@ class Updater(private val http: OkHttpClient, val currentVersion: String = insta
     var state by mutableStateOf<State>(State.Idle); private set
     private var lastCheck = 0L
 
-    /** Höchstens alle 6 Stunden nachfragen, auf Wunsch sofort. */
+    /** Höchstens alle 6 Stunden nachfragen (nach einem Fehlschlag nach 10 Minuten), auf Wunsch sofort. */
     suspend fun check(force: Boolean = false): Release? = withContext(Dispatchers.IO) {
+        // Lädt gerade: Der Fortschritt bliebe sonst nicht stehen.
+        if (state is State.Downloading) return@withContext null
         val now = System.currentTimeMillis()
         if (!force && now - lastCheck < 6 * 3_600_000L) return@withContext (state as? State.Available)?.release
         lastCheck = now
@@ -48,6 +50,7 @@ class Updater(private val http: OkHttpClient, val currentVersion: String = insta
             .onFailure {
                 Log.warn("Update-Prüfung fehlgeschlagen", it)
                 state = State.Failed("Keine Verbindung zu GitHub")
+                lastCheck = now - 6 * 3_600_000L + 10 * 60_000L
             }
         (state as? State.Available)?.release
     }

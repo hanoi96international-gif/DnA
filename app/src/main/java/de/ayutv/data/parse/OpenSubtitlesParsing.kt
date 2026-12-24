@@ -370,7 +370,8 @@ object OpenSubtitlesParsing {
 
     /** Serien-Kennung beim Anbieter aus dem Schlüssel einer Folge („3:s:1234:e:5678“ → „1234“). */
     fun seriesIdOf(episodeKey: String): String? = SERIES_KEY.find(episodeKey)?.groupValues?.get(1)
-    private val SERIES_KEY = Regex(""":s:([^:]+):e:""")
+    /** Windows: Steht eine Serie in mehreren Gruppen, folgt der Nummer „@Gruppe“ – sie gehört nicht zur Nummer. */
+    private val SERIES_KEY = Regex(""":s:([^:@]+)(?:@.*)?:e:""")
 
     private val EPISODE = Regex("""(?i)\bS(\d{1,2})\s*E(\d{1,3})\b|\b(\d{1,2})x(\d{1,3})\b|\bFolge\s*(\d+)\b|\bEpisode\s*(\d+)\b""")
 

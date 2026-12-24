@@ -17,6 +17,8 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         val zlib: Boolean,
         /** Dauer eines Rahmens (ns), 0 = unbekannt. */
         val defaultDurationNs: Long,
+        /** Bild aus AVI übernommen: Anzeigezeiten selbst ausrechnen. */
+        val vfw: VfwFrames? = null,
     )
 
     private class Cue(val timeUs: Long, val clusterPosition: Long, val track: Int)
@@ -100,7 +102,9 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         while (true) {
             pending.removeFirstOrNull()?.let { return it }
             try {
-                return readElements()
+                readElements()?.let { return it }
+                tracks.values.forEach { t -> t.vfw?.flush { pending.addLast(it) } }
+                return pending.removeFirstOrNull()
             } catch (e: Malformed) {
                 // Früher endete der Film an der ersten beschädigten Stelle; andere Player überspringen sie.
                 DnaLog.w(TAG, "MKV: beschädigte Stelle bei ${reader.position / (1024 * 1024)} MB (${e.message}) – weiter beim nächsten Cluster")
@@ -139,6 +143,7 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
 
     override fun seek(timeUs: Long): Long {
         pending.clear()
+        tracks.values.forEach { it.vfw?.reset() }
         if (cues.isNotEmpty()) {
             val cue = cues.lastOrNull { it.timeUs <= timeUs } ?: cues.first()
             reader.seek(segmentStart + cue.clusterPosition)
@@ -265,6 +270,8 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         var channels = 1
         var bitDepth = 0
         var hdr = false
+        var displayWidth = 0L
+        var displayHeight = 0L
         var defaultDurationNs = 0L
         var codecDelayNs = 0L
         var seekPreRollNs = 0L
@@ -295,6 +302,8 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
                         when (vid) {
                             ID_PIXEL_WIDTH -> width = readUInt(vsize.toInt()).toInt()
                             ID_PIXEL_HEIGHT -> height = readUInt(vsize.toInt()).toInt()
+                            ID_DISPLAY_WIDTH -> displayWidth = readUInt(vsize.toInt())
+                            ID_DISPLAY_HEIGHT -> displayHeight = readUInt(vsize.toInt())
                             ID_COLOUR -> {
                                 val cEnd = reader.position + vsize
                                 while (reader.position < cEnd) {
@@ -360,19 +369,23 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         val lang = normalizeLanguage(bcp47 ?: language)
         val track = buildTrack(
             number, type, codecId, private, lang, name, isDefault, forced, width, height, rate.toInt(), channels, bitDepth,
-            hdr, codecDelayNs, seekPreRollNs,
+            hdr, codecDelayNs, seekPreRollNs, if (defaultDurationNs > 0) 1e9f / defaultDurationNs else 0f,
+            // Anzeigegröße (Bildpunkte oder Verhältnis): Daraus folgt, wie breit ein Bildpunkt ist.
+            if (displayWidth <= 0 || displayHeight <= 0 || width <= 0 || height <= 0) 0f
+            else (displayWidth.toDouble() * height / (displayHeight.toDouble() * width)).toFloat(),
         ) ?: return null
-        return TrackState(track, stripPrefix, zlib, defaultDurationNs)
+        val vfw = if (codecId == ID_VFW && track.codec == Codec.MPEG4_VIDEO) VfwFrames(track) else null
+        return TrackState(track, stripPrefix, zlib, defaultDurationNs, vfw)
     }
 
     private fun buildTrack(
         number: Int, type: Int, codecId: String, private: ByteArray?, language: String?, name: String?, isDefault: Boolean,
         forced: Boolean, width: Int, height: Int, rate: Int, channels: Int, bitDepth: Int, hdr: Boolean, codecDelayNs: Long,
-        seekPreRollNs: Long,
+        seekPreRollNs: Long, frameRate: Float, pixelAspect: Float,
     ): Track? {
         fun video(codec: Codec, csd: List<ByteArray> = emptyList(), nal: Int = 0, w: Int = width, h: Int = height) =
             Track(number, codec, language, name, csd, w.takeIf { it > 0 } ?: width, h.takeIf { it > 0 } ?: height, nalLengthSize = nal,
-                isDefault = isDefault, forced = forced, hdr = hdr)
+                isDefault = isDefault, forced = forced, hdr = hdr, frameRate = frameRate, pixelAspect = pixelAspect)
         fun audio(codec: Codec, csd: List<ByteArray> = emptyList(), extra: ByteArray? = null) =
             Track(number, codec, language, name, csd, sampleRate = rate, channels = channels, isDefault = isDefault, forced = forced, extra = extra)
         fun text(codec: Codec, extra: ByteArray? = private) = Track(number, codec, language, name, isDefault = isDefault, forced = forced, extra = extra)
@@ -380,6 +393,14 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
             codecId == "V_MPEG4/ISO/AVC" -> (private?.let(NalUnits::avcC) ?: NalUnits.IN_BAND).let { video(Codec.H264, it.csd, it.nalLengthSize, it.width, it.height) }
             codecId == "V_MPEGH/ISO/HEVC" -> (private?.let(NalUnits::hvcC) ?: NalUnits.IN_BAND).let { video(Codec.HEVC, it.csd, it.nalLengthSize, it.width, it.height) }
             codecId == "V_MPEG2" || codecId == "V_MPEG1" -> video(Codec.MPEG2_VIDEO)
+            codecId == "V_MPEG4/MS/V3" -> video(Codec.MSMPEG4V3)
+            codecId == "V_MJPEG" -> video(Codec.MJPEG)
+            // Aus AVI umgepackt: Das Format steht im Bitmap-Kopf (40 Bytes, dahinter die Kopfdaten des Decoders).
+            codecId == ID_VFW && private != null && private.size >= 40 -> AviFormats.video(String(private, 16, 4, Charsets.ISO_8859_1))?.let { codec ->
+                val extra = private.copyOfRange(40, private.size)
+                if (codec == Codec.H264 && extra.size > 7 && extra[0].toInt() == 1) NalUnits.avcC(extra)?.let { video(codec, it.csd, it.nalLengthSize, it.width, it.height) }
+                else video(codec, if (codec == Codec.H264 || codec == Codec.HEVC || extra.isEmpty()) emptyList() else listOf(extra))
+            }
             codecId.startsWith("V_MPEG4/ISO/") -> video(Codec.MPEG4_VIDEO, listOfNotNull(private))
             codecId == "V_VP8" -> video(Codec.VP8)
             codecId == "V_VP9" -> video(Codec.VP9, listOfNotNull(private))
@@ -539,7 +560,9 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         val durationUs = if (durationTicks > 0) durationTicks * timecodeScale / 1000 else 0
         var t = block.timeUs
         for (data in block.frames) {
-            pending.addLast(makeSample(track, data, t, keyframe || track.codec.kind == Kind.AUDIO, durationUs))
+            val vfw = block.state.vfw
+            if (vfw != null) vfw.add(data, t, keyframe) { pending.addLast(it) }
+            else pending.addLast(makeSample(track, data, t, keyframe || track.codec.kind == Kind.AUDIO, durationUs))
             t += block.frameUs
         }
     }
@@ -678,6 +701,7 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         private const val UNKNOWN = Long.MAX_VALUE
         /** So weit vor dem Dateiende nach dem letzten Cluster suchen; große Cluster (4K) brauchen den zweiten Versuch. */
         private val TAIL_BYTES = longArrayOf(4L * 1024 * 1024, 24L * 1024 * 1024)
+        private const val ID_VFW = "V_MS/VFW/FOURCC"
         private const val ID_EBML = 0x1A45DFA3
         private const val ID_SEGMENT = 0x18538067
         private const val ID_SEEK_HEAD = 0x114D9B74
@@ -703,6 +727,8 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         private const val ID_SEEK_PRE_ROLL = 0x56BB
         private const val ID_VIDEO = 0xE0
         private const val ID_PIXEL_WIDTH = 0xB0
+        private const val ID_DISPLAY_WIDTH = 0x54B0
+        private const val ID_DISPLAY_HEIGHT = 0x54BA
         private const val ID_PIXEL_HEIGHT = 0xBA
         private const val ID_COLOUR = 0x55B0
         private const val ID_TRANSFER = 0x55BA

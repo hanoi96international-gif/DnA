@@ -1,0 +1,89 @@
+package de.ayutv.desktop.player
+
+import com.sun.net.httpserver.HttpServer
+import de.ayutv.data.net.AppProxy
+import de.ayutv.data.net.ProxyConfig
+import de.ayutv.desktop.data.Recording
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.net.InetSocketAddress
+import java.nio.file.Files
+import java.util.concurrent.Executors
+
+class RecorderTest {
+    /** Ein Sender, der endlos sendet. */
+    private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+        executor = Executors.newCachedThreadPool { r -> Thread(r).apply { isDaemon = true } }
+        createContext("/") { exchange ->
+            exchange.sendResponseHeaders(200, 0)
+            runCatching { exchange.responseBody.use { out -> while (true) { out.write(ByteArray(1880) { 0x47 }); out.flush(); Thread.sleep(10) } } }
+        }
+        start()
+    }
+    init {
+        // Kein Proxy: Ohne diese Angabe wartet die erste Verbindung 5 s auf die Einstellungen.
+        AppProxy.configure(ProxyConfig(), emptySet())
+    }
+
+    private val dir = Files.createTempDirectory("dna-aufnahme").toFile()
+    private val recorder = Recorder(dir)
+    private val url = "http://127.0.0.1:${server.address.port}/kanal.ts"
+
+    @After
+    fun close() {
+        recorder.release()
+        server.stop(0)
+    }
+
+    private fun recording(stop: Long, file: File = File(dir, "a.ts")) =
+        Recording(id = 7, channelKey = "1:c:1", channelName = "Kanal", title = "Sendung", start = 0, stop = stop, file = file.absolutePath)
+
+    private fun waitFor(what: String, check: () -> Boolean) {
+        val until = System.currentTimeMillis() + 8_000
+        while (!check()) {
+            assertTrue(what, System.currentTimeMillis() < until)
+            Thread.sleep(20)
+        }
+    }
+
+    /** Niemand stoppt die Aufnahme (Profil gewechselt): Sie endet trotzdem mit der Sendung und füllt nicht die Platte. */
+    @Test
+    fun endsByItself() {
+        val r = recording(stop = System.currentTimeMillis() - Recorder.AFTER_END_MS + 4_000)
+        recorder.start(r, url, "test")
+        waitFor("nimmt nicht auf") { File(r.file).length() > 0 }
+        assertTrue(recorder.busy)
+        waitFor("läuft weiter") { !recorder.isRunning(7) }
+        val size = File(r.file).length()
+        Thread.sleep(300)
+        assertEquals(size, File(r.file).length())
+        assertFalse(recorder.busy)
+    }
+
+    /** Ordner nicht beschreibbar: gilt nicht als laufend, der nächste Durchlauf versucht es noch einmal. */
+    @Test
+    fun unwritableFileIsNotRunning() {
+        val r = recording(stop = System.currentTimeMillis() + 60_000, file = dir)
+        recorder.start(r, url, "test")
+        waitFor("gilt als laufend") { !recorder.isRunning(7) }
+    }
+
+    @Test
+    fun stoppedByHand() {
+        val r = recording(stop = System.currentTimeMillis() + 60_000)
+        recorder.start(r, url, "test")
+        waitFor("nimmt nicht auf") { File(r.file).length() > 0 }
+        recorder.stop(7)
+        assertFalse(recorder.isRunning(7))
+    }
+
+    @Test
+    fun fileNamesWithoutForbiddenCharacters() {
+        val name = recorder.fileFor("Kanal", "Teil 1: Anfang?\nZeile\t2", 0).name
+        assertTrue(name, name.none { it in ":?\n\t" } && name.endsWith(".ts"))
+    }
+}

@@ -29,6 +29,20 @@ object ProviderRefusal {
         else -> 10_000L
     }
 
+    /**
+     * Der Anbieter nimmt an, beendet die Verbindung aber gleich wieder, zum [n]. Mal in Folge – oft mit einem kurzen Ersatzfilm statt
+     * des Senders (Kurzbericht 24.12.: neunmal in 20 s, alle 1–2 s ein neuer Versuch). Ab dem dritten Mal länger warten, solange der
+     * Vorrat [reserveMs] das hergibt: Ein Zugang mit nur einer Verbindung kommt sonst nie zur Ruhe.
+     */
+    fun waitAfterShortMs(n: Int, reserveMs: Long): Long {
+        val base = minOf(300L * n, 2_000L)
+        if (n < 3) return base
+        return minOf(1_500L * n, 10_000L, reserveMs - KEEP_MS).coerceAtLeast(base)
+    }
+
+    /** So viel Vorrat bleibt beim Warten übrig: genug, um rechtzeitig neu zu verbinden. */
+    private const val KEEP_MS = 8_000L
+
     /** Für Protokoll und Anzeige. */
     fun describe(code: Int, waitMs: Long): String {
         val seconds = if (waitMs % 1000 == 0L) "${waitMs / 1000}" else "${waitMs / 1000},${waitMs % 1000 / 100}"

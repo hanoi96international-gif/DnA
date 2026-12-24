@@ -337,8 +337,9 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                 else -> "An (schonend)"
                             },
                             "Empfohlen: Fest 50 Hz. Deutsches TV läuft mit 50 Bildern/s, der Fire TV gibt sonst 60 Hz aus – das ruckelt bei Schwenks. " +
-                                "Fest 50 Hz: Der Fernseher schaltet nur einmal beim Öffnen der App auf 50 Hz, danach nie mehr, egal ob Sender oder " +
-                                "Film (Filme mit 24 Bildern/s laufen dann minimal ungleichmäßig). Noch schonender: am Fire TV unter Einstellungen → " +
+                                "Fest 50 Hz: Der Fernseher schaltet beim Öffnen der App auf 50 Hz und bleibt dort, egal ob Sender oder Film " +
+                                "(Filme mit 24 Bildern/s: siehe nächste Zeile). Springt er von selbst auf 60 Hz, holt ihn DnA-TV nach wenigen " +
+                                "Sekunden zurück. Noch schonender: am Fire TV unter Einstellungen → " +
                                 "Display & Audio → Display → Videoauflösung eine Auflösung mit 50 Hz wählen – dann schaltet gar nichts mehr um. " +
                                 "An (schonend): Live-TV einmal auf 50 Hz, Filme einmal beim Start auf ihre Rate; nie zwei Wechsel in einer Minute. " +
                                 "Nur Filme und Serien: Live-TV schaltet nie um. Ist der Fernseher nach einem Wechsel nicht erreichbar, schaltet " +
@@ -361,6 +362,15 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                 }
                             }
                         }
+                    }
+                    item {
+                        SettingRow(
+                            "Filme flüssig bei 50 Hz",
+                            onOff(settings.filmPace),
+                            "Empfohlen: An. Kinofilme haben 24 Bilder/s, das geht in 50 Hz nicht auf – Schwenks ruckeln leicht. An: Solche Filme " +
+                                "laufen mit 25 Bildern/s, also 4 % schneller wie im Fernsehen und auf DVD, die Tonhöhe bleibt gleich. Dolby-Ton " +
+                                "kommt dabei als Stereo. Mit Surround-Anlage und lieber Dolby 5.1: Aus. Wirkt nur, wenn der Fernseher mit 50 Hz läuft.",
+                        ) { update { it.copy(filmPace = !it.filmPace) } }
                     }
                     item {
                         SettingRow(
@@ -1648,14 +1658,16 @@ private fun SettingRow(title: String, value: String, description: String, modifi
 
 @Composable
 private fun UserAgentRow(current: String, onChange: (String) -> Unit) {
-    var value by remember(current) { mutableStateOf(current) }
+    // Ab der ersten Eingabe nur noch sie zeigen: Gespeichert wird im Hintergrund, der ältere Stand kam beim Tippen zurück,
+    // verschluckte Buchstaben und füllte ein geleertes Feld sofort wieder mit der Vorgabe.
+    var edited by remember { mutableStateOf<String?>(null) }
     Column(Modifier.padding(vertical = 6.dp)) {
         TvTextField(
-            value = value,
+            value = edited ?: current,
             // Bei jeder Änderung speichern: Wer die Tastatur mit „Zurück“ schließt, verliert sonst die Eingabe.
             onValueChange = {
-                value = it
-                onChange(it.ifBlank { AppSettings.DEFAULT_USER_AGENT })
+                edited = it
+                onChange(it.trim().ifEmpty { AppSettings.DEFAULT_USER_AGENT })
             },
             label = "User-Agent (manche Anbieter verlangen einen bestimmten)",
             imeAction = ImeAction.Done,
@@ -1702,18 +1714,20 @@ fun AddPlaylistScreen(onDone: () -> Unit, onCancel: (() -> Unit)?) {
                     return@launch
                 }
             }
-            val id = container.playlists.add(
-                PlaylistEntity(
-                    name = name.trim().ifEmpty { if (type == PlaylistType.XTREAM) "Xtream" else "Playlist" },
-                    type = type,
-                    url = if (type == PlaylistType.XTREAM) de.ayutv.data.repo.XtreamClient.normalizeServer(trimmedUrl) else trimmedUrl,
-                    epgUrl = epgUrl.trim().ifEmpty { null },
-                    username = username.trim().ifEmpty { null },
-                    password = password.trim().ifEmpty { null },
-                )
+            val playlist = PlaylistEntity(
+                name = name.trim().ifEmpty { if (type == PlaylistType.XTREAM) "Xtream" else "Playlist" },
+                type = type,
+                url = if (type == PlaylistType.XTREAM) de.ayutv.data.repo.XtreamClient.normalizeServer(trimmedUrl) else trimmedUrl,
+                epgUrl = epgUrl.trim().ifEmpty { null },
+                username = username.trim().ifEmpty { null },
+                password = password.trim().ifEmpty { null },
             )
-            // Laden im App-Scope: läuft weiter, auch wenn dieser Bildschirm schon geschlossen ist.
-            container.scope.launch { container.playlists.sync(id) }
+            // Speichern und Laden im App-Scope: Sobald die erste Playlist in der Datenbank steht, verschwindet dieser
+            // Bildschirm von selbst – sie wäre dann gespeichert, aber nie geladen worden.
+            container.scope.async {
+                val id = container.playlists.add(playlist)
+                container.scope.launch { container.playlists.sync(id) }
+            }.await()
             busy = false
             onDone()
         }

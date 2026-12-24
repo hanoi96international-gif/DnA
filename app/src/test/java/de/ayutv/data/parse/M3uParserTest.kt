@@ -70,4 +70,25 @@ class M3uParserTest {
         assertEquals(2, entries.size)
         assertTrue(entries.all { it.isVod })
     }
+
+    /** Schreibweise von Kodi: Kennung hinter „|“ gehört nicht zur Adresse. */
+    @Test
+    fun kodiHeadersAreNotPartOfTheUrl() {
+        val (_, entries) = parse(
+            """
+            #EXTM3U
+            #EXTINF:-1,Eins
+            http://h/1.ts|User-Agent=My%20Player&Referer=http://r/
+            #EXTINF:-1,Zwei
+            http://h/2.ts|Referer=http://r/
+            #EXTINF:-1,Drei
+            #EXTVLCOPT:http-user-agent=VLC
+            http://h/3.ts|user-agent=Andere
+            #EXTINF:-1,Vier
+            http://h/4.ts?a=1&b=2
+            """.trimIndent()
+        )
+        assertEquals(listOf("http://h/1.ts", "http://h/2.ts", "http://h/3.ts", "http://h/4.ts?a=1&b=2"), entries.map { it.url })
+        assertEquals(listOf("My Player", null, "VLC", null), entries.map { it.userAgent })
+    }
 }

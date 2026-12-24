@@ -88,8 +88,13 @@ object XtreamParsing {
     }
 
     fun categories(input: InputStream): Map<String, String> {
-        val root = json.decodeFromStream<JsonElement>(input) as? JsonArray ?: return emptyMap()
-        return root.filterIsInstance<JsonObject>().mapNotNull { obj ->
+        // Manche Panels schicken statt der Liste ein Objekt ({"0": {…}, "2": {…}}): Sonst stünde alles unter „Ohne Gruppe“.
+        val entries = when (val root = json.decodeFromStream<JsonElement>(input)) {
+            is JsonArray -> root
+            is JsonObject -> root.values
+            else -> return emptyMap()
+        }
+        return entries.filterIsInstance<JsonObject>().mapNotNull { obj ->
             val id = obj.str("category_id") ?: return@mapNotNull null
             id to (obj.str("category_name") ?: id)
         }.toMap()
@@ -143,19 +148,19 @@ object XtreamParsing {
     fun episodes(input: InputStream): List<XtreamEpisode> {
         val root = json.decodeFromStream<JsonElement>(input) as? JsonObject ?: return emptyList()
         // Je nach Panel ein Objekt {"1": [...]} oder eine Liste [[...]].
-        val seasons: List<JsonElement> = when (val episodes = root["episodes"]) {
-            is JsonObject -> episodes.values.toList()
-            is JsonArray -> episodes.toList()
+        val seasons: List<Pair<Int?, JsonElement>> = when (val episodes = root["episodes"]) {
+            is JsonObject -> episodes.map { (number, list) -> number.toIntOrNull() to list }
+            is JsonArray -> episodes.map { null to it }
             else -> emptyList()
         }
-        return seasons.flatMap { season -> (season as? JsonArray).orEmpty() }
-            .filterIsInstance<JsonObject>()
-            .mapNotNull { obj ->
+        return seasons.flatMap { (number, season) -> (season as? JsonArray).orEmpty().filterIsInstance<JsonObject>().map { number to it } }
+            .mapNotNull { (number, obj) ->
                 val id = obj.str("id") ?: return@mapNotNull null
                 val info = obj["info"] as? JsonObject
                 XtreamEpisode(
                     id = id,
-                    season = obj.int("season") ?: 1,
+                    // Ohne eigene Angabe zählt die Staffel, unter der die Folge steht.
+                    season = obj.int("season") ?: number ?: 1,
                     episode = obj.int("episode_num") ?: 0,
                     title = obj.str("title") ?: "Episode ${obj.int("episode_num") ?: ""}",
                     extension = obj.str("container_extension") ?: "mp4",
@@ -222,7 +227,9 @@ object XtreamParsing {
     private inline fun objects(input: InputStream, crossinline block: (JsonObject) -> Unit) {
         for (element in json.decodeToSequence(input, JsonElement.serializer(), DecodeSequenceMode.AUTO_DETECT)) {
             when (element) {
-                is JsonObject -> block(element)
+                // Als Objekt statt Liste ({"0": {…}, "2": {…}}): die Einträge darin. Sonst hieße es „keine Sender“.
+                is JsonObject -> if (element.isNotEmpty() && element.values.all { it is JsonObject }) element.values.forEach { block(it as JsonObject) }
+                else block(element)
                 is JsonArray -> element.forEach { (it as? JsonObject)?.let(block) }
                 else -> Unit
             }

@@ -55,6 +55,32 @@ class StoreTest {
         assertEquals(listOf("1:c:2"), s.inCustom(id).map { it.key })
     }
 
+    /** Derselbe Sender in zwei Gruppen und doppelt in einer: Listen brauchen eindeutige Schlüssel (sonst Absturz beim Anzeigen). */
+    @Test
+    fun repeatedChannelsGetKeysOfTheirOwn() {
+        val dir = Files.createTempDirectory("dna-store").toFile()
+        val s = Store(dir).withChannels(channel(1, "A"), channel(2, "A"), channel(1, "B"), channel(1, "A"), channel(1, "B"))
+        s.updateUser { it.copy(mergeVariants = false) }
+        assertEquals(listOf("1:c:1", "1:c:2", "1:c:1@B"), s.allVisible().map { it.key })
+        assertEquals(listOf("1:c:1@B"), s.inGroup("B").map { it.key })
+        assertEquals(listOf("1:c:1", "1:c:2", "1:c:1@B"), Store(dir).channels().map { it.key })
+        // Dieselbe Adresse ist keine Ausweich-Fassung.
+        assertTrue(s.alternatives(s.channel("1:c:1")!!).none { it.url == s.channel("1:c:1")!!.url })
+        val movies = List(3) { Movie("1:v:x", 1, "Film", if (it == 1) "Neu" else "Alt", url = "http://x/film.mkv") }
+        s.setContent(1, Store.Content(movies = movies))
+        assertEquals(listOf("1:v:x", "1:v:x@Neu"), s.allMovies().map { it.key })
+    }
+
+    /** Zwei Änderungen zugleich: In der Datei steht am Ende auch die neueste. */
+    @Test
+    fun parallelChangesAreAllSaved() {
+        val dir = Files.createTempDirectory("dna-store").toFile()
+        val s = Store(dir)
+        val threads = List(4) { t -> Thread { repeat(40) { n -> s.savePosition("$t:$n", 1_000L + n, 10_000) } }.apply { start() } }
+        threads.forEach { it.join() }
+        assertEquals(160, Store(dir).user.value.positions.size)
+    }
+
     @Test
     fun disabledPlaylistHidesItsChannels() {
         val s = store().withChannels(channel(1, "A"))

@@ -60,6 +60,8 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
     suspend fun check(force: Boolean = false, minIntervalMs: Long = 6 * HOUR): Release? = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         if (!force && now - lastCheck < minIntervalMs) return@withContext (state.value as? State.Available)?.release
+        // Lädt gerade: Die Anzeige gehört dem Download, nicht einer neuen Prüfung.
+        if (state.value is State.Downloading) return@withContext null
         lastCheck = now
         _state.value = State.Checking
         runCatching { latest() }
@@ -68,6 +70,8 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
             }
             .onFailure {
                 Log.i(TAG, "Update-Prüfung fehlgeschlagen", it)
+                // Kurz nach dem Einschalten ist das WLAN oft noch nicht da: nicht erst in sechs Stunden wieder fragen.
+                lastCheck = now - minIntervalMs + RETRY_MS
                 _state.value = State.Failed("Keine Verbindung zu GitHub")
             }
         (state.value as? State.Available)?.release
@@ -295,6 +299,7 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
     companion object {
         private const val TAG = "DnAUpdate"
         private const val HOUR = 3_600_000L
+        private const val RETRY_MS = 5 * 60_000L
         private const val ACTION_STATUS = "de.ayutv.UPDATE_STATUS"
         private const val MARKS = "update"
         /** Version, die schon einmal mit Profil installiert werden sollte, und wann. */
@@ -303,7 +308,9 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
 
         /**
          * Nach dem Update: War es eine Installation aus der App heraus, wieder öffnen – anders als beim Installer des Geräts gibt
-         * es dabei keinen Knopf „Öffnen“. Verbietet Android den Start aus dem Hintergrund, passiert einfach nichts.
+         * es dabei keinen Knopf „Öffnen“. Ab Android 10 (Fire OS 8) verbietet Android den Start aus dem Hintergrund, und keine der
+         * Ausnahmen (ActivityStarter.shouldAbortBackgroundActivityStart) trifft nach einem Update zu: Dann passiert nichts. Deshalb
+         * sagt die App vor der Installation, dass man sie danach neu öffnen muss.
          */
         fun reopen(context: Context) {
             val marks = context.getSharedPreferences(MARKS, Context.MODE_PRIVATE)

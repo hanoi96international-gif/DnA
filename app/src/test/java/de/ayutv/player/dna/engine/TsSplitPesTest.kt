@@ -244,4 +244,70 @@ class TsSplitPesTest {
         assertTrue(keyframes.isNotEmpty())
         keyframes.forEach { assertTrue("Parametersätze beim Schlüsselbild", VideoConfig.from(Codec.H264, it.data) != null) }
     }
+
+    // ---------------------------------------------------------------- Halbbilder (1080i)
+
+    private class Bits {
+        private val bits = ArrayList<Int>()
+        fun u(n: Int, v: Int) = apply { for (i in n - 1 downTo 0) bits += (v shr i) and 1 }
+        fun ue(v: Int) = apply {
+            val len = 32 - Integer.numberOfLeadingZeros(v + 1)
+            u(len - 1, 0)
+            u(len, v + 1)
+        }
+        fun nal(header: Int): ByteArray {
+            bits += 1 // Abschluss
+            while (bits.size % 8 != 0) bits += 0
+            return byteArrayOf(0, 0, 0, 1, header.toByte()) + ByteArray(bits.size / 8) { i -> (0 until 8).fold(0) { a, b -> (a shl 1) or bits[i * 8 + b] }.toByte() }
+        }
+    }
+
+    /** Parametersatz eines 1080i-Senders: Halbbilder erlaubt. */
+    private fun sps1080i() = Bits().u(8, 77).u(16, 0x0028).ue(0).ue(4).ue(0).ue(4).ue(4).u(1, 0).ue(119).ue(33)
+        .u(1, 0).u(1, 1).u(1, 1).u(1, 1).ue(0).ue(0).ue(0).ue(2).u(1, 0).nal(0x67)
+
+    /** Eine Scheibe: [field] null = Vollbild, 0 = oberes, 1 = unteres Halbbild. */
+    private fun slice(idr: Boolean, type: Int, field: Int?): ByteArray {
+        val b = Bits().ue(0).ue(type).ue(0).u(8, 3).u(1, if (field == null) 0 else 1)
+        if (field != null) b.u(1, field)
+        if (idr) b.ue(0)
+        return b.u(8, 5).u(8, 0x5A).u(8, 0xA5).u(8, 0x77).nal(if (idr) 0x65 else 0x41)
+    }
+
+    /** Bilder in Strom-Reihenfolge (mit B-Bildern), Zeiten in ms; zwei Halbbilder je PES, nur ein Zeitstempel. */
+    private fun interlaced(fieldsFor: (Int) -> Boolean): List<Sample> {
+        val order = ArrayList<Int>().apply {
+            add(0)
+            for (g in 0 until 8) listOf(160, 80, 40, 120).forEach { add(g * 160 + it) }
+        }
+        val mux = Muxer(0x1B)
+        mux.tables()
+        order.forEachIndexed { i, ms ->
+            val key = i == 0
+            val aud = byteArrayOf(0, 0, 0, 1, 0x09, 0xF0.toByte())
+            val head = if (key) aud + sps1080i() + Bits().ue(0).ue(0).nal(0x68) else aud
+            val type = if (key) 7 else if (ms % 160 == 0) 5 else 6
+            val payload = if (fieldsFor(i)) head + slice(key, type, 0) + aud + slice(false, if (key) 5 else type, 1) else head + slice(key, type, null)
+            mux.pes(0x200, payload, 1_000_000L + ms * 1_000L)
+        }
+        return demux(mux.out.toByteArray()).second
+    }
+
+    @Test
+    fun secondFieldFollowsTheFirstByHalfAPicture() {
+        val video = interlaced { true }
+        assertEquals(66, video.size)
+        for (i in video.indices step 2) assertEquals("Halbbild $i", 20_000.0, (video[i + 1].timeUs - video[i].timeUs).toDouble(), 100.0)
+        // In Anzeige-Reihenfolge liegt jede Zeit genau einmal da, alle 20 ms.
+        val shown = video.map { it.timeUs }.sorted()
+        for (i in 1 until shown.size) assertEquals("Bild $i", 20_000.0, (shown[i] - shown[i - 1]).toDouble(), 100.0)
+    }
+
+    @Test
+    fun changeBetweenWholePicturesAndFieldsKeepsTheTimes() {
+        val video = interlaced { it % 3 != 0 || it == 0 }
+        val firstOfPair = video.zipWithNext().filter { (a, b) -> b.timeUs - a.timeUs in 19_900..20_100 }
+        assertEquals("Halbbild-Paare", (0..32).count { it % 3 != 0 || it == 0 }, firstOfPair.size)
+        assertEquals("keine Zeit doppelt", video.size, video.map { it.timeUs / 1_000 }.toSet().size)
+    }
 }

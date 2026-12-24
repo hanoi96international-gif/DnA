@@ -42,9 +42,9 @@ internal class HurryPacer(
         return credit >= 1.0 - EPSILON
     }
 
-    /** Ein Bild ohne Bezug fiel weg. */
-    fun take() {
-        credit = (credit - 1.0).coerceAtLeast(0.0)
+    /** Bilder ohne Bezug fielen weg; [count] = 2 bei einem Halbbild-Paar (das zweite zählt mit, bevor es kommt). */
+    fun take(count: Int = 1) {
+        credit = (credit - count).coerceAtLeast(1.0 - count)
     }
 
     companion object {

@@ -22,7 +22,7 @@ struct DnaVideo {
     int out_w, out_h;
 };
 
-DnaVideo *dna_video_open(const char *codec_name, const uint8_t *extra, int extra_len, int max_w, int max_h, int threads) {
+DnaVideo *dna_video_open(const char *codec_name, const uint8_t *extra, int extra_len, int width, int height, int max_w, int max_h, int threads) {
     const AVCodec *codec = avcodec_find_decoder_by_name(codec_name);
     if (!codec) return NULL;
     DnaVideo *v = calloc(1, sizeof(DnaVideo));
@@ -38,6 +38,11 @@ DnaVideo *dna_video_open(const char *codec_name, const uint8_t *extra, int extra
         if (!v->ctx->extradata) goto fail;
         memcpy(v->ctx->extradata, extra, extra_len);
         v->ctx->extradata_size = extra_len;
+    }
+    // DivX 3 und WMV nennen die Bildgröße nicht im Strom; H.264/HEVC lesen sie selbst (dann ist sie hier 0).
+    if (width > 0 && height > 0) {
+        v->ctx->width = v->ctx->coded_width = width;
+        v->ctx->height = v->ctx->coded_height = height;
     }
     // Alle Kerne: Bild-Threads (mehrere Bilder gleichzeitig) und Scheiben-Threads.
     v->ctx->thread_count = threads;
@@ -186,6 +191,8 @@ int dna_video_convert(DnaVideo *v, uint8_t *y, int y_cap, uint8_t *u, uint8_t *v
     uint8_t *dst[4] = {y, u, vv, NULL};
     int stride[4] = {ow, cw, cw, 0};
     sws_scale(v->sws, (const uint8_t *const *)f->data, f->linesize, 0, h, dst, stride);
+    // MJPEG nennt sein Format „J“ (voller Wertebereich): swscale rechnet das dabei schon auf den üblichen um.
+    if (f->format == AV_PIX_FMT_YUVJ420P || f->format == AV_PIX_FMT_YUVJ422P || f->format == AV_PIX_FMT_YUVJ444P) info[4] = 0;
     dna_video_drop(v);
     return 1;
 }

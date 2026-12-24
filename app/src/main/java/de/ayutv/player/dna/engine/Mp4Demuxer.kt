@@ -638,12 +638,18 @@ class Mp4Demuxer(
     ) {
         fun toTrack(id: Int, language: String?): Track? {
             fun video(codec: Codec, csd: List<ByteArray> = emptyList(), nal: Int = 0, w: Int = width, h: Int = height, hdr: Boolean = false) =
-                Track(id, codec, language, csd = csd, width = if (w > 0) w else width, height = if (h > 0) h else height, nalLengthSize = nal, hdr = hdr)
+                Track(id, codec, language, csd = csd, width = if (w > 0) w else width, height = if (h > 0) h else height, nalLengthSize = nal, hdr = hdr,
+                    pixelAspect = boxes["pasp"]?.takeIf { it.size >= 8 }?.let { java.nio.ByteBuffer.wrap(it).let { b -> b.getInt(0).toFloat() / b.getInt(4).coerceAtLeast(1) } } ?: 0f)
             fun audio(codec: Codec, csd: List<ByteArray> = emptyList()) = Track(id, codec, language, csd = csd, sampleRate = sampleRate, channels = channels)
             return when (format) {
                 "avc1", "avc3" -> boxes["avcC"]?.let(NalUnits::avcC)?.let { video(Codec.H264, it.csd, it.nalLengthSize, it.width, it.height) }
                 "hvc1", "hev1", "dvh1", "dvhe" -> boxes["hvcC"]?.let(NalUnits::hvcC)?.let { video(Codec.HEVC, it.csd, it.nalLengthSize, it.width, it.height) }
-                "mp4v" -> video(Codec.MPEG4_VIDEO, listOfNotNull(boxes["esds"]?.let(::esdsConfig)))
+                "mp4v" -> when (boxes["esds"]?.let(::esdsObjectType)) {
+                    in 0x60..0x65 -> video(Codec.MPEG2_VIDEO)
+                    0x6A -> video(Codec.MPEG1_VIDEO)
+                    0x6C -> video(Codec.MJPEG)
+                    else -> video(Codec.MPEG4_VIDEO, listOfNotNull(boxes["esds"]?.let(::esdsConfig)))
+                }
                 "vp09" -> video(Codec.VP9)
                 "av01" -> video(Codec.AV1, listOfNotNull(boxes["av1C"]))
                 "mp4a" -> {

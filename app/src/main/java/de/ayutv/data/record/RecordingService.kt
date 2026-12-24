@@ -107,7 +107,9 @@ class RecordingService : Service() {
         val result = runCatching { if (r.kind == Recording.Kind.RECORDING) record(r) else download(r) }
         // Dienst beendet (System, Gerät aus): Der Auftrag bleibt „läuft“ und geht beim nächsten Start weiter. Bisher galt die
         // halbe Aufnahme hier als fertig.
+        // Ebenso ein abgelöster Auftrag: Er darf den neuen mit derselben Kennung nicht als fertig eintragen.
         if (result.exceptionOrNull() is kotlinx.coroutines.CancellationException) return
+        if (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == false) return
         val error = result.exceptionOrNull()
         if (recordings.all.value.none { it.id == r.id }) return
         val bytes = recordings.file(r).length()
@@ -124,7 +126,7 @@ class RecordingService : Service() {
     }
 
     private suspend fun record(r: Recording) {
-        if (r.url.contains(".m3u8", ignoreCase = true)) throw IOException("Sender mit HLS-Stream lassen sich nicht aufnehmen")
+        if (Recordings.isHls(r.url)) throw IOException("Sender mit HLS-Stream lassen sich nicht aufnehmen")
         val file = recordings.file(r)
         var failures = 0
         // Nach dem Neuverbinden schicken viele Server die letzten Sekunden noch einmal: nicht doppelt aufnehmen.
@@ -132,8 +134,10 @@ class RecordingService : Service() {
         // Beginnt die Uhr des Senders neu, läuft sie in der Datei trotzdem weiter (sonst falsche Dauer und Rücksprünge).
         val continuity = TsContinuity()
         runCatching { continuity.resume(file) }.onFailure { Log.w(TAG, "Ende der Aufnahme nicht lesbar", it) }
-        // Ende laut Liste, nicht laut Auftrag: Von Hand beendet oder gelöscht gilt sofort.
-        fun wanted() = System.currentTimeMillis() < (recordings.all.value.firstOrNull { it.id == r.id }?.until ?: 0L)
+        // Ende laut Liste, nicht laut Auftrag: Von Hand beendet oder gelöscht gilt sofort. Gelöscht und gleich wieder angelegt
+        // steht dieselbe Kennung wieder in der Liste: Dann hört dieser alte Auftrag auf, sonst belegte er weiter die Verbindung.
+        val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+        fun wanted() = job?.isActive != false && System.currentTimeMillis() < (recordings.all.value.firstOrNull { it.id == r.id }?.until ?: 0L)
         while (scope.isActive && wanted()) {
             if (recordings.freeBytes() < MIN_FREE) throw IOException("Speicher voll")
             replay.reconnected()
@@ -183,7 +187,10 @@ class RecordingService : Service() {
     }
 
     private suspend fun download(r: Recording) {
+        // Hinter so einer Adresse steckt nur die Liste der Teile: Gespeichert wären es ein paar Zeilen Text statt des Films.
+        if (Recordings.isHls(r.url)) throw IOException("Filme mit HLS-Stream lassen sich nicht herunterladen")
         val file = recordings.file(r)
+        val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
         var failures = 0
         while (scope.isActive) {
             val have = file.length()
@@ -212,7 +219,7 @@ class RecordingService : Service() {
                             if (written - reported > REPORT_EVERY) {
                                 reported = written
                                 recordings.update(r.id) { it.copy(bytes = written) }
-                                if (recordings.all.value.none { it.id == r.id }) return
+                                if (job?.isActive == false || recordings.all.value.none { it.id == r.id }) return
                             }
                         }
                         if (total > 0 && written < total) throw IOException("Verbindung abgebrochen")

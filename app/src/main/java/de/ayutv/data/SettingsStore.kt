@@ -16,6 +16,7 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 
 /** Pufferprofile: kurz = schnelles Umschalten, lang = stabil bei 4K und wackeliger Leitung. */
@@ -147,6 +148,8 @@ data class AppSettings(
      * häufiges Umschalten mehrfach abgestürzt. Gilt nur mit [matchFrameRate] und ohne [frameRateFilmsOnly].
      */
     val frameRateFixed50: Boolean = true,
+    /** Filme mit 24 Bildern/s an einem Display mit 50 Hz mit 25 abspielen, siehe [de.ayutv.player.dna.engine.FilmPace]. */
+    val filmPace: Boolean = true,
     val liveFormat: LiveFormat = LiveFormat.TS,
     val userAgent: String = DEFAULT_USER_AGENT,
     val zapWithUpDown: Boolean = true,
@@ -329,6 +332,7 @@ class SettingsStore(private val context: Context) {
         val afr = booleanPreferencesKey("match_frame_rate_v2")
         val afrFilmsOnly = booleanPreferencesKey("match_frame_rate_films_only")
         val afrFixed50 = booleanPreferencesKey("match_frame_rate_fixed_50")
+        val filmPace = booleanPreferencesKey("film_pace_50")
         val liveFormat = stringPreferencesKey("live_format")
         val userAgent = stringPreferencesKey("user_agent")
         val zap = booleanPreferencesKey("zap_up_down")
@@ -409,7 +413,10 @@ class SettingsStore(private val context: Context) {
         val secrets = setOf(osPassword, proxyPassword, proxy2Password, deeplKey)
     }
 
+    // Nicht im Hauptthread: Passwörter entschlüsselt der Keystore des Geräts, und der antwortet langsam, wenn das Gerät zu tun hat
+    // (Kurzbericht 24.12.: 77 ms, in denen die Menüs standen).
     val settings: Flow<AppSettings> = context.settingsDataStore.data.map { it.toSettings() }
+        .flowOn(kotlinx.coroutines.Dispatchers.Default)
 
     private val searchHistoryKey = stringPreferencesKey("search_history")
 
@@ -483,7 +490,13 @@ class SettingsStore(private val context: Context) {
 
     suspend fun update(transform: (AppSettings) -> AppSettings) {
         context.settingsDataStore.edit { prefs ->
-            val next = transform(prefs.toSettings())
+            val before = prefs.toSettings()
+            val next = transform(before)
+            // Unveränderte Geheimnisse nicht anfassen: Antwortet der Keystore gerade nicht (kurz nach dem Einschalten kommt das
+            // vor), liest sich das Passwort als leer – und jede andere Änderung hätte es damit endgültig gelöscht.
+            fun secret(key: Preferences.Key<String>, old: String, new: String) {
+                if (new != old) prefs[key] = Credentials.protect(new).orEmpty()
+            }
             prefs[Keys.buffer] = next.bufferProfile.name
             prefs[Keys.filmDiskBuffer] = next.filmDiskBuffer
             prefs[Keys.tunneling] = next.tunneling
@@ -493,6 +506,7 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.afr] = next.matchFrameRate
             prefs[Keys.afrFilmsOnly] = next.frameRateFilmsOnly
             prefs[Keys.afrFixed50] = next.frameRateFixed50
+            prefs[Keys.filmPace] = next.filmPace
             prefs[Keys.liveFormat] = next.liveFormat.name
             prefs[Keys.userAgent] = next.userAgent
             prefs[Keys.zap] = next.zapWithUpDown
@@ -528,7 +542,7 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.osKey] = next.openSubtitlesKey.trim()
             prefs[Keys.osOn] = next.onlineSubtitles
             prefs[Keys.osUser] = next.openSubtitlesUser.trim()
-            prefs[Keys.osPassword] = Credentials.protect(next.openSubtitlesPassword).orEmpty()
+            secret(Keys.osPassword, before.openSubtitlesPassword, next.openSubtitlesPassword)
             prefs[Keys.timeshift] = next.liveTimeshift
             prefs[Keys.timeshiftMinutes] = next.timeshiftMinutes
             prefs[Keys.timeshiftOnPause] = next.timeshiftOnPause
@@ -553,7 +567,7 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.proxyHost] = next.proxyHost.trim()
             prefs[Keys.proxyPort] = next.proxyPort
             prefs[Keys.proxyUser] = next.proxyUser.trim()
-            prefs[Keys.proxyPassword] = Credentials.protect(next.proxyPassword).orEmpty()
+            secret(Keys.proxyPassword, before.proxyPassword, next.proxyPassword)
             prefs[Keys.proxyPlaylists] = next.proxyPlaylists
             prefs[Keys.proxyStreams] = next.proxyStreams
             prefs[Keys.proxyRoute] = next.proxyRoute.name
@@ -564,8 +578,8 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.proxy2Host] = next.proxy2Host.trim()
             prefs[Keys.proxy2Port] = next.proxy2Port
             prefs[Keys.proxy2User] = next.proxy2User.trim()
-            prefs[Keys.proxy2Password] = Credentials.protect(next.proxy2Password).orEmpty()
-            prefs[Keys.deeplKey] = Credentials.protect(next.deeplKey.trim()).orEmpty()
+            secret(Keys.proxy2Password, before.proxy2Password, next.proxy2Password)
+            secret(Keys.deeplKey, before.deeplKey, next.deeplKey.trim())
         }
     }
 
@@ -580,6 +594,7 @@ class SettingsStore(private val context: Context) {
         matchFrameRate = this[Keys.afr] ?: true,
         frameRateFilmsOnly = this[Keys.afrFilmsOnly] ?: false,
         frameRateFixed50 = this[Keys.afrFixed50] ?: true,
+        filmPace = this[Keys.filmPace] ?: true,
         liveFormat = enumOrDefault(this[Keys.liveFormat], LiveFormat.TS),
         userAgent = this[Keys.userAgent]?.takeIf { it.isNotBlank() } ?: AppSettings.DEFAULT_USER_AGENT,
         zapWithUpDown = this[Keys.zap] ?: true,

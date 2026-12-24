@@ -154,6 +154,8 @@ class LiveTimeshift(
         var refusals = 0
         var refusalCode = 0
         var pauseNoted = false
+        /** So oft in Folge nahm der Anbieter an und beendete die Verbindung gleich wieder (siehe [ProviderRefusal.waitAfterShortMs]). */
+        var shortOnes = 0
         while (!closed) {
             try {
                 val current = http.newCall(Request.Builder().url(source).apply { userAgent?.let { header("User-Agent", it) } }.build())
@@ -172,12 +174,15 @@ class LiveTimeshift(
                     while (!closed) {
                         val n = input.read(buffer)
                         if (n < 0) {
-                            if (!closed) runCatching { onDrop?.invoke("Anbieter hat die Verbindung beendet") }
+                            val lasted = clock() - connectedAt
+                            if (!closed) runCatching { onDrop?.invoke(if (lasted < SHORT_CONNECTION_MS) ENDED_AT_ONCE else "Anbieter hat die Verbindung beendet") }
                             if (droppedAt == 0L) droppedAt = clock()
                             // Kurz nach dem Verbinden wieder beendet: zählt als Fehlversuch, damit die Wartezeit wächst. Vorher
                             // ging es sofort wieder los – Kurzbericht 29.11.: 9× „Anbieter hat die Verbindung beendet“ in zwei
                             // Minuten, teils im Sekundentakt (Anbieter mit nur einer Verbindung).
-                            if (clock() - connectedAt < STABLE_CONNECTION_MS) failures++
+                            if (lasted < STABLE_CONNECTION_MS) failures++
+                            // Nur ganz kurze: Hielt sie einige Sekunden, kam wohl der Sender selbst – dann fehlte ihm sonst mehr.
+                            shortOnes = if (lasted < SHORT_CONNECTION_MS) shortOnes + 1 else 0
                             break
                         }
                         if (n == 0) continue
@@ -203,6 +208,7 @@ class LiveTimeshift(
                 }
             } catch (e: Exception) {
                 if (closed) break
+                shortOnes = 0
                 val silent = e is java.net.SocketTimeoutException || (call != null && silentCall === call)
                 lastError = if (silent) "Zeitüberschreitung" else e.message ?: e.javaClass.simpleName
                 if (droppedAt == 0L) droppedAt = clock()
@@ -226,7 +232,11 @@ class LiveTimeshift(
             // erst nach 1–2 s frei (bis dahin HTTP 509/403) – lange Pausen kosten hier nur Vorrat.
             // Lehnt der Anbieter ab (Verbindungslimit, HTTP 460/407/509 …), länger warten: Die vorige Verbindung muss bei ihm
             // erst zugehen – jeder Versuch davor hält das Limit nur weiter belegt.
-            val waitMs = if (refusals > 0) ProviderRefusal.waitMs(refusals) else minOf(300L * failures, 2_000L)
+            val waitMs = when {
+                refusals > 0 -> ProviderRefusal.waitMs(refusals)
+                shortOnes > 0 -> maxOf(ProviderRefusal.waitAfterShortMs(shortOnes, reserve()), minOf(300L * failures, 2_000L))
+                else -> minOf(300L * failures, 2_000L)
+            }
             if (refusals > 0) DnaLog.w(TAG, ProviderRefusal.describe(refusalCode, waitMs) + " ($refusals. Ablehnung in Folge)")
             if (!closed) Thread.sleep(waitMs)
         }
@@ -325,6 +335,10 @@ class LiveTimeshift(
         private const val UNREAD_BYTES = 1024L * 1024
         /** So lange muss eine Verbindung Daten liefern, bis sie als stabil gilt (Fehlversuche zurück auf 0). */
         private const val STABLE_CONNECTION_MS = 10_000L
+        /** Meldung an [onDrop], wenn der Anbieter annimmt und gleich wieder beendet (siehe ConnectionDrops.endedByProvider). */
+        const val ENDED_AT_ONCE = "Anbieter hat die Verbindung gleich wieder beendet"
+        /** So schnell beendet der Anbieter eine Verbindung, über die er den Sender gar nicht liefern will. */
+        private const val SHORT_CONNECTION_MS = 3_000L
         private const val TS_PACKET = 188L
         /** Abstand zum Schreibkopf, damit die Engine nicht im gerade überschriebenen Bereich liest. */
         private const val KEEP_FREE = 8L * 1024 * 1024

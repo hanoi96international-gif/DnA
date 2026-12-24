@@ -33,7 +33,10 @@
         <item name="android:taskToBackExitAnimation">@null</item>
     </style>
 
+    <!-- Ohne Startfenster: Das leere Fenster, das Android beim Öffnen in einem neuen Prozess zeigt (Neustart nach hängendem Decoder),
+         verlangt keine Bildwiederholrate – der Fernseher spränge auf seinen Standard. -->
     <style name="Theme.AyuTV.Player">
         <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:windowDisablePreview">true</item>
     </style>
 </resources>

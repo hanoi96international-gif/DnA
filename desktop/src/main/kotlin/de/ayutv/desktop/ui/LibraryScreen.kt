@@ -54,8 +54,9 @@ fun LibraryScreen(app: AppState, series: Boolean) {
         return
     }
 
-    val movies = remember(content, playlists, user.hiddenMovieGroups) { if (series) emptyList() else app.store.movies() }
-    val shows = remember(content, playlists, user.hiddenSeriesGroups) { if (series) app.store.series() else emptyList() }
+    // Auch nach dem Sperren mit der PIN neu (sonst blieb die Kategorie sichtbar, bis man die Seite verließ).
+    val movies = remember(content, playlists, user.hiddenMovieGroups, user.lockedGroups, user.parentalUnlocked) { if (series) emptyList() else app.store.movies() }
+    val shows = remember(content, playlists, user.hiddenSeriesGroups, user.lockedGroups, user.parentalUnlocked) { if (series) app.store.series() else emptyList() }
     val categories = remember(movies, shows) {
         (if (series) shows.map { it.category } else movies.map { it.category }).groupingBy { it }.eachCount().toList()
     }
@@ -76,7 +77,7 @@ fun LibraryScreen(app: AppState, series: Boolean) {
                                 MenuItem("Kategorie ausblenden") {
                                     app.store.hideMovieGroup(name, series)
                                     if (category == name) category = RECENT
-                                    app.toast("„$name“ ausgeblendet. Wieder einblenden: Einstellungen → Gruppen …")
+                                    app.toast("„$name“ ausgeblendet. Wieder einblenden: Einstellungen → Playlists → Gruppen …")
                                 },
                                 MenuItem("🔒 Mit PIN sperren") {
                                     if (user.parentalPin.isEmpty()) return@MenuItem app.toast("Zuerst unter Einstellungen → Kindersicherung eine PIN festlegen")

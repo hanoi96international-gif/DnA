@@ -183,9 +183,13 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         // Updates: kurz nach dem Start bei GitHub nachsehen, danach alle 6 Stunden.
         scope.launch {
             delay(20_000)
+            var announced = ""
             while (true) {
-                updater.check()?.let { toast("Update auf ${it.version} verfügbar: Einstellungen → Update") }
-                delay(6 * 3_600_000L)
+                updater.check()?.takeIf { it.version != announced }?.let {
+                    announced = it.version
+                    toast("Update auf ${it.version} verfügbar: Einstellungen → Update")
+                }
+                delay(10 * 60_000L)
             }
         }
         // Sender-Check in der Ruhezeit (nichts läuft seit 5 Minuten), höchstens alle 12 Stunden.
@@ -313,6 +317,10 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             sleepAt = 0
             sleepPc = false
             sleepJob = null
+            // Alles aus: auch Multiview und der Fernseher, auf den gerade übertragen wird.
+            multiview?.let { closeMultiview(null) }
+            stopPreview()
+            stopCast(resumeHere = false)
             stopPlayback()
             if (pcToo) de.ayutv.desktop.TvMode.sleep()
         }
@@ -333,6 +341,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         stopPreview()
         multiview?.let { closeMultiview(null) }
         stopAligning()
+        // Aus einem Film heraus umgeschaltet (Erinnerung, andere Folge): dessen Stand merken.
+        if (playing?.let(::keyOf) != keyOf(playback)) savePosition()
         val before = (playing as? Playback.Live)?.channel
         // Ton nur abgreifen, wenn Untertitel ausgerichtet werden sollen (sonst gibt VLC den Ton selbst aus).
         player.tapAudio = false
@@ -382,6 +392,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     /** Wie der Stream zum Fernseher kommt (gemerkt, damit das Umschalten schnell geht). */
     private var castViaRelay: Boolean? = null
     private var castJob: Job? = null
+    /** Stelle im Film, an der ihn der Fernseher übernommen hat. */
+    private var castStartMs = 0L
 
     private fun tvId(target: de.ayutv.desktop.remote.CastTarget) = when (target) {
         is de.ayutv.desktop.remote.CastTarget.Dlna -> "dlna:${target.renderer.host}|${target.renderer.name}"
@@ -432,7 +444,9 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                 is Playback.Live -> playback.channel.url
                 is Playback.Vod -> playback.url
             }
-            val position = if (playback is Playback.Vod) player.positionMs.coerceAtLeast(playback.startMs) else 0L
+            // Umgeschaltet: Der Player am PC steht noch beim vorigen Film, dessen Stelle gilt hier nicht.
+            val position = if (playback !is Playback.Vod) 0L else if (switching) playback.startMs else player.positionMs.coerceAtLeast(playback.startMs)
+            castStartMs = position
             if (!switching) {
                 savePosition()
                 watchdog?.cancel()
@@ -451,7 +465,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                 } else {
                     castStatus = null
                     toast("${target.name}: $error")
-                    start(playback)
+                    start(playback, atMs = position)
                     watch(playback)
                 }
                 return@launch
@@ -526,8 +540,9 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         scope.launch {
             // Fire TV mit DnA-TV läuft weiter (wie vom Handy); ein DLNA-Fernseher hält an, damit die Verbindung frei wird.
             if (target is de.ayutv.desktop.remote.CastTarget.Dlna) runCatching { de.ayutv.data.net.DlnaCast.stop(sync.http, target.renderer) }
+            // Filme dort, wo der PC sie abgegeben hat (früher begannen sie wieder am Anfang).
             if (resumeHere) playing?.let { p ->
-                start(p)
+                start(p, atMs = castStartMs)
                 watch(p)
             }
         }
@@ -648,6 +663,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
 
     fun showPreview(channel: Channel?) {
         if (channel == null || playing != null || multiview != null || !store.user.value.livePreview) return stopPreview()
+        // Eine Aufnahme braucht die Verbindung: Bei Konten mit nur einer risse die Vorschau sie ab.
+        if (recorder.busy) return stopPreview()
         if (previewKey == channel.key) return
         val p = preview ?: VideoPlayer().also { created ->
             created.muted = true
@@ -672,12 +689,21 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         watch(current)
     }
 
-    private fun start(playback: Playback, atMs: Long? = null) = when (playback) {
-        is Playback.Live -> {
-            store.rememberWatched(playback.channel.key)
-            player.play(playback.channel.url, Sync.USER_AGENT, 0)
+    /** Was der Player am PC zuletzt geladen hat (beim Übertragen auf einen Fernseher bleibt er dort stehen). */
+    private var playerKey: String? = null
+
+    private fun start(playback: Playback, atMs: Long? = null) {
+        playerKey = keyOf(playback)
+        when (playback) {
+            is Playback.Live -> {
+                store.rememberWatched(playback.channel.key)
+                // Neu verbunden heißt wieder live, nicht mehr zeitversetzt.
+                liveDelayMs = 0
+                pausedAt = 0
+                player.play(playback.channel.url, Sync.USER_AGENT, 0)
+            }
+            is Playback.Vod -> player.play(playback.url, Sync.USER_AGENT, atMs ?: playback.startMs)
         }
-        is Playback.Vod -> player.play(playback.url, Sync.USER_AGENT, atMs ?: playback.startMs)
     }
 
     /**
@@ -812,12 +838,12 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     }
 
     /** Aufnahme beenden bzw. Planung löschen; [deleteFile] löscht auch die Datei. */
-    fun removeRecording(r: de.ayutv.desktop.data.Recording, deleteFile: Boolean) {
+    fun removeRecording(r: de.ayutv.desktop.data.Recording, deleteFile: Boolean): Unit = synchronized(recorder) {
         recorder.stop(r.id)
         if (!deleteFile && r.state == de.ayutv.desktop.data.Recording.RUNNING) {
             // Laufende Aufnahme beenden: was bisher aufgenommen ist, bleibt.
             store.updateUser { u -> u.copy(recordings = u.recordings.map { if (it.id == r.id) it.copy(state = de.ayutv.desktop.data.Recording.DONE, stop = System.currentTimeMillis()) else it }) }
-            return
+            return@synchronized
         }
         if (deleteFile) java.io.File(r.file).delete()
         store.updateUser { u -> u.copy(recordings = u.recordings.filterNot { it.id == r.id }) }
@@ -830,9 +856,9 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     }
 
     /** Fällige Aufnahmen starten (1 Minute vorher) und beenden (2 Minuten nach Ende). */
-    private fun runRecordings(now: Long) {
+    private fun runRecordings(now: Long) = synchronized(recorder) {
         val list = store.user.value.recordings
-        if (list.isEmpty()) return
+        if (list.isEmpty()) return@synchronized
         val changes = HashMap<Long, String>()
         for (r in list) {
             when (r.state) {
@@ -843,7 +869,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                     if (!ok) toast("Aufnahme „${r.title}“ ließ sich nicht starten")
                 } else if (now >= r.stop) changes[r.id] = de.ayutv.desktop.data.Recording.FAILED
                 de.ayutv.desktop.data.Recording.RUNNING -> {
-                    if (now > r.stop + 120_000) {
+                    if (now > r.stop + de.ayutv.desktop.player.Recorder.AFTER_END_MS) {
                         recorder.stop(r.id)
                         val size = java.io.File(r.file).length()
                         changes[r.id] = if (size > 100_000) de.ayutv.desktop.data.Recording.DONE else de.ayutv.desktop.data.Recording.FAILED
@@ -939,6 +965,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     }
 
     fun stopPlayback() {
+        savePosition()
         // Player verlassen: Übertragung beenden; über diesen PC weitergeleitet hört sie damit auf, direkt läuft der
         // Fernseher weiter.
         if (castTarget != null) {
@@ -956,7 +983,6 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             channelCheck.save()
         }
         stopAligning()
-        savePosition()
         watchdog?.cancel()
         zapJob?.cancel()
         zapJob = null
@@ -985,6 +1011,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     fun savePosition() {
         val vod = playing as? Playback.Vod ?: return
         if (vod.archive != null) return
+        // Auf einem Fernseher weitergeschaltet: Der Player am PC steht noch beim vorigen Film.
+        if (vod.key != playerKey) return
         val position = player.positionMs
         val duration = player.durationMs
         if (position < 10_000) return

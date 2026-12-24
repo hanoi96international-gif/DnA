@@ -114,4 +114,77 @@ class TsDemuxerTest {
         val garbage = ByteArray(5_000) { random.nextInt(256).toByte() } + clean + ByteArray(2_000) { random.nextInt(256).toByte() }
         assertEquals(50, read("x", garbage).video.size)
     }
+
+    // ---------------------------------------------------------------- Spurliste ändert sich mitten im Strom
+
+    private fun crc(d: ByteArray, from: Int, to: Int): Int {
+        var crc = -1
+        for (i in from until to) {
+            crc = crc xor ((d[i].toInt() and 0xFF) shl 24)
+            repeat(8) { crc = if (crc < 0) (crc shl 1) xor 0x04C11DB7 else crc shl 1 }
+        }
+        return crc
+    }
+
+    /** Derselbe Strom, aber die Spur [from] heißt überall [to] – auch in der Spurliste, deren Versionsnummer gleich bleibt. */
+    private fun renumbered(data: ByteArray, from: Int, to: Int, validCrc: Boolean = true): ByteArray {
+        val out = data.copyOf()
+        var tables = 0
+        for (o in out.indices step 188) {
+            val pid = ((out[o + 1].toInt() and 0x1F) shl 8) or (out[o + 2].toInt() and 0xFF)
+            fun put(at: Int) {
+                out[at] = ((out[at].toInt() and 0xE0) or (to shr 8)).toByte()
+                out[at + 1] = to.toByte()
+            }
+            if (pid == from) put(o + 1)
+            // PMT: Tabelle 0x02 gleich nach dem Zeiger.
+            if (out[o + 1].toInt() and 0x40 == 0 || out[o + 5].toInt() != 2 || out[o + 4].toInt() != 0) continue
+            val section = o + 5
+            val length = ((out[section + 1].toInt() and 0x0F) shl 8) or (out[section + 2].toInt() and 0xFF)
+            val end = section + 3 + length - 4
+            var i = section + 12 + (((out[section + 10].toInt() and 0x0F) shl 8) or (out[section + 11].toInt() and 0xFF))
+            while (i + 5 <= end) {
+                if (((out[i + 1].toInt() and 0x1F) shl 8) or (out[i + 2].toInt() and 0xFF) == from) put(i + 1)
+                i += 5 + (((out[i + 3].toInt() and 0x0F) shl 8) or (out[i + 4].toInt() and 0xFF))
+            }
+            val sum = if (validCrc) crc(out, section, end) else 0
+            for (k in 0..3) out[end + k] = (sum shr (24 - 8 * k)).toByte()
+            tables++
+        }
+        assertTrue("Spurliste gefunden", tables > 0)
+        return out
+    }
+
+    /**
+     * Kurzbericht 24.12. (Sky Bundesliga): Die Quelle startete beim Anbieter neu, der Ton kam danach nicht mehr an. Die neue Spurliste
+     * trägt dieselbe Versionsnummer wie die alte.
+     */
+    @Test
+    fun soundOnAnotherNumberIsFoundWithoutANewVersion() {
+        val first = resource("hevc10_ac3.ts")
+        val alone = read("hevc10_ac3.ts")
+        val id = alone.audio.first().track.id
+        for (validCrc in listOf(true, false)) {
+            val both = read("hevc10_ac3.ts", first + renumbered(first, id, 0x1F0, validCrc))
+            assertEquals(listOf(id, 0x1F0), both.audio.map { it.track.id }.distinct())
+            assertTrue("${both.audio.size} statt ${2 * alone.audio.size}", both.audio.size >= 2 * alone.audio.size - (if (validCrc) 2 else 25))
+            assertEquals(Codec.AC3, both.tracks.single { it.codec.kind == Kind.AUDIO }.codec)
+        }
+    }
+
+    /** Eine einzelne kaputte Spurliste ändert nichts. */
+    @Test
+    fun oneBrokenTrackListIsIgnored() {
+        val data = resource("h264_aac.ts")
+        val alone = read("h264_aac.ts")
+        val id = alone.audio.first().track.id
+        val broken = renumbered(data, id, 0x1F0, validCrc = false)
+        // Nur die zweite Spurliste durch die kaputte ersetzen.
+        val lists = data.indices.step(188).filter { data[it + 1].toInt() and 0x40 != 0 && data[it + 5].toInt() == 2 && data[it + 4].toInt() == 0 }
+        val mixed = data.copyOf()
+        System.arraycopy(broken, lists[1], mixed, lists[1], 188)
+        val result = read("h264_aac.ts", mixed)
+        assertEquals(alone.audio.size, result.audio.size)
+        assertEquals(listOf(id), result.audio.map { it.track.id }.distinct())
+    }
 }

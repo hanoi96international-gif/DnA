@@ -25,7 +25,7 @@ import java.util.concurrent.TimeUnit
  * Favoriten, Verlauf („Weiter schauen“, zuletzt gesehene Sender), eigene Gruppen und ausgeblendete Gruppen. Beide
  * Seiten tauschen ihren Stand aus und übernehmen, was beim anderen neuer ist oder fehlt; entfernt wird nichts. So hat
  * jedes Gerät eine Kopie der eigenen Gruppen (Regeln in SyncMerge, gleich wie auf dem Fire TV).
- * Weg: POST `http://<Fire TV>:8096/s`, Inhalt mit der PIN verschlüsselt (LocalChannel; Adresse und PIN unter Fire TV → Einstellungen → Handy als Fernbedienung).
+ * Weg: POST `http://<Fire TV>:8096/s`, Inhalt mit der PIN verschlüsselt (LocalChannel; Adresse und PIN unter Fire TV → Einstellungen → Netz & Daten → Handy als Fernbedienung).
  */
 class DeviceSync(private val store: Store, http: OkHttpClient) {
     data class Result(val favorites: Int, val history: Int, val groups: Int = 0, val hidden: Int = 0) {

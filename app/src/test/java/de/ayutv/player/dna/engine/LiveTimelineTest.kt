@@ -185,4 +185,75 @@ class LiveTimelineTest {
         assertEquals(1_000, pictures().size)
         assertTrue(pictures().zipWithNext().all { (a, b) -> b.timeUs - a.timeUs in 0..45_000 })
     }
+
+    /**
+     * Kurzbericht 24.12. (Sky Bundesliga): Die Quelle des Anbieters war 9,6 s weg, die Uhr lief weiter. Bild und Ton rücken gemeinsam
+     * auf; davor fehlen die letzten 2 s Ton, danach beginnt er etwas vor dem ersten Bild.
+     */
+    @Test
+    fun missingStretchIsCutOutForPictureAndSound() {
+        val whole = stream(1, 0, 60_000)
+        val before = whole.filter { it.timeUs < if (it.track === picture) 31_400_000 else 29_400_000 }
+        val after = whole.filter { it.timeUs >= if (it.track === picture) 41_400_000 else 41_200_000 }
+        feed(before + after)
+        assertEquals(1_500 + 1_000, pictures().size)
+        val times = pictures().map { it.timeUs }
+        assertTrue(times.zipWithNext().all { (a, b) -> b - a in 1..45_000 })
+        assertTrue(notes.toString(), notes.any { it.first.startsWith("Im Strom fehlen 10000 ms") })
+        // Der Ton behält seinen Platz zum Bild: genau so weit neben ihm wie im Strom.
+        val shift = pictures()[1_500].let { 41_400_000 - it.timeUs }
+        val sound = sounds().filter { it.timeUs > times[1_499] - 500_000 }
+        assertTrue(sound.isNotEmpty() && sound.all { s -> after.any { it.track === this.sound && it.timeUs - shift == s.timeUs } })
+        assertTrue(sounds().map { it.timeUs }.zipWithNext().all { (a, b) -> b > a })
+    }
+
+    /** Dieselbe Lücke, und danach wiederholt der Anbieter nach dem Neuverbinden alles ab einer Stelle davor. */
+    @Test
+    fun repetitionAcrossAMissingStretchIsStillRecognised() {
+        val whole = stream(1, 0, 60_000).filter { it.timeUs !in 31_400_000..41_399_999 }
+        feed(whole.filter { it.timeUs < 46_400_000 })
+        timeline.interrupted()
+        feed(whole.filter { it.timeUs >= 21_400_000 })
+        assertEquals(2_500, pictures().size)
+        assertEquals(whole.size, out.size)
+        assertSeamless(maxGapUs = 45_000)
+        assertEquals(notes.toString(), 1, notes.count { "Im Strom fehlen" in it.first })
+    }
+
+    /** Lücke erst nach dem Neuverbinden, und die nächste gleich danach. */
+    @Test
+    fun severalMissingStretches() {
+        val whole = stream(1, 0, 90_000)
+        feed(whole.filter { it.timeUs < 21_400_000 })
+        timeline.interrupted()
+        feed(whole.filter { it.timeUs in 31_400_000..40_000_000 })
+        feed(whole.filter { it.timeUs >= 45_400_000 })
+        assertSeamless(maxGapUs = 60_000)
+        assertEquals(2, notes.count { "Im Strom fehlen" in it.first })
+    }
+
+    @Test
+    fun missingStretchInARadioChannel() {
+        feed(stream(1, 0, 60_000, picture = null).filter { it.timeUs !in 21_400_000..31_400_000 })
+        assertSeamless()
+    }
+
+    /** Nur der Ton setzt aus, das Bild läuft weiter: nichts herausschneiden. */
+    @Test
+    fun soundAloneAheadIsNoMissingStretch() {
+        val samples = stream(1, 0, 30_000)
+        feed(samples.map { if (it.track === sound && it.timeUs > 15_000_000) Sample(it.track, it.data, it.timeUs + 5_000_000, true) else it })
+        assertEquals(1_500, pictures().size)
+        assertTrue(notes.toString(), notes.none { "Im Strom fehlen" in it.first })
+        assertTrue(pictures().zipWithNext().all { (a, b) -> b.timeUs - a.timeUs in 1..45_000 })
+    }
+
+    /** Nach dem Neustart trägt dieselbe Nummer eine andere Art Spur. */
+    @Test
+    fun trackNumberChangesItsKind() {
+        feed(stream(1, 0, 20_000, Track(1, Codec.HEVC, null), Track(2, Codec.AAC, null)))
+        feed(stream(2, 30_000, 45_000, Track(2, Codec.HEVC, null), Track(1, Codec.AAC, null)))
+        assertEquals(1_000 + 750, pictures().size)
+        assertTrue(pictures().map { it.timeUs }.zipWithNext().all { (a, b) -> b > a })
+    }
 }

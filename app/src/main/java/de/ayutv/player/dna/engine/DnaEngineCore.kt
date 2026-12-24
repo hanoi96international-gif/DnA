@@ -65,6 +65,8 @@ class DnaEngineCore(
         val displaySync: Boolean = true,
         /** Live: bei knappem Vorrat kurz langsamer statt anzuhalten; Puffer lernt je Sender mit. */
         val liveCatchUp: Boolean = true,
+        /** Filme mit 24 Bildern/s an einem Display mit 50 Hz mit 25 abspielen (siehe [FilmPace]). */
+        val filmPace: Boolean = false,
         /** Tunneling: Bild und Ton gleicht das Gerät selbst ab (experimentell). */
         val tunneling: Boolean = false,
     )
@@ -83,7 +85,8 @@ class DnaEngineCore(
         fun onPrepared(durationUs: Long, seekable: Boolean, live: Boolean)
         fun onBuffering(buffering: Boolean)
         fun onTracks(video: Track?, audio: List<Track>, text: List<Track>, selectedAudio: Track?)
-        fun onVideoSize(width: Int, height: Int)
+        /** [pixelAspect]: Breite eines Bildpunkts geteilt durch seine Höhe. */
+        fun onVideoSize(width: Int, height: Int, pixelAspect: Float)
         fun onFirstFrame()
         /** Untertitel-Probe (alle Spuren), Medienzeit; kommt beim Lesen, also vor der Einblendung. */
         fun onText(sample: Sample)
@@ -113,6 +116,7 @@ class DnaEngineCore(
             prefetchBytes = (config.maxBufferBytes / 3).coerceIn(6L * 1024 * 1024, 48L * 1024 * 1024).toInt(),
             // Deutlich unter der Grenze des Vorrats (bei knappem Speicher gelten zwei Drittel): Sonst käme die spätere Spur nie.
             filmReachBytes = (config.maxBufferBytes / 3).coerceAtMost(32L * 1024 * 1024),
+            audioLanguage = { preferredAudioLanguage ?: java.util.Locale.getDefault().language },
         ),
         object : DnaReader.Sink {
             override fun alive(gen: Int) = this@DnaEngineCore.alive(gen)
@@ -366,6 +370,9 @@ class DnaEngineCore(
         rateMeasured = false
         lastStallMs = SystemClock.elapsedRealtime()
         catchUp = 1f
+        filmPace = 1f
+        earlyFrameRate = 0f
+        clock.setSpeed(playSpeed)
         source.open(url, userAgent, reconnectUrl, live)
         this.live = live
         durationUs = -1
@@ -390,6 +397,7 @@ class DnaEngineCore(
         clockJumps = 0
         worstClockJumpMs = 0L
         clock.distrusts = 0
+        jumpLoop.reset()
         start(startUs.coerceAtLeast(0), first = true)
     }
 
@@ -409,6 +417,7 @@ class DnaEngineCore(
         shownUs = Long.MIN_VALUE
         audioStarted = false
         audioLate = false
+        audioAway = false
         audioCollecting = false
         parameterSets = null
         parameterSetsTrack = null
@@ -674,7 +683,7 @@ class DnaEngineCore(
         "Bild ${videoQueue.size} (${ms(videoQueue.firstOrNull()?.timeUs)}–${ms(videoQueue.lastOrNull()?.timeUs)} ms), " +
             "Ton ${audioQueue.size} (${ms(audioQueue.firstOrNull()?.timeUs)}–${ms(audioQueue.lastOrNull()?.timeUs)} ms), " +
             "${queuedBytes / 1024} KB, Ziel ${ms(seekTargetUs)} ms, erstes Bild ${ms(videoStartUs)} ms, " +
-            "Uhr ${if (clockUs != null) ms(clockUs) + " ms" else "steht"}, Ton: ${if (audioStarted) "läuft" else audioPhase}, " +
+            "Uhr ${if (clockUs != null) ms(clockUs) + " ms" else "steht"}, Ton: ${if (audioAway) "setzt aus" else if (audioStarted) "läuft" else audioPhase}, " +
             "Bild-Decoder ${videoDecoderName ?: if (softVideo != null) "eigener" else "keiner"}, Ende ${inputEnded}, Start ok ${startBufferReachedLocked(forAudio = true)}" +
             (if (paused) ", angehalten" else "") + (if (buffering) ", puffert" else "")
     }
@@ -693,13 +702,50 @@ class DnaEngineCore(
 
     /** Live: kurz langsamer, um den Vorrat aufzufüllen (1 = normal). Wirkt zusätzlich zum gewählten Tempo. */
     @Volatile private var catchUp = 1f
-    /** Tatsächliches Tempo: gewählt × Live-Ausgleich. */
-    private val playSpeed: Float get() = speed * catchUp
+    /** Film an 50 Hz mit 25 statt 24 Bildern/s (1 = nein), siehe [FilmPace]. */
+    @Volatile private var filmPace = 1f
+    /** Diese Tonausgabe macht das Tempo nicht mit: für die Sitzung ohne. */
+    private val pace: Float get() = if (speed == 1f && !paceRefused) filmPace else 1f
+    /** Tempo, mit dem der Film gerade läuft, damit er zum Display passt (1 = unverändert). */
+    val displayPace: Float get() = pace
+    /** Tatsächliches Tempo: gewählt × Live-Ausgleich × Anpassung ans Display. */
+    private val playSpeed: Float get() = speed * catchUp * pace
 
     private fun applyPlaySpeed() {
         val s = playSpeed
         clock.setSpeed(s)
-        currentAudioTrack?.let { t -> runCatching { t.playbackParams = PlaybackParams().setSpeed(s).setPitch(1f) } }
+        currentAudioTrack?.let { setTrackSpeed(it, s) }
+    }
+
+    private fun setTrackSpeed(t: AudioTrack, s: Float) {
+        val taken = runCatching {
+            t.playbackParams = PlaybackParams().setSpeed(s).setPitch(1f)
+            kotlin.math.abs(t.playbackParams.speed - s) < 0.001f
+        }.getOrDefault(false)
+        // Beim Durchreichen geht es nie: Dort legt der Ton-Thread gleich eine andere Tonausgabe an.
+        if (taken || pace == 1f || passthrough || t.channelCount > 2) return
+        paceRefused = true
+        clock.setSpeed(playSpeed)
+        DnaLog.w(TAG, "Film: Tonausgabe nimmt kein anderes Tempo an – weiter mit der Bildrate des Films")
+    }
+
+    private var lastPaceCheckMs = 0L
+
+    /** Passt das Tempo des Films noch zum Display? [now]: sofort nachsehen (neue Bildrate), sonst höchstens zweimal je Sekunde. */
+    private fun updateFilmPace(now: Boolean = false) {
+        if (!config.filmPace || live) return
+        val ms = SystemClock.elapsedRealtime()
+        if (!now && ms - lastPaceCheckMs < 500) return
+        lastPaceCheckMs = ms
+        val fps = streamFrameRate.takeIf { it > 0f } ?: earlyFrameRate.takeIf { it > 0f } ?: videoTrack?.frameRate ?: 0f
+        val hz = FilmPace.testDisplayHz.takeIf { it > 0f } ?: VsyncSampler.displayHz()
+        val wanted = if (tunnelActive) 1f else FilmPace.factor(fps, hz)
+        if (wanted == filmPace) return
+        filmPace = wanted
+        applyPlaySpeed()
+        DnaLog.i(TAG, if (wanted == 1f) "Film: läuft wieder im eigenen Tempo (Display ${"%.1f".format(java.util.Locale.GERMANY, hz)} Hz)"
+            else "Film: ${"%.3f".format(java.util.Locale.GERMANY, fps)} Bilder/s passen nicht auf ${"%.0f".format(java.util.Locale.GERMANY, hz)} Hz – " +
+                "Tempo ${"%.1f".format(java.util.Locale.GERMANY, wanted * 100)} %, jedes Bild gleich lang")
     }
 
     // ---------------------------------------------------------------- Live: Tempo statt Anhalten, Puffer lernt mit
@@ -803,6 +849,9 @@ class DnaEngineCore(
      */
     private val fpsTimes = HashSet<Long>()
 
+    /** Vorläufige Bildrate eines Films aus den ersten Bildern: für das Tempo, bevor der Ton beginnt. */
+    @Volatile private var earlyFrameRate = 0f
+
     private fun resetStreamFps() {
         streamFrameRate = 0f
         fpsCount = 0
@@ -820,17 +869,19 @@ class DnaEngineCore(
         fpsMinUs = minOf(fpsMinUs, timeUs)
         fpsMaxUs = maxOf(fpsMaxUs, timeUs)
         val span = fpsMaxUs - fpsMinUs
-        // Über mindestens 3 s (B-Bilder kommen umsortiert, die Spanne stimmt trotzdem).
-        if (fpsCount < 60 || span < 3_000_000) return
-        val fps = ((fpsCount - 1) * 1_000_000.0 / span).toFloat()
-        // Live-Fernsehen sendet nie 24/48 fps (das sind Kinofilme): dort nur die Fernseh-Bildraten. 47,7 fps eines
-        // Senders mit Halbbildern war in Wahrheit 50 – der Fernseher sollte auf 50 Hz, nicht 48.
-        val candidates = if (live) listOf(25f, 29.97f, 30f, 50f, 59.94f, 60f) else listOf(23.976f, 24f, 25f, 29.97f, 30f, 48f, 50f, 59.94f, 60f)
-        val rounded = candidates.minBy { kotlin.math.abs(it - fps) }
-        if (kotlin.math.abs(rounded - fps) / rounded < (if (live) 0.06f else 0.03f)) {
+        if (!live && config.filmPace && earlyFrameRate == 0f && fpsCount >= FilmPace.EARLY_FRAMES + 8) {
+            earlyFrameRate = FilmPace.nearest(FilmPace.rateOf(fpsTimes, FilmPace.EARLY_FRAMES), live = false)
+            if (earlyFrameRate > 0f) updateFilmPace(now = true)
+        }
+        // Über mindestens 3 s.
+        if (fpsCount < 68 || span < 3_300_000) return
+        val fps = FilmPace.rateOf(fpsTimes, 60)
+        val rounded = FilmPace.nearest(fps, live)
+        if (rounded > 0f) {
             streamFrameRate = rounded
             fpsTimes.clear()
             DnaLog.i(TAG, "Bildrate des Stroms: ${"%.2f".format(fps)} → $rounded fps")
+            updateFilmPace(now = true)
         } else resetStreamFps()
     }
 
@@ -878,7 +929,7 @@ class DnaEngineCore(
             val track = currentAudioTrack
             // Nur Stereo-PCM: Mehrkanal geht auf manchen Geräten (Fire TV, HDMI) über einen direkten Weg, der eine
             // geänderte Abtastrate nicht verträgt – dort blieb der Ton (DD+ dekodiert) stumm.
-            if (!config.displaySync || passthrough || playSpeed != 1f || paused || buffering || track == null ||
+            if (!config.displaySync || passthrough || speed * catchUp != 1f || paused || buffering || track == null ||
                 track.channelCount > 2 || track === refusedTrack
             ) {
                 reset(track)
@@ -933,15 +984,71 @@ class DnaEngineCore(
     private val displaySync = DisplaySync()
 
     fun selectAudio(track: Track) {
-        audioTrack = track
         preferredAudioLanguage = track.language
+        // Diese Spur ist schon gewählt, liefert aber nichts: Es bleibt bei der eingesprungenen, bis sie wieder da ist.
+        if (synchronized(lock) { track == audioInsteadOf }) return
         if (!live && seekable) {
+            audioTrack = track
             // Film: Der Vorrat hat nur Ton der alten Spur – an derselben Stelle neu lesen.
             seekTo(positionUs)
         } else synchronized(lock) {
-            audioQueue.forEach { queuedBytes -= it.data.size }
-            audioQueue.clear()
+            // Live: Den Ton der anderen Spuren gibt es schon ([spareAudio]) – ab der jetzigen Stelle weiter.
+            audioInsteadOf = null
+            changeAudioLocked(track, if (clock.started) clock.nowUs() else seekTargetUs)
         }
+        listener.onTracks(videoTrack, audioTracks, textTracks, track)
+    }
+
+    // ---------------------------------------------------------------- andere Tonspuren (Live)
+
+    /** Live: Ton der nicht gewählten Spuren (nur unter [lock]). */
+    private val spareAudio = SpareAudio()
+    /** Die gewählte Spur, solange eine andere für sie einspringt (nur unter [lock]). */
+    private var audioInsteadOf: Track? = null
+    /** Bis hierhin lieferte die laufende Tonspur (Zeit im Strom; MIN = noch nichts). */
+    private var audioHeardUs = Long.MIN_VALUE
+
+    /** Ab [fromUs] spielt [track]; was von der bisherigen Spur danach schon da ist, wandert in die Ablage. Nur unter [lock]. */
+    private fun changeAudioLocked(track: Track, fromUs: Long) {
+        val before = ArrayList<Sample>()
+        while (audioQueue.isNotEmpty() && audioQueue.last().timeUs >= fromUs) before += audioQueue.removeLast().also { queuedBytes -= it.data.size }
+        before.asReversed().forEach { spareAudio.add(it, fromUs) }
+        audioTrack = track
+        audioHeardUs = Long.MIN_VALUE
+        spareAudio.take(track, fromUs).forEach { sample ->
+            audioQueue.addLast(sample)
+            queuedBytes += sample.data.size
+            audioHeardUs = sample.timeUs + sample.durationUs
+        }
+        lock.notifyAll()
+    }
+
+    /**
+     * Live: Ton einer nicht gewählten Spur aufheben. Liefert die gewählte seit 3 s nichts mehr, springt diese ein; kommt die
+     * gewählte wieder, geht es mit ihr weiter.
+     */
+    private fun keepOtherAudio(sample: Sample, gen: Int) {
+        val track = sample.track
+        var note = ""
+        val mine = owned(gen) {
+            val chosen = audioTrack ?: return@owned
+            spareAudio.add(sample, (if (clock.started) clock.nowUs() else seekTargetUs) - 500_000)
+            // Noch gar kein Ton der gewählten Spur, oder ein Zeitsprung: ab hier zählen.
+            if (audioHeardUs == Long.MIN_VALUE || audioHeardUs - sample.timeUs > JUMP_US) audioHeardUs = sample.timeUs
+            if (track == audioInsteadOf) {
+                if (spareAudio.backDue(track)) {
+                    audioInsteadOf = null
+                    changeAudioLocked(track, spareAudio.firstUs(track) ?: sample.timeUs)
+                    note = "Ton: Spur ${track.id} liefert wieder"
+                }
+            } else if (audioInsteadOf == null && spareAudio.takeOverDue(track, audioHeardUs) && canPlayAudio(track.codec)) {
+                audioInsteadOf = chosen
+                changeAudioLocked(track, audioHeardUs)
+                note = "Ton: Spur ${chosen.id} liefert nichts mehr – weiter mit Spur ${track.id} (${track.codec})"
+            }
+        }
+        if (!mine || note.isEmpty()) return
+        DnaLog.w(TAG, note)
         listener.onTracks(videoTrack, audioTracks, textTracks, track)
     }
 
@@ -957,6 +1064,12 @@ class DnaEngineCore(
             generation++
             videoQueue.clear()
             audioQueue.clear()
+            spareAudio.clear()
+            // Springt gerade eine andere Tonspur ein, gilt nach dem Neuverbinden wieder die gewählte: Sonst bliebe es für immer bei
+            // der Aushilfe, womöglich in einer anderen Sprache.
+            audioInsteadOf?.let { audioTrack = it }
+            audioInsteadOf = null
+            audioHeardUs = Long.MIN_VALUE
             queuedBytes = 0
             lock.notifyAll()
         }
@@ -1073,8 +1186,13 @@ class DnaEngineCore(
         audioTracks = audios
         textTracks = texts
         val current = audioTrack
-        if (current == null || current !in audios) audioTrack = chooseAudio(audios)
+        if (current == null || current !in audios) synchronized(lock) {
+            audioTrack = chooseAudio(audios)
+            audioInsteadOf = null
+            audioHeardUs = Long.MIN_VALUE
+        }
         decideTunneling(videoTrack)
+        updateFilmPace(now = true)
         listener.onTracks(videoTrack, audios, texts, audioTrack)
     }
 
@@ -1159,7 +1277,10 @@ class DnaEngineCore(
                 if (sample.keyframe) videoKeyframes++
             }
             Kind.AUDIO -> {
-                if (track != audioTrack) return
+                if (track != audioTrack) {
+                    if (live) keepOtherAudio(sample, gen)
+                    return
+                }
                 audioTap?.let { tap -> runCatching { tap(sample) } }
             }
         }
@@ -1170,9 +1291,12 @@ class DnaEngineCore(
         }
         // Erst hier entscheidet sich, ob die Probe noch gilt: Bis hierher (Ton-Auswertung) vergehen Millisekunden.
         val mine = owned(gen) {
-            if (track.codec.kind == Kind.VIDEO) videoQueue.addLast(sample) else audioQueue.addLast(sample)
-            queuedBytes += sample.data.size
             val end = sample.timeUs + sample.durationUs
+            if (track.codec.kind == Kind.VIDEO) videoQueue.addLast(sample) else {
+                audioQueue.addLast(sample)
+                audioHeardUs = end
+            }
+            queuedBytes += sample.data.size
             if (end > lastMediaUs) lastMediaUs = end
             lock.notifyAll()
         }
@@ -1303,9 +1427,10 @@ class DnaEngineCore(
      */
     fun switchToSoftwareVideo(reason: String): Boolean {
         val cfg = videoConfig ?: return false
-        if (!emergencySoftwareSupported(cfg)) return false
+        // Sticks: erst die App neu starten (räumt den Decoder ab), siehe PlayerActivity.onDecoderHung.
+        if (softVideo != null || isTv && !hardwareBlocked() || !emergencySoftwareSupported(cfg)) return false
         return videoHandler?.post {
-            if (softVideo != null || surface == null) return@post
+            if (surface == null) return@post
             DnaLog.w(TAG, "Bild: eigener Software-Decoder statt des Geräts: $reason")
             emergencySoftware = true
             releaseVideo()
@@ -1314,8 +1439,40 @@ class DnaEngineCore(
         } == true
     }
 
+    /** Läuft gerade ein Lebenszeichen auf dem Bild-Thread? Und so viele Nachfragen lang steht er schon. */
+    @Volatile private var pingOpen = false
+    private var stuckTicks = 0
+    private var pingGeneration = -1
+
+    /**
+     * Hängt der Decoder des Geräts mitten in diesem Strom (beim Anlegen, beim Ersetzen, beim Ausgeben)? Der Bild-Thread steht
+     * dann selbst und kann es nicht melden – der Player fragt jede Sekunde. Gezählt werden die Nachfragen, nicht die Zeit: War
+     * die ganze App kurz eingefroren, ist das kein Hänger.
+     */
+    fun checkDecoderStuck(): Boolean {
+        val handler = videoHandler
+        // Anderer Strom, anderer Thread: von vorn.
+        if (pingGeneration != generation) {
+            pingGeneration = generation
+            stuckTicks = 0
+            pingOpen = false
+        }
+        if (!running.get() || surface == null || softVideo != null || hardwareBlocked() || handler == null) {
+            stuckTicks = 0
+            pingOpen = false
+            return false
+        }
+        if (!pingOpen) {
+            stuckTicks = 0
+            pingOpen = true
+            if (!handler.post { pingOpen = false }) pingOpen = false
+        } else stuckTicks++
+        return stuckTicks >= (if (decoderReleases.hung) 2 else STUCK_TICKS)
+    }
+
     /** Start des Stroms (siehe [generation]), für den der hängende Decoder schon gemeldet ist. */
     private var hungGeneration = -1
+    private var hungConfirmed = false
     /** Gilt für den laufenden Strom, siehe [switchToSoftwareVideo]. */
     @Volatile private var emergencySoftware = false
 
@@ -1388,10 +1545,12 @@ class DnaEngineCore(
                 // gleich der eigene – sonst kostet jeder Senderwechsel wieder mehrere Sekunden Fehlversuche.
                 // 10-Bit-H.264, das kein Decoder im Gerät kann: gleich der eigene (die anderen bleiben sonst ~20 s stumm).
                 val noDecoder = cfg.h264HighProfile && videoCandidates.isEmpty()
-                useSoftwareVideo = (noDecoder || hardwareFailedRecently(softwareKey(cfg, live))) && softVideoSupported(cfg) ||
+                useSoftwareVideo = NativeVideo.preferred(cfg.mime) && softVideoSupported(cfg) ||
+                    (noDecoder || hardwareFailedRecently(softwareKey(cfg, live))) && softVideoSupported(cfg) ||
                     emergencySoftware && emergencySoftwareSupported(cfg)
                 if (noDecoder) DnaLog.i(TAG, "Bild: H.264 mit ${cfg.bitDepth} Bit, Farbformat ${cfg.chroma} – kein Decoder im Gerät" +
                     (if (useSoftwareVideo) ", eigener Software-Decoder" else ""))
+                else if (useSoftwareVideo && NativeVideo.preferred(cfg.mime)) DnaLog.i(TAG, "Bild: ${cfg.mime} dekodiert die App selbst")
                 else if (useSoftwareVideo) DnaLog.i(TAG, "Bild: Decoder des Geräts scheiterten hieran schon – gleich eigener Software-Decoder")
                 val sps = if (cfg.mime == Codec.HEVC.mime) cfg.csd0?.let { runCatching { de.ayutv.player.HevcSps.find(it)?.describe() }.getOrNull() } else null
                 DnaLog.i(TAG, "Bild: ${cfg.mime} ${cfg.width}×${cfg.height} ${cfg.bitDepth} Bit" + (sps?.let { " · HEVC-Kopf: $it" } ?: "") +
@@ -1422,17 +1581,34 @@ class DnaEngineCore(
             if (waited > 1) DnaLog.i(TAG, "Bild: auf die Freigabe des vorigen Decoders gewartet ($waited ms)")
             // Kommt der vorige gar nicht mehr zurück, ist der Decoder des Geräts blockiert. Ein weiterer daneben lieferte nur
             // leere (grüne) Bilder und riss die ganze Bildausgabe des Fire TV mit. Deshalb nie einen zweiten anlegen: Handys
-            // dekodieren bis Full HD selbst, sonst anhalten und sagen, was hilft.
+            // dekodieren bis Full HD selbst. Sticks starten erst die App neu (der Player entscheidet das) und dekodieren danach selbst.
             if (isHardwareName(name)) {
-                if (decoderReleases.hung) {
+                val hung = decoderReleases.hung
+                // War die App kurz eingefroren, sieht eine gerade fertige Freigabe wie ein Hänger aus: ein zweites Mal nachsehen.
+                if (hung && !hungConfirmed && !hardwareBlocked()) {
+                    hungConfirmed = true
+                    videoHandler?.postDelayed({ feedVideo() }, 500)
+                    return
+                }
+                if (!hung) hungConfirmed = false
+                if (hung || hardwareBlocked()) {
                     // Jede weitere Probe ruft hier an, bis der Player angehalten hat: einmal melden genügt.
                     if (hungGeneration == generation) return
                     hungGeneration = generation
-                    DnaLog.w(TAG, "Bild: Der vorige Decoder hängt seit ${decoderReleases.oldestMs() / 1000} s in der Freigabe – kein neuer daneben")
-                    if (emergencySoftwareSupported(cfg)) {
+                    DnaLog.w(TAG, if (hung) "Bild: Der vorige Decoder hängt seit ${decoderReleases.oldestMs() / 1000} s – kein neuer daneben"
+                        else "Bild: Der Decoder des Geräts hing und bleibt aus, bis das Gerät neu startet")
+                    if ((!isTv || hardwareBlocked()) && emergencySoftwareSupported(cfg)) {
                         emergencySoftware = true
                         useSoftwareVideo = true
                         startSoftVideo(cfg, target)
+                        return
+                    }
+                    // Format, das der eigene nicht kann (VP9, AV1): dann der Software-Decoder von Android.
+                    val plain = videoCandidates.indexOfFirst { !isHardwareName(it) }
+                    if (hardwareBlocked() && plain >= 0 && cfg.width.toLong() * cfg.height <= 1920L * 1088) {
+                        videoCandidateIndex = plain
+                        hungGeneration = -1
+                        videoHandler?.post { feedVideo() }
                     } else listener.onError(DECODER_HUNG, fatal = true)
                     return
                 }
@@ -1443,7 +1619,7 @@ class DnaEngineCore(
                 }
             }
             decoder = try {
-                VideoDecoder(cfg, target, name, generation)
+                VideoDecoder(cfg, target, name, generation, fieldParity(cfg, first.data) != null)
             } catch (e: Exception) {
                 DnaLog.w(TAG, "Video-Decoder $name: ${e.message}")
                 // Gerätedecoder beim Anlegen belegt: einmal kurz warten und denselben noch einmal – erst danach der nächste
@@ -1460,9 +1636,35 @@ class DnaEngineCore(
                 return
             }
             video = decoder
-            listener.onVideoSize(cfg.width, cfg.height)
+            shownAspect = cfg.pixelAspect
+            showSize(cfg.width, cfg.height)
         }
         decoder.guarded { decoder.pump() }
+    }
+
+    /** Immer wieder Sprünge zum Schlüsselbild trotz Vorrat (siehe [JumpLoop]); gilt für den ganzen Strom, über Decoder hinweg. */
+    private val jumpLoop = JumpLoop()
+
+    /** Auf dem Bild-Thread: den Decoder frisch anlegen und mit dem Schlüsselbild beginnen, das zur Uhr passt. */
+    private fun restartAtClock(reason: String) {
+        videoHandler?.post {
+            if (video == null || !running.get()) return@post
+            DnaLog.w(TAG, "Bild-Decoder neu: $reason")
+            releaseVideo()
+            // Bis der neue Decoder das erste Bild zeigt, vergeht ein Moment: Was dann schon vorbei ist, gar nicht erst dekodieren.
+            val limit = clock.nowUs() + RESTART_AHEAD_US
+            synchronized(lock) {
+                val target = videoQueue.lastOrNull { it.keyframe && it.timeUs <= limit }
+                while (target != null && videoQueue.first() !== target) {
+                    val dropped = videoQueue.removeFirst()
+                    queuedBytes -= dropped.data.size
+                    droppedFrames++
+                    dropToKey++
+                }
+                lock.notifyAll()
+            }
+            feedVideo()
+        }
     }
 
     /** Dolby-Vision-Decoder für den laufenden Strom (nur bei Profil 5, siehe [DolbyVision.needsDvDecoder]). */
@@ -1523,6 +1725,27 @@ class DnaEngineCore(
         softVideo = null
     }
 
+    /** Zuletzt gemeldete Bildgröße und Breite zu Höhe der Bildpunkte. */
+    private var shownWidth = 0
+    private var shownHeight = 0
+    @Volatile private var shownAspect = 1f
+
+    private fun showSize(width: Int, height: Int) {
+        shownWidth = width
+        shownHeight = height
+        listener.onVideoSize(width, height, shownAspect)
+    }
+
+    /** SD-Sender wechseln im laufenden Strom zwischen 4:3 und 16:9: in jedem Schlüsselbild nachsehen. */
+    private fun noteAspect(sample: Sample) {
+        if (!sample.keyframe || !live || sample.track.pixelAspect > 0f) return
+        val aspect = VideoConfig.pixelAspect(sample.track, sample.data) ?: return
+        if (kotlin.math.abs(aspect - shownAspect) < 0.01f) return
+        DnaLog.i(TAG, "Bild: Seitenverhältnis wechselt (Bildpunkte %.2f → %.2f)".format(java.util.Locale.ROOT, shownAspect, aspect))
+        shownAspect = aspect
+        showSize(shownWidth, shownHeight)
+    }
+
     private fun startSoftVideo(cfg: VideoConfig, target: Surface) {
         if (softVideo != null) return
         val soft = runCatching { SoftVideo(cfg, target, generation) }
@@ -1532,7 +1755,8 @@ class DnaEngineCore(
             return
         }
         softVideo = soft
-        listener.onVideoSize(cfg.width, cfg.height)
+        shownAspect = cfg.pixelAspect
+        showSize(cfg.width, cfg.height)
     }
 
     /**
@@ -1566,7 +1790,8 @@ class DnaEngineCore(
 
         // Sparstufe (nur auf dem Dekodier-Thread): 4K ab Stufe 1 (Entblockung nur bei Bildern ohne Bezug aus) –
         // so macht es VLC auf schnellen Handys immer, ohne sichtbaren Unterschied.
-        private val minHurry = if (config.width.toLong() * config.height > 1920L * 1088) 1 else 0
+        // Stick als Ersatz für seinen Decoder: ab 720p genauso, sonst reicht die Rechenleistung nicht.
+        private val minHurry = if (config.width.toLong() * config.height > (if (isTv) 1280L * 736 else 1920L * 1088)) 1 else 0
         private var hurry = minHurry
         private var lateInWindow = 0
         private var lateWindowMs = 0L
@@ -1582,8 +1807,10 @@ class DnaEngineCore(
             // Höchstens Full HD: reicht fürs Handy, und Fernseher rechnen ohnehin hoch – 4K in Software umzurechnen
             // kostet mehr, als die Kerne neben dem Dekodieren übrig haben. Alle Kerne zum Dekodieren (wie VLC).
             val extra = ((config.csd0 ?: ByteArray(0)) + (config.csd1 ?: ByteArray(0))).takeIf { it.isNotEmpty() }
-            val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 8)
-            decoder = NativeVideo.open(config.mime, extra, 1920, 1080, threads)
+            // Auf dem Stick bleibt ein Kern frei (Ton, Netz, Bedienung), und er wird weniger warm.
+            val threads = (Runtime.getRuntime().availableProcessors() - if (isTv) 1 else 0).coerceIn(2, 8)
+            val old = NativeVideo.preferred(config.mime)
+            decoder = NativeVideo.open(config.mime, extra, if (old) config.width else 0, if (old) config.height else 0, 1920, 1080, threads)
                 ?: throw IllegalStateException("FFmpeg ${config.mime} öffnet nicht")
             videoDecoderName = "FFmpeg-Software"
             DnaLog.i(TAG, "Video: eigener Software-Decoder (FFmpeg) ${config.mime} ${config.width}×${config.height} ${config.bitDepth} Bit, $threads Threads")
@@ -1625,6 +1852,7 @@ class DnaEngineCore(
                         continue
                     }
                     needKey = false
+                    noteAspect(sample)
                     adjustHurry()
                     decoder.hurry(if (sample.timeUs < seekTargetUs - 1_000) NativeVideo.HURRY_SEEK else hurry)
                     when (decoder.send(sample.data, sample.timeUs)) {
@@ -1845,7 +2073,11 @@ class DnaEngineCore(
      * Ein Video-Decoder für eine Konfiguration. Eingabe aus [videoQueue], Ausgabe zum Darstellungszeitpunkt an die
      * Bildfläche. Läuft auf dem Video-Thread (Rückrufe kommen dort an). Jeder Aufruf an MediaCodec ist abgesichert.
      */
-    private inner class VideoDecoder(val config: VideoConfig, surface: Surface, val name: String, val gen: Int) {
+    private inner class VideoDecoder(
+        val config: VideoConfig, surface: Surface, val name: String, val gen: Int,
+        /** Der Sender schickt die Halbbilder einzeln (1080i), nicht als Vollbild. */
+        separateFields: Boolean,
+    ) {
         private val surfaceForRate: Surface? = surface
         private val codec: MediaCodec
         private val freeInputs = ArrayDeque<Int>()
@@ -1897,6 +2129,14 @@ class DnaEngineCore(
 
         /** GPU-Umrechnung der Halbbilder (nur 1080i, wenn eingeschaltet). */
         private var deinterlacer: GlDeinterlacer? = null
+        /** Was der Decoder aus den Halbbildern macht (nur bei Halbbild-Sendern). */
+        private val interlace: InterlaceFlow? = if (config.interlaced) InterlaceFlow() else null
+        private val fieldPairs = FieldPairs()
+        private var firstFieldDropped = false
+        /** Unter diesem Schlüssel gilt, ob der Decoder die Halbbilder selbst umrechnet ([convertsFields]). */
+        private val fieldsKey = "$name/${config.mime}/${if (separateFields) "einzeln" else "voll"}"
+        /** Er rechnet selbst um: ohne Umweg über die Grafik direkt auf die Bildfläche. */
+        private var directFields = false
         /** Über die GPU-Umrechnung erst kurz vor der Zeit freigeben (sie nimmt nur ein Bild auf einmal an). */
         private val holdUs get() = if (deinterlacer != null) DEINTERLACE_HOLD_US else HOLD_US
         // Gleichmäßige Anzeigezeiten: Bezugspunkt (Bildzeit → Systemzeit), an dem die Bilder im festen Abstand ihrer
@@ -2066,7 +2306,9 @@ class DnaEngineCore(
             // Halbbilder (1080i): Der Decoder schreibt in die Fläche der GPU-Umrechnung, die 50 Bilder/s zeigt. Klappt das
             // Einrichten nicht, direkt (wie bisher). Nicht mit Tunneling (dort zeigt der Decoder selbst).
             val viaGpu = variant == VARIANT_GPU && !tunneled
-            deinterlacer = if (viaGpu || config.interlaced && this@DnaEngineCore.config.deinterlace && !tunneled) {
+            val wantsFields = config.interlaced && this@DnaEngineCore.config.deinterlace && !tunneled
+            directFields = wantsFields && !viaGpu && convertsFields[fieldsKey] == true
+            deinterlacer = if (viaGpu || wantsFields && !directFields) {
                 runCatching { GlDeinterlacer(surface, config.height, deinterlace = !viaGpu) }
                     .onFailure { DnaLog.w(TAG, "Deinterlacing aus: ${it.message}") }.getOrNull()
             } else null
@@ -2106,14 +2348,18 @@ class DnaEngineCore(
             }
             DnaLog.i(TAG, "Video: $name ${config.mime} ${config.width}×${config.height} ${config.bitDepth} Bit" +
                 (when (variant) { VARIANT_GPU -> " (über die GPU)"; VARIANT_PLAIN -> " (schlicht wie VLC)"; else -> " ($how)" }) +
-                (if (config.interlaced) ", Halbbilder" + (if (deinterlacer != null) " (GPU-Deinterlacing)" else "") else ""))
+                (if (config.interlaced) ", Halbbilder" + (if (separateFields) " einzeln" else "") +
+                    (if (deinterlacer != null) " (GPU-Deinterlacing)" else if (directFields) " (rechnet der Decoder selbst um)" else "") else ""))
             listener.onInfo("DNA Engine · $name")
         }
 
         /** Decoder anlegen und starten; null bei Fehler (mit [last] = wirft den Fehler weiter). [what]: Einrichtung fürs Protokoll. */
         private fun startCodec(name: String, format: MediaFormat, surface: Surface, last: Boolean = false, what: String = ""): MediaCodec? {
-            val codec = MediaCodec.createByCodecName(name)
+            val starting = decoderReleases.begin(DecoderReleases.START_HUNG_MS)
+            var created: MediaCodec? = null
             try {
+                val codec = MediaCodec.createByCodecName(name)
+                created = codec
                 // Wie Media3: asynchron erst ab Android 12. Davor (alle Fire-OS-Versionen, ältere Handys) synchron im
                 // Takt abfragen – die Rückrufe sind dort bei manchen Decodern (MediaTek, Amlogic) unzuverlässig.
                 if (!syncMode) codec.setCallback(object : MediaCodec.Callback() {
@@ -2135,10 +2381,12 @@ class DnaEngineCore(
                 codec.start()
                 return codec
             } catch (e: Exception) {
-                runCatching { codec.release() }
+                runCatching { created?.release() }
                 if (last) throw e
                 DnaLog.w(TAG, "Video-Decoder $name lehnt ${what.ifEmpty { "die Einrichtung" }} ab (${e.javaClass.simpleName}) – nächster Versuch")
                 return null
+            } finally {
+                decoderReleases.done(starting)
             }
         }
 
@@ -2174,7 +2422,7 @@ class DnaEngineCore(
                 // HDR10 über die GPU: dort auf SDR abbilden (sonst blass und dunkel).
                 if (format.containsKey(MediaFormat.KEY_COLOR_TRANSFER))
                     deinterlacer?.pq = format.getInteger(MediaFormat.KEY_COLOR_TRANSFER) == MediaFormat.COLOR_TRANSFER_ST2084
-                listener.onVideoSize(cw, ch)
+                showSize(cw, ch)
             }
         }
 
@@ -2264,6 +2512,7 @@ class DnaEngineCore(
                     }
                     return
                 }
+                val part = if (interlace != null) fieldPairs.next(fieldParity(config, sample.data)) else FieldPairs.Part.WHOLE
                 if (skipToKey) {
                     // Zeitsprung zurück im Strom (Live: Neuverbinden): Das Ziel gilt nicht mehr – nächstes Schlüsselbild.
                     if (skipPrevUs != Long.MIN_VALUE && sample.timeUs < skipPrevUs - JUMP_US) skipTargetUs = Long.MIN_VALUE
@@ -2279,9 +2528,16 @@ class DnaEngineCore(
                     leadingBeforeUs = sample.timeUs
                     leadingRun = 0
                 }
-                // Nur so viele, wie nötig (siehe HurryPacer): jedes Bild zählt, nur Bilder ohne Bezug fallen weg.
-                if (hurryInput && h264 && pacer.next() && !sample.keyframe && h264Disposable(sample.data)) {
-                    pacer.take()
+                // Nur so viele, wie nötig (siehe HurryPacer): jedes Bild zählt, nur Bilder ohne Bezug fallen weg. Halbbilder nur
+                // als Paar: das zweite genau dann, wenn schon das erste wegfiel.
+                val due = hurryInput && h264 && pacer.next()
+                val drop = if (part == FieldPairs.Part.SECOND) firstFieldDropped else due
+                firstFieldDropped = false
+                if (drop && !sample.keyframe && h264Disposable(sample.data)) {
+                    if (part == FieldPairs.Part.FIRST) {
+                        firstFieldDropped = true
+                        pacer.take(2)
+                    } else if (part == FieldPairs.Part.WHOLE) pacer.take()
                     droppedFrames++
                     dropNonRef++
                     droppedNonRef++
@@ -2294,6 +2550,7 @@ class DnaEngineCore(
                         in 0..31 -> if (!sample.keyframe) dropRasl = false
                     }
                 }
+                noteAspect(sample)
                 val data = if (stripDv) DolbyVision.strip(sample.data) else sample.data
                 val index = freeInputs.removeFirst()
                 val buffer = codec.getInputBuffer(index) ?: continue
@@ -2321,6 +2578,8 @@ class DnaEngineCore(
                 buffer.put(data)
                 codec.queueInputBuffer(index, 0, data.size, sample.timeUs, if (sample.keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
                 inputsQueued++
+                windowIn++
+                interlace?.input(field = part != FieldPairs.Part.WHOLE)
                 if (firstFrameShown || live || fedBeforeFirstFrame.size >= MAX_GIVE_BACK) {
                     fedBeforeFirstFrame.clear()
                     giveBackPossible = false
@@ -2347,6 +2606,14 @@ class DnaEngineCore(
         private fun render(index: Int, ptsUs: Long, first: Boolean = true) {
             // Schon gespult oder umgeschaltet: Das Bild gehört nicht mehr dazu (die Freigabe des Decoders läuft gleich).
             if (released || gen != generation) return
+            if (first) {
+                windowOut++
+                if (interlace?.output(ptsUs) == false) {
+                    // Dieselbe Stelle noch einmal: nicht zeichnen (kostet nur Zeit) und nicht als verworfen zählen.
+                    codec.releaseOutputBuffer(index, false)
+                    return
+                }
+            }
             noteDecodeSpeed(ptsUs)
             if (ptsUs < seekTargetUs - 1_000) {
                 // Vor der Spulstelle: dekodiert, aber nicht gezeigt.
@@ -2391,6 +2658,7 @@ class DnaEngineCore(
             lastEarlyUs = earlyUs
             if (first && firstFrameShown && !catchUpHold) noteLead(earlyUs)
             if (firstFrameShown) noteLateness(earlyUs)
+            if (first) noteFieldConversion()
             val nowNs = System.nanoTime()
             if (first) noteOutput(clockUs, nowNs)
             // Anhaltend zu spät (über LATE_US, länger als eine Sekunde) oder weit zurück: Ton kurz anhalten statt Bilder
@@ -2455,7 +2723,7 @@ class DnaEngineCore(
             when {
                 // Während des Halts: jedes Bild sofort zeigen – die Uhr steht, das Bild läuft im Takt des Decoders weiter.
                 catchUpHold && firstFrameShown -> {
-                    deinterlacer?.expect(ptsUs, nowNs)
+                    deinterlacer?.expect(ptsUs, nowNs, pictureIntervalUs)
                     codec.releaseOutputBuffer(index, true)
                     noteFrameRate(ptsUs)
                     lastRenderNs = nowNs
@@ -2481,6 +2749,12 @@ class DnaEngineCore(
                     keyJumps++
                     skippedToKey++
                     val now = clock.nowUs()
+                    val reserveUs = synchronized(lock) { videoQueue.lastOrNull()?.let { it.timeUs - now } ?: 0L }
+                    if (jumpLoop.jumped(SystemClock.elapsedRealtime(), reserveUs)) {
+                        codec.releaseOutputBuffer(index, false)
+                        restartAtClock("${JumpLoop.JUMPS} Sprünge zum Schlüsselbild in ${JumpLoop.WINDOW_MS / 1000} s trotz ${reserveUs / 1000} ms Vorrat")
+                        return
+                    }
                     skipTargetUs = keyframeTarget(now)
                     skipPrevUs = Long.MIN_VALUE
                     val target = if (skipTargetUs == Long.MIN_VALUE) "dem nächsten Schlüsselbild" else "dem Schlüsselbild bei ${skipTargetUs / 1000} ms"
@@ -2510,7 +2784,7 @@ class DnaEngineCore(
                     val deint = deinterlacer
                     if (deint != null) {
                         // Über die GPU: jetzt freigeben, die Umrechnung zeigt beide Halbbilder zu ihren Zeitpunkten.
-                        deint.expect(ptsUs, releaseTimeNs(ptsUs, wantedNs, snap = false))
+                        deint.expect(ptsUs, releaseTimeNs(ptsUs, wantedNs, snap = false), pictureIntervalUs)
                         codec.releaseOutputBuffer(index, true)
                     } else codec.releaseOutputBuffer(index, releaseTimeNs(ptsUs, wantedNs))
                     noteFrameRate(ptsUs)
@@ -2533,6 +2807,32 @@ class DnaEngineCore(
             }
         }
 
+        /** Abstand der Bilder aus dem Decoder (µs), für die Umrechnung der Halbbilder. */
+        private val pictureIntervalUs: Long get() = interlace?.intervalUs ?: InterlaceFlow.DEFAULT_US
+
+        /**
+         * Rechnet der Decoder die Halbbilder nachweislich selbst um, merken: Der nächste mit derselben Art Sender schreibt dann direkt auf
+         * die Bildfläche. Der Umweg über die Grafik ändert dort nichts am Bild und kostet auf dem Stick viel. Im laufenden Strom
+         * bleibt es, wie es ist (ein Wechsel wäre zu sehen). Liefert ein direkt angeschlossener Decoder doch nur Vollbilder, zurück.
+         */
+        private fun noteFieldConversion() {
+            val flow = interlace ?: return
+            if (flow.decoderConverts) {
+                if (convertsFields.putIfAbsent(fieldsKey, true) == null) {
+                    DnaLog.i(TAG, "$name rechnet Halbbilder selbst um (${if (flow.separateFields) "einzeln" else "als Vollbild"} hinein, " +
+                        "${1_000_000 / flow.intervalUs} Bilder/s heraus) – nächstes Mal direkt auf die Bildfläche")
+                }
+            } else if (directFields && flow.decoderConvertsNot) {
+                directFields = false
+                convertsFields[fieldsKey] = false // in dieser Sitzung nicht noch einmal versuchen
+                restartAtClock("$name rechnet diese Halbbilder doch nicht um – wieder über die Grafik")
+            }
+        }
+
+        // Proben in den Decoder und Bilder heraus seit der letzten Zeile im Protokoll (siehe noteLateness).
+        private var windowIn = 0
+        private var windowOut = 0
+        private var windowDuplicates = 0L
         /** Wie spät die Bilder aus dem Decoder kommen (alle 5 s ins Protokoll, zur Fehlersuche auf Geräten). */
         // Warum Bilder verworfen wurden (für das Protokoll): zu spät einzeln bzw. Sprung zum nächsten Schlüsselbild.
         private var droppedLate = 0
@@ -2661,6 +2961,7 @@ class DnaEngineCore(
         // Schritt klein. Gegen den Mittelwert zählt er einmal; seine Größe erscheint etwas zu klein (der Mittelwert zieht
         // währenddessen schon nach, nachgerechnet: 200 ms erscheinen als 120–150 ms).
         private var offsetBaseUs = Long.MIN_VALUE
+        private var offsetPace = 1f
         private var jumpArmed = true
         private var windowJumpUs = 0L
 
@@ -2692,11 +2993,17 @@ class DnaEngineCore(
         }
 
         private fun noteClockJump(clockUs: Long, nowNs: Long) {
-            if (playSpeed != 1f) {
+            if (speed * catchUp != 1f) {
                 offsetBaseUs = Long.MIN_VALUE
                 return
             }
-            val offsetUs = clockUs - nowNs / 1000
+            // Film an 50 Hz: Die Uhr des Films läuft gleichmäßig schneller als die echte.
+            val current = pace
+            if (current != offsetPace) {
+                offsetPace = current
+                offsetBaseUs = Long.MIN_VALUE
+            }
+            val offsetUs = (clockUs / current.toDouble()).toLong() - nowNs / 1000
             val base = offsetBaseUs
             if (base == Long.MIN_VALUE) {
                 offsetBaseUs = offsetUs
@@ -2728,6 +3035,7 @@ class DnaEngineCore(
                 // langsam ist (Vorrat voll), der Strom zu spät kommt (Vorrat leer) oder das Display nicht passt.
                 val period = VsyncSampler.periodNs
                 val resample = displaySync.appliedPercent
+                val seconds = if (lateLogAt > 0L) (now - lateLogAt) / 1000.0 else 0.0
                 DnaLog.routine(TAG, "Bild: im Mittel ${lateSumUs / lateCount / 1000} ms spät" +
                     (if (leadCount > 0) ", Vorsprung Ø ${leadSumUs / leadCount / 1000} ms, knappster ${leadMinUs / 1000} ms" else "") +
                     // Längste Pause zwischen zwei Bildern aus dem Decoder, und ob die Uhr dabei vorsprang (siehe noteOutput).
@@ -2737,11 +3045,23 @@ class DnaEngineCore(
                     (if (droppedLate + skippedToKey > 0) " (zu spät $droppedLate, bis Schlüsselbild $skippedToKey, am weitesten zurück ${maxBehindUs / 1000} ms)" else "") +
                     (if (droppedNonRef > 0) ", ohne Bezug ausgelassen $droppedNonRef" else "") +
                     ", Decoder ${(decodeSpeed * 100).toInt()} % Echtzeit, Vorrat ${synchronized(lock) { videoQueue.size }} Bilder" +
+                    (if (seconds > 0) ", je Sekunde ${perSecond(windowIn, seconds)} hinein, ${perSecond(windowOut, seconds)} heraus" else "") +
+                    (interlace?.let { flow ->
+                        val twice = flow.duplicates - windowDuplicates
+                        windowDuplicates = flow.duplicates
+                        " (Halbbilder ${if (flow.separateFields) "einzeln" else "als Vollbild"}, Abstand ${flow.intervalUs / 1000} ms" +
+                            (if (twice > 0) ", doppelt $twice" else "") + ")"
+                    } ?: "") +
+                    (deinterlacer?.takeStats()?.let { (count, slowest) ->
+                        if (seconds > 0) ", gezeichnet ${perSecond(count, seconds)}/s, längstes $slowest ms" else ""
+                    } ?: "") +
                     (if (period > 0) ", Display ${"%.1f".format(java.util.Locale.GERMANY, 1e9 / period)} Hz" else "") +
                     // Ton an die Bildwechsel angeglichen (DisplaySync): Steht das dauerhaft an der Grenze (±0,30 %), laufen
                     // Uhr und Display weiter auseinander, als der Ausgleich schafft.
                     (if (kotlin.math.abs(resample) >= 0.005) ", Ton an Bildwechsel ${"%+.2f".format(java.util.Locale.GERMANY, resample)} %" else "") +
-                    (if (playSpeed != 1f) ", Tempo ${(playSpeed * 100).toInt()} %" else ""))
+                    (if (playSpeed != 1f) ", Tempo ${"%.1f".format(java.util.Locale.GERMANY, playSpeed * 100)} %" else ""))
+                windowIn = 0
+                windowOut = 0
                 leadSumUs = 0
                 leadCount = 0
                 leadMinUs = Long.MAX_VALUE
@@ -2756,6 +3076,8 @@ class DnaEngineCore(
                 lateCount = 0
             }
         }
+
+        private fun perSecond(count: Int, seconds: Double): String = "%.0f".format(java.util.Locale.GERMANY, count / seconds)
 
         private fun keyframeQueued(): Boolean = synchronized(lock) { videoQueue.any { it.keyframe } }
 
@@ -2779,8 +3101,11 @@ class DnaEngineCore(
         fun release() {
             if (released) return
             released = true
-            runCatching { codec.stop() }
-            runCatching { codec.release() }
+            // Auch hier zählen: Hängt der Decoder beim Ersetzen mitten im Stream, steht dieser Thread – [decoderStuck] merkt es.
+            decoderReleases.track {
+                runCatching { codec.stop() }
+                runCatching { codec.release() }
+            }
             deinterlacer?.release()
         }
     }
@@ -2792,6 +3117,8 @@ class DnaEngineCore(
     @Volatile private var audioStarted = false
     /** Das Bild lief los, ohne dass der Ton kam: Ton steigt später an der laufenden Uhr ein. */
     @Volatile private var audioLate = false
+    /** Der Ton setzt aus (Lücke beim Sender, Tonspur zu Ende), das Bild läuft allein weiter (fürs Protokoll). */
+    @Volatile private var audioAway = false
     /** Der Ton sammelt noch seinen Startvorrat (Daten kommen an, nur noch nicht genug) – kein Fehler, sondern Puffern. */
     @Volatile private var audioCollecting = false
     /** Woran der Ton vor dem Start gerade ist (fürs Protokoll, wenn er nicht kommt). */
@@ -2874,6 +3201,18 @@ class DnaEngineCore(
         var reusedTrack: AudioTrack? = null
         /** Schon einmal eine vom System geschlossene Tonausgabe fürs Durchreichen neu angelegt (nur einmal je Sender). */
         var deadOutputRetried = false
+        // Uhr ohne Ton (Lücke im Ton, Wechsel des Tonwegs, Ton aufgegeben): Gepuffert wird dann nach dem Bild, siehe followVideo.
+        var videoEmptySince = 0L
+        /** Der Ton kommt wieder, liegt aber hinter der Uhr: seit wann, zuletzt wann, und so oft wurde deshalb schon gewartet. */
+        var behindSince = 0L
+        var behindLast = 0L
+        var behindWaits = 0
+        /** Gerade wird auf den Ton gewartet (nicht auf das Bild), damit er wieder aufschließt. */
+        var waitForAudio = false
+        /** Das Durchreichen läuft in diesem Strom schon eine Weile (siehe [ReceiverMemory.works]). */
+        var worksNoted = false
+        /** Fehlt im Strom Ton (siehe [AudioDrift])? */
+        val drift = AudioDrift()
         /** Liefert der Ton-Decoder des Geräts genug (siehe [AudioDecoderWatch])? */
         val decoderWatch = AudioDecoderWatch()
         fun releaseAll(park: Boolean = false) {
@@ -2898,17 +3237,28 @@ class DnaEngineCore(
         }
         fun newTrack(t: AudioTrack) {
             runCatching { t.setVolume(volume) }
-            if (playSpeed != 1f) runCatching { t.playbackParams = PlaybackParams().setSpeed(playSpeed).setPitch(1f) }
+            if (playSpeed != 1f) setTrackSpeed(t, playSpeed)
             owned(gen) { currentAudioTrack = t }
             track = t
             playingSinceMs = 0L
         }
         /** Mehrkanalton, den die Tonausgabe nicht annimmt (5.1/7.1 auf manchen Handys): so viele Kanäle auf Stereo. */
         var downmixFrom = 0
+        /** Diese Tonausgabe wurde wegen eines anderen Tempos so angelegt (dekodiert, Stereo statt Durchreichen bzw. 5.1). */
+        var openedForSpeed = false
+        /**
+         * Anderes Tempo (Film an 50 Hz, Tempo im Menü): Das kann nur dekodierter Ton in Stereo. Dolby zum Durchreichen und Mehrkanal
+         * spielt die Tonausgabe immer im normalen Tempo – das Menü blieb dort ohne Wirkung.
+         */
+        fun speedNeedsStereo(): Boolean = !live && playSpeed != 1f
         /** PCM-Tonausgabe anlegen; schafft das Gerät die Kanalzahl nicht, Stereo mit Heruntermischen. */
         fun openPcm(rate: Int, channels: Int) {
             downmixFrom = 0
-            val t = try {
+            if (channels > 2 && speedNeedsStereo()) {
+                downmixFrom = channels
+                openedForSpeed = true
+            }
+            val t = if (downmixFrom > 0) createPcmTrack(rate, 2) else try {
                 createPcmTrack(rate, channels)
             } catch (e: Exception) {
                 if (channels <= 2) throw e
@@ -2919,6 +3269,98 @@ class DnaEngineCore(
             newTrack(t)
             audioOutRate = rate
             configureProcessors(rate, if (downmixFrom > 0) 2 else channels)
+        }
+        /** Läuft die Uhr gerade ohne Ton, obwohl ein Bild zu sehen ist? Nur unter [lock]. */
+        fun videoLeads() = clock.started && clock.audio == null && videoStartUs != Long.MIN_VALUE && videoTrack != null && videoEnabled &&
+            surface != null && !tunnelActive && (audioTrack == null || joinLate || audioLate)
+        /**
+         * Uhr ohne Ton: Das Bild entscheidet, wann gepuffert wird – früher tat das niemand, bei leerem Vorrat lief die Uhr davon und
+         * danach war jedes Bild „zu spät“. Unter [lock] aufrufen, solange auf Ton gewartet wird. true = der Bild-Vorrat ist leer.
+         */
+        fun followVideo(): Boolean {
+            if (paused || !videoLeads()) {
+                videoEmptySince = 0L
+                return false
+            }
+            val now = SystemClock.elapsedRealtime()
+            if (waitForAudio) {
+                // Kommt der Ton doch nicht nach, nicht ewig stehen.
+                if (!buffering || now - bufferingSinceMs > BEHIND_WAIT_MAX_MS) waitForAudio = false else return false
+            }
+            if (videoQueue.isNotEmpty() || inputEnded) {
+                videoEmptySince = 0L
+                if (buffering && (inputEnded || (videoQueue.last().timeUs - clock.nowUs()) >= resumeBufferUs() || queuedBytes > config.maxBufferBytes / 2)) {
+                    setBuffering(false)
+                }
+                return false
+            }
+            if (videoEmptySince == 0L) videoEmptySince = now
+            if (now - videoEmptySince < UNDERRUN_GRACE_MS) return false
+            if (!buffering) {
+                setBuffering(true)
+                noteStall()
+            }
+            return true
+        }
+        /** Der Ton-Vorrat ist leer: Kommt wirklich keiner mehr, während das Bild reichlich da ist (siehe [AudioGap])? Unter [lock]. */
+        fun audioMissing(now: Long): Boolean {
+            if (paused || tunnelActive || !clock.started || videoStartUs == Long.MIN_VALUE || videoTrack == null || !videoEnabled || surface == null) return false
+            val last = videoQueue.lastOrNull()?.timeUs ?: return false
+            // Ab dem Ende des Tons gerechnet (noch im Vorrat bzw. in der Tonausgabe).
+            val from = maxOf(clock.nowUs(), audioQueue.lastOrNull()?.timeUs ?: Long.MIN_VALUE)
+            return AudioGap.missing(live, last - from, if (live) config.liveBufferUs else config.vodBufferUs,
+                if (buffering) now - bufferingSinceMs else 0L, full = queuedBytes > config.maxBufferBytes * 9 / 10)
+        }
+        /** Was die Tonausgabe noch hat, zu Ende spielen lassen (höchstens 1 s). */
+        fun playOut() {
+            val until = SystemClock.elapsedRealtime() + 1_000
+            while (alive(gen) && !paused && !buffering && clock.audio != null && clock.nowUs() < lastSampleUs + lastSampleDurUs &&
+                SystemClock.elapsedRealtime() < until) Thread.sleep(10)
+        }
+        /** Das Bild läuft ohne Ton weiter, nahtlos an derselben Stelle; der Ton steigt wieder ein, sobald seine Zeit kommt. */
+        fun letVideoRunOn(why: String) {
+            releaseAll(park = true)
+            format = null
+            joinLate = clock.started
+            audioAway = true
+            if (catchUp != 1f) setCatchUp(1f)
+            owned(gen) { setBuffering(false) }
+            DnaLog.w(TAG, "Ton: $why – Bild läuft ohne Ton weiter")
+        }
+        /**
+         * Uhr ohne Ton, eine Probe liegt vor der Uhr: warten, bis sie dran ist (sonst spränge die Uhr zum Ton vor). Ist auch der
+         * Bild-Vorrat leer, geht es mit dem Ton weiter, statt auf beides zu warten.
+         */
+        fun awaitTurn(timeUs: Long) {
+            waitForAudio = false
+            while (alive(gen)) {
+                val aheadUs = synchronized(lock) {
+                    if (gen != generation) return
+                    val ahead = ((timeUs - clock.nowUs()) / playSpeed).toLong()
+                    val go = when {
+                        ahead !in 10_000L..JOIN_WAIT_MAX_US -> true
+                        videoLeads() -> followVideo()
+                        else -> ahead > JUMP_US || paused || buffering
+                    }
+                    if (go) return
+                    ahead
+                }
+                Thread.sleep((aheadUs / 1000).coerceIn(1, 20))
+            }
+        }
+        /** Der Ton kommt, aber dauerhaft hinter der Uhr (versetzt gesendet): einmal warten, bis er aufgeschlossen hat. */
+        fun noteBehind(behindUs: Long) {
+            val now = SystemClock.elapsedRealtime()
+            if (behindSince == 0L || now - behindLast > 1_000) behindSince = now
+            behindLast = now
+            if (now - behindSince < BEHIND_MS || behindUs > (if (live) BEHIND_MAX_US else 3 * BEHIND_MAX_US) || behindWaits >= 2 || paused || buffering) return
+            behindWaits++
+            behindSince = 0L
+            DnaLog.i(TAG, "Ton kommt wieder, liegt aber ${behindUs / 1000} ms zurück – Bild wartet kurz auf ihn")
+            owned(gen) {
+                waitForAudio = true
+                setBuffering(true)
+            }
         }
         fun mix(pcm: ByteBuffer): ByteBuffer = if (downmixFrom > 2) downmixToStereo(pcm, downmixFrom) else pcm
         /**
@@ -2973,32 +3415,8 @@ class DnaEngineCore(
                 }
             }
         }
-        fun write(t: AudioTrack, data: ByteBuffer, ptsUs: Long, rate: Int) {
-            if (firstPtsUs == Long.MIN_VALUE) {
-                firstPtsUs = ptsUs
-                val audioClock = AudioClock(t, rate, firstPtsUs, reused = t === reusedTrack)
-                if (!owned(gen) { clock.audio = audioClock; clock.startFromAudio(firstPtsUs) }) return
-            }
-            // Angehalten oder Vorrat leer: nicht weiter schreiben (AudioTrack ist pausiert).
-            // Hier auch selbst prüfen, ob wieder genug Vorrat da ist: Nur dieser Thread beendet das Puffern. Kam nach einem
-            // leeren Vorrat das erste Stück an, als es noch nicht reichte, wartete der Ton hier ewig – mit 7 s Vorrat
-            // (Kurzbericht Fire TV 13.11., 21:26: „Hängt seit 6939 ms im Puffern … Bild 26440–33140 ms“), bis der Player
-            // den Sender neu startete.
-            while ((paused || (buffering && started) || (catchUpHold && started)) && alive(gen)) {
-                if (!paused && buffering && started) {
-                    // Der Ton selbst muss genug haben (nicht nur das Bild): sonst ging es weiter, der Ton war gleich wieder
-                    // leer, und das Puffern begann von vorn.
-                    val enough = synchronized(lock) { audioAheadLocked() >= resumeBufferUs() || inputEnded }
-                    if (enough) {
-                        owned(gen) { setBuffering(false) }
-                        break
-                    }
-                }
-                Thread.sleep(20)
-            }
-            if (!alive(gen)) return
-            ensurePlaying(t)
-            pathOutputs++
+        /** Alles aus [data] an die Tonausgabe geben (oder erkennen, dass sie nichts annimmt). */
+        fun push(t: AudioTrack, data: ByteBuffer, ptsUs: Long) {
             // Nicht blockierend schreiben: Eine Tonausgabe, die nichts annimmt (Durchreichen ohne Receiver), darf den
             // Ton nicht für immer festhalten – sie wird erkannt und der nächste Tonweg genommen.
             var stalledSinceMs = 0L
@@ -3029,12 +3447,66 @@ class DnaEngineCore(
                 Thread.sleep(5)
                 if (running) audioSinkFullMs += SystemClock.elapsedRealtime() - now
             }
+        }
+        fun write(t: AudioTrack, data: ByteBuffer, ptsUs: Long, rate: Int) {
+            val measured = !passthroughMode && !tunnelActive
+            if (firstPtsUs == Long.MIN_VALUE) {
+                firstPtsUs = ptsUs
+                drift.start(ptsUs, rate)
+                val audioClock = AudioClock(t, rate, firstPtsUs, reused = t === reusedTrack)
+                if (!owned(gen) { clock.audio = audioClock; clock.startFromAudio(firstPtsUs) }) return
+            }
+            // Angehalten oder Vorrat leer: nicht weiter schreiben (AudioTrack ist pausiert).
+            // Hier auch selbst prüfen, ob wieder genug Vorrat da ist: Nur dieser Thread beendet das Puffern. Kam nach einem
+            // leeren Vorrat das erste Stück an, als es noch nicht reichte, wartete der Ton hier ewig – mit 7 s Vorrat
+            // (Kurzbericht Fire TV 13.11., 21:26: „Hängt seit 6939 ms im Puffern … Bild 26440–33140 ms“), bis der Player
+            // den Sender neu startete.
+            while ((paused || (buffering && started) || (catchUpHold && started)) && alive(gen)) {
+                if (!paused && buffering && started) {
+                    // Der Ton selbst muss genug haben (nicht nur das Bild): sonst ging es weiter, der Ton war gleich wieder
+                    // leer, und das Puffern begann von vorn.
+                    // Kommt kein Ton mehr nach (Bild schon weit voraus), den Rest spielen – danach läuft das Bild allein weiter.
+                    val enough = synchronized(lock) {
+                        audioAheadLocked() >= resumeBufferUs() || inputEnded || audioMissing(SystemClock.elapsedRealtime())
+                    }
+                    if (enough) {
+                        owned(gen) { setBuffering(false) }
+                        break
+                    }
+                }
+                Thread.sleep(20)
+            }
+            if (!alive(gen)) return
+            ensurePlaying(t)
+            pathOutputs++
+            if (measured) {
+                // Fehlt Ton im Strom oder kommt er doppelt, wieder zu seiner Zeit spielen – sonst liefen Bild und Ton ab hier auseinander.
+                val offUs = drift.check(ptsUs, SystemClock.elapsedRealtime())
+                val frameBytes = 2 * t.channelCount.coerceAtLeast(1)
+                if (offUs < 0) return
+                if (offUs > 0) {
+                    DnaLog.i(TAG, "Ton: ${offUs / 1000} ms fehlen im Strom – mit Stille gefüllt")
+                    var left = offUs * rate / 1_000_000L
+                    while (left > 0 && alive(gen)) {
+                        val n = minOf(left, rate / 20L).toInt().coerceAtLeast(1)
+                        push(t, ByteBuffer.allocate(n * frameBytes), ptsUs)
+                        drift.wrote(n)
+                        left -= n
+                    }
+                }
+                drift.wrote(data.remaining() / frameBytes)
+            }
+            push(t, data, ptsUs)
             // Spielt die Tonausgabe überhaupt? (Durchreichen an ein Gerät, das das Format doch nicht kann: Daten gehen
             // hinein, aber die Wiedergabe steht.)
             val since = playingSinceMs
             if (since > 0 && !paused && !buffering && !catchUpHold && SystemClock.elapsedRealtime() - since > stallLimitMs(t) &&
                 t.playState == AudioTrack.PLAYSTATE_PLAYING && (t.playbackHeadPosition.toLong() and 0xFFFFFFFFL) == 0L
             ) throw AudioPathFailed("Tonausgabe spielt nicht")
+            if (passthroughMode && !worksNoted && since > 0 && SystemClock.elapsedRealtime() - since > PASSTHROUGH_WORKS_MS) {
+                worksNoted = true
+                codecTrack?.codec?.let(::passthroughEncoding)?.let(receiver::works)
+            }
         }
         fun drainAudio(d: MediaCodec) {
             while (alive(gen)) {
@@ -3070,6 +3542,8 @@ class DnaEngineCore(
         fun giveUp(message: String) {
             releaseAll()
             if (!alive(gen)) return
+            // Nur der Ton stellt das Tempo nach (siehe [updateCatchUp]): nicht verlangsamt weiterlaufen.
+            if (catchUp != 1f) setCatchUp(1f)
             listener.onInfo(message)
             DnaLog.w(TAG, message)
             owned(gen) {
@@ -3102,15 +3576,8 @@ class DnaEngineCore(
                 }
                 wasPassthrough -> {
                     avoidPassthrough = true
-                    // Für die ganze Sitzung abschalten nur bei echtem Fehler oder wiederholtem Hängen – nicht wegen eines
-                    // einzelnen langsamen HDMI-Umschaltens (sonst kam danach bis zum App-Neustart nie wieder Dolby).
-                    codec?.let { c ->
-                        passthroughEncoding(c)?.let { enc ->
-                            val stalls = (passthroughStalls[enc] ?: 0) + 1
-                            passthroughStalls[enc] = stalls
-                            if (hard || stalls >= 2) passthroughCache[enc] = false
-                        }
-                    }
+                    // Auch für die nächsten Sender nur bei echtem Fehler oder wiederholtem Hängen, und nur für eine Weile.
+                    codec?.let(::passthroughEncoding)?.let { receiver.failed(it, hard, SystemClock.elapsedRealtime()) }
                     listener.onInfo("Durchreichen an den Receiver klappt nicht ($reason) – Ton wird im Gerät dekodiert")
                 }
                 wasDevice -> {
@@ -3123,6 +3590,7 @@ class DnaEngineCore(
         }
         try {
             while (alive(gen)) {
+                var gone = false
                 val sample = synchronized(lock) {
                     var emptySince = 0L
                     while (alive(gen) && (audioQueue.isEmpty() || !startBufferReachedLocked(forAudio = true))) {
@@ -3133,30 +3601,63 @@ class DnaEngineCore(
                         // Vorrat leer (nicht am Ende): anhalten, bis wieder genug da ist – aber erst, wenn die Lücke
                         // länger dauert, als die Tonausgabe noch Vorrat hat. Kurze Lücken im Datenstrom (Netz-Schwankung)
                         // überbrückt sie; früher stand das Bild dann gleich für Sekunden.
-                        if (started && audioQueue.isEmpty() && !buffering) {
+                        if (videoLeads()) followVideo()
+                        else if (started && audioQueue.isEmpty()) {
                             val now = SystemClock.elapsedRealtime()
                             if (emptySince == 0L) emptySince = now
-                            else if (now - emptySince >= UNDERRUN_GRACE_MS) {
+                            // Kein Ton, aber reichlich Bild: nicht puffern, sondern den Rest ausspielen und ohne Ton weiter.
+                            if (audioMissing(now)) {
+                                if (buffering || now - emptySince >= UNDERRUN_GRACE_MS) {
+                                    gone = true
+                                    break
+                                }
+                            } else if (!buffering && now - emptySince >= UNDERRUN_GRACE_MS) {
                                 setBuffering(true)
                                 noteStall()
                             }
                         }
-                        lock.wait(if (emptySince > 0L && !buffering) 20 else 50)
+                        lock.wait(if (emptySince > 0L && !buffering || videoEmptySince > 0L) 20 else 50)
                     }
                     // Inzwischen gespult oder umgeschaltet: Der Vorrat gehört schon dem nächsten Strom.
-                    if (gen != generation) return@synchronized null
+                    if (gen != generation || gone) return@synchronized null
                     audioCollecting = false
                     // Weiter erst mit genug Ton (der Ton treibt die Uhr): Mit genug Bild, aber ohne Ton war der Vorrat gleich
                     // wieder leer – Fire TV 14.11.: 2348 Ruckler in 13 h bei nur 50 Neuverbindungen.
-                    if (buffering && started && (audioAheadLocked() >= resumeBufferUs() || inputEnded)) setBuffering(false)
+                    if (buffering && started && !videoLeads() && (audioAheadLocked() >= resumeBufferUs() || inputEnded)) setBuffering(false)
                     audioQueue.removeFirstOrNull()?.also { queuedBytes -= it.data.size; lock.notifyAll() }
                 }
+                if (gone) {
+                    playOut()
+                    // Kam inzwischen doch noch etwas?
+                    if (!alive(gen) || paused || synchronized(lock) { audioQueue.isNotEmpty() }) continue
+                    letVideoRunOn("setzt aus, ${synchronized(lock) { ((videoQueue.lastOrNull()?.timeUs ?: 0L) - clock.nowUs()) / 1000 }} ms Bild im Vorrat")
+                    continue
+                }
                 if (sample == null) {
-                    if (inputEnded) Thread.sleep(50)
+                    if (inputEnded) {
+                        // Die Tonspur ist kürzer als das Bild: Die Uhr stünde sonst am Ende des Tons, der Film kurz vor Schluss.
+                        if (started && !joinLate && !paused && !tunnelActive && clock.audio != null && videoTrack != null && videoEnabled &&
+                            lastSampleUs != Long.MIN_VALUE && lastMediaUs - (lastSampleUs + lastSampleDurUs) > 300_000
+                        ) {
+                            playOut()
+                            if (alive(gen) && !paused) letVideoRunOn("zu Ende, das Bild geht noch weiter")
+                        }
+                        synchronized(lock) { if (gen == generation) followVideo() }
+                        Thread.sleep(50)
+                    }
                     continue
                 }
                 updateCatchUp()
-                if (sample.track != audioTrack) continue // Ton aufgegeben oder Spur gewechselt
+                updateFilmPace()
+                // Ton aufgegeben. (Nach einem Wechsel der Spur steht im Vorrat nur, was noch gespielt werden soll.)
+                if (audioTrack == null) continue
+                // Tempo geändert: Braucht es eine andere Art Tonausgabe? Dann neu anlegen und an der laufenden Uhr einsteigen.
+                if (!live && format != null && if (speedNeedsStereo()) passthroughMode || (track?.channelCount ?: 0) > 2 else openedForSpeed) {
+                    DnaLog.i(TAG, "Ton: neue Tonausgabe fürs Tempo ${"%.1f".format(java.util.Locale.GERMANY, playSpeed * 100)} %")
+                    releaseAll()
+                    format = null
+                    joinLate = clock.started
+                }
                 val f = sample.audio ?: AudioInfo(sample.track.sampleRate, sample.track.channels, 0, sample.track.csd.firstOrNull())
                 val durUs = if (f.samplesPerFrame > 0 && f.sampleRate > 0) f.samplesPerFrame * 1_000_000L / f.sampleRate else sample.durationUs
                 // Vor der Spulstelle: Ton überspringen.
@@ -3170,16 +3671,51 @@ class DnaEngineCore(
                     val from = videoStartUs
                     if (from != Long.MIN_VALUE && sample.timeUs + durUs <= from) continue
                 }
-                // Bild läuft schon ohne Ton (Wechsel des Tonwegs, Ton kam zu spät): an der laufenden Uhr einsteigen.
-                if ((joinLate || audioLate) && clock.started && clock.audio == null) {
-                    if (sample.timeUs + durUs < clock.nowUs()) continue
+                if (started && format != null && clock.audio != null && lastSampleUs != Long.MIN_VALUE && !tunnelActive) {
+                    val endUs = lastSampleUs + lastSampleDurUs
+                    // Andere Spur oder anderes Format: erst den alten Ton zu Ende spielen. Sonst spränge die Uhr um das vor, was die alte
+                    // Tonausgabe noch hatte.
+                    if (f != format || sample.track != codecTrack) {
+                        playOut()
+                        releaseAll()
+                        format = null
+                        joinLate = clock.started
+                    } else if (videoTrack != null && videoEnabled && sample.timeUs - endUs > (if (passthroughMode) PASSTHROUGH_GAP_US else JUMP_US) &&
+                        (sample.timeUs - endUs <= JUMP_US ||
+                            synchronized(lock) { AudioGap.coveredByVideo(videoQueue.asSequence().map { it.timeUs }, endUs, sample.timeUs) })
+                    ) {
+                        // Nur der Ton hat eine Lücke, das Bild läuft durch: kein Zeitsprung. (Kürzere füllt dekodierter Ton mit Stille.)
+                        playOut()
+                        if (alive(gen)) letVideoRunOn("Lücke von ${(sample.timeUs - endUs) / 1000} ms")
+                    }
+                }
+                // Bild läuft schon ohne Ton (Lücke im Ton, Wechsel des Tonwegs, Ton kam zu spät): an der laufenden Uhr einsteigen.
+                val joining = (joinLate || audioLate) && clock.started && clock.audio == null
+                if (joining) {
+                    val nowUs = clock.nowUs()
+                    if (sample.timeUs + durUs < nowUs) {
+                        noteBehind(nowUs - sample.timeUs)
+                        continue
+                    }
+                    // Was in der alten Tonausgabe noch lag, ist weg: Das Bild läuft weiter, der Ton setzt an der richtigen Stelle ein.
+                    awaitTurn(sample.timeUs)
+                    if (!alive(gen)) break
+                    // Inzwischen von Hand auf eine andere Spur gewechselt: Diese Probe gehört noch zur alten.
+                    if (sample.track != audioTrack && synchronized(lock) { audioQueue.firstOrNull()?.track } == audioTrack) continue
                 }
                 joinLate = false
+                if (audioAway) {
+                    audioAway = false
+                    DnaLog.i(TAG, "Ton: wieder da")
+                }
                 if (buffering && started) {
                     owned(gen) { if (audioAheadLocked() >= resumeBufferUs() || inputEnded) setBuffering(false) }
                 }
                 // Zeitsprung im Ton (Live: Neuverbinden, Werbeeinblendung): Uhr neu, Ton neu anlegen.
-                if (live && lastSampleUs != Long.MIN_VALUE && kotlin.math.abs(sample.timeUs - (lastSampleUs + lastSampleDurUs)) > JUMP_US) owned(gen) { clock.reset() }
+                // Nach einer Lücke, in der das Bild weiterlief, passt der Ton zur Uhr: kein Sprung.
+                if (live && lastSampleUs != Long.MIN_VALUE && kotlin.math.abs(sample.timeUs - (lastSampleUs + lastSampleDurUs)) > JUMP_US &&
+                    !(joining && kotlin.math.abs(sample.timeUs - clock.nowUs()) <= JUMP_US)
+                ) owned(gen) { clock.reset() }
                 lastSampleUs = sample.timeUs
                 lastSampleDurUs = durUs
                 if (epoch != clock.epoch) {
@@ -3203,6 +3739,7 @@ class DnaEngineCore(
                         outRate = 0
                         val codec = sample.track.codec
                         passthroughMode = false
+                        openedForSpeed = false
                         pathSinceMs = SystemClock.elapsedRealtime()
                         pathInputs = 0
                         pathOutputs = 0
@@ -3213,7 +3750,7 @@ class DnaEngineCore(
                                 outChannels = f.channels.coerceAtLeast(1)
                                 openPcm(outRate, outChannels)
                             }
-                            !avoidPassthrough && shouldPassThrough(codec) -> {
+                            !avoidPassthrough && shouldPassThrough(codec) && !speedNeedsStereo().also { if (it) openedForSpeed = true } -> {
                                 passthroughMode = true
                                 audioDecoderName = "Durchreichen an Receiver ($codec)"
                                 outRate = f.sampleRate.takeIf { it > 0 } ?: 48_000
@@ -3795,6 +4332,12 @@ class DnaEngineCore(
         private const val DETACH_WAIT_MS = 2_000L
         /** Abbruch, weil der Decoder des Geräts blockiert ist – Wiederholen ändert daran nichts, nur ein Neustart. */
         const val DECODER_HUNG = "Bild-Decoder des Geräts hängt"
+        /** So viele Nachfragen (je 1 s) ohne Antwort des Bild-Threads gelten als Hänger, auch ohne laufende Freigabe. */
+        private const val STUCK_TICKS = 15
+        /** Eine Tonausgabe hat das Tempo für Filme an 50 Hz nicht angenommen (siehe [setTrackSpeed]). */
+        @Volatile private var paceRefused = false
+        /** Nur für den Rundgang: den Emulator und seine Decoder behandeln wie einen Fire TV. */
+        @Volatile internal var emulatorCounts = false
         /** So lange läuft die Freigabe des vorigen Bild-Decoders schon (ms), 0 = keine (Rundgang, Bericht). */
         fun decoderReleaseMs(): Long = decoderReleases.oldestMs()
         /** So lange höchstens auf die Freigabe warten, ehe der neue Decoder trotzdem angelegt wird. */
@@ -3828,6 +4371,7 @@ class DnaEngineCore(
          */
         @Volatile private var softVideoKnown: Boolean? = null
         private val softVideoAllowed: Boolean get() {
+            if (emulatorCounts) return false
             softVideoKnown?.let { return it }
             val ctx = appContext ?: return false
             if (isTv) return false.also { softVideoKnown = it }
@@ -3838,18 +4382,28 @@ class DnaEngineCore(
         }
 
         /**
-         * Notlösung, wenn der Decoder des Geräts hängt oder nur leere Bilder liefert: auf Handys bis Full HD selbst dekodieren.
-         * Nicht auf Fernseher-Sticks: Volle Last auf allen Kernen macht ein Gerät noch wärmer, das ohnehin neu starten muss.
+         * Notlösung, wenn der Decoder des Geräts hängt oder nur leere Bilder liefert: bis Full HD selbst dekodieren. Auf
+         * Fernseher-Sticks erst, wenn auch ein Neustart der App nicht half (siehe [hardwareBlocked]): nicht ganz so flüssig, aber
+         * mit Bild – und der hängende Decoder bleibt unberührt, der sonst die ganze Bildausgabe mitreißt.
          */
-        internal fun emergencySoftwareSupported(cfg: VideoConfig): Boolean = !isTv &&
-            (softVideoSupported(cfg) || NativeVideo.supports(cfg.mime) && cfg.width.toLong() * cfg.height <= 1920L * 1088)
+        internal fun emergencySoftwareSupported(cfg: VideoConfig): Boolean =
+            softVideoSupported(cfg) || NativeVideo.supports(cfg.mime) && cfg.width.toLong() * cfg.height <= 1920L * 1088
+
+        /** In dieser App-Sitzung den Decoder des Geräts nicht mehr anfassen (er hängt, und die App kann gerade nicht neu starten). */
+        @Volatile var blockHardware = false
+
+        /** Decoder des Geräts gesperrt: für diese Sitzung oder bis zum Neustart des Geräts. */
+        fun hardwareBlocked(): Boolean = blockHardware || appContext?.let { de.ayutv.player.DecoderQuarantine.active(it) } == true
+
+        /** Hängt gerade ein Decoder (auch der eines schon geschlossenen Players)? */
+        val decoderHangs: Boolean get() = decoderReleases.hung
 
         /**
-         * Auf Fernseher-Sticks nur für H.264 mit 10 Bit bis Full HD: Das kann dort kein Decoder im Gerät (es gäbe gar kein
-         * Bild), und in dieser Größe reicht die Rechenleistung meist.
+         * Auf Fernseher-Sticks nur, was dort kein Decoder im Gerät kann: H.264 mit 10 Bit und die alten Formate aus AVI
+         * ([NativeVideo.preferred]), bis Full HD – in dieser Größe reicht die Rechenleistung meist.
          */
         internal fun softVideoSupported(cfg: VideoConfig): Boolean = NativeVideo.supports(cfg.mime) &&
-            (softVideoAllowed || cfg.h264HighProfile && cfg.width.toLong() * cfg.height <= 1920L * 1088)
+            (softVideoAllowed || (cfg.h264HighProfile || NativeVideo.preferred(cfg.mime)) && cfg.width.toLong() * cfg.height <= 1920L * 1088)
 
         /** Kann das eingebaute Display HDR10 zeigen (Handy mit HDR-Bildschirm)? */
         fun displayHdr10(): Boolean = runCatching {
@@ -3911,6 +4465,16 @@ class DnaEngineCore(
                 if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
             }.getOrDefault(0L)
             ctx.getSharedPreferences("dna_decoders_$version", android.content.Context.MODE_PRIVATE)
+        }
+
+        /** Rechnet ein Decoder Halbbilder selbst um (siehe [InterlaceFlow])? Je Decoder und Art, für diese App-Sitzung. */
+        private val convertsFields = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+        /** Welches Halbbild ist [data] (0 oben, 1 unten), null = Vollbild oder nicht erkennbar. */
+        private fun fieldParity(cfg: VideoConfig, data: ByteArray): Int? {
+            if (!cfg.interlaced || cfg.mime != Codec.H264.mime) return null
+            val sps = cfg.h264Info ?: return null
+            return runCatching { H264Sps.fieldParity(data, sps) }.getOrNull()
         }
 
         private fun rememberVariant(key: String, variant: Int) {
@@ -3993,6 +4557,8 @@ class DnaEngineCore(
         private const val FIRST_SPEED_WINDOW_MS = 1_000L
         /** Sprung zum Schlüsselbild: so weit (µs) darf es nach der Uhr liegen (der Decoder braucht bis zum ersten Bild). */
         private const val SKIP_AHEAD_US = 300_000L
+        /** Decoder frisch anlegen ([restartAtClock]): so viel länger als beim Sprung dauert es bis zum ersten Bild (µs). */
+        private const val RESTART_AHEAD_US = 700_000L
         /**
          * So lange (ns) und mindestens so viele Bilder hinein beim Auslassen, ohne dass eins ohne Bezug dabei war: Der Strom hat
          * keine, das Auslassen hilft nicht (die Zahl, damit ein leerer Vorrat nicht als „keine“ gilt).
@@ -4020,6 +4586,16 @@ class DnaEngineCore(
         private const val SMOOTH_STEPS = 16
         /** So lange darf der Ton-Vorrat leer sein, bevor gepuffert wird (die Tonausgabe hat ~250 ms Vorrat). */
         private const val UNDERRUN_GRACE_MS = 200L
+        /** So lange muss das Durchreichen laufen, damit frühere Hänger vergessen sind. */
+        private const val PASSTHROUGH_WORKS_MS = 60_000L
+        /** Durchreichen: Ab so viel fehlendem Ton neu ansetzen (dekodierter Ton: siehe [AudioDrift]). */
+        private const val PASSTHROUGH_GAP_US = 500_000L
+        /** So lange wartet der Ton nach einer Lücke höchstens auf seine Stelle; mehr ist eine andere Zeitrechnung. */
+        private const val JOIN_WAIT_MAX_US = 60_000_000L
+        /** Ton nach einer Lücke dauernd hinter der Uhr: nach dieser Zeit wartet das Bild auf ihn, höchstens so lange bzw. so viel. */
+        private const val BEHIND_MS = 3_000L
+        private const val BEHIND_MAX_US = 10_000_000L
+        private const val BEHIND_WAIT_MAX_MS = 12_000L
         /** Live: nach einem leeren Vorrat weiter ab so viel Vorrat. */
         private const val LIVE_REBUFFER_US = 1_500_000L
         /** Live ohne bekannte Hänger: Start ab so viel Vorrat (schnelles Umschalten). */
@@ -4107,9 +4683,8 @@ class DnaEngineCore(
             else -> null
         }
 
-        private val passthroughCache = java.util.concurrent.ConcurrentHashMap<Int, Boolean>()
-        /** Je Format: wie oft das Durchreichen in dieser Sitzung nur hing (ohne Fehler). */
-        private val passthroughStalls = java.util.concurrent.ConcurrentHashMap<Int, Int>()
+        /** Was der Receiver annimmt (mit Verfallszeit); erfährt vom [FrameRateMatcher][de.ayutv.player.FrameRateMatcher], wann HDMI umschaltet. */
+        val receiver = ReceiverMemory()
 
         /** Die letzten Meldungen der Engine (für den Fehlerbericht). */
         fun journal(): List<String> = DnaLog.journal()
@@ -4132,7 +4707,7 @@ class DnaEngineCore(
         // Erst merken, wenn der App-Kontext da ist: Früh abgefragt (vor dem ersten Player) blieb sonst „kein Fernseher“
         // bzw. „kein Software-Decoder“ für den ganzen Lauf stehen.
         @Volatile private var isTvKnown: Boolean? = null
-        private val isTv: Boolean get() = isTvKnown ?: appContext?.let { ctx ->
+        private val isTv: Boolean get() = emulatorCounts || isTvKnown ?: appContext?.let { ctx ->
             runCatching { ctx.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK) }.getOrDefault(false)
                 .also { isTvKnown = it }
         } ?: false
@@ -4151,7 +4726,7 @@ class DnaEngineCore(
         @Volatile var appContext: android.content.Context? = null
             set(value) {
                 field = value
-                passthroughCache.clear()
+                receiver.forget()
             }
 
         /**
@@ -4171,9 +4746,8 @@ class DnaEngineCore(
             return plug.getIntArrayExtra(android.media.AudioManager.EXTRA_ENCODINGS)?.contains(encoding) == true
         }
 
-        fun passthroughSupported(encoding: Int): Boolean = passthroughCache.getOrPut(encoding) {
-            if (android.os.Build.VERSION.SDK_INT < 29) return@getOrPut legacyPassthrough(encoding)
-            runCatching {
+        fun passthroughSupported(encoding: Int): Boolean = receiver.supported(encoding, SystemClock.elapsedRealtime()) {
+            if (android.os.Build.VERSION.SDK_INT < 29) legacyPassthrough(encoding) else runCatching {
                 AudioTrack.isDirectPlaybackSupported(
                     AudioFormat.Builder().setEncoding(encoding).setSampleRate(48_000).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build(),
                     ATTRIBUTES,
@@ -4223,7 +4797,7 @@ class DnaEngineCore(
                 }
             }.getOrDefault(true)
             val ordered = (hardware + hardwareUnlisted).let { hw -> if (tenBit) hw.sortedBy { if (canMain10(it)) 0 else 1 } else hw } +
-                software.filter { !tenBit || canMain10(it) }
+                software.filter { !tenBit || canMain10(it) || emulatorCounts }
             // Zweitnamen desselben Decoders (OMX.MTK… = c2.mtk… auf Android 10+) nur einmal: sonst scheitert er doppelt.
             return ordered.distinctBy { if (android.os.Build.VERSION.SDK_INT >= 29) it.canonicalName else it.name }.map { it.name }
         }
@@ -4258,7 +4832,7 @@ class DnaEngineCore(
             }
         }
 
-        fun isHardwareName(name: String): Boolean =
+        fun isHardwareName(name: String): Boolean = emulatorCounts ||
             codecList.firstOrNull { it.name == name }?.let(::isHardware) ?: !(name.startsWith("OMX.google.") || name.startsWith("c2.android."))
 
         private fun isHardware(info: MediaCodecInfo): Boolean =

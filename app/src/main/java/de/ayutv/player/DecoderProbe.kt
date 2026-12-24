@@ -8,6 +8,7 @@ import android.media.MediaFormat
 import android.os.Build
 import android.os.SystemClock
 import android.view.Surface
+import de.ayutv.player.dna.engine.DnaEngineCore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -112,6 +113,9 @@ object DecoderProbe {
             // Erst ab einem Schlüsselbild (wie ein Player nach dem Einstieg).
             while (extractor.sampleTrackIndex >= 0 && (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) == 0) extractor.advance()
             if (extractor.sampleTrackIndex < 0) return "kein Schlüsselbild in den geladenen Daten"
+            // Hängt der Decoder, keinen weiteren daneben anlegen – auch nicht zum Testen.
+            DnaEngineCore.decoderReleases.await(5_000)
+            if (DnaEngineCore.decoderHangs || DnaEngineCore.hardwareBlocked()) return "ausgelassen, der Bild-Decoder des Geräts hängt"
             val name = MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(format)
             val c = if (name != null) MediaCodec.createByCodecName(name) else MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
             codec = c
@@ -177,8 +181,10 @@ object DecoderProbe {
             val at = SystemClock.elapsedRealtime() - t0
             return "✗ ${e.javaClass.simpleName} nach $at ms, $output Bilder aus $queued (${e.message.orEmpty().take(60)})"
         } finally {
-            runCatching { codec?.stop() }
-            runCatching { codec?.release() }
+            DnaEngineCore.decoderReleases.track {
+                runCatching { codec?.stop() }
+                runCatching { codec?.release() }
+            }
             runCatching { surface?.release() }
             runCatching { texture?.release() }
             runCatching { extractor.release() }

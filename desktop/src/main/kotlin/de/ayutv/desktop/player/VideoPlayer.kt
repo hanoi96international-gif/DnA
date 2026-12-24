@@ -296,9 +296,13 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
 
     fun seekBy(deltaMs: Long) {
         val e = engine ?: return
-        val target = (e.positionUs / 1000 + deltaMs).coerceIn(0, maxOf(0, durationMs - 1_000))
-        seekTo(target)
+        // Länge unbekannt: früher sprang der Film dann an den Anfang.
+        val end = if (durationMs > 0) maxOf(0, durationMs - 1_000) else Long.MAX_VALUE
+        seekTo((e.positionUs / 1000 + deltaMs).coerceIn(0, end))
     }
+
+    /** Lässt sich der laufende Film spulen? */
+    val seekable: Boolean get() = engine?.seekable == true
 
     fun seekTo(ms: Long) {
         val e = engine ?: return

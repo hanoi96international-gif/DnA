@@ -30,7 +30,14 @@ class Store(val dir: File) {
         val channels: List<Channel> = emptyList(),
         val movies: List<Movie> = emptyList(),
         val series: List<Series> = emptyList(),
-    )
+    ) {
+        /** Jeder Schlüssel nur einmal (siehe [uniqueKeys]). */
+        fun unique() = Content(
+            uniqueKeys(channels, { it.key }, { it.group }) { c, key -> c.copy(key = key) },
+            uniqueKeys(movies, { it.key }, { it.category }) { m, key -> m.copy(key = key) },
+            uniqueKeys(series, { it.key }, { it.category }) { s, key -> s.copy(key = key) },
+        )
+    }
 
     private val _playlists = MutableStateFlow<List<Playlist>>(emptyList())
     val playlists: StateFlow<List<Playlist>> = _playlists.asStateFlow()
@@ -173,7 +180,7 @@ class Store(val dir: File) {
      */
     fun alternatives(channel: Channel): List<Channel> =
         ChannelVariants.alternatives(
-            channel, _content.value[channel.playlistId]?.channels.orEmpty(), { it.name }, { it.playlistId }, { a, b -> a.key == b.key },
+            channel, _content.value[channel.playlistId]?.channels.orEmpty(), { it.name }, { it.playlistId }, { a, b -> a.key == b.key || a.url == b.url },
             score = { de.ayutv.data.parse.ChannelQuality.score(it.key, it.name) },
         )
 
@@ -279,6 +286,9 @@ class Store(val dir: File) {
 
     // ---------------------------------------------------------------- Ändern (Nutzer)
 
+    // Gesperrt: Sonst schrieb von zwei gleichzeitigen Änderungen (Oberfläche, Aufnahmen, Abgleich) die ältere zuletzt, und
+    // beim Profilwechsel konnte der Stand des alten Profils in der Datei des neuen landen.
+    @Synchronized
     fun updateUser(transform: (UserData) -> UserData) {
         _user.update(transform)
         save(userFile(_profile.value), UserData.serializer(), _user.value)
@@ -455,9 +465,10 @@ class Store(val dir: File) {
     }
 
     fun setContent(playlistId: Long, content: Content) {
-        rescueKeys(_content.value[playlistId]?.channels.orEmpty(), content.channels)
-        _content.update { it + (playlistId to content) }
-        save("content-$playlistId.json.gz", Content.serializer(), content)
+        val unique = content.unique()
+        rescueKeys(_content.value[playlistId]?.channels.orEmpty(), unique.channels)
+        _content.update { it + (playlistId to unique) }
+        save("content-$playlistId.json.gz", Content.serializer(), unique)
     }
 
     fun setGuide(guide: Map<String, List<Programme>>) {
@@ -518,6 +529,7 @@ class Store(val dir: File) {
     }
 
     /** Zu Profil [id] wechseln; false bei falscher PIN. */
+    @Synchronized
     fun switchProfile(id: Long, pin: String = ""): Boolean {
         val target = _profiles.value.firstOrNull { it.id == id } ?: return false
         if (target.pin.isNotEmpty() && target.pin != pin) return false
@@ -537,7 +549,7 @@ class Store(val dir: File) {
         _profiles.value = read(PROFILES, ListSerializer(Profile.serializer())) ?: listOf(Profile(0, "Ich"))
         _profile.value = _profiles.value.firstOrNull { it.id == (read(CURRENT_PROFILE, Long.serializer()) ?: 0L) }?.id ?: 0L
         _user.value = read(userFile(_profile.value), UserData.serializer()) ?: UserData()
-        _content.value = _playlists.value.mapNotNull { p -> read("content-${p.id}.json.gz", Content.serializer())?.let { p.id to it } }.toMap()
+        _content.value = _playlists.value.mapNotNull { p -> read("content-${p.id}.json.gz", Content.serializer())?.let { p.id to it.unique() } }.toMap()
         // Vergangenes nicht wieder laden.
         val now = System.currentTimeMillis()
         rawGuide = read(GUIDE, MapSerializer(String.serializer(), ListSerializer(Programme.serializer())))
@@ -597,6 +609,27 @@ class Store(val dir: File) {
         /** Datenordner: unter Windows %APPDATA%\DnA-TV, sonst ~/.dna-tv. */
         fun defaultDir(): File =
             System.getenv("APPDATA")?.let { File(it, "DnA-TV") } ?: File(System.getProperty("user.home"), ".dna-tv")
+    }
+}
+
+/**
+ * Manche Anbieter führen denselben Sender oder Film mehrfach. Listen brauchen eindeutige Schlüssel, sonst stürzt die App beim
+ * Anzeigen ab: Steht er in einer weiteren Gruppe, bekommt er dort einen eigenen Schlüssel; in derselben Gruppe entfällt der zweite.
+ */
+internal fun <T> uniqueKeys(items: List<T>, key: (T) -> String, group: (T) -> String, withKey: (T, String) -> T): List<T> {
+    val used = HashSet<String>(items.size * 2)
+    val places = HashSet<Pair<String, String>>()
+    val duplicates = items.filterNotTo(HashSet()) { used.add(key(it)) }.mapTo(HashSet()) { key(it) }
+    if (duplicates.isEmpty()) return items
+    val first = HashSet<String>()
+    return items.mapNotNull { item ->
+        val k = key(item)
+        when {
+            k !in duplicates -> item
+            !places.add(k to group(item)) -> null
+            first.add(k) -> item
+            else -> withKey(item, "$k@${group(item)}")
+        }
     }
 }
 

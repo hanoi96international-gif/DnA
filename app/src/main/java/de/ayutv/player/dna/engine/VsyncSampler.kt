@@ -49,6 +49,12 @@ internal object VsyncSampler : Choreographer.FrameCallback {
         if (keep) runCatching { choreographer?.postFrameCallback(this) }
     }
 
+    /** Bildwechsel je Sekunde, 0 = unbekannt – auch bevor der erste Bildwechsel gemessen ist. */
+    fun displayHz(): Float {
+        val period = periodNs.takeIf { it > 0 && System.nanoTime() - lastVsyncNs < 5_000_000_000L } ?: displayPeriodNs()
+        return if (period > 0) (1e9 / period).toFloat() else 0f
+    }
+
     private fun displayPeriodNs(): Long {
         val rate = runCatching {
             val context = DnaEngineCore.appContext ?: return@runCatching 0f

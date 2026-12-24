@@ -63,7 +63,7 @@ object DeviceCheck {
         if (!settings.translationEnabled) return "Übersetzung: aus"
         val target = settings.lastTranslationTarget.ifEmpty { settings.subtitleLanguage }
         val installed = File(context.filesDir, "mt").listFiles().orEmpty().any { it.isDirectory && it.name.endsWith("-$target") }
-        if (!installed) return "Übersetzung: noch kein Modell für ${Languages.label(target)} geladen (Einstellungen → Untertitel → Übersetzer testen)"
+        if (!installed) return "Übersetzung: noch kein Modell für ${Languages.label(target)} geladen (Einstellungen → Netz & Daten → Prüfen & Testen → Übersetzer testen)"
         val remote = Translators.remote
         return runCatching {
             val loadStart = SystemClock.elapsedRealtime()

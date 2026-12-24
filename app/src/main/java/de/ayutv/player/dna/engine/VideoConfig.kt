@@ -21,16 +21,62 @@ data class VideoConfig(
     val dvProfile: Int? = null,
     /** H.264: Farbabtastung (chroma_format_idc: 1 = 4:2:0, 2 = 4:2:2, 3 = 4:4:4). */
     val chroma: Int = 1,
+    /**
+     * Breite eines Bildpunkts geteilt durch seine Höhe: Sender in SD (720×576) und manche Filme haben breitere als hohe. Bisher
+     * blieb das unbeachtet, solche Bilder waren gestaucht.
+     */
+    val pixelAspect: Float = 1f,
 ) {
     /** H.264 mit 10 Bit oder feinerer Farbabtastung (High 10, 4:2:2, 4:4:4): kann kaum ein Decoder im Gerät. */
     val h264HighProfile: Boolean get() = mime == Codec.H264.mime && (bitDepth > 8 || chroma > 1)
+
+    /** H.264: der gelesene Parametersatz (für die Köpfe der einzelnen Bilder), null = nicht lesbar. */
+    internal val h264Info: H264Sps.Info? by lazy(LazyThreadSafetyMode.PUBLICATION) { csd0?.takeIf { mime == Codec.H264.mime }?.let(H264Sps::infoIn) }
 
     companion object {
         /**
          * Aus der Spur (MKV/MP4: Parametersätze im Container) oder, wenn dort nichts steht, aus dem Schlüsselbild.
          * VP8/VP9/AV1/MPEG-4 brauchen keine Parametersätze vorab (AV1/MPEG-4: optional aus dem Container).
          */
-        fun forTrack(track: Track, keyframe: ByteArray): VideoConfig? {
+        fun forTrack(track: Track, keyframe: ByteArray): VideoConfig? =
+            describe(track, keyframe)?.copy(pixelAspect = pixelAspect(track, keyframe) ?: 1f)
+
+        /** Seitenverhältnis der Bildpunkte: laut Container, sonst laut Strom; null, wenn in diesem Bild nichts dazu steht. */
+        fun pixelAspect(track: Track, keyframe: ByteArray): Float? {
+            if (track.pixelAspect > 0f) return track.pixelAspect
+            // Die Angaben stehen ganz am Anfang des Schlüsselbildes.
+            val head = if (keyframe.size > ASPECT_HEAD) keyframe.copyOf(ASPECT_HEAD) else keyframe
+            val header = track.csd.firstOrNull()
+            return runCatching {
+                when (track.codec) {
+                    Codec.H264 -> (sps(head) ?: header?.let(::sps))?.let { H264Sps.info(it).pixelAspect }
+                    Codec.MPEG2_VIDEO -> mpeg2Aspect(head)
+                    Codec.MPEG4_VIDEO -> Mpeg4.pixelAspect(head) ?: header?.let(Mpeg4::pixelAspect)
+                    else -> null
+                }
+            }.getOrNull()?.takeIf { it in 0.4f..2.5f }
+        }
+
+        private fun sps(annexB: ByteArray): ByteArray? = nalUnits(annexB).firstOrNull { it.isNotEmpty() && it[0].toInt() and 0x1F == 7 }
+
+        /** MPEG-2 nennt das Format des ganzen Bildes (4:3, 16:9), nicht das der Bildpunkte. */
+        private fun mpeg2Aspect(d: ByteArray): Float? {
+            val i = d.indexOfSequence(byteArrayOf(0, 0, 1, 0xB3.toByte()))
+            if (i < 0 || i + 7 >= d.size) return null
+            val config = from(Codec.MPEG2_VIDEO, d) ?: return null
+            if (config.width <= 0 || config.height <= 0) return null
+            val picture = when ((d[i + 7].toInt() and 0xF0) shr 4) {
+                2 -> 4f / 3
+                3 -> 16f / 9
+                4 -> 2.21f
+                else -> return 1f
+            }
+            return picture * config.height / config.width
+        }
+
+        private const val ASPECT_HEAD = 4_096
+
+        private fun describe(track: Track, keyframe: ByteArray): VideoConfig? {
             val inBand = if (track.codec == Codec.H264 || track.codec == Codec.HEVC || track.codec == Codec.MPEG2_VIDEO) from(track.codec, keyframe) else null
             // Bittiefe, Halbbilder und Farbabtastung stehen bei MKV/MP4 meist nur im Kopf der Datei. Früher zählte allein das
             // Schlüsselbild – Filme in 10 Bit (4K HDR) galten als 8 Bit, 1080i als Vollbild.
@@ -199,7 +245,70 @@ internal object H264Sps {
 
     fun size(nal: ByteArray): Pair<Int, Int> = info(nal).let { it.width to it.height }
 
-    class Info(val width: Int, val height: Int, val interlaced: Boolean, val bitDepth: Int, val chroma: Int)
+    class Info(
+        val width: Int, val height: Int, val interlaced: Boolean, val bitDepth: Int, val chroma: Int,
+        /** Für die Bildzählung im Bildkopf (siehe [pictureOrderLsb]); [pocLsbBits] = 0: Der Strom zählt anders. */
+        val frameNumBits: Int = 0, val pocLsbBits: Int = 0, val separateColour: Boolean = false,
+        val pixelAspect: Float = 1f,
+    )
+
+    /** Breite zu Höhe der Bildpunkte nach Kennzahl (ISO 14496-10, Tabelle E-1). */
+    private val ASPECTS = floatArrayOf(
+        1f, 1f, 12f / 11, 10f / 11, 16f / 11, 40f / 33, 24f / 11, 20f / 11, 32f / 11, 80f / 33, 18f / 11, 15f / 11, 64f / 33, 160f / 99,
+        4f / 3, 3f / 2, 2f,
+    )
+
+    /** Bildzählung (pic_order_cnt_lsb) aus dem Kopf des Bildteils [slice] (ohne Startcode), null = anders gezählt. */
+    fun pictureOrderLsb(slice: ByteArray, info: Info): Int? {
+        if (info.pocLsbBits == 0) return null
+        val r = ExpGolomb(unescape(slice.copyOf(minOf(slice.size, 40))), 1)
+        r.ue(); r.ue(); r.ue() // first_mb, slice_type, pps id
+        if (info.separateColour) r.bits(2)
+        r.bits(info.frameNumBits)
+        if (info.interlaced && r.bits(1) == 1) r.bits(1)
+        if (slice[0].toInt() and 0x1F == 5) r.ue()
+        return r.bits(info.pocLsbBits)
+    }
+
+    /**
+     * Ist das Bild in [data] (mit Startcodes) nur ein Halbbild (field_pic_flag)? 1080i-Sender schicken die beiden Halbbilder eines
+     * Bildes oft einzeln – meist nur das erste mit Zeitstempel.
+     */
+    fun isField(data: ByteArray, info: Info): Boolean = fieldParity(data, info) != null
+
+    /** Welches Halbbild ist das Bild in [data]: 0 = oberes, 1 = unteres, null = ein Vollbild (siehe [isField]). */
+    fun fieldParity(data: ByteArray, info: Info): Int? {
+        if (!info.interlaced) return null
+        val at = nalAt(data) { it == 1 || it == 5 }
+        if (at < 0) return null
+        val r = ExpGolomb(unescape(data.copyOfRange(at, minOf(data.size, at + 40))), 1)
+        r.ue(); r.ue(); r.ue() // first_mb, slice_type, pps id
+        if (info.separateColour) r.bits(2)
+        r.bits(info.frameNumBits)
+        return if (r.bits(1) == 1) r.bits(1) else null
+    }
+
+    /** Parametersatz aus einem Bild mit Startcodes (nur vor der ersten Scheibe gesucht), null = keiner darin oder kaputt. */
+    fun infoIn(data: ByteArray): Info? {
+        val at = nalAt(data) { it == 7 || it == 1 || it == 5 }
+        if (at < 0 || data[at].toInt() and 0x1F != 7) return null
+        var end = at + 1
+        while (end + 2 < data.size && !(data[end].toInt() == 0 && data[end + 1].toInt() == 0 && data[end + 2].toInt() in 0..1)) end++
+        if (end + 2 >= data.size) end = data.size
+        return runCatching { info(data.copyOfRange(at, end)) }.getOrNull()
+    }
+
+    /** Stelle des ersten NAL-Kopfs, dessen Art [wanted] ist (-1 = keiner). */
+    private inline fun nalAt(data: ByteArray, wanted: (Int) -> Boolean): Int {
+        var i = 0
+        while (i + 3 < data.size) {
+            if (data[i].toInt() == 0 && data[i + 1].toInt() == 0 && data[i + 2].toInt() == 1) {
+                if (wanted(data[i + 3].toInt() and 0x1F)) return i + 3
+                i += 3
+            } else i++
+        }
+        return -1
+    }
 
     fun info(nal: ByteArray): Info {
         val r = ExpGolomb(unescape(nal), 1)
@@ -208,9 +317,10 @@ internal object H264Sps {
         r.ue() // sps id
         var chromaFormat = 1
         var bitDepth = 8
+        var separateColour = false
         if (profile in setOf(100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135)) {
             chromaFormat = r.ue()
-            if (chromaFormat == 3) r.bits(1)
+            if (chromaFormat == 3) separateColour = r.bits(1) == 1
             bitDepth = 8 + maxOf(r.ue(), r.ue())
             r.bits(1)
             if (r.bits(1) == 1) { // scaling matrices
@@ -226,9 +336,10 @@ internal object H264Sps {
                 }
             }
         }
-        r.ue() // log2_max_frame_num
+        val frameNumBits = r.ue() + 4
+        var pocLsbBits = 0
         when (r.ue()) { // pic_order_cnt_type
-            0 -> r.ue()
+            0 -> pocLsbBits = r.ue() + 4
             1 -> {
                 r.bits(1); r.se(); r.se()
                 repeat(r.ue()) { r.se() }
@@ -250,7 +361,16 @@ internal object H264Sps {
             width -= (left + right) * cropX
             height -= (top + bottom) * cropY
         }
-        return Info(width, height, frameMbsOnly == 0, bitDepth, chromaFormat)
+        var aspect = 1f
+        if (r.bits(1) == 1 && r.bits(1) == 1) { // vui_parameters, aspect_ratio_info
+            val code = r.bits(8)
+            if (code == 255) {
+                val w = r.bits(16)
+                val h = r.bits(16)
+                if (w > 0 && h > 0) aspect = w.toFloat() / h
+            } else aspect = ASPECTS.getOrElse(code) { 1f }
+        }
+        return Info(width, height, frameMbsOnly == 0, bitDepth, chromaFormat, frameNumBits, pocLsbBits, separateColour, aspect)
     }
 
     private fun unescape(nal: ByteArray): ByteArray {

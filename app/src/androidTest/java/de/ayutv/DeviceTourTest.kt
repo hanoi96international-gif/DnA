@@ -1727,46 +1727,146 @@ class DeviceTourTest {
             log("dna_leave: 6 Runden, Decoder frei spätestens $slowest ms danach, gewartet: ${waits.ifEmpty { listOf("nie über 200 ms") }}")
             assertTrue("Decoder ließ die Bildfläche nicht los: $stuck", stuck.isEmpty())
         } }
-        // Hängt der Bild-Decoder in der Freigabe: App neu starten und denselben Sender wieder öffnen, aber nicht im Kreis. Den
-        // Prozess wirklich beenden kann nur das Skript (sonst endete dieser Test mit), hier zählt, was der Player verlangt.
+        // Hängt der Bild-Decoder in der Freigabe: erst die App neu starten und denselben Sender wieder öffnen. Hängt er dann wieder,
+        // den Decoder sperren und selbst dekodieren – mit Bild, ohne je wieder einen Decoder des Geräts anzulegen. Den Prozess
+        // wirklich beenden kann nur das Skript (sonst endete dieser Test mit), hier zählt, was der Player verlangt.
         liveChannels.firstOrNull { it.name == "HD Test 50fps" }?.let { hd -> section("dna_hang") {
             val restart = de.ayutv.player.AppRestart
+            val core = de.ayutv.player.dna.engine.DnaEngineCore
             val open = restart.open
+            val end = restart.end
             val asked = java.util.concurrent.LinkedBlockingQueue<android.content.Intent>()
-            val ticket = de.ayutv.player.dna.engine.DnaEngineCore.decoderReleases.begin()
+            val ended = java.util.concurrent.atomic.AtomicInteger()
+            // Die Decoder des Emulators rechnen selbst und können nicht hängen: hier zählen sie wie die eines Fire TV.
+            core.emulatorCounts = true
+            val ticket = core.decoderReleases.begin()
             try {
                 restart.open = { _, intent -> asked.add(intent) }
+                restart.end = { ended.incrementAndGet() }
                 restart.mark(app, 0)
+                de.ayutv.player.DecoderQuarantine.clear(app)
                 Thread.sleep(4_500)
-                fun play(): Pair<android.content.Intent?, String?> {
-                    val scenario = launchPlayer(PlayerActivity.liveIntent(app, hd.key, null))
+                fun play(key: String) = launchPlayer(PlayerActivity.liveIntent(app, key, null))
+                // Ohne den zweiten Versuch von [launchPlayer]: Der Player schließt sich hier von selbst, das zählte sonst doppelt.
+                fun restartAsked(): android.content.Intent? {
+                    Thread.sleep(1_500)
+                    val scenario = ActivityScenario.launch<PlayerActivity>(PlayerActivity.liveIntent(app, hd.key, null))
                     try {
-                        var intent = asked.poll(10, java.util.concurrent.TimeUnit.SECONDS)
-                        val byEngine = intent != null || scenario.read { it.fatalError }
-                        // Der Software-Decoder des Emulators kann nicht hängen, dafür fragt die Engine nicht nach.
-                        if (!byEngine) {
-                            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync {
-                                (container.foreground?.get() as? PlayerActivity)?.onDecoderHung("Rundgang")
-                            }
-                            intent = asked.poll(2, java.util.concurrent.TimeUnit.SECONDS)
-                        }
-                        log("dna_hang: erkannt von ${if (byEngine) "der Engine" else "Hand"}, Neustart ${intent != null}")
-                        return intent to if (intent == null) scenario.read { it.message } else null
+                        return asked.poll(20, java.util.concurrent.TimeUnit.SECONDS)
                     } finally {
                         runCatching { scenario.close() }
                     }
                 }
-                val first = play().first
+                val first = restartAsked()
                 assertEquals("de.ayutv.player.RestartActivity", first?.component?.className)
                 assertEquals(hd.key, first?.getStringExtra("channel_key"))
                 assertEquals(android.os.Process.myPid(), first?.getIntExtra(de.ayutv.player.RestartActivity.EXTRA_PID, 0))
-                val (second, message) = play()
-                assertTrue("Neustart im Kreis", second == null)
-                assertEquals(de.ayutv.player.RestartActivity.DECODER_RESTART_TEXT, message)
+                assertTrue("beim ersten Mal noch nicht sperren", !de.ayutv.player.DecoderQuarantine.active(app))
+                val second = restartAsked()
+                assertEquals("de.ayutv.player.RestartActivity", second?.component?.className)
+                assertTrue("Decoder nach dem zweiten Hänger nicht gesperrt", de.ayutv.player.DecoderQuarantine.active(app))
+                // Ab jetzt: Bild aus dem eigenen Decoder, kein Neustart mehr.
+                val scenario = play(hd.key)
+                try {
+                    val picture = waitFor(30_000) { dnaPicture() && dnaStats().second > 20 }
+                    val decoder = scenario.read { (it.player as? de.ayutv.player.dna.engine.DnaEnginePlayer)?.videoDecoderName }
+                    shot("98_dna_hang")
+                    log("dna_hang: gesperrt, Bild $picture über $decoder, gezeigt ${dnaStats().second}, Meldung ${scenario.read { it.message }}")
+                    assertTrue("Gesperrter Decoder: kein Bild (${engineInfo()} ${dnaInfo()})", picture)
+                    assertEquals("FFmpeg-Software", decoder)
+                    assertTrue("Neustart im Kreis", asked.isEmpty())
+                } finally {
+                    runCatching { scenario.close() }
+                }
+                // 4K schafft der eigene nicht: sagen, was hilft, statt den hängenden anzufassen.
+                liveChannels.firstOrNull { it.name == "UHD Test HEVC" }?.let { uhd ->
+                    val big = play(uhd.key)
+                    try {
+                        val told = waitFor(25_000) { big.read { it.message } == de.ayutv.player.RestartActivity.NO_4K_TEXT }
+                        log("dna_hang: 4K gesperrt, Meldung ${big.read { it.message }}")
+                        assertTrue("4K mit gesperrtem Decoder: ${big.read { it.message }}", told)
+                        assertTrue("Neustart im Kreis", asked.isEmpty())
+                    } finally {
+                        runCatching { big.close() }
+                    }
+                }
+                // App verlassen, während der Decoder hängt: Der Prozess endet von selbst, Android räumt den Decoder ab.
+                assertTrue("Prozess endet nicht mit hängendem Decoder", waitFor(20_000) { ended.get() > 0 })
             } finally {
-                de.ayutv.player.dna.engine.DnaEngineCore.decoderReleases.done(ticket)
+                core.decoderReleases.done(ticket)
+                core.emulatorCounts = false
+                de.ayutv.player.DecoderQuarantine.clear(app)
                 restart.open = open
+                restart.end = end
                 restart.mark(app, 0)
+            }
+        } }
+        // Kinofilm mit 24 Bildern/s an 50 Hz: läuft mit 25, der Ton in gleicher Tonhöhe mit; passt das Display wieder, läuft er normal.
+        for ((title, channels) in listOf("Testfilm" to 1, "Tontest TrueHD" to 6)) {
+            val movie = runBlocking { container.db.vod().search(title, 5) }.firstOrNull() ?: continue
+            section("film_pace $title") {
+                val pace = de.ayutv.player.dna.engine.FilmPace
+                pace.testDisplayHz = 50f
+                val scenario = launchPlayer(PlayerActivity.vodIntent(app, VodRequest(movie.key, HistoryKind.VOD, movie.name, movie.category, null, movie.url)))
+                fun tempo() = scenario.read { (it.player as? de.ayutv.player.dna.engine.DnaEnginePlayer)?.displayPace } ?: 0f
+                /** So viel Film je echter Zeit, über [ms]. */
+                fun measured(ms: Long): Double {
+                    val from = dnaStats().first
+                    val at = System.nanoTime()
+                    Thread.sleep(ms)
+                    val to = dnaStats().first
+                    return (to - from) / ((System.nanoTime() - at) / 1e6)
+                }
+                try {
+                    assertTrue("kein Bild", waitFor(30_000) { dnaPicture() && scenario.read { it.player?.isPlaying } == true })
+                    val adapted = waitFor(8_000) { tempo() > 1.04f }
+                    Thread.sleep(2_000)
+                    val fast = measured(10_000)
+                    shot("99_film_pace")
+                    // Der Fernseher läuft plötzlich doch mit 60 Hz: zurück zum eigenen Tempo, ohne dass der Film stehen bleibt.
+                    pace.testDisplayHz = 60f
+                    val back = waitFor(8_000) { tempo() == 1f }
+                    Thread.sleep(2_000)
+                    val normal = measured(6_000)
+                    log("film_pace $title: ${channels}ch angepasst=$adapted gemessen=${"%.3f".format(fast)} zurück=$back danach=${"%.3f".format(normal)} ${engineInfo()} ${dnaInfo()}")
+                    de.ayutv.player.dna.engine.DnaEngineCore.journal().filter { "Film: " in it || "fürs Tempo" in it || "Tonausgabe" in it }.takeLast(8).forEach { log("film_pace: $it") }
+                    assertTrue("Tempo nicht angepasst", adapted)
+                    assertTrue("Tempo nicht zurückgenommen", back)
+                    // Der Emulator hinkt unter Last hinterher; stehen bleiben oder davonlaufen darf der Film nicht.
+                    assertTrue("Film läuft mit $fast", fast in 0.75..1.15)
+                    assertTrue("Film läuft danach mit $normal", normal in 0.7..1.12)
+                } finally {
+                    pace.testDisplayHz = 0f
+                    runCatching { scenario.close() }
+                }
+            }
+        }
+        // Alte AVI-Filme: Bild aus dem eigenen Decoder, Ton, Spulen – auch ohne Verzeichnis (abgebrochener Download).
+        val aviFilms = runBlocking { container.db.vod().search("Avitest", 20) }
+        log("avi_films=${aviFilms.size}")
+        aviFilms.forEach { movie -> section("avi ${movie.name}") {
+            val scenario = launchPlayer(PlayerActivity.vodIntent(app, VodRequest(movie.key, HistoryKind.VOD, movie.name, movie.category, null, movie.url)))
+            try {
+                val picture = waitFor(25_000) { dnaPicture() && dnaStats().second > 10 }
+                val start = dnaStats().first
+                Thread.sleep(4_000)
+                val advanced = dnaStats().first - start
+                val stats = scenario.read { it.stats }
+                val decoder = scenario.read { (it.player as? de.ayutv.player.dna.engine.DnaEnginePlayer)?.videoDecoderName }
+                shot("99_avi")
+                val duration = scenario.read { it.player?.duration } ?: 0L
+                scenario.onActivity { it.player?.seekTo(20_000) }
+                val shown = dnaStats().second
+                val sought = waitFor(15_000) { dnaPicture() && dnaStats().first in 19_000..32_000 && dnaStats().second > shown + 10 }
+                log("avi ${movie.name}: Bild $picture über $decoder, $advanced ms in 4 s, Ton ${stats.audioCodec} über ${stats.audioDecoder}, Dauer $duration, gespult $sought (${dnaStats().first} ms), " +
+                    "${dnaStats().third} verworfen, Meldung ${scenario.read { it.message }}")
+                assertTrue("${movie.name}: kein Bild (${dnaInfo()})", picture)
+                assertTrue("${movie.name}: läuft nicht ($advanced ms in 4 s)", advanced >= 2_500)
+                assertTrue("${movie.name}: kein Ton", stats.audioDecoder.isNotEmpty())
+                assertTrue("${movie.name}: Dauer $duration", duration in 38_000..42_000)
+                assertTrue("${movie.name}: Spulen (${dnaStats().first} ms)", sought)
+            } finally {
+                runCatching { scenario.close() }
             }
         } }
         liveChannels.firstOrNull { it.name == "HD Test 50fps" }?.let { hd -> section("dna_timeshift") {
@@ -1792,6 +1892,89 @@ class DeviceTourTest {
                 assertTrue("Nach dem Anhalten nicht weiter", resumed)
                 assertTrue("Weiter nach Pause nicht dort, wo angehalten ($behindPlaying ms hinter Live)", behindPlaying >= 2_500)
                 assertTrue("Nicht zurück zu Live", live)
+            } finally {
+                runCatching { scenario.close() }
+                Thread.sleep(1_000)
+            }
+        } }
+        // Der Ton setzt beim Sender 20 s aus, das Bild kommt weiter: Es muss weiterlaufen, danach steigt der Ton wieder ein. Gibt es eine
+        // zweite Tonspur, springt sie ein. Früher stand das Bild, bis der Player den Sender neu startete (Kurzbericht 24.12.).
+        for ((name, away, back) in listOf(
+            Triple("Ton setzt aus", "Bild läuft ohne Ton weiter", "Ton: wieder da"),
+            Triple("Tonspur setzt aus", "liefert nichts mehr – weiter mit Spur", "liefert wieder"),
+        )) liveChannels.firstOrNull { it.name == name }?.let { channel -> section("dna_audio_gap $name") {
+            val before = de.ayutv.player.dna.engine.DnaEngineCore.journal().toSet()
+            fun journal() = de.ayutv.player.dna.engine.DnaEngineCore.journal().filter { it !in before }
+            val scenario = launchPlayer(PlayerActivity.liveIntent(app, channel.key, null))
+            try {
+                assertTrue("kein Bild", waitFor(20_000) { dnaPicture() })
+                waitFor(15_000) { onMain { dna()?.player?.isPlaying == true } }
+                var last = dnaStats().first
+                var movedAt = System.nanoTime()
+                var worstMs = 0L
+                val returned = waitFor(60_000) {
+                    val now = dnaStats().first
+                    if (now != last) {
+                        last = now
+                        movedAt = System.nanoTime()
+                    } else worstMs = maxOf(worstMs, (System.nanoTime() - movedAt) / 1_000_000)
+                    journal().any { back in it }
+                }
+                Thread.sleep(3_000)
+                val lines = journal()
+                val playing = onMain { dna()?.player?.isPlaying == true }
+                log("dna_audio_gap $name: wieder_da=$returned bild_stand_ms=$worstMs laeuft=$playing ${engineInfo()}")
+                lines.filter { "Ton" in it }.takeLast(12).forEach { log("dna_audio_gap $name: $it") }
+                assertTrue("Aussetzer nicht erkannt", lines.any { away in it })
+                assertTrue("Ton kam nicht zurück", returned)
+                assertTrue("Bild stand $worstMs ms", worstMs < 2_500)
+                assertTrue("läuft danach nicht", playing)
+            } finally {
+                runCatching { scenario.close() }
+                Thread.sleep(1_000)
+            }
+        } }
+        // Reißt die Verbindung ab, während die zweite Tonspur einspringt, läuft danach wieder die gewählte – nicht die Aushilfe.
+        liveChannels.firstOrNull { it.name == "Tonspur setzt aus" }?.let { channel -> section("dna_audio_track_kept") {
+            var before = de.ayutv.player.dna.engine.DnaEngineCore.journal().toSet()
+            fun journal() = de.ayutv.player.dna.engine.DnaEngineCore.journal().filter { it !in before }
+            val scenario = launchPlayer(PlayerActivity.liveIntent(app, channel.key, null))
+            try {
+                assertTrue("zweite Spur springt nicht ein", waitFor(40_000) { journal().any { "weiter mit Spur" in it } })
+                onMain { dna()?.player?.stop() != null }
+                Thread.sleep(500)
+                before = de.ayutv.player.dna.engine.DnaEngineCore.journal().toSet()
+                onMain { dna()?.player?.run { prepare(); play() } != null }
+                fun sound() = journal().firstOrNull { "Ton: AAC" in it || "Ton: MPEG_AUDIO" in it }
+                waitFor(20_000) { sound() != null }
+                log("dna_audio_track_kept: nach dem Neuverbinden ${sound()}")
+                assertTrue("nach dem Neuverbinden läuft die Aushilfe: ${sound()}", sound()?.contains("Ton: AAC") == true)
+            } finally {
+                runCatching { scenario.close() }
+                Thread.sleep(1_000)
+            }
+        } }
+        // HLS mit Ton in eigenen Listen: blieb bis 0.74.3 stumm.
+        liveChannels.firstOrNull { it.name == "HLS Ton getrennt" }?.let { channel -> section("dna_hls_sound") {
+            val scenario = launchPlayer(PlayerActivity.liveIntent(app, channel.key, null))
+            try {
+                assertTrue("kein Bild", waitFor(20_000) { dnaPicture() })
+                waitFor(15_000) { onMain { dna()?.player?.isPlaying == true } }
+                Thread.sleep(1_000)
+                val a0 = dnaAudio()
+                val (p0, r0, _) = dnaStats()
+                Thread.sleep(5_000)
+                val a1 = dnaAudio()
+                val (p1, r1, _) = dnaStats()
+                var audio = emptyList<String>()
+                androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    audio = dna()?.player?.currentTracks?.groups?.filter { it.type == C.TRACK_TYPE_AUDIO }
+                        ?.map { g -> "${g.getTrackFormat(0).language}/sel=${g.isSelected}" }.orEmpty()
+                }
+                log("dna_hls_sound: ton=$audio advanced_ms=${p1 - p0} rendered=${r1 - r0} audio=${if (a0 != null && a1 != null) a1.since(a0, 5_000) else "nicht messbar"} ${engineInfo()}")
+                assertTrue("keine Tonspur: $audio", audio.any { it.endsWith("sel=true") })
+                assertTrue("Ton läuft nicht", a0 != null && a1 != null && a1.writtenFrames - a0.writtenFrames > 48_000)
+                assertTrue("Uhr steht (${p1 - p0} ms in 5 s)", p1 - p0 > 3_000)
             } finally {
                 runCatching { scenario.close() }
                 Thread.sleep(1_000)

@@ -40,6 +40,9 @@ if [ ! -f media/h264_subs.mkv ]; then
 fi
 [ -f media/h264_open_flac.mkv ] || src h264_open_flac.mkv 25 30 -map 0:v -map 1:a -c:v libx264 -bf 3 -g 50 -x264-params open-gop=1 -c:a flac
 
+# Erste nicht leere Zeile; liest zu Ende („grep -m1“ hört vorher auf, dann bricht ffprobe je nach Tempo mit 141 ab).
+first() { awk 'NF && !n++ { print } END { exit !n }'; }
+
 fail=0
 check() {
   local file=$1 want_audio=$2
@@ -47,8 +50,8 @@ check() {
   rm -rf "$out" && mkdir -p "$out"
   ./remux_test "media/$file" "$out" 4 > "$out/log.txt"
   local frames_in frames_out errors audio
-  frames_in=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 "media/$file" | grep -m1 .)
-  frames_out=$(ffprobe -v error -allowed_extensions ALL -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 "$out/list.m3u8" | grep -m1 .)
+  frames_in=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 "media/$file" | first)
+  frames_out=$(ffprobe -v error -allowed_extensions ALL -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 "$out/list.m3u8" | first)
   # Dekodierfehler beim Abspielen der ganzen Liste. (Die Meldung „non monotonically increasing dts to muxer“ kommt
   # vom Prüfwerkzeug selbst: Es rät bei HLS 24 statt 23,976 Bilder/s und rundet zwei Bilder auf denselben Platz.)
   errors=$(ffmpeg -v error -allowed_extensions ALL -i "$out/list.m3u8" -f null - 2>&1 | grep -vc "non monotonically increasing dts to muxer" || true)
@@ -57,13 +60,13 @@ check() {
   dup=$(ffprobe -v error -allowed_extensions ALL -select_streams v:0 -show_entries frame=best_effort_timestamp -of csv=p=0 "$out/list.m3u8" \
     | grep -E '^[0-9]+' | awk 'NR > 1 && $1 <= last { n++ } { last = $1 } END { print n + 0 }')
   errors=$((errors + dup))
-  audio=$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "$out/000.ts" | grep -m1 .)
+  audio=$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "$out/000.ts" | first)
   # Jedes Stück für sich (so beginnt der Fernseher nach dem Springen): fast alle Bilder dekodierbar. Bei offener GOP
   # fehlen nur die wenigen vorgezogenen Bilder nach dem ersten Schlüsselbild (sie bräuchten das vorige Stück).
   local single=0 pk fr
   for seg in "$out"/*.ts; do
-    pk=$(ffprobe -v error -count_packets -select_streams v:0 -show_entries stream=nb_read_packets -of csv=p=0 "$seg" | grep -m1 .)
-    fr=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 "$seg" 2>/dev/null | grep -m1 .)
+    pk=$(ffprobe -v error -count_packets -select_streams v:0 -show_entries stream=nb_read_packets -of csv=p=0 "$seg" | first)
+    fr=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 "$seg" 2>/dev/null | first)
     [[ "$fr" =~ ^[0-9]+$ ]] || fr=0
     [ "$fr" -ge $((pk - 16)) ] || single=$((single + 1))
   done
@@ -114,4 +117,26 @@ gcc -O1 -Wall -Werror -o audio_test "$ROOT/app/src/test/native/audio_test.c" "$R
 ./audio_test media/h264_eac3.mkv eac3 2 || fail=1
 ./audio_test media/h264_open_flac.mkv flac 1 || fail=1
 ./audio_test media/h264_mp2.ts mp2 2 || fail=1
+# Bild-Decoder der DNA Engine (dnavideo.c) für die alten Formate aus AVI: jedes Bild gleich dem, was ffmpeg daraus macht.
+gcc -O1 -Wall -Werror -o video_test "$ROOT/app/src/test/native/video_test.c" "$ROOT/app/src/main/cpp/remux/dnavideo.c" \
+  -I"$ROOT/app/src/main/cpp/remux" -Ihost/include -Lhost/lib -lavformat -lavcodec -lswscale -lswresample -lavutil -lm -lpthread
+video() {
+  local name=$1 decoder=$2
+  shift 2
+  ffmpeg -v error -y -f lavfi -i "testsrc2=s=640x352:r=25" -t 4 "$@" "media/$name.avi"
+  # Üblicher Helligkeitsumfang (16–235) ausdrücklich: Bei MJPEG lässt ffmpeg ab Version 7 sonst den vollen stehen.
+  ffmpeg -v error -y -i "media/$name.avi" -vf scale=out_range=tv -fps_mode passthrough -pix_fmt yuv420p -f rawvideo "$name.yuv"
+  ./video_test "media/$name.avi" "$decoder" "$name.yuv" || fail=1
+  rm -f "$name.yuv"
+}
+video xvid mpeg4 -c:v mpeg4 -vtag XVID -bf 2 -g 50 -b:v 900k
+video div3 msmpeg4 -c:v msmpeg4 -g 50 -b:v 900k
+video mp42 msmpeg4v2 -c:v msmpeg4v2 -g 50 -b:v 900k
+video wmv1 wmv1 -c:v wmv1 -g 50 -b:v 900k
+video wmv2 wmv2 -c:v wmv2 -g 50 -b:v 900k
+video mjpeg mjpeg -c:v mjpeg -q:v 5
+video mpeg1 mpeg1video -c:v mpeg1video -bf 2 -g 25 -b:v 2M
+video mpeg2 mpeg2video -c:v mpeg2video -bf 2 -g 25 -b:v 2M
+video h263 h263 -c:v h263p -g 50 -b:v 900k
+video flv1 flv -c:v flv -g 50 -b:v 900k -vtag FLV1
 [ "$fail" = 0 ] && echo "Umverpacken: alles in Ordnung" || { echo "Umverpacken: FEHLER"; exit 1; }

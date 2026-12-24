@@ -37,7 +37,7 @@ class AppContainer(val context: Context) {
         .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
         .retryOnConnectionFailure(true)
         .followSslRedirects(true)
-        // Proxy nur für DnA-TV (Einstellungen → Wiedergabe → Proxy); ohne Einstellung geht alles direkt.
+        // Proxy nur für DnA-TV (Einstellungen → Netz & Daten → Proxy); ohne Einstellung geht alles direkt.
         .proxySelector(AppProxy.selector)
         .proxyAuthenticator(AppProxy.authenticator)
         .addNetworkInterceptor(AppProxy.interceptor)

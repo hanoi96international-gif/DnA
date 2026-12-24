@@ -166,7 +166,7 @@ object Diagnostics {
                 s.frameRateFilmsOnly -> "nur Filme und Serien"
                 s.frameRateFixed50 -> "fest 50 Hz"
                 else -> "schonend, Live-Rate ${if (container.playerMemory.liveHome == de.ayutv.player.FrameRatePolicy.Family.NTSC) "60" else "50"} Hz"
-            } + ", ${de.ayutv.player.FrameRateMatcher.summary()}\n")
+            } + ", Filme flüssig bei 50 Hz ${if (s.filmPace) "An" else "Aus"}, ${de.ayutv.player.FrameRateMatcher.summary()}\n")
             out.append("Bildrand ${s.screenMargin.label}, Ton-Bild-Abgleich ${de.ayutv.data.avSyncLabel(s.avSyncMs)}${container.playerMemory.avSyncCount.takeIf { it > 0 }?.let { " (eigener bei $it Sendern/Filmen)" }.orEmpty()}, HDR-Ausgabe ${s.hdrVariant.ifEmpty { "SDR" }}\n")
             out.append("Untertitel ${s.subtitleLanguage}, bei Sendern ${s.liveSubtitleLanguage.ifEmpty { "wie Filme" }}, automatisch ${s.subtitlesAutoOn}, OpenSubtitles ${s.onlineSubtitles}" +
                 " (eigener Schlüssel ${s.openSubtitlesKey.isNotBlank()}, Konto ${s.openSubtitlesUser.isNotBlank()})\n")

@@ -192,24 +192,136 @@ class FrameRatePolicyTest {
         assertTrue(policy.decide(50f, live = true, current = hz60, modes = modes, home = Family.PAL, now = start + 10 * MIN_GAP_MS) is Decision.Switch)
     }
 
+    /**
+     * Foto 24.12.: „Fest 50 Hz“, der Fernseher sprang auf 59,94 Hz zurück. Die App verlangte dann selbst 5 Minuten lang 59,94 Hz
+     * („ein Versuch später“); der Versuch klappte. Jetzt bleiben 50 Hz verlangt, und der Versuch kommt nach 5 Sekunden.
+     */
     @Test
-    fun fallbackGetsOneLateRetryOnly() {
+    fun fallbackIsCorrectedWithinSeconds() {
         val policy = FrameRatePolicy()
-        policy.onContentStart(live = true, now = start)
-        policy.noteSwitch(hz50.id, start + LIVE_STAY_MS, player = true)
+        policy.noteSwitch(hz50.id, start, player = false)
         policy.noteReached(hz50.id)
-        // Fernseher springt von selbst zurück auf 60 Hz.
         val seen = start + 5 * MIN_GAP_MS
-        val first = policy.decide(50f, live = true, current = hz60, modes = modes, home = Family.PAL, now = seen)
-        assertEquals(seen + FrameRatePolicy.FALLBACK_WAIT_MS, (first as Decision.Later).atMs)
-        val retryAt = seen + FrameRatePolicy.FALLBACK_WAIT_MS
-        val retry = policy.decide(50f, live = true, current = hz60, modes = modes, home = Family.PAL, now = retryAt)
-        assertEquals(hz50.id, (retry as Decision.Switch).modeId)
-        policy.noteSwitch(hz50.id, retryAt, player = true)
+        fun decide(current: Mode, now: Long) = policy.decide(50f, live = false, current = current, modes = modes, home = Family.PAL, now = now)
+        val waiting = decide(hz5994, seen) as Decision.Later
+        assertEquals(seen + 5_000, waiting.atMs)
+        assertEquals("50 Hz bleiben verlangt", hz50.id, waiting.holdModeId)
+        assertEquals(hz50.id, (decide(hz5994, waiting.atMs) as Decision.Switch).modeId)
+        policy.noteSwitch(hz50.id, waiting.atMs, player = true)
+        assertTrue(decide(hz50, waiting.atMs + 3_000) is Decision.Stay)
+        assertFalse(policy.bounces)
+        assertTrue(policy.summary(), policy.summary().contains("nach Rücksprung 1× neu eingestellt"))
+    }
+
+    /** Kommt der Fernseher von allein zurück, stellt die App nichts um – und der nächste Rücksprung zählt wieder frisch. */
+    @Test
+    fun tvReturningByItselfNeedsNoSwitch() {
+        val policy = FrameRatePolicy()
+        policy.noteSwitch(hz50.id, start, player = false)
         policy.noteReached(hz50.id)
-        // Und noch einmal zurück: jetzt bleibt es so.
-        val again = policy.decide(50f, live = true, current = hz60, modes = modes, home = Family.PAL, now = retryAt + 60 * 60_000L)
-        assertTrue(again is Decision.Stay)
+        val seen = start + 5 * MIN_GAP_MS
+        fun decide(current: Mode, now: Long) = policy.decide(50f, live = false, current = current, modes = modes, home = Family.PAL, now = now)
+        assertTrue(decide(hz5994, seen) is Decision.Later)
+        assertTrue(decide(hz50, seen + 2_000) is Decision.Stay)
+        val later = seen + 20 * 60_000L
+        assertEquals(later + 5_000, (decide(hz5994, later) as Decision.Later).atMs)
+        assertEquals(1, policy.switchCount)
+    }
+
+    /** Springt er jedes Mal wieder: immer größere Abstände, dann Schluss mit Hinweis – kein endloses Schwarzwerden. */
+    @Test
+    fun bouncingTvIsLeftAlone() {
+        val policy = FrameRatePolicy()
+        policy.noteSwitch(hz50.id, start, player = false)
+        policy.noteReached(hz50.id)
+        fun decide(current: Mode, now: Long) = policy.decide(50f, live = false, current = current, modes = modes, home = Family.PAL, now = now)
+        var now = start + 30_000
+        val waits = ArrayList<Long>()
+        while (true) {
+            val seen = now
+            var decision = decide(hz5994, now)
+            while (decision is Decision.Later) {
+                now = decision.atMs
+                decision = decide(hz5994, now)
+            }
+            if (decision !is Decision.Switch) break
+            waits += now - seen
+            policy.noteSwitch(hz50.id, now, player = true)
+            policy.noteReached(hz50.id)
+            now += 5_000
+        }
+        assertEquals(FrameRatePolicy.FALLBACK_WAITS.size, waits.size)
+        assertEquals(5_000L, waits[0])
+        assertTrue("$waits", waits.zipWithNext().all { (a, b) -> b > a })
+        assertTrue(policy.bounces)
+        assertEquals("nicht mehr verlangen", hz5994.id, policy.modeToHold(hz5994.id, now))
+        // Von Hand neu eingeschaltet: wieder von vorn.
+        policy.resetLocks()
+        assertFalse(policy.bounces)
+        assertTrue(decide(hz5994, now + MIN_GAP_MS) is Decision.Later)
+    }
+
+    /**
+     * Kurzbericht 24.12., 01:56: vier Rücksprünge in einer Viertelstunde, dazwischen hielt der Fernseher die 50 Hz minutenlang.
+     * Jeder davon wird in Sekunden berichtigt; erst bei [FrameRatePolicy.MAX_WITH_FALLBACKS] Wechseln ist Pause.
+     */
+    @Test
+    fun everyLateFallbackIsCorrectedWithinSeconds() {
+        val policy = FrameRatePolicy()
+        policy.noteSwitch(hz50.id, start, player = false)
+        policy.noteReached(hz50.id)
+        fun decide(current: Mode, now: Long) = policy.decide(50f, live = false, current = current, modes = modes, home = Family.PAL, now = now)
+        var now = start
+        repeat(FrameRatePolicy.MAX_WITH_FALLBACKS - 1) {
+            assertEquals(it >= FrameRatePolicy.RESTLESS, policy.restless(now))
+            now += 90_000
+            assertEquals(now + 5_000, (decide(hz5994, now) as Decision.Later).atMs)
+            now += 5_000
+            assertTrue(decide(hz5994, now) is Decision.Switch)
+            policy.noteSwitch(hz50.id, now, player = true)
+            policy.noteReached(hz50.id)
+        }
+        assertFalse(policy.bounces)
+        now += 90_000
+        val pause = decide(hz5994, now) as Decision.Later
+        assertEquals(start + FrameRatePolicy.WINDOW_MS, pause.atMs)
+        assertEquals("50 Hz bleiben verlangt", hz50.id, pause.holdModeId)
+        // Ein Film mit anderer Rate darf trotz der Berichtigungen weiter umschalten, sobald insgesamt wieder Platz ist.
+        assertTrue(policy.summary(), policy.summary().contains("nach Rücksprung 9× neu eingestellt"))
+    }
+
+    /** Bleibt ein Wechsel in einen Modus aus, in dem der Fernseher schon lief, ist das kein endgültiges Nein. */
+    @Test
+    fun knownModeIsNotGivenUpAfterOneMiss() {
+        val policy = FrameRatePolicy()
+        assertTrue("nie darin gelaufen", policy.noteRefused(hz24.id))
+        policy.noteSwitch(hz50.id, start, player = false)
+        policy.noteReached(hz50.id)
+        fun decide(now: Long) = policy.decide(50f, live = false, current = hz5994, modes = modes, home = Family.PAL, now = now)
+        var now = start + 10 * 60_000L
+        assertTrue(decide(now) is Decision.Later)
+        now += 5_000
+        assertTrue(decide(now) is Decision.Switch)
+        policy.noteSwitch(hz50.id, now, player = true)
+        assertFalse(policy.noteRefused(hz50.id))
+        val again = decide(now + 6_000) as Decision.Later
+        assertEquals("Abstand zum letzten Wechsel", now + MIN_GAP_MS, again.atMs)
+        assertEquals(hz50.id, again.holdModeId)
+        assertFalse(policy.noteRefused(hz50.id))
+        assertTrue("dreimal ausgeblieben", policy.noteRefused(hz50.id))
+    }
+
+    /** Ein neues Fenster (Player öffnet) verlangt weiter 50 Hz, auch wenn der Fernseher gerade zurückgesprungen ist. */
+    @Test
+    fun newWindowKeepsDemandingTheWantedMode() {
+        val policy = FrameRatePolicy()
+        assertEquals(hz5994.id, policy.modeToHold(hz5994.id, start))
+        policy.noteSwitch(hz50.id, start, player = false)
+        assertEquals("unterwegs", hz50.id, policy.modeToHold(hz5994.id, start + 2_000))
+        policy.noteReached(hz50.id)
+        assertEquals("zurückgesprungen", hz50.id, policy.modeToHold(hz5994.id, start + 10 * 60_000L))
+        policy.noteBackground()
+        assertEquals("App war im Hintergrund", hz5994.id, policy.modeToHold(hz5994.id, start + 11 * 60_000L))
     }
 
     // ---------------------------------------------------------------- Schutz
@@ -225,6 +337,20 @@ class FrameRatePolicyTest {
         // Von Hand in den Einstellungen neu eingeschaltet: wieder erlaubt.
         policy.resetLocks()
         assertTrue(policy.decide(23.976f, live = false, current = hz50, modes = modes, home = Family.PAL, now = start + 10 * 60_000L) is Decision.Switch)
+    }
+
+    /** „Fest 50 Hz“: Einmal kurz nach dem Umstellen weg (jemand schaltet den Fernseher aus und ein) schaltet die Anpassung noch nicht ab. */
+    @Test
+    fun fixedRateNeedsTwoTroublesForProtection() {
+        val policy = FrameRatePolicy()
+        fun trouble(at: Long): String? {
+            policy.noteSwitch(hz50.id, at, player = false)
+            policy.onHdmi(plugged = false, switching = false, now = at + 4_000, strikes = 2)
+            return policy.onHdmi(plugged = true, switching = false, now = at + 40_000, strikes = 2)
+        }
+        assertNull(trouble(start))
+        assertEquals("", policy.protection)
+        assertNotNull(trouble(start + 10 * 60_000L))
     }
 
     @Test
@@ -295,19 +421,16 @@ class FrameRatePolicyTest {
     }
 
     @Test
-    fun menusFallbackGetsOneLateRetryOnly() {
+    fun menusCorrectAFallbackWithinSeconds() {
         val policy = FrameRatePolicy()
         policy.noteSwitch(hz50.id, start, player = false)
         policy.noteReached(hz50.id)
         // Fernseher springt von selbst auf 60 Hz, während die App vorne ist.
         val seen = start + 10 * 60_000L
-        val first = policy.decideMenu(hz60, hz50.id, seen, seen)
-        assertEquals(seen + FrameRatePolicy.FALLBACK_WAIT_MS, (first as Decision.Later).atMs)
-        val retryAt = seen + FrameRatePolicy.FALLBACK_WAIT_MS
-        assertTrue(policy.decideMenu(hz60, hz50.id, retryAt, seen) is Decision.Switch)
-        policy.noteSwitch(hz50.id, retryAt, player = false)
-        policy.noteReached(hz50.id)
-        assertTrue(policy.decideMenu(hz60, hz50.id, retryAt + 60 * 60_000L, seen) is Decision.Stay)
+        val first = policy.decideMenu(hz60, hz50.id, seen, seen) as Decision.Later
+        assertEquals(seen + FrameRatePolicy.FALLBACK_WAITS[0], first.atMs)
+        assertEquals(hz50.id, first.holdModeId)
+        assertTrue(policy.decideMenu(hz60, hz50.id, first.atMs, seen) is Decision.Switch)
     }
 
     @Test
@@ -347,7 +470,7 @@ class FrameRatePolicyTest {
         assertEquals(1, policy.switchCount)
     }
 
-    /** Dasselbe beim zweiten Versuch nach einem Rückfall: Sonst galt er sofort als gescheitert, bis zum Neustart der App. */
+    /** Dasselbe beim zweiten Versuch nach einem Rücksprung: Er ist noch unterwegs, nicht gescheitert. */
     @Test
     fun playerOpenedDuringRetryIsNotASecondFallback() {
         val policy = FrameRatePolicy()
@@ -355,14 +478,15 @@ class FrameRatePolicyTest {
         policy.noteReached(hz50.id)
         val seen = start + 60_000
         policy.decideMenu(hz5994, hz50.id, seen, seen)
-        val retryAt = seen + FrameRatePolicy.FALLBACK_WAIT_MS
+        val retryAt = seen + FrameRatePolicy.FALLBACK_WAITS[0]
         assertTrue(policy.decideMenu(hz5994, hz50.id, retryAt, seen) is Decision.Switch)
         policy.noteSwitch(hz50.id, retryAt, player = false)
         val opening = policy.decide(50f, live = false, current = hz5994, modes = modes, home = Family.PAL, now = retryAt + 3_000)
         assertEquals(hz50.id, (opening as Decision.Later).holdModeId)
-        // Springt er danach wirklich zurück, bleibt es dabei: kein dritter Versuch.
+        // Springt er danach wirklich zurück: nächster Versuch, jetzt mit mehr Abstand.
         policy.noteReached(hz50.id)
-        assertTrue(policy.decide(50f, live = false, current = hz5994, modes = modes, home = Family.PAL, now = retryAt + 30_000) is Decision.Stay)
+        val again = policy.decide(50f, live = false, current = hz5994, modes = modes, home = Family.PAL, now = retryAt + 30_000)
+        assertEquals(retryAt + 30_000 + FrameRatePolicy.FALLBACK_WAITS[1], (again as Decision.Later).atMs)
     }
 
     /** Umgekehrt: Der Player stellt um und wird gleich wieder geschlossen. */

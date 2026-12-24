@@ -86,7 +86,12 @@ object M3uParser {
         return M3uHeader(epgUrls.distinct())
     }
 
-    private fun parseEntry(info: String, url: String, group: String?, userAgent: String?): M3uEntry {
+    private fun parseEntry(info: String, line: String, group: String?, option: String?): M3uEntry {
+        // Schreibweise von Kodi: „http://…/1.ts|User-Agent=Name&Referer=…“. Zur Adresse gehört nur der vordere Teil.
+        val url = line.substringBefore('|').trim()
+        val userAgent = option ?: line.substringAfter('|', "").split('&')
+            .firstOrNull { it.trim().startsWith("user-agent=", ignoreCase = true) }?.substringAfter('=')?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
         val body = info.substringAfter(':', "")
         val commaIndex = commaOutsideQuotes(body)
         val attributePart = if (commaIndex >= 0) body.substring(0, commaIndex) else body

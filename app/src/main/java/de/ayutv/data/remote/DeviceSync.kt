@@ -88,8 +88,11 @@ class DeviceSync(private val container: AppContainer) {
         return Json.encodeToString(JsonObject.serializer(), json)
     }
 
-    /** Stand des anderen Geräts übernehmen, soweit neuer. */
-    suspend fun import(text: String): Result {
+    /**
+     * Stand des anderen Geräts übernehmen, soweit neuer. [shared] = false (Profilwechsel auf demselben Gerät): eigene und
+     * ausgeblendete Gruppen gelten für alle Profile und bleiben, wie sie sind – sonst kämen gelöschte Gruppen zurück.
+     */
+    suspend fun import(text: String, shared: Boolean = true): Result {
         val root = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull()
             ?: throw IllegalArgumentException("Antwort ist kein Abgleich")
         if (root.string("format") != FORMAT) throw IllegalArgumentException("Antwort ist kein Abgleich")
@@ -138,6 +141,7 @@ class DeviceSync(private val container: AppContainer) {
             db.history().upsert(if (mine != null) h.copy(url = mine.url, playCount = maxOf(mine.playCount, h.playCount)) else h)
         }
 
+        if (!shared) return Result(favorites, newer.size)
         // Eigene Gruppen, die es hier nicht gibt (nach Name), mit ihren Sendern anlegen.
         val groups = SyncMerge.newGroups(
             db.customGroups().groups().map { it.name },

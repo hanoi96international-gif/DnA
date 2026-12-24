@@ -1,0 +1,115 @@
+/*
+ * Test des eigenen Bild-Decoders (dnavideo.c) auf dem Rechner: die Bilder einer Datei dekodieren und mit denen vergleichen, die
+ * das Programm ffmpeg daraus macht (yuv420p am Stück). Alle Bilder müssen da sein, in der Reihenfolge der Anzeige, und gleich
+ * aussehen (kleine Rundungsunterschiede sind erlaubt).
+ * Aufruf: video_test <datei> <decoder> <vergleich.yuv>
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <libavformat/avformat.h>
+#include <libavutil/mem.h>
+
+#include "dnavideo.h"
+
+/* Die App-eigene FFmpeg-Bibliothek hat kein „file“-Protokoll: Datei selbst lesen. */
+static int f_read(void *opaque, uint8_t *buf, int size) {
+    size_t n = fread(buf, 1, size, (FILE *)opaque);
+    return n > 0 ? (int)n : AVERROR_EOF;
+}
+
+static int64_t f_seek(void *opaque, int64_t offset, int whence) {
+    FILE *f = opaque;
+    if (whence == AVSEEK_SIZE) {
+        long at = ftell(f);
+        fseek(f, 0, SEEK_END);
+        long size = ftell(f);
+        fseek(f, at, SEEK_SET);
+        return size;
+    }
+    return fseek(f, offset, whence & ~AVSEEK_FORCE) == 0 ? ftell(f) : -1;
+}
+
+typedef struct {
+    FILE *ref;
+    int w, h, frames, extra;
+    double worst;
+    uint8_t *y, *u, *v, *want;
+} Check;
+
+static void take(DnaVideo *d, Check *c) {
+    int64_t pts;
+    int32_t info[5] = {0};
+    int size = c->w * c->h;
+    while (dna_video_receive(d, &pts)) {
+        if (dna_video_convert(d, c->y, size, c->u, c->v, size / 4, info) != 1) {
+            fprintf(stderr, "Bild %d nicht umgerechnet (%dx%d)\n", c->frames, info[0], info[1]);
+            exit(1);
+        }
+        if (info[0] != c->w || info[1] != c->h) {
+            fprintf(stderr, "Bild %d hat %dx%d\n", c->frames, info[0], info[1]);
+            exit(1);
+        }
+        if (fread(c->want, 1, size * 3 / 2, c->ref) != (size_t)size * 3 / 2) {
+            c->extra++;
+            continue;
+        }
+        double sum = 0;
+        for (int i = 0; i < size; i++) sum += abs(c->y[i] - c->want[i]);
+        for (int i = 0; i < size / 4; i++) sum += abs(c->u[i] - c->want[size + i]) + abs(c->v[i] - c->want[size * 5 / 4 + i]);
+        sum /= size * 1.5;
+        if (sum > c->worst) c->worst = sum;
+        c->frames++;
+    }
+}
+
+int main(int argc, char **argv) {
+    if (argc < 4) return 2;
+    FILE *in = fopen(argv[1], "rb");
+    Check c = {fopen(argv[3], "rb")};
+    if (!in || !c.ref) {
+        fprintf(stderr, "kann %s oder %s nicht lesen\n", argv[1], argv[3]);
+        return 1;
+    }
+    const int io_size = 64 * 1024;
+    AVFormatContext *fmt = avformat_alloc_context();
+    fmt->pb = avio_alloc_context(av_malloc(io_size), io_size, 0, in, f_read, NULL, f_seek);
+    if (avformat_open_input(&fmt, NULL, NULL, NULL) < 0) {
+        fprintf(stderr, "kein Film: %s\n", argv[1]);
+        return 1;
+    }
+    int track = -1;
+    for (unsigned i = 0; i < fmt->nb_streams; i++)
+        if (track < 0 && fmt->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) track = (int)i;
+    if (track < 0) return 1;
+    AVCodecParameters *par = fmt->streams[track]->codecpar;
+    c.w = par->width;
+    c.h = par->height;
+    int size = c.w * c.h;
+    c.y = malloc(size);
+    c.u = malloc(size / 4);
+    c.v = malloc(size / 4);
+    c.want = malloc(size * 3 / 2);
+    // Ein Thread: Dann kommen am Ende alle Bilder heraus, ohne dass der Decoder geleert werden muss.
+    DnaVideo *d = dna_video_open(argv[2], par->extradata, par->extradata_size, c.w, c.h, 1920, 1080, 1);
+    if (!d) {
+        fprintf(stderr, "Decoder %s fehlt\n", argv[2]);
+        return 1;
+    }
+    AVPacket *pkt = av_packet_alloc();
+    int packets = 0;
+    while (av_read_frame(fmt, pkt) >= 0) {
+        if (pkt->stream_index == track && pkt->size > 0) {
+            while (dna_video_send(d, pkt->data, pkt->size, packets * 40000LL) == DNA_VIDEO_SEND_FULL) take(d, &c);
+            take(d, &c);
+            packets++;
+        }
+        av_packet_unref(pkt);
+    }
+    printf("%-12s %s: %d Bilder hinein, %d gleich verglichen, größte Abweichung %.2f\n", argv[2], argv[1], packets, c.frames, c.worst);
+    // Das letzte Bild (bei B-Bildern) bleibt im Decoder.
+    int ok = c.frames >= packets - 3 && c.frames > 0 && c.extra == 0 && c.worst < 2.0;
+    dna_video_close(d);
+    return ok ? 0 : 1;
+}

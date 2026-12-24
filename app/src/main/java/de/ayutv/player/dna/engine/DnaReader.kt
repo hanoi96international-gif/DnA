@@ -7,7 +7,7 @@ import kotlin.concurrent.thread
 
 /**
  * Lesen für die DNA Engine – gleich auf Android und Windows: Live-TV als MPEG-TS (Neuverbinden, Zeit lückenlos), TS-Dateien,
- * MKV/WebM und MP4 (HTTP-Range, Spulen über das Verzeichnis), HLS (Live und Filme, AES-128, TS- und fMP4-Abschnitte).
+ * MKV/WebM, MP4 und AVI (HTTP-Range, Spulen über das Verzeichnis), HLS (Live und Filme, AES-128, TS- und fMP4-Abschnitte).
  * Alle Zeiten werden auf eine Medienzeit ab 0 gebracht. Die Proben gehen an den [Sink] (die Wiedergabe der Plattform).
  */
 class DnaReader(private val http: OkHttpClient, private val config: Config, private val sink: Sink) {
@@ -20,6 +20,8 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
         val prefetchBytes: Int = 16 * 1024 * 1024,
         /** Film: So viel darf zwischen zusammengehörigem Bild und Ton in der Datei liegen, ohne dass gesprungen wird ([Mp4Demuxer]). */
         val filmReachBytes: Long = 32L * 1024 * 1024,
+        /** HLS mit Ton in eigenen Listen: die Sprache, die geladen wird. */
+        val audioLanguage: () -> String? = { java.util.Locale.getDefault().language },
     )
 
     interface Sink {
@@ -140,7 +142,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
         val ext = path.substringAfterLast('/').substringAfterLast('.', "")
         return when {
             ext == "m3u8" || ext == "m3u" -> SourceKind.HLS
-            ext in setOf("mkv", "webm", "mk3d", "mka", "mp4", "m4v", "mov", "m4a", "3gp") -> SourceKind.CONTAINER
+            ext in setOf("mkv", "webm", "mk3d", "mka", "mp4", "m4v", "mov", "m4a", "3gp", "avi", "divx") -> SourceKind.CONTAINER
             ext in setOf("ts", "mts", "m2ts", "trp") -> if (liveHint) SourceKind.LIVE_TS else SourceKind.TS_FILE
             liveHint && target.startsWith("http://127.0.0.1") -> SourceKind.LIVE_TS
             else -> sniff(gen, target, liveHint)
@@ -170,7 +172,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 }
                 when {
                     text.startsWith("#EXTM3U") -> SourceKind.HLS
-                    MkvDemuxer.sniff(head) || Mp4Demuxer.sniff(head) -> SourceKind.CONTAINER
+                    MkvDemuxer.sniff(head) || AviDemuxer.sniff(head) || Mp4Demuxer.sniff(head) -> SourceKind.CONTAINER
                     else -> if (liveHint) SourceKind.LIVE_TS else SourceKind.TS_FILE
                 }
             }
@@ -310,9 +312,11 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 val head = ByteArray(16)
                 reader.readFully(head)
                 reader.seek(0)
-                demuxer = if (MkvDemuxer.sniff(head)) MkvDemuxer(reader) else {
+                demuxer = when {
+                    MkvDemuxer.sniff(head) -> MkvDemuxer(reader)
+                    AviDemuxer.sniff(head) -> AviDemuxer(reader)
                     // Etwas unter dem Vorrat bleiben: Sonst gälte er als voll, bevor die spätere Spur an der Reihe ist.
-                    Mp4Demuxer(reader, config.filmReachBytes, config.vodBufferUs - REACH_MARGIN_US)
+                    else -> Mp4Demuxer(reader, config.filmReachBytes, config.vodBufferUs - REACH_MARGIN_US)
                 }
                 // Kopf und Verzeichnis: nur springen, wenn der Server das kann – sonst lüde die App die halbe Datei, bevor sie anfängt.
                 val remote = byteSource as? HttpByteSource
@@ -345,6 +349,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
             if (!sink.alive(gen)) return
             DnaLog.i(TAG, "Datei: ${e.javaClass.simpleName} ${e.message}")
             when {
+                container == null && e is AviDemuxer.Unsupported -> sink.onError("Dateiformat ${e.message} nicht unterstützt", fatal = true)
                 container == null -> sink.onError("Datei lässt sich nicht lesen (${e.message})", fatal = true)
                 // Datei hört mitten in einer Probe auf (unvollständig hochgeladen): Mehr gibt es nicht.
                 e is java.io.EOFException -> sink.onEnded(gen)
@@ -434,7 +439,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
 
     private fun Session.readHls(gen: Int, startUs: Long) {
         try {
-            val loader = hls?.takeIf { it.media != null } ?: HlsLoader(http, userAgent, { sink.alive(gen) }, config.maxVideoHeight, config.maxBandwidth).also {
+            val loader = hls?.takeIf { it.media != null } ?: HlsLoader(http, userAgent, { sink.alive(gen) }, config.maxVideoHeight, config.maxBandwidth, config.audioLanguage).also {
                 // Vor dem Laden bekannt machen: Nur so bricht [stop] auch die erste Anfrage ab.
                 hls = it
                 it.open(url ?: return)
@@ -449,9 +454,33 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
             // Live: lückenlos, auch wenn die Uhr ohne Ankündigung springt. Filme: Stelle des Abschnitts in der Liste.
             val timeline = if (loader.live) liveTimeline(gen) else null
             fun deliver(sample: Sample) = if (timeline != null) timeline.accept(sample) else sink.onSample(rebase(sample), gen)
+            // Ton in eigener Liste: Der Abschnitt wird gesammelt und mit dem Ton zusammen weitergegeben.
+            var sound = loader.audio?.let { list ->
+                HlsSound(list, loader.audioRendition ?: return@let null, segment, loader.media ?: return@let null) { !closed && sink.alive(gen) }
+            }
+            val collected = ArrayList<Sample>()
+            var pictureTracks: List<Track> = emptyList()
+            var announced: List<Track>? = null
+            fun gotTracks(tracks: List<Track>) = if (sound == null) sink.onTracks(tracks) else pictureTracks = tracks
+            fun gotSample(sample: Sample) { if (sound == null) deliver(sample) else collected += sample }
+            /** Gesammeltes weitergeben, dazwischen der Ton, der zu diesen Bildern gehört. */
+            fun passOn(durationUs: Long) {
+                val own = sound ?: return
+                val doubled = pictureTracks.any { it.codec.kind == Kind.AUDIO }
+                if (!doubled) own.load(collected, durationUs)
+                val all = if (doubled) pictureTracks else pictureTracks + own.tracks
+                if (all.isNotEmpty() && all != announced) {
+                    announced = all
+                    sink.onTracks(all)
+                }
+                own.merge(collected, ::deliver)
+                collected.clear()
+                // Der Ton steckt doch schon im Bild-Strom: Die eigene Liste braucht es nicht.
+                if (doubled) sound = null
+            }
             val tsDemuxer = TsDemuxer(object : TsDemuxer.Output {
-                override fun onTracks(tracks: List<Track>) = sink.onTracks(tracks)
-                override fun onSample(sample: Sample) = deliver(sample)
+                override fun onTracks(tracks: List<Track>) = gotTracks(tracks)
+                override fun onSample(sample: Sample) = gotSample(sample)
                 override fun onService(service: StreamService) = sink.onStreamService(service)
                 override fun onEvent(event: StreamEvent) = sink.onStreamEvent(event)
             })
@@ -465,13 +494,25 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                     loader.load(segment)
                 } catch (e: IOException) {
                     if (!sink.alive(gen)) return
-                    if (++failures > 6) throw e
+                    failures++
+                    // Live: Diesen Abschnitt gibt es nicht (mehr) – der nächste zählt. Früher hing der Sender 10 s daran und startete dann neu.
+                    if (live && failures == 2 && GONE.any { it in e.message.orEmpty() }) {
+                        DnaLog.i(TAG, "Abschnitt fehlt beim Anbieter (${e.message}) – überspringe ihn")
+                        // Das letzte Bild davor ist vollständig: ausgeben, sonst ginge es mit der Lücke verloren.
+                        tsDemuxer.flush()
+                        segment = loader.nextSegment() ?: break
+                        failures = 0
+                        continue
+                    }
+                    if (failures > 6) throw e
                     sink.onInfo("Abschnitt nicht geladen (${e.message}) – neuer Versuch")
                     Thread.sleep(minOf(500L * failures, 3_000L))
                     continue
                 }
                 failures = 0
                 if (segment.discontinuity) {
+                    sound?.rest(::deliver)
+                    sound?.newClock()
                     tsDemuxer.reset()
                     if (timeline != null) timeline.newClock() else rebaseToUs = segment.startUs
                 }
@@ -480,18 +521,23 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                     // fMP4-Abschnitt: Kopf + Abschnitt zusammen lesen.
                     val demuxer = Mp4Demuxer(SourceReader(ArrayByteSource((init ?: ByteArray(0)) + data)))
                     val info = demuxer.init()
-                    if (!fmp4Tracks) { sink.onTracks(info.tracks); fmp4Tracks = true }
+                    if (!fmp4Tracks) { gotTracks(info.tracks); fmp4Tracks = true }
                     while (sink.alive(gen)) {
                         val s = demuxer.read() ?: break
-                        deliver(s)
+                        gotSample(s)
                     }
                 } else {
                     tsDemuxer.feed(data, 0, data.size)
                 }
+                passOn(segment.durationUs)
                 segment = loader.nextSegment() ?: break
             }
             tsDemuxer.flush()
-            if (sink.alive(gen)) sink.onEnded(gen)
+            if (sink.alive(gen)) {
+                passOn(0)
+                sound?.rest(::deliver)
+                sink.onEnded(gen)
+            }
         } catch (e: InterruptedException) {
             return
         } catch (e: Exception) {
@@ -504,7 +550,6 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
     companion object {
         /** Film in einem Format, das die Engine nicht liest – erkannt am Dateianfang; null = lesbar oder unbekannt. */
         internal fun foreignFormat(head: String): String? = when {
-            head.startsWith("RIFF") && head.startsWith("AVI ", 8) -> "AVI"
             head.startsWith("FLV") -> "FLV"
             head.startsWith("0&\u00B2u\u008Ef\u00CF\u0011") -> "WMV"
             head.startsWith(".RMF") -> "RealMedia"
@@ -513,6 +558,8 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
 
         private const val TAG = "DnaReader"
         private const val MAX_ATTEMPTS = 8
+        /** Antworten für einen HLS-Abschnitt, den es nicht (mehr) gibt. */
+        private val GONE = listOf("HTTP 404", "HTTP 410")
         /** Kopf einer Datei lesen: kann der Server nicht springen, höchstens so weit überlesen (Anfang größer Kopfdaten). */
         private const val HEADER_SKIP_LIMIT = 32L * 1024 * 1024
         private const val REACH_MARGIN_US = 8_000_000L

@@ -44,7 +44,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Auf dem Handy: den Fernseher fernbedienen und Favoriten/Verlauf abgleichen. Der Fernseher wird im
- * Heimnetz gefunden; die PIN steht dort unter Einstellungen → Daten & Info → Handy als Fernbedienung.
+ * Heimnetz gefunden; die PIN steht dort unter Einstellungen → Netz & Daten → Handy als Fernbedienung.
  */
 @Composable
 fun RemoteScreen(onClose: () -> Unit) {
@@ -150,7 +150,7 @@ private fun Pairing(client: RemoteClient, onPaired: (String) -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxWidth().widthIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            "Auf dem Fernseher DnA-TV öffnen: Einstellungen → Daten & Info → Handy als Fernbedienung. Dort stehen Adresse und PIN.",
+            "Auf dem Fernseher DnA-TV öffnen: Einstellungen → Netz & Daten → Handy als Fernbedienung. Dort stehen Adresse und PIN.",
             color = AyuColors.TextSecondary,
             fontSize = 14.sp,
         )

@@ -64,6 +64,8 @@ class DnaEnginePlayer(
     private var live = true
     private var durationUs = -1L
     private var seekable = false
+    /** Länge und Spulbarkeit des Films stehen fest (seit dem letzten Öffnen). */
+    private var prepared = false
     private var videoSize = VideoSize.UNKNOWN
     private var firstFrame = false
     private var shownFirstFrame = false
@@ -141,6 +143,7 @@ class DnaEnginePlayer(
 
     private val core: DnaEngineCore = DnaEngineCore(http, object : DnaEngineCore.Listener {
         override fun onPrepared(durationUs: Long, seekable: Boolean, live: Boolean) = onMain {
+            prepared = true
             this@DnaEnginePlayer.durationUs = durationUs
             this@DnaEnginePlayer.seekable = seekable
             this@DnaEnginePlayer.live = live
@@ -161,9 +164,9 @@ class DnaEnginePlayer(
             tracks = buildTracks()
         }
 
-        override fun onVideoSize(width: Int, height: Int) = onMain {
+        override fun onVideoSize(width: Int, height: Int, pixelAspect: Float) = onMain {
             if (width > 0 && height > 0) {
-                videoSize = VideoSize(width, height)
+                videoSize = VideoSize(width, height, pixelAspect)
                 tracks = buildTracks()
             }
         }
@@ -261,6 +264,8 @@ class DnaEnginePlayer(
     val decoderSpeedPercent: Int get() = core.decoderSpeedPercent
     /** Bildrate des Stroms aus den Zeitstempeln (0 = noch unbekannt). */
     val streamFrameRate: Float get() = core.streamFrameRate
+    /** Film mit 24 Bildern/s an 50 Hz: Tempo, mit dem er läuft (1 = unverändert), siehe [FilmPace]. */
+    val displayPace: Float get() = core.displayPace
     /** Zustand der Engine für Protokoll und Tests (Vorrat, Uhr, Ton). */
     fun engineState(): String = core.stateLine()
     /** Warum Bilder verworfen wurden (seit dem Start des Stroms), für das Wiedergabe-Protokoll; leer = keine. */
@@ -273,6 +278,14 @@ class DnaEnginePlayer(
     val videoSurfaceView: SurfaceView? get() = videoOutput as? SurfaceView
     /** Bild-Decoder im laufenden Strom frisch anlegen (ab dem nächsten Schlüsselbild). */
     fun restartVideo(reason: String) = core.restartVideo(reason)
+    /** Siehe [DnaEngineCore.checkDecoderStuck]. */
+    fun checkDecoderStuck(): Boolean = core.checkDecoderStuck()
+    /** Neue Bildfläche anlegen: Ein hängender Decoder gibt die alte nicht mehr her, und in eine Fläche kann nur einer schreiben. */
+    fun renewSurface() {
+        val view = videoSurfaceView ?: return
+        view.visibility = android.view.View.GONE
+        view.post { view.visibility = android.view.View.VISIBLE }
+    }
     /** Für diesen Strom selbst dekodieren, weil der Decoder des Geräts nichts Brauchbares liefert; false = geht hier nicht (4K). */
     fun switchToSoftwareVideo(reason: String): Boolean = core.switchToSoftwareVideo(reason)
     /** Ton geht an Receiver/Soundbar (nicht im Gerät dekodiert). */
@@ -436,6 +449,8 @@ class DnaEnginePlayer(
 
     override fun handlePrepare(): ListenableFuture<*> {
         val current = item ?: return Futures.immediateVoidFuture()
+        // Neu geladen, während der Film noch offen ist (zurück vom Chromecast): dort weiter, nicht am Anfang.
+        if (prepared && (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING)) rememberPosition()
         core.stop()
         val (url, liveAddress) = resolve(current) ?: return Futures.immediateVoidFuture()
         liveUrl = liveAddress
@@ -452,6 +467,7 @@ class DnaEnginePlayer(
         core.stop()
         streamToken++
         shownFirstFrame = false
+        prepared = false
         audioOnlyNoted = false
         playbackState = Player.STATE_BUFFERING
         core.setPaused(!playWhenReady)
@@ -522,8 +538,15 @@ class DnaEnginePlayer(
             if (!live && positionMs != C.TIME_UNSET) startPositionMs = positionMs.coerceAtLeast(0)
             return Futures.immediateVoidFuture()
         }
-        if (live || !seekable) {
+        if (live) {
             goLive()
+        } else if (!prepared) {
+            // Film öffnet noch: gleich an der gewünschten Stelle beginnen. Bisher ging er zurück auf den Anfang.
+            startPositionMs = if (positionMs == C.TIME_UNSET) 0 else positionMs.coerceAtLeast(0)
+            currentUrl?.let { start(it, startPositionMs * 1000) }
+        } else if (!seekable) {
+            // Der Server liefert die Datei nur am Stück: weiterlaufen lassen. Bisher begann der Film von vorn.
+            DnaLog.i("DnaEnginePlayer", "Spulen geht bei diesem Film nicht")
         } else {
             val target = if (positionMs == C.TIME_UNSET) 0 else positionMs.coerceAtLeast(0)
             if (playbackState == Player.STATE_ENDED) playbackState = Player.STATE_BUFFERING

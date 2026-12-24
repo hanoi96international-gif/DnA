@@ -63,7 +63,7 @@ class TvCast(private val http: OkHttpClient) {
                 val request = Request.Builder().url("${target.address}/s")
                     .post(secure.request("/play", body).toRequestBody("text/plain; charset=utf-8".toMediaType())).build()
                 val reply = quick.newCall(request).execute().use { response ->
-                    if (response.code == 403) throw IOException("Falsche PIN (Fire TV: Einstellungen → Handy als Fernbedienung)")
+                    if (response.code == 403) throw IOException("Falsche PIN (Fire TV: Einstellungen → Netz & Daten → Handy als Fernbedienung)")
                     if (!response.isSuccessful) throw IOException("Fire TV antwortet mit HTTP ${response.code}")
                     runCatching { secure.reply(response.body.string()) }.getOrElse { throw IOException("Antwort des Fire TV nicht lesbar (falsche PIN?)") }
                 }

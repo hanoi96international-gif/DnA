@@ -91,6 +91,9 @@ class RestartActivity : Activity() {
     companion object {
         const val DECODER_RESTART_TEXT = "Der Bild-Decoder dieses Geräts hängt. Bitte das Gerät neu starten – beim Fire TV den " +
             "Stecker kurz ziehen. Danach läuft alles wieder."
+        /** Der Decoder ist gesperrt, dieses Bild ist für den eigenen zu groß. */
+        const val NO_4K_TEXT = "4K geht erst wieder, wenn das Gerät neu gestartet ist (beim Fire TV den Stecker kurz ziehen): Sein " +
+            "Bild-Decoder hängt. Alles bis Full HD läuft weiter."
         const val EXTRA_PID = "restart_pid"
         /** Zeit für die App, Filmposition und Bericht zu speichern. */
         private const val SAVE_MS = 3_000L

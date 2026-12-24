@@ -25,7 +25,8 @@ import java.util.concurrent.TimeUnit
  * später das untere –, jeweils auf volle Höhe gerechnet und auf einen Bildwechsel des Displays gelegt. Ohne das zeigt
  * das Gerät 1080i mit nur 25 Bildern/s: Bewegung und Laufschriften ruckeln.
  *
- * Liefert der Decoder schon 50 Bilder/s (deinterlact selbst), wird jedes Bild unverändert durchgereicht.
+ * Liefert der Decoder schon 50 Bilder/s (deinterlact selbst), wird jedes Bild unverändert durchgereicht; wie viele er
+ * liefert, sagt die Engine ([expect]) – hier kommen nur die gezeigten an.
  * Jeder Fehler beim Einrichten wirft im Konstruktor – die Engine spielt dann ohne Umrechnung.
  */
 internal class GlDeinterlacer(
@@ -61,8 +62,11 @@ internal class GlDeinterlacer(
 
     /** Gewünschte Anzeigezeit (System.nanoTime, noch nicht auf den Bildwechsel gelegt) je Bildzeit (µs). */
     private val wanted = ConcurrentHashMap<Long, Long>()
-    private var lastPtsUs = Long.MIN_VALUE
-    private var intervalUs = 40_000L
+    /** Abstand der Bilder aus dem Decoder (µs), siehe [InterlaceFlow]. */
+    @Volatile private var intervalUs = InterlaceFlow.DEFAULT_US
+    /** Auf die Bildfläche gezeichnete Bilder und das längste Zeichnen (ms) seit der letzten Abfrage (Protokoll). */
+    private val drawn = java.util.concurrent.atomic.AtomicInteger()
+    private val slowestMs = java.util.concurrent.atomic.AtomicLong()
     @Volatile private var released = false
     /** Halbbild-Reihenfolge: oberes zuerst (Standard bei 1080i50 im DVB). */
     private val topFirst = true
@@ -127,8 +131,9 @@ internal class GlDeinterlacer(
         checkGl("Einrichtung")
     }
 
-    /** Die Engine gibt gleich das Bild mit [ptsUs] frei; es soll zu [wantedNs] erscheinen. */
-    fun expect(ptsUs: Long, wantedNs: Long) {
+    /** Die Engine gibt gleich das Bild mit [ptsUs] frei; es soll zu [wantedNs] erscheinen. [intervalUs]: Abstand der Bilder aus dem Decoder. */
+    fun expect(ptsUs: Long, wantedNs: Long, intervalUs: Long) {
+        this.intervalUs = intervalUs
         wanted[ptsUs] = wantedNs
         if (wanted.size > 64) wanted.keys.filter { it < ptsUs - 5_000_000 }.forEach { wanted.remove(it) }
     }
@@ -142,28 +147,32 @@ internal class GlDeinterlacer(
         }
     }
 
+    /** Gezeichnete Bilder und das längste Zeichnen (ms) seit der letzten Abfrage. */
+    fun takeStats(): Pair<Int, Long> = drawn.getAndSet(0) to slowestMs.getAndSet(0)
+
     private fun draw() {
+        val started = System.nanoTime()
         surfaceTexture.updateTexImage()
         surfaceTexture.getTransformMatrix(transform)
         val ptsUs = surfaceTexture.timestamp / 1000
         val at = wanted.remove(ptsUs) ?: System.nanoTime()
-        if (lastPtsUs != Long.MIN_VALUE) {
-            val d = ptsUs - lastPtsUs
-            if (d in 10_000..100_000) intervalUs = d
-        }
-        lastPtsUs = ptsUs
         val w = IntArray(1)
         val h = IntArray(1)
         EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_WIDTH, w, 0)
         EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_HEIGHT, h, 0)
         GLES20.glViewport(0, 0, w[0], h[0])
         // Kommen schon ~50 Bilder/s (Decoder deinterlact selbst): unverändert. Sonst zwei Halbbilder je Vollbild.
-        if (!deinterlace || intervalUs < 30_000) {
+        val interval = intervalUs
+        if (!deinterlace || interval < InterlaceFlow.DOUBLE_BELOW_US) {
             present(-1f, at)
         } else {
             present(if (topFirst) 0f else 1f, at)
-            present(if (topFirst) 1f else 0f, at + intervalUs * 1000 / 2)
+            // Schon vorbei: auslassen. Sonst staut sich hier alles, und der Decoder steht, bis eine Fläche frei wird.
+            val second = at + interval * 1000 / 2
+            if (InterlaceFlow.drawSecondField(interval, second, System.nanoTime())) present(if (topFirst) 1f else 0f, second)
         }
+        val ms = (System.nanoTime() - started) / 1_000_000
+        if (ms > slowestMs.get()) slowestMs.set(ms)
     }
 
     private fun present(parity: Float, atNs: Long) {
@@ -179,6 +188,7 @@ internal class GlDeinterlacer(
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         EGLExt.eglPresentationTimeANDROID(display, eglSurface, VsyncSampler.adjust(atNs))
         EGL14.eglSwapBuffers(display, eglSurface)
+        drawn.incrementAndGet()
     }
 
     fun release() {

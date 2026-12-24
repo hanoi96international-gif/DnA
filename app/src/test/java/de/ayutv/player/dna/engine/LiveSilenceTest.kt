@@ -102,6 +102,46 @@ class LiveSilenceTest {
         assertEquals(0, now.stalledMs)
     }
 
+    /** 4K in Abschnitten: Der erste Schwall lädt länger als 10 s und sieht aus wie ein fortlaufender Sender. */
+    @Test
+    fun longFirstBurstIsNotASteadyStream() {
+        for (reserve in listOf(20_000L, 0L)) {
+            val silence = LiveSilence()
+            var t = 0L
+            var cuts = 0
+            while (t < 600_000) {
+                silence.connected(t)
+                // 13 s Schwall, danach alle 10 s ein Abschnitt, der 3 s lädt
+                val burstEnd = t + 13_000
+                while (t <= burstEnd) { silence.data(t); t += 100 }
+                var cut = false
+                while (!cut && t < 600_000) {
+                    if ((t - burstEnd) % 10_000 in 7_000L..9_999L) silence.data(t)
+                    cut = silence.hanging(t, reserve)
+                    if (cut) { silence.cut(t); cuts++; t += RECONNECT_MS } else t += 100
+                }
+            }
+            assertEquals("Vorrat $reserve", if (reserve > 0) 1 else 2, cuts)
+        }
+    }
+
+    /** Ein fortlaufender Sender, der ab und zu wirklich hängt: jedes Mal nach 6 s neu verbinden. */
+    @Test
+    fun rareHangsOfASteadyStreamStayQuick() {
+        val silence = LiveSilence()
+        var t = 0L
+        repeat(5) {
+            silence.connected(t)
+            val until = t + 120_000
+            while (t < until) { silence.data(t); t += 100 }
+            assertEquals(6_000, silence.limitMs(20_000))
+            t += 6_000
+            assertTrue(silence.hanging(t, 14_000))
+            silence.cut(t)
+            t += RECONNECT_MS
+        }
+    }
+
     /** Kein Vorrat (Sender startet gerade) oder nur die Antwort, keine Daten: nicht länger warten als früher. */
     @Test
     fun noPatienceWithoutReserve() {

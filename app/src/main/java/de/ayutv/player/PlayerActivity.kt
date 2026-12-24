@@ -386,6 +386,11 @@ class PlayerActivity : ComponentActivity() {
     val preferredSubtitleLanguage: String get() = if (::settings.isInitialized) settings.subtitleLanguage else "en"
     val translationAvailable: Boolean get() = ::settings.isInitialized && settings.translationEnabled
 
+    /** Siehe [de.ayutv.ui.UiPerformance.describesTask]. */
+    override fun setTaskDescription(description: android.app.ActivityManager.TaskDescription?) {
+        if (de.ayutv.ui.UiPerformance.describesTask(this)) super.setTaskDescription(description)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Fernseher: ohne Fensteranimation öffnen und schließen – währenddessen gilt die verlangte Bildwiederholrate nicht.
@@ -408,8 +413,12 @@ class PlayerActivity : ComponentActivity() {
         frameRateMatcher.liveHome = container.playerMemory.liveHome
         frameRateMatcher.onSwitch = ::onDisplaySwitch
         frameRateMatcher.onIgnored = {
-            subtitleStatus = "Der Fire TV hat nicht auf die Bildrate umgeschaltet – DnA-TV versucht es bis zum Neustart nicht mehr. " +
+            subtitleStatus = "Der Fire TV hat nicht auf die Bildrate umgeschaltet. " +
                 "Fire-TV-Einstellungen → Display & Audio → Display → „Originalbildrate anpassen“ einschalten"
+        }
+        frameRateMatcher.onBounces = {
+            showNotice("Der Fernseher springt immer wieder auf 60 Hz zurück. Fest einstellen: Fire-TV-Einstellungen → Display & Audio → " +
+                "Display → Videoauflösung → 4K 50 Hz (oder 1080p 50 Hz)", 20_000)
         }
         vod = intent.getVodRequest()
         isLive = vod == null
@@ -417,6 +426,7 @@ class PlayerActivity : ComponentActivity() {
             val text = "App neu gestartet, weil der Bild-Decoder hing ($it)"
             statusHistory += text
             de.ayutv.player.dna.engine.DnaLog.w(TAG, text)
+            if (DecoderQuarantine.active(this)) handler.postDelayed({ showNotice(QUARANTINE_TEXT, 20_000) }, 4_000)
         }
 
         if (hasTouchscreen()) hideSystemBars()
@@ -442,7 +452,7 @@ class PlayerActivity : ComponentActivity() {
             settings = container.settings.current()
             // „Fest 50 Hz“: Meist stehen die Menüs schon auf 50 Hz, dann passiert nichts. Kam der Player direkt (ohne
             // Menüs, etwa aus den Fire-TV-Empfehlungen), jetzt einmal umstellen – noch bevor das Bild läuft.
-            if (afrFixed) frameRateMatcher.matchFixed(FrameRateMatcher.FIXED_FPS)
+            if (afrFixed) frameRateMatcher.matchFixed()
             initialChannelKey = intent.getStringExtra(EXTRA_CHANNEL_KEY)
             val castOnStart = intent.getBooleanExtra(EXTRA_CAST_ON_START, false)
             // Einmaliges Laden eines Sprachmodells für die Übersetzung auf dem Gerät anzeigen.
@@ -488,7 +498,9 @@ class PlayerActivity : ComponentActivity() {
                 }
                 val tv = castTarget
                 if (tv != null) {
-                    // Auf dem Fernseher weiter: Das Handy spielt nicht mit (Konten mit einer Verbindung).
+                    // Auf dem Fernseher weiter: Das Handy spielt nicht mit (Konten mit einer Verbindung). Dort, wo der
+                    // Film zuletzt stand – bisher begann er auf dem Fernseher immer von vorn.
+                    castStartPositionMs = resume
                     castTo(tv, switching = true)
                 } else startVod(request, resume)
             } else {
@@ -574,6 +586,8 @@ class PlayerActivity : ComponentActivity() {
             deinterlace = settings.deinterlace,
             displaySync = settings.displaySync,
             liveCatchUp = settings.liveCatchUp,
+            // Nur wo der Fernseher nicht auf die Rate des Films umschaltet: fest 50 Hz, Anpassung aus oder kein Modus dafür.
+            filmPace = settings.filmPace && (!settings.matchFrameRate || afrFixed || !frameRateMatcher.hasFilmMode()),
             tunneling = settings.tunneling,
         )
         val processors = listOfNotNull(
@@ -603,8 +617,7 @@ class PlayerActivity : ComponentActivity() {
         // Hinweise der Engine (etwa Dolby Vision, das dieses Gerät nicht in richtigen Farben zeigen kann): sichtbar machen.
         dna.onNotice = { text ->
             statusHistory += text
-            message = text
-            handler.postDelayed({ if (message == text) message = null }, 12_000)
+            showNotice(text, 12_000)
         }
         // Ton nebenbei auswerten (Untertitel-Ausrichtung, wenn der Ton an Soundbar/Receiver geht).
         dna.audioSink = { format, timeUs, data -> if (audioAhead.wants(format, timeUs)) audioAhead.offer(format, timeUs, data) }
@@ -726,8 +739,8 @@ class PlayerActivity : ComponentActivity() {
         if (ts == null || !ts.hasData) {
             message = when {
                 ts != null -> "Zeitversatz startet gerade …"
-                dnaPendingShift != null -> "Zurückspulen erst nach dem Anhalten (Einstellungen → Zwischenspeichern)"
-                else -> "Zurückspulen ist aus (Einstellungen → Wiedergabe → Zeitversatz)"
+                dnaPendingShift != null -> "Zurückspulen erst nach dem Anhalten (Einstellungen → Bedienung → Zwischenspeichern)"
+                else -> "Zurückspulen ist aus (Einstellungen → Bedienung → Live-TV anhalten und zurückspulen)"
             }
             handler.postDelayed({ message = null }, 3_000)
             return
@@ -862,6 +875,11 @@ class PlayerActivity : ComponentActivity() {
             // Fernseher aus: Die Wiedergabe ist absichtlich angehalten – nicht neu verbinden.
             if (displaySwitching() || stoppedForTvOff) {
                 stalledSeconds = 0
+                continue
+            }
+            // Der Bild-Decoder hängt mitten im Stream (Bild steht, der Bild-Thread antwortet nicht mehr).
+            if (dna?.checkDecoderStuck() == true) {
+                onDecoderHung("hängt mitten im Bild")
                 continue
             }
             probeFrame(p)
@@ -1030,14 +1048,14 @@ class PlayerActivity : ComponentActivity() {
         if (step == PictureFault.Step.RESTART) engine.restartVideo(what)
         else if (!software) {
             // Nicht weiter gegen einen kaputten Decoder anspielen: anhalten, bevor die ganze Bildausgabe hängt.
-            onDecoderHung("liefert nur leere Bilder")
+            onDecoderHung(EMPTY_PICTURES)
         }
     }
 
     /**
      * Der Bild-Decoder des Geräts ist blockiert: Wiedergabe anhalten und die App einmal komplett neu starten – mit ihrem Prozess
-     * räumt Android auch den hängenden Decoder ab, danach läuft dasselbe weiter. Geht das nicht oder half es eben schon nicht,
-     * bleibt sie angehalten und sagt, dass das Gerät einen Neustart braucht.
+     * räumt Android auch den hängenden Decoder ab, danach läuft dasselbe weiter. Half das eben schon nicht, bleibt der Decoder
+     * bis zum Neustart des Geräts gesperrt, und die App dekodiert bis Full HD selbst. Während einer Aufnahme gleich hier.
      */
     internal fun onDecoderHung(what: String) {
         val again = resumeIntent()
@@ -1049,28 +1067,63 @@ class PlayerActivity : ComponentActivity() {
             now, AppRestart.lastMs(this), recording = container.recordings.running,
             visible = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && !inPip && castTarget == null && castingTo == null &&
                 !UhdSelfTest.isTest(vod?.key),
+            blocked = de.ayutv.player.dna.engine.DnaEngineCore.hardwareBlocked(),
         )
         de.ayutv.player.dna.engine.DnaLog.w(TAG, "Bild-Decoder $what – " + when (decision) {
             AppRestart.Decision.RESTART -> "App startet neu"
-            AppRestart.Decision.TRIED -> "Neustart der App half eben nicht, Gerät braucht einen Neustart"
-            AppRestart.Decision.BUSY -> "kein Neustart der App, eine Aufnahme läuft"
+            AppRestart.Decision.QUARANTINE -> "Neustart der App half eben nicht: Decoder gesperrt, bis das Gerät neu startet, App dekodiert selbst"
+            AppRestart.Decision.SOFTWARE -> "kein Neustart der App, eine Aufnahme läuft: App dekodiert selbst"
+            AppRestart.Decision.GIVE_UP -> "schon gesperrt, und dieses Bild ist für den eigenen zu groß"
             AppRestart.Decision.NOT_VISIBLE -> "angehalten"
         })
         // Das Engine-Protokoll geht mit dem Prozess verloren; die Ursache steht aber genau darin.
         val appContext = applicationContext
         val lines = de.ayutv.player.dna.engine.DnaEngineCore.journal().takeLast(120)
         container.scope.launch(Dispatchers.IO) { de.ayutv.data.Diagnostics.saveDecoderHang(appContext, lines) }
-        if (decision != AppRestart.Decision.RESTART) {
-            message = if (decision == AppRestart.Decision.BUSY) {
-                "Der Bild-Decoder dieses Geräts hängt. Damit die Aufnahme nicht abbricht, startet DnA-TV nicht von selbst neu. " +
-                    "Bitte danach das Gerät neu starten."
-            } else RestartActivity.DECODER_RESTART_TEXT
-            return
+        when (decision) {
+            AppRestart.Decision.NOT_VISIBLE -> {
+                message = RestartActivity.DECODER_RESTART_TEXT
+                return
+            }
+            // 4K: auf die HD-Fassung desselben Senders, sonst sagen, was hilft.
+            AppRestart.Decision.GIVE_UP -> {
+                val text = if (what == EMPTY_PICTURES) RestartActivity.DECODER_RESTART_TEXT else RestartActivity.NO_4K_TEXT
+                if (!isLive || !tryNextVariant(text, countFailure = false)) message = text
+                return
+            }
+            AppRestart.Decision.SOFTWARE -> {
+                de.ayutv.player.dna.engine.DnaEngineCore.blockHardware = true
+                // Der hängende Decoder hält die alte Bildfläche noch fest: Das Bild braucht eine neue.
+                dna?.renewSurface()
+                fatalError = false
+                streamGeneration++
+                restartStream()
+                showNotice("Der Bild-Decoder dieses Geräts hängt. DnA-TV dekodiert selbst weiter, damit die Aufnahme nicht abbricht. " +
+                    "Bitte das Gerät danach neu starten.", 20_000)
+                return
+            }
+            AppRestart.Decision.QUARANTINE -> DecoderQuarantine.start(this)
+            AppRestart.Decision.RESTART -> Unit
         }
         AppRestart.mark(this, now)
         AppRestart.open(this, RestartActivity.intent(this, again.putExtra(EXTRA_RESTARTED, what)))
         finish()
     }
+
+    /**
+     * Hinweis für [ms] im Bild. Anders als „Verbindung wird wiederhergestellt“ bleibt er auch stehen, wenn das Bild
+     * inzwischen läuft: Was der Zuschauer wissen soll (Decoder hängt, andere Fassung …), war sonst nach einer Sekunde weg.
+     */
+    private fun showNotice(text: String, ms: Long = 5_000) {
+        notice = text
+        message = text
+        handler.postDelayed({
+            if (notice == text) notice = null
+            if (message == text) message = null
+        }, ms)
+    }
+    /** Laufender Hinweis aus [showNotice]: Nur ihn räumt „Bild läuft“ nicht weg. */
+    private var notice: String? = null
 
     /** Aufruf, mit dem ein neuer Player genau hier weitermacht: derselbe Sender oder Film an derselben Stelle. */
     private fun resumeIntent(): Intent {
@@ -1110,13 +1163,14 @@ class PlayerActivity : ComponentActivity() {
         val silent = recent.count { "Zeitüberschreitung" in it.reason }
         dropInfo = "Trennungen ${recent.size}× in 10 Min. (vom Anbieter beendet: $closed, keine Daten: $silent, andere: ${recent.size - closed - silent}; zuletzt: ${last.reason})"
         Log.i(TAG, "Verbindung zum Anbieter abgerissen: ${last.reason} (${recent.size}× in 10 Min.)")
-        if (silent > 0) offerSisterIfSourceStalls("schickt immer wieder keine Daten")
+        if (drops.endedByProvider()) offerSisterIfSourceStalls("kommt gerade nicht: Der Anbieter beendet ihn immer gleich wieder")
+        else if (silent > 0) offerSisterIfSourceStalls("schickt immer wieder keine Daten")
         val now = SystemClock.elapsedRealtime()
         // Unsichtbar überbrückt (der Puffer lief weiter): kein Hinweis, nur in der Stream-Info und im Fehlerbericht.
         while (liveStalls.isNotEmpty() && now - liveStalls.first() > DROP_WINDOW_MS) liveStalls.removeFirst()
         if (recent.size < DROP_WARN_COUNT || liveStalls.isEmpty()) return
         // Kein automatischer Wechsel auf HLS mehr (0.45): Der Neustart war selbst ein sichtbarer Hänger, und HLS lief
-        // bei vielen Anbietern schlechter. Wer HLS will, stellt es unter Einstellungen → Wiedergabe ein.
+        // bei vielen Anbietern schlechter. Wer HLS will, stellt es unter Einstellungen → Wiedergabe → Technik ein.
         val channel = playing
         if (message == null && (dropWarnedAt == 0L || now - dropWarnedAt > DROP_WINDOW_MS)) {
             dropWarnedAt = now
@@ -1136,8 +1190,7 @@ class PlayerActivity : ComponentActivity() {
                     "Vom Anbieter kamen mehrmals einige Sekunden lang keine Daten an (${recent.size}× in 10 Min.). Meist liegt das am WLAN: " +
                         "LAN-Kabel oder Router näher hilft. DnA-TV verbindet jedes Mal neu."
             }
-            message = text
-            handler.postDelayed({ if (message == text) message = null }, 10_000)
+            showNotice(text, 10_000)
         }
     }
 
@@ -1158,8 +1211,7 @@ class PlayerActivity : ComponentActivity() {
         if (liveStalls.count { now - it < 180_000 } < 3) return
         steppedDown += channel.key
         val proxy = de.ayutv.data.net.AppProxy.proxies(runCatching { java.net.URI(channel.url).host }.getOrNull())
-        message = "4K stockt – " + (if (proxy) "der Proxy" else "die Leitung") + " ist zu langsam für 4K (bleibt in 4K)"
-        handler.postDelayed({ if (message?.startsWith("4K stockt") == true) message = null }, 8_000)
+        showNotice("4K stockt – " + (if (proxy) "der Proxy" else "die Leitung") + " ist zu langsam für 4K (bleibt in 4K)", 8_000)
     }
 
     /** Sichtbare Hänger im Live-Bild (Puffer leer), für die Einordnung der Trennungen. */
@@ -1183,7 +1235,8 @@ class PlayerActivity : ComponentActivity() {
             // Bildwiederholrate nach dem Wechsel neu lesen: Sie wurde nur beim Messen der Bildrate gesetzt – vor dem
             // Umschalten. Im Wiedergabe-Protokoll stand dann „50 fps auf 59,9 Hz“, obwohl der Fernseher längst 50 Hz hatte.
             frameRateMatcher.currentRefreshRate().takeIf { it > 0f }?.let { stats = stats.copy(displayHz = it) }
-            if (p != null && !isFinishing && (resumeAfterSwitch || isLive && !timeshifted) && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            // Fernseher aus: nicht wieder anlaufen lassen, das macht [tvOn].
+            if (p != null && !isFinishing && !stoppedForTvOff && (resumeAfterSwitch || isLive && !timeshifted) && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                 if (p.playbackState == Player.STATE_IDLE) p.prepare()
                 p.playWhenReady = true
             }
@@ -1211,6 +1264,12 @@ class PlayerActivity : ComponentActivity() {
         }
         cushionActive = wanted
         p.setPlaybackSpeed(if (wanted) CUSHION_SPEED else 1f)
+    }
+
+    /** So lange dauert es wirklich, [mediaMs] zu sehen: Tempo im Menü, Film an 50 Hz (siehe FilmPace). */
+    fun realMs(mediaMs: Long): Long {
+        val speed = (player?.playbackParameters?.speed ?: 1f) * ((player as? de.ayutv.player.dna.engine.DnaEnginePlayer)?.displayPace ?: 1f)
+        return if (speed > 0f) (mediaMs / speed).toLong() else mediaMs
     }
 
     private fun displaySwitching() = frameRateMatcher.switching || SystemClock.elapsedRealtime() < displaySwitchGraceUntil
@@ -1405,24 +1464,33 @@ class PlayerActivity : ComponentActivity() {
         handler.postDelayed({
             if (generation != streamGeneration || isFinishing) return@postDelayed
             if (message == notice) message = null
-            restartStream()
+            restartStream(keepPaused = true)
         }, waitS * 1000L)
         return true
     }
 
     private fun retryLater() {
         val generation = streamGeneration
-        handler.postDelayed({ if (generation == streamGeneration) restartStream() }, 800L * retries.coerceAtLeast(1))
+        handler.postDelayed({ if (generation == streamGeneration) restartStream(keepPaused = true) }, 800L * retries.coerceAtLeast(1))
     }
 
-    /** Nach Fehler oder Hintergrund neu starten: Live am Live-Rand (wichtig für HLS), Filme an derselben Stelle. */
-    private fun restartStream() {
+    /** Player gerade nicht zu sehen (Startseite, Gerät schläft): Dann beginnt hier nichts Neues, [onStart] setzt an. */
+    private var hidden = false
+
+    /**
+     * Nach Fehler oder Hintergrund neu starten: Live am Live-Rand (wichtig für HLS), Filme an derselben Stelle.
+     * [keepPaused]: nach einem Fehler – hat der Zuschauer angehalten, bleibt es angehalten (der Film lief sonst von selbst los).
+     */
+    private fun restartStream(keepPaused: Boolean = false) {
         // Läuft es auf einem Fernseher, bleibt das Handy still (sonst nähme es dem Fernseher die Verbindung weg).
         if (castingRemote) return
+        // Nicht zu sehen oder Fernseher aus: Ein noch geplanter Versuch startete den Sender sonst mit Ton im Hintergrund.
+        if (hidden || stoppedForTvOff) return
         val p = player ?: return
+        val play = !keepPaused || p.playWhenReady
         if (isLive) p.seekToDefaultPosition()
         p.prepare()
-        p.playWhenReady = true
+        p.playWhenReady = play
     }
 
     // ---------------------------------------------------------------- Live
@@ -1469,7 +1537,7 @@ class PlayerActivity : ComponentActivity() {
             switchingVariant = true
             try { playChannel(next) } finally { switchingVariant = false }
             // Mit Grund (z. B. „Decoder lehnt 4K ab“): sonst sähe man nur, dass plötzlich eine kleinere Fassung läuft.
-            message = "${channel.name}: $reason – läuft jetzt über ${next.name}"
+            showNotice("${channel.name}: $reason – läuft jetzt über ${next.name}", 8_000)
             statusHistory += "${channel.name}: $reason → ${next.name}"
         }
         return true
@@ -1495,7 +1563,7 @@ class PlayerActivity : ComponentActivity() {
         while (providerReplays.isNotEmpty() && now - providerReplays.first() > DROP_WINDOW_MS) providerReplays.removeFirst()
         val silent = liveDrops.recent(DROP_WINDOW_MS).count { "keine Daten" in it.reason }
         val stalls = liveStalls.count { now - it < DROP_WINDOW_MS }
-        if (stalls < 2 || silent + providerReplays.size < 3) return
+        if (!liveDrops.endedByProvider() && (stalls < 2 || silent + providerReplays.size < 3)) return
         variantOffered += channel.key
         val generation = streamGeneration
         lifecycleScope.launch {
@@ -1518,8 +1586,7 @@ class PlayerActivity : ComponentActivity() {
         statusHistory += "${offer.from.name} → ${offer.to.name} (angenommen)"
         switchingVariant = true
         try { playChannel(offer.to) } finally { switchingVariant = false }
-        message = "Läuft jetzt über ${offer.to.name}"
-        handler.postDelayed({ if (message == "Läuft jetzt über ${offer.to.name}") message = null }, 4_000)
+        showNotice("Läuft jetzt über ${offer.to.name}", 4_000)
     }
 
     fun dismissVariantOffer() {
@@ -1625,10 +1692,10 @@ class PlayerActivity : ComponentActivity() {
             val pal = fps in 24.5f..25.5f || fps in 49.5f..50.5f
             if (pal && frameRateMatcher.currentRefreshRate() in 59f..61f) frameRateMatcher.match(fps, isLive)
         }
-        // „Fest 50 Hz“ ebenso: Geprüft wurde nur beim Öffnen. Sprang der Fernseher danach, blieb es für den ganzen Abend dabei.
+        // „Fest 50 Hz“ ebenso, zur Sicherheit: Sonst kümmert sich FrameRateMatcher.keepFixed laufend darum.
         if (afrFixed && (watchTicks == 30 || watchTicks % 300 == 0) && !displaySwitching() &&
             !FrameRatePolicy.fits(frameRateMatcher.currentRefreshRate(), FrameRateMatcher.FIXED_FPS)
-        ) frameRateMatcher.matchFixed(FrameRateMatcher.FIXED_FPS)
+        ) frameRateMatcher.matchFixed()
         if (watchTicks % 60 == 0) {
             val net = de.ayutv.data.net.NetInfo.sample(this)
             if (net.rssi < 0 && (watchWorstRssi == 0 || net.rssi < watchWorstRssi)) watchWorstRssi = net.rssi
@@ -1784,8 +1851,7 @@ class PlayerActivity : ComponentActivity() {
     fun backZap(): Unit? {
         val previous = previousChannel?.takeIf { it.key != playing?.key } ?: return null
         playChannel(previous)
-        message = "◀ Zurück: ${previous.name}"
-        handler.postDelayed({ if (message?.startsWith("◀ Zurück") == true) message = null }, 2_500)
+        showNotice("◀ Zurück: ${previous.name}", 2_500)
         return Unit
     }
 
@@ -1817,6 +1883,7 @@ class PlayerActivity : ComponentActivity() {
         slowRetries = 0
         triedHls = false
         message = null
+        notice = null
         zapStartedAt = SystemClock.elapsedRealtime()
         stats = StreamStats()
         if (cushionActive) {
@@ -1840,6 +1907,9 @@ class PlayerActivity : ComponentActivity() {
         dropInfo = ""
         clearStreamInfo()
         stopLiveTranslation()
+        // Zurück auf einen Sender mit Untertiteln: auch dort wieder von selbst übersetzen. Lief dazwischen einer ohne
+        // Untertitel, galt der vorige weiter als „schon eingeschaltet“, und die Übersetzung blieb aus.
+        autoLiveSubtitlesFor = null
         embedded?.clear()
         if (!remote) {
             presetFromMemory(p)
@@ -1847,7 +1917,8 @@ class PlayerActivity : ComponentActivity() {
             // Schließt der Server die Verbindung (bei IPTV alltäglich), baut der Player die nächste schon
             // auf, während der Puffer noch läuft: nahtlos weiter statt Standbild und Neustart.
             p.repeatMode = Player.REPEAT_MODE_ONE
-            p.prepare()
+            // Inzwischen verlassen (Startseite gedrückt, während der Sender noch gesucht wurde): erst beim Zurückkommen.
+            if (!hidden) p.prepare()
             p.playWhenReady = true
             matchKnownFrameRate(channel.key, live = true)
             showOverlay(Overlay.INFO)
@@ -2035,7 +2106,7 @@ class PlayerActivity : ComponentActivity() {
             val name = if (favoritesOnly) null else group
             val list = runCatching { container.content.zapList(name, favoritesOnly, merge = settings.mergeVariants) }.getOrDefault(emptyList())
             if (list.isEmpty()) {
-                message = "Keine Sender in dieser Kategorie"
+                showNotice("Keine Sender in dieser Kategorie")
                 return@launch
             }
             listTitle = when {
@@ -2082,7 +2153,7 @@ class PlayerActivity : ComponentActivity() {
                 container.channelNumbers.keyFor(n)?.let { key -> channels.firstOrNull { it.key == key } ?: container.content.channel(key) }
                     ?: channels.firstOrNull { it.number == n } ?: container.content.channelByNumber(n)
             }
-            if (target != null) playChannel(target) else message = "Kein Sender mit Nummer $number"
+            if (target != null) playChannel(target) else showNotice("Kein Sender mit Nummer $number", 3_000)
         }
     }
 
@@ -2124,7 +2195,7 @@ class PlayerActivity : ComponentActivity() {
         loadedLanguages = subtitleFiles.keys.toList()
         presetFromMemory(p)
         p.setMediaItem(vodItem(request), resumeMs.coerceAtLeast(0))
-        p.prepare()
+        if (!hidden) p.prepare()
         p.playWhenReady = true
         frameRateMatcher.onContentStart(live = false)
         matchKnownFrameRate(Episodes.seriesKeyOf(request.key) ?: request.key, live = false)
@@ -2182,7 +2253,7 @@ class PlayerActivity : ComponentActivity() {
         val format = player?.audioFormat
         val searching = !externalExact && !syncedByReference
         val forSubtitles = vod != null && externalLanguage != null && (searching || hashUnproven)
-        val wanted = (forcedAhead || forSubtitles) && format != null
+        val wanted = (forcedAhead || forSubtitles) && format != null && !heat.hot
         audioAhead.untilMs = Long.MAX_VALUE
         // Für die Ausrichtung weit vorausladen: Der Ton von ~2,5 Minuten liegt dann nach wenigen Sekunden ausgewertet
         // vor – Versatz und passende Datei stehen fest, bevor viel vom Film gelaufen ist.
@@ -2439,7 +2510,7 @@ class PlayerActivity : ComponentActivity() {
     /** Warum keine Datei von OpenSubtitles kam – ohne eigenen API-Schlüssel auf diesem Gerät wird gar nicht gesucht. */
     private fun noFileReason(): String = when {
         settings.openSubtitlesApiKey.isBlank() ->
-            "OpenSubtitles: auf diesem Gerät ist kein API-Key eingetragen (Einstellungen → Untertitel)"
+            "OpenSubtitles: auf diesem Gerät ist kein API-Key eingetragen (Einstellungen → Untertitel & Übersetzung)"
         !settings.onlineSubtitles -> "OpenSubtitles ist in den Einstellungen aus"
         else -> "Keine Datei bei OpenSubtitles"
     }
@@ -2621,8 +2692,7 @@ class PlayerActivity : ComponentActivity() {
             loadChannelInfo(fresh)
             val text = "TV-Guide angepasst – laut Sender läuft „${event.title}“"
             presenceNote(text)
-            message = text
-            handler.postDelayed({ if (message == text) message = null }, 6_000)
+            showNotice(text, 6_000)
         }
     }
 
@@ -2963,7 +3033,7 @@ class PlayerActivity : ComponentActivity() {
                     Translators.remote.abort(e.message ?: "keine Antwort")
                     aheadTranslations[next.startMs] = next.text.orEmpty()
                     if (++hangs > MAX_TRANSLATOR_RESTARTS) {
-                        showOriginalInstead(format, "${e.message}. Test: Einstellungen → Untertitel → Übersetzer testen")
+                        showOriginalInstead(format, "${e.message}. Test: Einstellungen → Netz & Daten → Prüfen & Testen → Übersetzer testen")
                         break
                     }
                     subtitleStatus = "Übersetzer hing, startet neu ($hangs/$MAX_TRANSLATOR_RESTARTS) – solange Original"
@@ -3885,6 +3955,8 @@ class PlayerActivity : ComponentActivity() {
                 updateAudioAhead()
                 val p = player ?: continue
                 if (!p.isPlaying) continue
+                // Gerät heiß: Rechnen nebenbei ruht, bis es abgekühlt ist. Das Abspielen geht vor.
+                if (heat.hot) continue
                 playedMs += step
                 if (hashUnproven) checkHashBySpeech(p.currentPosition, playedMs)
                 if (syncedByReference) {
@@ -4333,7 +4405,7 @@ class PlayerActivity : ComponentActivity() {
         Log.w(SUBTITLE_TAG, "OpenSubtitles: $text")
         return (if ("allowed" in text && ("subtitles" in text || "download" in text)) {
             "OpenSubtitles-Tageslimit erreicht (ohne Konto 5, mit kostenlosem Konto 20 Downloads pro Tag). " +
-                "Konto eintragen: Einstellungen → Einrichtung per Handy"
+                "Konto eintragen: Einstellungen → Playlists → Einrichtung per Handy"
         } else {
             "OpenSubtitles: ${text.ifEmpty { error.javaClass.simpleName }}"
         }).also { lastOnlineProblem = "$it (Originalmeldung: ${text.take(160)})" }
@@ -4765,9 +4837,12 @@ class PlayerActivity : ComponentActivity() {
         // Archiv-Sendungen und der 4K-Test gehören nicht zu „Weiter schauen“.
         if (request.kind == HistoryKind.CATCHUP || UhdSelfTest.isTest(request.key)) return
         val p = player ?: return
-        val position = p.currentPosition
+        // Läuft der Film auf dem Fernseher, zählt die Stelle dort (das Handy steht noch, wo die Übertragung begann).
+        val tv = castRemux?.takeIf { castTarget != null }
+        if (tv == null && castingRemote && !playsHere) return
+        val position = tv?.let { (it.position() * 1000).toLong() } ?: p.currentPosition
         if (position < 5_000) return
-        val duration = p.duration.takeIf { it != C.TIME_UNSET } ?: 0L
+        val duration = tv?.let { (it.duration * 1000).toLong() } ?: p.duration.takeIf { it != C.TIME_UNSET } ?: 0L
         container.scope.launch {
             container.content.recordProgress(
                 HistoryEntity(
@@ -4793,6 +4868,11 @@ class PlayerActivity : ComponentActivity() {
      */
     private fun seekBy(deltaMs: Long) {
         val p = player ?: return
+        // Der Server liefert die Datei nur am Stück: sagen, statt ohne Wirkung zu spulen.
+        if (p.playbackState == Player.STATE_READY && !p.isCurrentMediaItemSeekable) {
+            showNotice("Diesen Film liefert der Anbieter nur am Stück – Spulen geht hier nicht")
+            return
+        }
         val max = p.duration.takeIf { it != C.TIME_UNSET }?.let { (it - 2_000).coerceAtLeast(0) } ?: Long.MAX_VALUE
         val base = if (pendingSeekMs != C.TIME_UNSET) pendingSeekMs else p.currentPosition
         pendingSeekMs = (base + deltaMs).coerceIn(0, max)
@@ -5038,9 +5118,11 @@ class PlayerActivity : ComponentActivity() {
             val live = isLive
             val urls = if (vod != null) listOf(source) else de.ayutv.data.net.DlnaCast.liveUrls(source)
             // Erst hier aufhören: Viele Konten erlauben nur eine Verbindung, die braucht jetzt der Fernseher.
-            if (!live) saveProgress()
             // Filme: hier stehen geblieben – dort geht es auf dem Fernseher weiter (beim Umschalten zwischen Fernsehern bleibt der Wert).
-            if (!live && player?.playbackState != androidx.media3.common.Player.STATE_IDLE) castStartPositionMs = player?.currentPosition ?: 0L
+            if (!live && playsHere) {
+                saveProgress()
+                castStartPositionMs = player?.currentPosition ?: 0L
+            }
             // Tonspur wie hier gewählt (für den umverpackten Film auf dem Fernseher).
             val audioLanguages = castAudioLanguages()
             // 4K-Sender (oder hier gerade 4K): dem Fernseher als 4K ankündigen, damit er in voller Auflösung spielt.
@@ -5274,6 +5356,7 @@ class PlayerActivity : ComponentActivity() {
                         // Für den Fehlerbericht: alle 15 s den Stand der Weiterleitung festhalten.
                         if (SystemClock.elapsedRealtime() - lastSaved > 15_000) {
                             lastSaved = SystemClock.elapsedRealtime()
+                            saveProgress()
                             de.ayutv.data.Diagnostics.saveCast(
                                 this@PlayerActivity, "${renderer.name} · $title · läuft seit ${(lastSaved - started) / 1000} s",
                                 listOf("Art: ${castMode ?: "?"} · ${if (relay.remux != null) "Film umverpackt" else if (relay.liveWindow) "Live (eigene Liste)" else "Weiterleitung"}",
@@ -5296,6 +5379,8 @@ class PlayerActivity : ComponentActivity() {
     private val castStoppedCallback: () -> Unit = {
         runOnUiThread {
             if (castTarget != null) {
+                // Die Weiterleitung ist schon zu; die Stelle des Fernsehers steht noch in der Fernbedienung.
+                val tvPosition = castPosition
                 castJob?.cancel()
                 castTarget = null
                 castingTo = null
@@ -5303,7 +5388,8 @@ class PlayerActivity : ComponentActivity() {
                 castMode = null
                 clearRemoteState()
                 message = "Fernseher beendet – läuft wieder hier"
-                resumeHere()
+                handler.postDelayed({ if (message?.startsWith("Fernseher beendet") == true) message = null }, 4_000)
+                resumeHere(tvPosition)
             }
         }
     }
@@ -5403,8 +5489,7 @@ class PlayerActivity : ComponentActivity() {
                 runCatching { de.ayutv.data.net.LgWebOs.stop(container.http, renderer.host, lgKeys) }
             }
             de.ayutv.data.net.DlnaCast.stop(container.http, renderer)
-            resumeHere()
-            tvPosition?.takeIf { it > 1 }?.let { player?.seekTo((it * 1000).toLong()) }
+            resumeHere(tvPosition)
         }
     }
 
@@ -5420,10 +5505,27 @@ class PlayerActivity : ComponentActivity() {
     }
 
     /** Zurück aufs Handy: den Sender, der zuletzt auf dem Fernseher lief (beim Umschalten blieb das Handy still). */
-    private fun resumeHere() {
+    private fun resumeHere(tvPosition: Double? = null) {
         val channel = playing
-        if (isLive && channel != null) playChannel(channel) else restartStream()
+        val request = vod
+        val positionMs = tvPosition?.takeIf { it > 1 }?.let { (it * 1000).toLong() } ?: castStartPositionMs
+        when {
+            isLive && channel != null -> playChannel(channel)
+            // Film gleich auf dem Fernseher gestartet: Hier ist er noch gar nicht geladen (das Bild blieb schwarz).
+            request != null && player?.mediaItemCount == 0 -> startVod(request, positionMs)
+            else -> {
+                if (request != null) player?.seekTo(positionMs)
+                restartStream()
+            }
+        }
     }
+
+    /** Hat das Handy den Film selbst geladen (sonst gilt [castStartPositionMs], etwa beim Wechsel zwischen Fernsehern)? */
+    private val playsHere: Boolean
+        get() = player?.let { it.mediaItemCount > 0 && it.playbackState != Player.STATE_IDLE } == true
+
+    /** Stelle im Film für den nächsten Fernseher: wo das Handy steht, sonst wo der vorige Fernseher war. */
+    private fun handOverMs(): Long = if (playsHere) player?.currentPosition ?: 0L else castStartPositionMs
 
     /** Stelle im Film beim Start der Übertragung (für den Fernseher). */
     private var castStartPositionMs = 0L
@@ -6139,6 +6241,8 @@ class PlayerActivity : ComponentActivity() {
 
     /** Laufende Übertragung still beenden, um auf einen anderen Fernseher zu wechseln (ohne zurück aufs Handy). */
     private fun endCastQuietly() {
+        // Der nächste Fernseher macht dort weiter, wo dieser gerade ist.
+        castRemux?.position()?.takeIf { it > 1 }?.let { castStartPositionMs = (it * 1000).toLong() }
         castTarget?.let { old -> container.scope.launch { runCatching { de.ayutv.data.net.DlnaCast.stop(container.http, old) } } }
         castJob?.cancel()
         releaseCastRelay()
@@ -6148,6 +6252,7 @@ class PlayerActivity : ComponentActivity() {
         dnaClient = null
         castStatus = null
         castMode = null
+        clearRemoteState()
     }
 
     /** Fernbedienung: auf einen anderen Fernseher wechseln (Auswahl, auch wenn einer zuletzt benutzt wurde). */
@@ -6280,10 +6385,10 @@ class PlayerActivity : ComponentActivity() {
         val request = if (isLive) {
             playing?.let { de.ayutv.data.remote.RemotePlay(live = true, url = it.url, title = it.name, image = it.logo, userAgent = it.userAgent ?: settings.userAgent) }
         } else {
-            vod?.let { de.ayutv.data.remote.RemotePlay(false, it.url, it.title, it.key, it.kind, it.subtitle, it.image, p.currentPosition, settings.userAgent) }
+            vod?.let { de.ayutv.data.remote.RemotePlay(false, it.url, it.title, it.key, it.kind, it.subtitle, it.image, handOverMs(), settings.userAgent) }
         }
         if (request == null || request.url.startsWith("file:")) {
-            message = "Aufnahmen und Downloads lassen sich nicht übertragen"
+            showNotice("Aufnahmen und Downloads lassen sich nicht übertragen")
             return
         }
         fun send(pin: String) {
@@ -6294,6 +6399,7 @@ class PlayerActivity : ComponentActivity() {
                     client.address = tv.address
                     client.pin = pin
                     // Erst hier loslassen: Viele Konten erlauben nur eine Verbindung, der Fernseher braucht sie.
+                    if (!request.live) castStartPositionMs = request.positionMs
                     p.stop()
                     released = true
                     client.play(request, tv.address, pin)
@@ -6309,7 +6415,7 @@ class PlayerActivity : ComponentActivity() {
                 }.onFailure { e ->
                     if (released) restartStream()
                     if (e.message?.contains("PIN") == true) askPin(tv) { send(it) }
-                    else message = "Fernseher: ${e.message ?: "nicht erreichbar"}"
+                    else showNotice("Fernseher: ${e.message ?: "nicht erreichbar"}", 8_000)
                 }
             }
         }
@@ -6324,7 +6430,7 @@ class PlayerActivity : ComponentActivity() {
         }
         android.app.AlertDialog.Builder(this)
             .setTitle(tv.name)
-            .setMessage("PIN vom Fernseher eingeben: dort Einstellungen → Daten & Info → Handy als Fernbedienung.")
+            .setMessage("PIN vom Fernseher eingeben: dort Einstellungen → Netz & Daten → Handy als Fernbedienung.")
             .setView(input)
             .setPositiveButton("Verbinden") { _, _ -> input.text.toString().trim().takeIf { it.isNotEmpty() }?.let(onPin) }
             .setNegativeButton("Abbrechen", null)
@@ -6339,16 +6445,17 @@ class PlayerActivity : ComponentActivity() {
                 de.ayutv.player.cast.Cast.Media(c.url, c.name, title, c.logo, live = true, positionMs = 0)
             }
         } else {
-            vod?.let { de.ayutv.player.cast.Cast.Media(it.url, it.title, it.subtitle, it.image, live = false, positionMs = p.currentPosition) }
+            vod?.let { de.ayutv.player.cast.Cast.Media(it.url, it.title, it.subtitle, it.image, live = false, positionMs = handOverMs()) }
         }
         if (media == null || media.url.startsWith("file:")) {
-            message = "Aufnahmen und Downloads lassen sich nicht übertragen"
+            showNotice("Aufnahmen und Downloads lassen sich nicht übertragen")
             return
         }
         if (de.ayutv.player.cast.Cast.play(this, media)) {
+            if (!media.live) castStartPositionMs = media.positionMs
             castingTo = name
             p.pause()
-            message = "📺 Läuft auf $name (📺 nochmal: zurück aufs Handy)"
+            showNotice("📺 Läuft auf $name (📺 nochmal: zurück aufs Handy)")
         }
     }
 
@@ -6364,7 +6471,7 @@ class PlayerActivity : ComponentActivity() {
             // Läuft von diesem Sender schon eine: beenden. Ohne Programmdaten (Beginn = jetzt) käme sonst eine zweite dazu.
             container.recordings.runningOn(channel.key)?.takeIf { it.bytes > 0 }?.let {
                 container.recordings.end(it)
-                message = de.ayutv.data.record.Recordings.Toggled.ENDED.text
+                showNotice(de.ayutv.data.record.Recordings.Toggled.ENDED.text)
                 return@launch
             }
             val done = container.recordings.toggleRecording(
@@ -6372,8 +6479,11 @@ class PlayerActivity : ComponentActivity() {
             )
             val added = done == de.ayutv.data.record.Recordings.Toggled.ADDED
             val warning = if (added) de.ayutv.data.AccountLimits.recordingWarning(container.accountLimits.maxConnections(channel.playlistId)) else null
-            message = (if (added) "⏺ Wird aufgenommen bis ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(stop))}: $title" else done.text) +
-                warning?.let { "\n$it" }.orEmpty()
+            showNotice(
+                (if (added) "⏺ Wird aufgenommen bis ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(stop))}: $title" else done.text) +
+                    warning?.let { "\n$it" }.orEmpty(),
+                if (warning != null) 10_000 else 5_000,
+            )
         }
     }
 
@@ -6404,6 +6514,9 @@ class PlayerActivity : ComponentActivity() {
     fun runDecoderTest() {
         val channel = decoderFailedChannel ?: playing ?: return
         closeOverlay()
+        if (de.ayutv.player.dna.engine.DnaEngineCore.let { it.hardwareBlocked() || it.decoderHangs }) {
+            return showNotice("Kein Decoder-Test: Der Bild-Decoder hängt gerade. Bitte erst das Gerät neu starten.", 15_000)
+        }
         // Angehalten statt nur gestoppt: Die Störungserkennung (Watchdog) verbindet sonst während des Tests neu – das
         // bräuchte eine zweite Verbindung, die viele Konten nicht haben.
         player?.playWhenReady = false
@@ -6420,8 +6533,7 @@ class PlayerActivity : ComponentActivity() {
             }
             statusHistory += "Decoder-Test ${channel.name}:\n$report"
             Log.i(TAG, "Decoder-Test ${channel.name}: $report")
-            message = "Decoder-Test ${channel.name}\n$report"
-            handler.postDelayed({ if (message?.startsWith("Decoder-Test") == true) message = null }, 45_000)
+            showNotice("Decoder-Test ${channel.name}\n$report", 45_000)
             restartStream()
         }
     }
@@ -6746,6 +6858,8 @@ class PlayerActivity : ComponentActivity() {
         if (stoppedForTvOff || castingRemote || inPip) return
         val p = player ?: return
         stoppedForTvOff = true
+        // Geplante neue Versuche verfallen: Sonst lief der Sender kurz darauf wieder, obwohl niemand zusieht.
+        streamGeneration++
         presenceNote("Fernseher aus ($reason) – Wiedergabe angehalten")
         if (isLive) {
             recordWatch()
@@ -6761,7 +6875,11 @@ class PlayerActivity : ComponentActivity() {
         presenceNote("Fernseher wieder an ($reason)")
         val p = player ?: return
         // Filme bleiben angehalten (nichts verpassen); Live läuft wieder.
-        if (!isLive) return
+        if (!isLive) {
+            // Brach er währenddessen ab, wieder laden – sonst täte „Weiter“ nichts.
+            if (p.playbackState == Player.STATE_IDLE && !fatalError) restartStream(keepPaused = true)
+            return
+        }
         watchStartedAt = SystemClock.elapsedRealtime()
         watchErrorsAtStart = playerErrors
         resetWatchStats()
@@ -6784,10 +6902,10 @@ class PlayerActivity : ComponentActivity() {
             else -> now + minutes * 60_000L
         }
         if (sleepAt == 0L) {
-            if (minutes != 0) message = "Ende unbekannt – bitte eine feste Zeit wählen"
+            if (minutes != 0) showNotice("Ende unbekannt – bitte eine feste Zeit wählen")
             return
         }
-        message = "Schlaf-Timer: Ende um ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(sleepAt))}"
+        showNotice("Schlaf-Timer: Ende um ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(sleepAt))}")
         sleepJob = lifecycleScope.launch {
             var warned = false
             while (true) {
@@ -6795,7 +6913,7 @@ class PlayerActivity : ComponentActivity() {
                 if (left <= 0) break
                 if (!warned && left <= 60_000) {
                     warned = true
-                    message = "Schlaf-Timer: noch 1 Minute (☰ → Schlaf-Timer zum Verlängern)"
+                    showNotice("Schlaf-Timer: noch 1 Minute (☰ → Schlaf-Timer zum Verlängern)", 15_000)
                 }
                 delay(minOf(left, 5_000))
             }
@@ -6895,7 +7013,7 @@ class PlayerActivity : ComponentActivity() {
                 retries = 0
                 slowRetries = 0
                 if (timeshifted && player?.isPlaying == true) timeshiftErrors = 0
-                message = null
+                if (message != notice) message = null
                 everReady = true
                 fatalError = false
                 if (!isLive) maybeAutoSubtitles()
@@ -7029,8 +7147,9 @@ class PlayerActivity : ComponentActivity() {
                 // Fehler während des HDMI-Moduswechsels: einfach weiterspielen, nichts umbauen.
                 displaySwitching() && displaySwitchErrors < 3 -> {
                     displaySwitchErrors++
+                    val generation = streamGeneration
                     handler.postDelayed({
-                        player?.let {
+                        player?.takeIf { generation == streamGeneration && !hidden && !stoppedForTvOff }?.let {
                             if (isLive) it.seekToDefaultPosition()
                             it.prepare()
                             if (!frameRateMatcher.switching) it.playWhenReady = true
@@ -7051,8 +7170,7 @@ class PlayerActivity : ComponentActivity() {
                     val text = "Dein Anbieter liefert diesen Sender nicht als HLS – er läuft über MPEG-TS."
                     handler.post {
                         playChannel(channel)
-                        message = text
-                        handler.postDelayed({ if (message == text) message = null }, 6_000)
+                        showNotice(text, 6_000)
                     }
                 }
                 // Viele Playlists liefern HLS ohne .m3u8-Endung. Dann einmal explizit als HLS versuchen,
@@ -7127,7 +7245,7 @@ class PlayerActivity : ComponentActivity() {
                         else "Sender liefert gerade nichts" +
                             (if (streamViaProxy()) " (Anbieter oder Proxy-Weg)" else " (Anbieter)")
                         else -> "Stream nicht verfügbar (${error.errorCodeName})"
-                    }.let { base -> de.ayutv.data.net.AppProxy.recentFailure()?.let { "$it (Einstellungen → Proxy)" } ?: base }
+                    }.let { base -> de.ayutv.data.net.AppProxy.recentFailure()?.let { "$it (Einstellungen → Netz & Daten → Proxy)" } ?: base }
                     if (tryNextVariant(reason)) return
                     // Live-Sender fallen beim Anbieter oft nur kurz aus: in größeren Abständen selbst weiter versuchen,
                     // statt aufzugeben. Umschalten geht jederzeit.
@@ -7137,11 +7255,11 @@ class PlayerActivity : ComponentActivity() {
                         statusHistory += "Sender liefert nichts, neuer Versuch in $wait s (${slowRetries}/${SLOW_RETRY_SECONDS.size})"
                         message = "$reason – neuer Versuch in $wait s (▲▼ anderer Sender)"
                         val generation = streamGeneration
-                        handler.postDelayed({ if (generation == streamGeneration) restartStream() }, wait * 1000L)
+                        handler.postDelayed({ if (generation == streamGeneration) restartStream(keepPaused = true) }, wait * 1000L)
                         return
                     }
                     fatalError = true
-                    message = reason
+                    message = if (isLive || isPhoneDevice) reason else "$reason\nOK versucht es noch einmal"
                 }
             }
         }
@@ -7402,6 +7520,17 @@ class PlayerActivity : ComponentActivity() {
 
     private fun handleVodKey(code: Int, repeat: Int): Boolean {
         val p = player ?: return false
+        // Film nach mehreren Versuchen aufgegeben: OK bzw. „Weiter“ versucht es noch einmal (bisher tat sich nichts mehr).
+        if (fatalError && p.playbackState == Player.STATE_IDLE && repeat == 0 && (code == KeyEvent.KEYCODE_DPAD_CENTER ||
+                code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || code == KeyEvent.KEYCODE_MEDIA_PLAY)
+        ) {
+            fatalError = false
+            message = null
+            retries = 0
+            streamGeneration++
+            restartStream()
+            return true
+        }
         // Gedrückt halten spult immer schneller.
         val step = when {
             repeat > 20 -> 120_000L
@@ -7445,6 +7574,7 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        hidden = false
         // Fürs Engine-Protokoll: wann der Player vorn war bzw. verlassen wurde (Kurzbericht 12.12.: Endete die Wiedergabe
         // durch Zurück, durch das System oder weil das Gerät schlafen ging? Das Protokoll hörte einfach auf).
         de.ayutv.player.dna.engine.DnaLog.i(TAG, "Player im Vordergrund")
@@ -7453,8 +7583,7 @@ class PlayerActivity : ComponentActivity() {
             if (level >= de.ayutv.data.DeviceHeat.HOT) {
                 val notice = "Das Gerät ist heiß ($text). Bitte kurz Pause machen und für Luft sorgen."
                 statusHistory += notice
-                message = notice
-                handler.postDelayed({ if (message == notice) message = null }, 15_000)
+                showNotice(notice, 15_000)
             }
         }
         de.ayutv.data.PlaybackBeacon.start(this)
@@ -7489,6 +7618,11 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        // Ab hier beginnt nichts mehr von selbst: Geplante neue Versuche (nach Fehlern bis zu 45 s später) verfallen.
+        hidden = true
+        streamGeneration++
+        // Vorlauf der Übersetzung beenden: Er ließ den Film sonst nach seinem Ende im Hintergrund weiterlaufen.
+        endPreroll()
         de.ayutv.player.dna.engine.DnaLog.i(TAG, "Player nicht mehr sichtbar (verlassen, Startseite oder Gerät schläft)")
         heat.stop()
         val stopped: Any = this
@@ -7519,7 +7653,8 @@ class PlayerActivity : ComponentActivity() {
                 listOfNotNull(streamSiLabel().takeIf { it.isNotEmpty() && isLive }) +
                 // Decoder, Zähler und Zustand ausdrücklich: Im Protokoll darunter stehen sie nur am Anfang der Wiedergabe.
                 listOfNotNull((player as? de.ayutv.player.dna.engine.DnaEnginePlayer)?.let {
-                    "Bild: Decoder ${it.videoDecoderName ?: "?"}, gezeigt ${it.renderedFrames}, verworfen ${it.droppedFrames}, Decoder ${it.decoderSpeedPercent} % Echtzeit, " +
+                    (if (it.displayPace != 1f) "Film an 50 Hz angepasst: Tempo ${"%.1f".format(java.util.Locale.GERMANY, it.displayPace * 100)} % · " else "") +
+                        "Bild: Decoder ${it.videoDecoderName ?: "?"}, gezeigt ${it.renderedFrames}, verworfen ${it.droppedFrames}, Decoder ${it.decoderSpeedPercent} % Echtzeit, " +
                         "Display $playbackHz Hz · ${runCatching { it.engineState() }.getOrDefault("")}" +
                         (if (probeSummary.isNotEmpty()) " · Bild-Probe: $probeSummary" else "")
                 }) +
@@ -7819,6 +7954,9 @@ class PlayerActivity : ComponentActivity() {
         private const val EXTRA_FROM_START = "from_start"
         /** Nach dem Neustart der App wegen eines hängenden Decoders: was der Decoder tat (siehe [onDecoderHung]). */
         private const val EXTRA_RESTARTED = "restarted_because"
+        private const val EMPTY_PICTURES = "liefert nur leere Bilder"
+        internal const val QUARANTINE_TEXT = "Der Bild-Decoder dieses Geräts hängt. DnA-TV dekodiert deshalb selbst (bis Full HD), bis " +
+            "das Gerät neu gestartet ist. Beim Fire TV bei Gelegenheit den Stecker kurz ziehen."
         /** Startposition in ms (vom Handy übergeben). */
         const val EXTRA_START_AT = "start_at"
         private const val EXTRA_LIVE_URL = "live_url"

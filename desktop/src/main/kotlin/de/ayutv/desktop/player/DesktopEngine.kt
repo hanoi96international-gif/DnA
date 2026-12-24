@@ -4,6 +4,7 @@ import de.ayutv.player.dna.engine.Codec
 import de.ayutv.player.dna.engine.DnaReader
 import de.ayutv.player.dna.engine.Kind
 import de.ayutv.player.dna.engine.Sample
+import de.ayutv.player.dna.engine.SpareAudio
 import de.ayutv.player.dna.engine.SubtitleImage
 import de.ayutv.player.dna.engine.Track
 import de.ayutv.player.dna.engine.trackStarved
@@ -235,11 +236,23 @@ class DesktopEngine(
         audioTrack = track
         preferredAudioLanguage = track.language
         if (!live && seekable) seekTo(positionUs) else synchronized(lock) {
-            audioQueue.forEach { queuedBytes -= it.data.size }
+            // Live: Der Ton der neuen Spur liegt schon bereit. Früher fehlte er, bis der Vorrat (bis 8 s) durch war.
+            val now = if (clock.started) clock.nowUs() else seekTargetUs
+            val before = audioQueue.toList()
+            before.forEach { queuedBytes -= it.data.size }
             audioQueue.clear()
+            before.forEach { spareAudio.add(it, now) }
+            spareAudio.take(track, now).forEach {
+                audioQueue.addLast(it)
+                queuedBytes += it.data.size
+            }
+            (lock as Object).notifyAll()
         }
         output.onTracks(videoTrack, audioTracks, textTracks, track)
     }
+
+    /** Live: die letzten Sekunden Ton der anderen Spuren, für den Wechsel (nur unter [lock]). */
+    private val spareAudio = SpareAudio()
 
     fun setPreferredAudioLanguage(language: String?) {
         preferredAudioLanguage = language
@@ -251,6 +264,7 @@ class DesktopEngine(
             generation++
             videoQueue.clear()
             audioQueue.clear()
+            spareAudio.clear()
             queuedBytes = 0
             (lock as Object).notifyAll()
         }
@@ -299,11 +313,15 @@ class DesktopEngine(
                 return
             }
             Kind.VIDEO -> if (track != videoTrack) return
-            Kind.AUDIO -> if (track != audioTrack) return
+            Kind.AUDIO -> if (track != audioTrack && !live) return
         }
         synchronized(lock) {
             // Erst hier entscheidet sich, ob die Probe noch gilt (gerade gespult): sonst läge ein altes Tonstück im neuen Vorrat.
             if (gen != generation) return
+            if (track.codec.kind == Kind.AUDIO && track != audioTrack) {
+                spareAudio.add(sample, if (clock.started) clock.nowUs() else seekTargetUs)
+                return
+            }
             if (track.codec.kind == Kind.VIDEO) videoQueue.addLast(sample) else audioQueue.addLast(sample)
             queuedBytes += sample.data.size
             val end = sample.timeUs + sample.durationUs
@@ -608,7 +626,9 @@ class DesktopEngine(
                 return YuvVideo.copyPlane(buffer, pitch, YuvVideo.byteWidth(wanted, i, w), rows)
             }
             val sar = source.sample_aspect_ratio()
-            val aspect = if (h > 0) w.toFloat() / h * (if (sar.num() > 0 && sar.den() > 0) sar.num().toFloat() / sar.den() else 1f) else 16f / 9f
+            // Was im Container steht (MKV, MP4), geht vor – wie bei anderen Playern.
+            val pixel = track.pixelAspect.takeIf { it in 0.4f..2.5f } ?: if (sar.num() > 0 && sar.den() > 0) sar.num().toFloat() / sar.den() else 1f
+            val aspect = if (h > 0) w.toFloat() / h * pixel else 16f / 9f
             val pts = source.best_effort_timestamp().takeIf { it != AV_NOPTS_VALUE } ?: source.pts()
             val trc = f.color_trc()
             val hdr = when (hdrMode) {
@@ -990,6 +1010,18 @@ class DesktopEngine(
             Codec.VP8 -> AV_CODEC_ID_VP8
             Codec.VP9 -> AV_CODEC_ID_VP9
             Codec.AV1 -> AV_CODEC_ID_AV1
+            // Alte Formate aus AVI.
+            Codec.MPEG1_VIDEO -> AV_CODEC_ID_MPEG1VIDEO
+            Codec.MSMPEG4V1 -> AV_CODEC_ID_MSMPEG4V1
+            Codec.MSMPEG4V2 -> AV_CODEC_ID_MSMPEG4V2
+            Codec.MSMPEG4V3 -> AV_CODEC_ID_MSMPEG4V3
+            Codec.WMV1 -> AV_CODEC_ID_WMV1
+            Codec.WMV2 -> AV_CODEC_ID_WMV2
+            Codec.WMV3 -> AV_CODEC_ID_WMV3
+            Codec.VC1 -> AV_CODEC_ID_VC1
+            Codec.MJPEG -> AV_CODEC_ID_MJPEG
+            Codec.H263 -> AV_CODEC_ID_H263
+            Codec.FLV1 -> AV_CODEC_ID_FLV1
             else -> AV_CODEC_ID_NONE
         }
 

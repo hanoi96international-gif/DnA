@@ -86,7 +86,7 @@ class Profiles(private val context: Context, private val container: AppContainer
             db.favorites().clear()
             db.history().clear()
         }
-        File(dir, "${target.id}.json").takeIf { it.isFile }?.let { file -> runCatching { sync.import(file.readText()) } }
+        File(dir, "${target.id}.json").takeIf { it.isFile }?.let { file -> runCatching { sync.import(file.readText(), shared = false) } }
         _active.value = target
         prefs.edit().putString("active", target.id).apply()
         if (target.kids) container.parental.lock()

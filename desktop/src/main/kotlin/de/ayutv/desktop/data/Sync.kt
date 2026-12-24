@@ -77,12 +77,16 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
             } else {
                 SparseSync.requireNotLost(content.channels.size, old.channels.size, "Sender")
             }
+            // Während des Ladens gelöscht: nicht wieder anlegen.
+            if (store.playlists.value.none { it.id == id }) return@withLock
             store.setContent(playlist.id, content)
             // Zeitzone des Servers (Xtream): die Archiv-Adressen rechnen in Serverzeit.
             val timezone = if (playlist.type == PlaylistType.XTREAM) {
                 runCatching { withContext(Dispatchers.IO) { Xtream(playlist).let { api -> api.get(api.info(), XtreamParsing::account)?.timezone } } }.getOrNull()
             } else null
-            store.savePlaylist(playlist.copy(lastSync = System.currentTimeMillis(), epgUrl = playlist.epgUrl ?: epg, timezone = timezone ?: playlist.timezone))
+            // Aktuellen Stand nehmen: Umbenannt, ausgeschaltet oder neues Passwort während des Ladens bleibt so.
+            val now = store.playlists.value.firstOrNull { it.id == id } ?: return@withLock
+            store.savePlaylist(now.copy(lastSync = System.currentTimeMillis(), epgUrl = now.epgUrl ?: epg, timezone = timezone ?: now.timezone))
         } finally {
             _status.value = null
         }
@@ -178,6 +182,7 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
         if (playlist.type != PlaylistType.XTREAM) return@withContext emptyList()
         val api = Xtream(playlist)
         api.get(api.action("get_series_info", "series_id" to series.seriesId), XtreamParsing::episodes)
+            .distinctBy { it.id }
             .sortedWith(compareBy({ it.season }, { it.episode }))
             .map { it to api.episode(it.id, it.extension) }
     }

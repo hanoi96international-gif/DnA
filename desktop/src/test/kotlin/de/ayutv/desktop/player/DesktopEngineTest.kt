@@ -31,11 +31,13 @@ class DesktopEngineTest {
         @Volatile var ended = false
         @Volatile var text: List<Track> = emptyList()
         @Volatile var video: Track? = null
+        @Volatile var audio: List<Track> = emptyList()
         val infos = CopyOnWriteArrayList<String>()
 
         override fun onPrepared(durationMs: Long, seekable: Boolean, live: Boolean) = Unit
         override fun onTracks(video: Track?, audio: List<Track>, text: List<Track>, selectedAudio: Track?) {
             this.video = video
+            this.audio = audio
             this.text = text
         }
         override fun onFrame(frame: DesktopEngine.Frame) {
@@ -49,7 +51,13 @@ class DesktopEngineTest {
         override fun onEnded() { ended = true }
         override fun onError(message: String) { error = message }
         override fun onInfo(text: String) { infos += text }
-        override fun onPcm(data: ByteArray, frames: Int, rate: Int, timeUs: Long) { pcmFrames.addAndGet(frames.toLong()) }
+        override fun onPcm(data: ByteArray, frames: Int, rate: Int, timeUs: Long) {
+            pcmFrames.addAndGet(frames.toLong())
+            // Tonhöhe an den Nulldurchgängen (16 Bit, zwei Kanäle).
+            val left = IntArray(frames) { (data[it * 4 + 1].toInt() shl 8) or (data[it * 4].toInt() and 0xFF) }
+            pitch = (1 until frames).count { left[it - 1] < 0 && left[it] >= 0 } * rate / frames
+        }
+        @Volatile var pitch = 0
     }
 
     private val out = Collect()
@@ -242,6 +250,37 @@ class DesktopEngineTest {
         val sound = lines[0].line.longFramePosition * 1_000_000 / 48_000
         val ahead = withSound.positionUs - sound
         assertTrue("Bild $ahead µs vor dem Ton", ahead in 900_000..1_150_000)
+    }
+
+    /** Live: Nach dem Wechsel der Tonspur fehlte der Ton, bis der Vorrat (bis 8 s) durch war. */
+    @Test
+    fun otherSoundTrackPlaysAtOnceInLiveTv() {
+        val data = File(appMedia("two_audio.ts")).readBytes()
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = java.util.concurrent.Executors.newCachedThreadPool { Thread(it).apply { isDaemon = true } }
+        server.createContext("/") { ex ->
+            ex.sendResponseHeaders(200, 0)
+            ex.responseBody.write(data)
+            ex.responseBody.flush()
+            runCatching { Thread.sleep(20_000) }
+        }
+        server.start()
+        try {
+            withSound.open("http://127.0.0.1:${server.address.port}/live.ts", null, live = true, startUs = 0)
+            assertTrue("${out.error} ${out.infos}", waitFor(10_000) { out.pcmFrames.get() > 48_000 })
+            assertEquals(2, out.audio.size)
+            assertTrue("erste Spur: ${out.pitch} Hz", out.pitch in 380..500)
+            for (index in listOf(1, 0)) {
+                withSound.selectAudio(out.audio[index])
+                val wanted = if (index == 1) 820..940 else 380..500
+                assertTrue("Spur $index: nach 1 s noch ${out.pitch} Hz", waitFor(1_000) { out.pitch in wanted })
+                Thread.sleep(700)
+            }
+            assertTrue("Bild stand: ${withSound.positionUs}", withSound.positionUs > 2_000_000)
+        } finally {
+            withSound.release()
+            server.stop(0)
+        }
     }
 
     @Test

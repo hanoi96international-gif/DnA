@@ -42,6 +42,26 @@ class DecoderReleasesTest {
         assertTrue(releases.hung)
     }
 
+    /** Anlegen darf länger dauern als freigeben (4K unter Last), aber nicht ewig. */
+    @Test
+    fun startingHasItsOwnLimit() {
+        var now = 0L
+        val releases = DecoderReleases { now }
+        releases.begin(DecoderReleases.START_HUNG_MS)
+        now += DecoderReleases.HUNG_MS + 1_000
+        assertFalse(releases.hung)
+        now = DecoderReleases.START_HUNG_MS
+        assertTrue(releases.hung)
+    }
+
+    @Test
+    fun failedStepIsOver() {
+        val releases = DecoderReleases()
+        assertTrue(runCatching { releases.track { error("Decoder kaputt") } }.isFailure)
+        assertEquals(0L, releases.oldestMs())
+        assertFalse(releases.hung)
+    }
+
     @Test
     fun waitsForANormalRelease() {
         val releases = DecoderReleases()
