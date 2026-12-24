@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class FilmReaderTest {
     private fun resource(name: String) = javaClass.getResourceAsStream("/dna/$name")!!.readBytes()
 
-    private class Collect : DnaReader.Sink {
+    private open class Collect : DnaReader.Sink {
         val samples = CopyOnWriteArrayList<Sample>()
         val finished = CountDownLatch(1)
         @Volatile var gen = 1
@@ -189,6 +189,96 @@ class FilmReaderTest {
             } catch (_: HttpByteSource.NoRangeException) {
             }
             source.close()
+        }
+    }
+
+    /**
+     * TS-Film auf einem Server ohne Range: Die Dauer steht nur am Ende. Früher lud die App dafür die ganze Datei, bevor das
+     * erste Bild kam – ein Film mit mehreren GB fing nie an.
+     */
+    @Test
+    fun tsFilmWithoutRangeStartsAtOnce() {
+        val part = resource("h264_aac.ts")
+        // 64 MB: der Anfang echt, dahinter Füllpakete (PID 0x1FFF). Ausgeliefert wird nur gezählt, was wirklich gelesen wurde.
+        val total = 64L * 1024 * 1024 / 188 * 188
+        val fill = ByteArray(188) { 0xFF.toByte() }.also { it[0] = 0x47; it[1] = 0x1F; it[2] = 0xFF.toByte(); it[3] = 0x10 }
+        val block = ByteArray(188 * 340) { fill[it % 188] }
+        val sent = java.util.concurrent.atomic.AtomicLong()
+        FileServer { ex, _, _ ->
+            ex.sendResponseHeaders(200, total)
+            ex.responseBody.write(part)
+            var left = total - part.size
+            while (left > 0) {
+                val n = minOf(left, block.size.toLong()).toInt()
+                ex.responseBody.write(block, 0, n)
+                sent.addAndGet(n.toLong())
+                left -= n
+            }
+        }.use { server ->
+            val sentAtStart = java.util.concurrent.atomic.AtomicLong(-1)
+            val sink = object : Collect() {
+                override fun onPrepared(durationUs: Long, seekable: Boolean, live: Boolean) {
+                    super.onPrepared(durationUs, seekable, live)
+                    sentAtStart.set(sent.get())
+                }
+            }
+            play(server.url("film.ts"), sink, startUs = 600_000_000)
+            assertEquals(null, sink.error)
+            assertEquals(false, sink.seekable)
+            assertEquals(readTs(part), sink.videos().size)
+            // Der Server darf bis dahin nur den Anfang los sein (plus, was in den Puffern der Leitung steckt).
+            assertTrue("erst nach ${sentAtStart.get() / 1024} KB", sentAtStart.get() in 0..24L * 1024 * 1024)
+        }
+    }
+
+    private fun readTs(data: ByteArray): Int {
+        var videos = 0
+        TsDemuxer(object : TsDemuxer.Output {
+            override fun onTracks(tracks: List<Track>) = Unit
+            override fun onSample(sample: Sample) { if (sample.track.codec.kind == Kind.VIDEO) videos++ }
+        }).apply { feed(data, 0, data.size); flush() }
+        return videos
+    }
+
+    /** Weiterschauen bei einer Datei mit Verzeichnis vorn: Dass der Server nicht springt, zeigt erst der Sprung zur Stelle. */
+    @Test
+    fun resumingWithoutRangeBeginsAtTheStart() {
+        val film = resource("faststart.mp4")
+        val all = readAll(film)
+        FileServer { ex, _, _ -> ex.whole(film) }.use { server ->
+            val sink = play(server.url("film.mp4"), startUs = 1_500_000)
+            assertEquals(null, sink.error)
+            assertTrue(sink.ended)
+            // Klein genug zum Überlesen: Es geht an der Stelle weiter.
+            assertTrue(sink.videos().size < all.count { it.track.codec.kind == Kind.VIDEO })
+        }
+        // Weit weg (40 MB Füllung vorn in den Bilddaten): nicht bis dorthin laden, sondern vorn anfangen.
+        val filler = 40 * 1024 * 1024
+        val mdat = String(film, Charsets.ISO_8859_1).indexOf("mdat") - 4
+        val head = film.copyOf(mdat)
+        var at = String(head, Charsets.ISO_8859_1).indexOf("stco")
+        while (at >= 0) {
+            val table = java.nio.ByteBuffer.wrap(head)
+            for (i in 0 until table.getInt(at + 8)) table.putInt(at + 12 + 4 * i, table.getInt(at + 12 + 4 * i) + filler)
+            at = String(head, Charsets.ISO_8859_1).indexOf("stco", at + 4)
+        }
+        val size = java.nio.ByteBuffer.wrap(film).getInt(mdat)
+        val far = head + u32(size + filler) + "mdat".toByteArray() + ByteArray(filler) + film.copyOfRange(mdat + 8, film.size)
+        FileServer { ex, _, _ -> ex.whole(far) }.use { server ->
+            val sink = play(server.url("film.mp4"), startUs = 1_500_000)
+            assertEquals(null, sink.error)
+            assertTrue(sink.ended)
+            assertEquals(false, sink.seekable)
+            assertEquals(all.count { it.track.codec.kind == Kind.VIDEO }, sink.videos().size)
+        }
+        FileServer { ex, _, _ ->
+            ex.responseHeaders.add("Accept-Ranges", "none")
+            ex.whole(film)
+        }.use { server ->
+            val sink = play(server.url("film.mp4"), startUs = 1_500_000)
+            assertTrue(sink.ended)
+            assertEquals(false, sink.seekable)
+            assertEquals(all.count { it.track.codec.kind == Kind.VIDEO }, sink.videos().size)
         }
     }
 

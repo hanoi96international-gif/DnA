@@ -1907,17 +1907,19 @@ class DeviceTourTest {
         // des Nutzers hing er nach dem Verlassen, der nächste Sender war grün, dann das ganze Gerät (Kurzbericht 23.12. 23:20).
         liveChannels.firstOrNull { it.name == "HD Test 50fps" }?.let { hd -> section("dna_leave") {
             var slowest = 0L
+            val left = ArrayList<java.lang.ref.WeakReference<PlayerActivity>>()
             for (round in 1..6) {
                 val scenario = launchPlayer(PlayerActivity.liveIntent(app, hd.key, null))
+                scenario.onActivity { left += java.lang.ref.WeakReference(it) }
                 val picture = try {
                     waitFor(20_000) { dnaPicture() }.also { Thread.sleep(300L * round) }
                 } finally {
                     runCatching { scenario.close() }
                 }
                 assertTrue("Runde $round: kein Bild", picture)
-                val left = System.nanoTime()
+                val leftAt = System.nanoTime()
                 val free = waitFor(3_000) { de.ayutv.player.dna.engine.DnaEngineCore.decoderReleaseMs() == 0L }
-                slowest = maxOf(slowest, (System.nanoTime() - left) / 1_000_000)
+                slowest = maxOf(slowest, (System.nanoTime() - leftAt) / 1_000_000)
                 assertTrue("Runde $round: Bild-Decoder nach dem Verlassen nicht frei", free)
             }
             val journal = de.ayutv.player.dna.engine.DnaEngineCore.journal()
@@ -1925,6 +1927,13 @@ class DeviceTourTest {
             val waits = journal.filter { "Bildfläche nach" in it }
             log("dna_leave: 6 Runden, Decoder frei spätestens $slowest ms danach, gewartet: ${waits.ifEmpty { listOf("nie über 200 ms") }}")
             assertTrue("Decoder ließ die Bildfläche nicht los: $stuck", stuck.isEmpty())
+            // Geschlossene Player dürfen nicht im Speicher bleiben (bis 0.74.7 hielt sie der Wärme-Wächter fest). Die letzte Seite
+            // darf Android noch eine Weile selbst halten.
+            fun kept(): Int { Runtime.getRuntime().gc(); System.runFinalization(); return left.count { it.get() != null } }
+            waitFor(30_000) { Thread.sleep(1_000); kept() <= 1 }
+            val kept = kept()
+            log("dna_leave: noch im Speicher $kept von ${left.size} geschlossenen Playern")
+            assertTrue("$kept von ${left.size} geschlossenen Playern bleiben im Speicher", kept <= 1)
         } }
         // Hängt der Bild-Decoder in der Freigabe: erst die App neu starten und denselben Sender wieder öffnen. Hängt er dann wieder,
         // den Decoder sperren und selbst dekodieren – mit Bild, ohne je wieder einen Decoder des Geräts anzulegen. Den Prozess

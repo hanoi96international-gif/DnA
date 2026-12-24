@@ -90,6 +90,9 @@ class HttpByteSource(
     /** Der Server kann keine Range-Anfragen (dann nur vorwärts lesen). */
     @Volatile var rangeSupported = true
         private set
+    /** Der Server hat schon eine Range-Anfrage richtig beantwortet. */
+    @Volatile var rangeConfirmed = false
+        private set
     /** Kann der Server nicht springen: höchstens so viele Bytes dafür überlesen, sonst [NoRangeException]. */
     @Volatile var skipLimit = Long.MAX_VALUE
 
@@ -119,6 +122,9 @@ class HttpByteSource(
             if (response.code in 400..499 && response.code != 408 && !ProviderRefusal.isRefusal(response.code)) throw FinalHttpException(response.code)
             throw IOException("HTTP ${response.code}")
         }
+        if (response.code == 206) rangeConfirmed = true
+        // Der Server sagt selbst, dass er nicht springen kann: gleich merken, nicht erst beim ersten Spulen.
+        else if (response.header("Accept-Ranges")?.trim().equals("none", ignoreCase = true)) rangeSupported = false
         val body = response.body
         val stream = body.byteStream()
         if (at > 0 && response.code != 206) {
