@@ -124,7 +124,8 @@ video() {
   local name=$1 decoder=$2
   shift 2
   ffmpeg -v error -y -f lavfi -i "testsrc2=s=640x352:r=25" -t 4 "$@" "media/$name.avi"
-  ffmpeg -v error -y -i "media/$name.avi" -fps_mode passthrough -pix_fmt yuv420p -f rawvideo "$name.yuv"
+  # Üblicher Helligkeitsumfang (16–235) ausdrücklich: Bei MJPEG lässt ffmpeg ab Version 7 sonst den vollen stehen.
+  ffmpeg -v error -y -i "media/$name.avi" -vf scale=out_range=tv -fps_mode passthrough -pix_fmt yuv420p -f rawvideo "$name.yuv"
   ./video_test "media/$name.avi" "$decoder" "$name.yuv" || fail=1
   rm -f "$name.yuv"
 }
