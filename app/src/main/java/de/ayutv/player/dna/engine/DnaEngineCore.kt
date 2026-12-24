@@ -116,6 +116,7 @@ class DnaEngineCore(
             prefetchBytes = (config.maxBufferBytes / 3).coerceIn(6L * 1024 * 1024, 48L * 1024 * 1024).toInt(),
             // Deutlich unter der Grenze des Vorrats (bei knappem Speicher gelten zwei Drittel): Sonst käme die spätere Spur nie.
             filmReachBytes = (config.maxBufferBytes / 3).coerceAtMost(32L * 1024 * 1024),
+            audioLanguage = { preferredAudioLanguage ?: java.util.Locale.getDefault().language },
         ),
         object : DnaReader.Sink {
             override fun alive(gen: Int) = this@DnaEngineCore.alive(gen)

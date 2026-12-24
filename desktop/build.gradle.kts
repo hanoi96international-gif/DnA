@@ -99,6 +99,7 @@ sourceSets {
             "de/ayutv/player/dna/engine/AviDemuxer.kt",
             "de/ayutv/player/dna/engine/AviFrames.kt",
             "de/ayutv/player/dna/engine/Hls.kt",
+            "de/ayutv/player/dna/engine/HlsSound.kt",
             "de/ayutv/player/dna/engine/TsDemuxer.kt",
             "de/ayutv/player/dna/engine/DvbSi.kt",
             "de/ayutv/player/dna/engine/Teletext.kt",

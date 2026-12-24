@@ -20,6 +20,8 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
         val prefetchBytes: Int = 16 * 1024 * 1024,
         /** Film: So viel darf zwischen zusammengehörigem Bild und Ton in der Datei liegen, ohne dass gesprungen wird ([Mp4Demuxer]). */
         val filmReachBytes: Long = 32L * 1024 * 1024,
+        /** HLS mit Ton in eigenen Listen: die Sprache, die geladen wird. */
+        val audioLanguage: () -> String? = { java.util.Locale.getDefault().language },
     )
 
     interface Sink {
@@ -437,7 +439,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
 
     private fun Session.readHls(gen: Int, startUs: Long) {
         try {
-            val loader = hls?.takeIf { it.media != null } ?: HlsLoader(http, userAgent, { sink.alive(gen) }, config.maxVideoHeight, config.maxBandwidth).also {
+            val loader = hls?.takeIf { it.media != null } ?: HlsLoader(http, userAgent, { sink.alive(gen) }, config.maxVideoHeight, config.maxBandwidth, config.audioLanguage).also {
                 // Vor dem Laden bekannt machen: Nur so bricht [stop] auch die erste Anfrage ab.
                 hls = it
                 it.open(url ?: return)
@@ -452,9 +454,33 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
             // Live: lückenlos, auch wenn die Uhr ohne Ankündigung springt. Filme: Stelle des Abschnitts in der Liste.
             val timeline = if (loader.live) liveTimeline(gen) else null
             fun deliver(sample: Sample) = if (timeline != null) timeline.accept(sample) else sink.onSample(rebase(sample), gen)
+            // Ton in eigener Liste: Der Abschnitt wird gesammelt und mit dem Ton zusammen weitergegeben.
+            var sound = loader.audio?.let { list ->
+                HlsSound(list, loader.audioRendition ?: return@let null, segment, loader.media ?: return@let null) { !closed && sink.alive(gen) }
+            }
+            val collected = ArrayList<Sample>()
+            var pictureTracks: List<Track> = emptyList()
+            var announced: List<Track>? = null
+            fun gotTracks(tracks: List<Track>) = if (sound == null) sink.onTracks(tracks) else pictureTracks = tracks
+            fun gotSample(sample: Sample) { if (sound == null) deliver(sample) else collected += sample }
+            /** Gesammeltes weitergeben, dazwischen der Ton, der zu diesen Bildern gehört. */
+            fun passOn(durationUs: Long) {
+                val own = sound ?: return
+                val doubled = pictureTracks.any { it.codec.kind == Kind.AUDIO }
+                if (!doubled) own.load(collected, durationUs)
+                val all = if (doubled) pictureTracks else pictureTracks + own.tracks
+                if (all.isNotEmpty() && all != announced) {
+                    announced = all
+                    sink.onTracks(all)
+                }
+                own.merge(collected, ::deliver)
+                collected.clear()
+                // Der Ton steckt doch schon im Bild-Strom: Die eigene Liste braucht es nicht.
+                if (doubled) sound = null
+            }
             val tsDemuxer = TsDemuxer(object : TsDemuxer.Output {
-                override fun onTracks(tracks: List<Track>) = sink.onTracks(tracks)
-                override fun onSample(sample: Sample) = deliver(sample)
+                override fun onTracks(tracks: List<Track>) = gotTracks(tracks)
+                override fun onSample(sample: Sample) = gotSample(sample)
                 override fun onService(service: StreamService) = sink.onStreamService(service)
                 override fun onEvent(event: StreamEvent) = sink.onStreamEvent(event)
             })
@@ -475,6 +501,8 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 }
                 failures = 0
                 if (segment.discontinuity) {
+                    sound?.rest(::deliver)
+                    sound?.newClock()
                     tsDemuxer.reset()
                     if (timeline != null) timeline.newClock() else rebaseToUs = segment.startUs
                 }
@@ -483,18 +511,23 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                     // fMP4-Abschnitt: Kopf + Abschnitt zusammen lesen.
                     val demuxer = Mp4Demuxer(SourceReader(ArrayByteSource((init ?: ByteArray(0)) + data)))
                     val info = demuxer.init()
-                    if (!fmp4Tracks) { sink.onTracks(info.tracks); fmp4Tracks = true }
+                    if (!fmp4Tracks) { gotTracks(info.tracks); fmp4Tracks = true }
                     while (sink.alive(gen)) {
                         val s = demuxer.read() ?: break
-                        deliver(s)
+                        gotSample(s)
                     }
                 } else {
                     tsDemuxer.feed(data, 0, data.size)
                 }
+                passOn(segment.durationUs)
                 segment = loader.nextSegment() ?: break
             }
             tsDemuxer.flush()
-            if (sink.alive(gen)) sink.onEnded(gen)
+            if (sink.alive(gen)) {
+                passOn(0)
+                sound?.rest(::deliver)
+                sink.onEnded(gen)
+            }
         } catch (e: InterruptedException) {
             return
         } catch (e: Exception) {
