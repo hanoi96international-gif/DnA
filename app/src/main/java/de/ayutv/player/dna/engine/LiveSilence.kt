@@ -9,7 +9,8 @@ package de.ayutv.player.dna.engine
  *
  * - Solange unbekannt ist, wie der Sender liefert, wird bis [maxMs] gewartet, wenn der Vorrat zum Neuverbinden reicht.
  * - Kam nach einer Pause von selbst wieder etwas, ist die übliche Länge der Pausen bekannt: Gewartet wird etwas länger.
- * - Lief der Strom lange ohne Pause, ist Stille verdächtig: wie früher nach [baseMs] neu verbinden.
+ * - Lief der Strom lange ohne Pause, ist Stille verdächtig: wie früher nach [baseMs] neu verbinden. Passiert das gleich noch
+ *   einmal, war es wohl nur der erste Schwall, der so lange lud (4K: 100 MB und mehr) – dann einmal abwarten.
  */
 class LiveSilence(
     private val baseMs: Long = 6_000,
@@ -21,6 +22,8 @@ class LiveSilence(
     private val pauseMs: Long = 2_500,
     /** So lange ohne Pause: Der Sender liefert fortlaufend. */
     private val steadyMs: Long = 10_000,
+    /** So lange lädt kein erster Schwall: Der Sender liefert wirklich fortlaufend. */
+    private val surelySteadyMs: Long = 60_000,
     /** Zuschlag auf die längste der letzten Pausen (dazu ein Viertel). */
     private val slackMs: Long = 1_500,
 ) {
@@ -58,6 +61,7 @@ class LiveSilence(
             paused = true
         }
         if (!hasData || pause > 0) flowingSince = now
+        if (now - flowingSince >= surelySteadyMs) blindCuts = 0
         hasData = true
         lastDataAt = now
         return pause
@@ -67,7 +71,7 @@ class LiveSilence(
     @Synchronized fun limitMs(reserveMs: Long): Long {
         if (!hasData) return baseMs
         pauses.maxOrNull()?.let { return (it * 5 / 4 + slackMs).coerceIn(baseMs, maxMs) }
-        if (lastDataAt - flowingSince >= steadyMs) return baseMs
+        if (lastDataAt - flowingSince >= steadyMs) return if (blindCuts >= if (reserveMs >= enoughMs) 1 else 2) maxMs else baseMs
         // Zweimal blind getrennt: einmal abwarten, auch wenn der Vorrat knapp ist – sonst fände die App nie heraus, dass der
         // Sender in Abschnitten liefert.
         return if (reserveMs >= enoughMs || blindCuts >= 2) maxMs else baseMs
