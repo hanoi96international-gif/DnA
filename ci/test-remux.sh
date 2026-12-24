@@ -40,6 +40,9 @@ if [ ! -f media/h264_subs.mkv ]; then
 fi
 [ -f media/h264_open_flac.mkv ] || src h264_open_flac.mkv 25 30 -map 0:v -map 1:a -c:v libx264 -bf 3 -g 50 -x264-params open-gop=1 -c:a flac
 
+# Erste nicht leere Zeile; liest zu Ende („grep -m1“ hört vorher auf, dann bricht ffprobe je nach Tempo mit 141 ab).
+first() { awk 'NF && !n++ { print } END { exit !n }'; }
+
 fail=0
 check() {
   local file=$1 want_audio=$2
@@ -47,8 +50,8 @@ check() {
   rm -rf "$out" && mkdir -p "$out"
   ./remux_test "media/$file" "$out" 4 > "$out/log.txt"
   local frames_in frames_out errors audio
-  frames_in=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 "media/$file" | grep -m1 .)
-  frames_out=$(ffprobe -v error -allowed_extensions ALL -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 "$out/list.m3u8" | grep -m1 .)
+  frames_in=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 "media/$file" | first)
+  frames_out=$(ffprobe -v error -allowed_extensions ALL -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 "$out/list.m3u8" | first)
   # Dekodierfehler beim Abspielen der ganzen Liste. (Die Meldung „non monotonically increasing dts to muxer“ kommt
   # vom Prüfwerkzeug selbst: Es rät bei HLS 24 statt 23,976 Bilder/s und rundet zwei Bilder auf denselben Platz.)
   errors=$(ffmpeg -v error -allowed_extensions ALL -i "$out/list.m3u8" -f null - 2>&1 | grep -vc "non monotonically increasing dts to muxer" || true)
@@ -57,13 +60,13 @@ check() {
   dup=$(ffprobe -v error -allowed_extensions ALL -select_streams v:0 -show_entries frame=best_effort_timestamp -of csv=p=0 "$out/list.m3u8" \
     | grep -E '^[0-9]+' | awk 'NR > 1 && $1 <= last { n++ } { last = $1 } END { print n + 0 }')
   errors=$((errors + dup))
-  audio=$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "$out/000.ts" | grep -m1 .)
+  audio=$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "$out/000.ts" | first)
   # Jedes Stück für sich (so beginnt der Fernseher nach dem Springen): fast alle Bilder dekodierbar. Bei offener GOP
   # fehlen nur die wenigen vorgezogenen Bilder nach dem ersten Schlüsselbild (sie bräuchten das vorige Stück).
   local single=0 pk fr
   for seg in "$out"/*.ts; do
-    pk=$(ffprobe -v error -count_packets -select_streams v:0 -show_entries stream=nb_read_packets -of csv=p=0 "$seg" | grep -m1 .)
-    fr=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 "$seg" 2>/dev/null | grep -m1 .)
+    pk=$(ffprobe -v error -count_packets -select_streams v:0 -show_entries stream=nb_read_packets -of csv=p=0 "$seg" | first)
+    fr=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 "$seg" 2>/dev/null | first)
     [[ "$fr" =~ ^[0-9]+$ ]] || fr=0
     [ "$fr" -ge $((pk - 16)) ] || single=$((single + 1))
   done
