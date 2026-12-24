@@ -66,7 +66,7 @@ import androidx.compose.ui.unit.sp
 
 /** Farben wie in der Fire-TV-App (Standard-Design). */
 /**
- * Farben der Oberfläche. Design (Standard oder OLED-Schwarz) und Akzentfarbe sind wählbar (Einstellungen → Anzeige);
+ * Farben der Oberfläche. Design (Standard oder OLED-Schwarz) und Akzentfarbe sind wählbar (Einstellungen → Aussehen);
  * als beobachteter Zustand, damit ein Wechsel sofort überall wirkt.
  */
 object Palette {

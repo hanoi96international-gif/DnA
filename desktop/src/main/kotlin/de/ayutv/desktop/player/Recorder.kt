@@ -17,8 +17,11 @@ import java.time.format.DateTimeFormatter
  * Anbieter eine zweite Verbindung.
  */
 class Recorder(val folder: File = defaultFolder()) {
-    private class Job(val thread: Thread) {
-        @Volatile var running = true
+    private class Job(val until: Long) {
+        @Volatile var stopped = false
+        /** Spätestens am Ende der Sendung von selbst fertig – auch wenn niemand mehr stoppt (Profil gewechselt). */
+        val running: Boolean get() = !stopped && System.currentTimeMillis() < until
+        @Volatile var thread: Thread? = null
         @Volatile var call: okhttp3.Call? = null
     }
 
@@ -29,7 +32,7 @@ class Recorder(val folder: File = defaultFolder()) {
     /** Datei für eine Aufnahme: „2026-10-31 20.15 Sender – Titel.ts“. */
     fun fileFor(channelName: String, title: String, start: Long): File {
         folder.mkdirs()
-        val name = "${NAME_TIME.format(Instant.ofEpochMilli(start))} $channelName – $title".replace(Regex("""[\\/:*?"<>|]"""), "_").take(150)
+        val name = "${NAME_TIME.format(Instant.ofEpochMilli(start))} $channelName – $title".replace(Regex("""[\\/:*?"<>|\p{Cntrl}]"""), "_").take(150)
         var file = File(folder, "$name.ts")
         var n = 2
         while (file.exists()) file = File(folder, "$name ($n).ts").also { n++ }
@@ -41,11 +44,18 @@ class Recorder(val folder: File = defaultFolder()) {
         if (recording.id in running) return true
         val file = File(recording.file)
         file.parentFile?.mkdirs()
-        lateinit var job: Job
-        val thread = Thread({ record(job, url, userAgent, file) }, "Aufnahme ${recording.id}").apply { isDaemon = true }
-        job = Job(thread)
+        val job = Job(until = recording.stop + AFTER_END_MS)
         running[recording.id] = job
-        thread.start()
+        job.thread = Thread({
+            try {
+                record(job, url, userAgent, file)
+            } catch (e: Exception) {
+                // Ordner nicht beschreibbar: Beim nächsten Durchlauf noch einmal, statt „läuft“ ohne Datei.
+                Log.warn("Aufnahme: ${recording.title}", e)
+            } finally {
+                synchronized(this) { if (running[recording.id] === job) running.remove(recording.id) }
+            }
+        }, "Aufnahme ${recording.id}").apply { isDaemon = true; start() }
         Log.info("Aufnahme gestartet: ${recording.title}")
         return true
     }
@@ -112,11 +122,14 @@ class Recorder(val folder: File = defaultFolder()) {
     @Synchronized
     fun stop(id: Long) {
         val job = running.remove(id) ?: return
-        job.running = false
+        job.stopped = true
         runCatching { job.call?.cancel() }
-        job.thread.interrupt()
+        job.thread?.interrupt()
         Log.info("Aufnahme beendet: $id")
     }
+
+    /** Läuft gerade eine Aufnahme? */
+    val busy: Boolean get() = synchronized(this) { running.isNotEmpty() }
 
     @Synchronized
     fun isRunning(id: Long) = id in running
@@ -125,7 +138,10 @@ class Recorder(val folder: File = defaultFolder()) {
     fun release() {
         running.keys.toList().forEach(::stop)
     }
+
     companion object {
+        /** So lange nach dem Ende läuft eine Aufnahme weiter (Sendungen überziehen). */
+        const val AFTER_END_MS = 120_000L
         private val NAME_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm").withZone(ZoneId.systemDefault())
 
         /** Videos\DnA-TV im Benutzerordner. */

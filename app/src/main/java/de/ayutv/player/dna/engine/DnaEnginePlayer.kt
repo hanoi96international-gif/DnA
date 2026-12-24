@@ -449,6 +449,8 @@ class DnaEnginePlayer(
 
     override fun handlePrepare(): ListenableFuture<*> {
         val current = item ?: return Futures.immediateVoidFuture()
+        // Neu geladen, während der Film noch offen ist (zurück vom Chromecast): dort weiter, nicht am Anfang.
+        if (prepared && (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING)) rememberPosition()
         core.stop()
         val (url, liveAddress) = resolve(current) ?: return Futures.immediateVoidFuture()
         liveUrl = liveAddress

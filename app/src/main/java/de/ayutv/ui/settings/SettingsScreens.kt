@@ -1658,14 +1658,16 @@ private fun SettingRow(title: String, value: String, description: String, modifi
 
 @Composable
 private fun UserAgentRow(current: String, onChange: (String) -> Unit) {
-    var value by remember(current) { mutableStateOf(current) }
+    // Ab der ersten Eingabe nur noch sie zeigen: Gespeichert wird im Hintergrund, der ältere Stand kam beim Tippen zurück,
+    // verschluckte Buchstaben und füllte ein geleertes Feld sofort wieder mit der Vorgabe.
+    var edited by remember { mutableStateOf<String?>(null) }
     Column(Modifier.padding(vertical = 6.dp)) {
         TvTextField(
-            value = value,
+            value = edited ?: current,
             // Bei jeder Änderung speichern: Wer die Tastatur mit „Zurück“ schließt, verliert sonst die Eingabe.
             onValueChange = {
-                value = it
-                onChange(it.ifBlank { AppSettings.DEFAULT_USER_AGENT })
+                edited = it
+                onChange(it.trim().ifEmpty { AppSettings.DEFAULT_USER_AGENT })
             },
             label = "User-Agent (manche Anbieter verlangen einen bestimmten)",
             imeAction = ImeAction.Done,
@@ -1712,18 +1714,20 @@ fun AddPlaylistScreen(onDone: () -> Unit, onCancel: (() -> Unit)?) {
                     return@launch
                 }
             }
-            val id = container.playlists.add(
-                PlaylistEntity(
-                    name = name.trim().ifEmpty { if (type == PlaylistType.XTREAM) "Xtream" else "Playlist" },
-                    type = type,
-                    url = if (type == PlaylistType.XTREAM) de.ayutv.data.repo.XtreamClient.normalizeServer(trimmedUrl) else trimmedUrl,
-                    epgUrl = epgUrl.trim().ifEmpty { null },
-                    username = username.trim().ifEmpty { null },
-                    password = password.trim().ifEmpty { null },
-                )
+            val playlist = PlaylistEntity(
+                name = name.trim().ifEmpty { if (type == PlaylistType.XTREAM) "Xtream" else "Playlist" },
+                type = type,
+                url = if (type == PlaylistType.XTREAM) de.ayutv.data.repo.XtreamClient.normalizeServer(trimmedUrl) else trimmedUrl,
+                epgUrl = epgUrl.trim().ifEmpty { null },
+                username = username.trim().ifEmpty { null },
+                password = password.trim().ifEmpty { null },
             )
-            // Laden im App-Scope: läuft weiter, auch wenn dieser Bildschirm schon geschlossen ist.
-            container.scope.launch { container.playlists.sync(id) }
+            // Speichern und Laden im App-Scope: Sobald die erste Playlist in der Datenbank steht, verschwindet dieser
+            // Bildschirm von selbst – sie wäre dann gespeichert, aber nie geladen worden.
+            container.scope.async {
+                val id = container.playlists.add(playlist)
+                container.scope.launch { container.playlists.sync(id) }
+            }.await()
             busy = false
             onDone()
         }

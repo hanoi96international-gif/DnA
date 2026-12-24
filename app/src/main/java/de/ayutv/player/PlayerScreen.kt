@@ -1163,7 +1163,7 @@ private fun MenuSubPage(activity: PlayerActivity, page: MenuPage) {
                     }
                     item { MenuHeader("Lautstärke") }
                     item { OptionRow("Lautstärke angleichen (alle Sender)", activity.loudnessLevel, check = true) { activity.toggleLoudness() } }
-                    item { MenuHint("Wirkt, wenn der Ton im Gerät dekodiert wird – nicht bei Dolby/DTS, das an Soundbar oder Receiver geht (Einstellungen → Tonausgabe: „Immer im Gerät dekodieren“).") }
+                    item { MenuHint("Wirkt, wenn der Ton im Gerät dekodiert wird – nicht bei Dolby/DTS, das an Soundbar oder Receiver geht (Einstellungen → Wiedergabe → Technik → Tonausgabe: „Immer im Gerät dekodieren“).") }
                     val what = if (activity.isLive) "diesen Sender" else "diesen Film"
                     item { MenuHeader("Ton-Bild-Abgleich für $what: ${de.ayutv.data.avSyncLabel(activity.sourceAvSyncMs)}") }
                     item { ActionRow("⏩", "Ton später (+${de.ayutv.data.AV_SYNC_STEP_MS} ms) – Ton kommt vor den Lippen") { activity.shiftAvSync(de.ayutv.data.AV_SYNC_STEP_MS) } }
@@ -1295,7 +1295,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.subtitleItems(activit
     }
     activity.lastOnlineProblem?.let { problem -> item { MenuHint("Internet-Untertitel: $problem") } }
     if (!activity.isLive && !activity.onlineSubtitlesAvailable && !activity.translationAvailable) {
-        item { MenuHint("Für Filme ganz ohne Untertitel: OpenSubtitles verbinden (Einstellungen → Einrichtung per Handy)") }
+        item { MenuHint("Für Filme ganz ohne Untertitel: OpenSubtitles verbinden (Einstellungen → Playlists → Einrichtung per Handy)") }
     }
 }
 

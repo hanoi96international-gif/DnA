@@ -30,7 +30,9 @@ object Images {
     private var cacheBytes = 0L
     private val http = Network.http.newBuilder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
     private val parallel = Semaphore(6)
-    private val failed = HashSet<String>()
+    /** Nicht ladbar, mit Zeitpunkt: nach [RETRY_MS] noch einmal (sonst fehlten die Logos nach einem Netzausfall bis zum Neustart). */
+    private val failed = HashMap<String, Long>()
+    private const val RETRY_MS = 5 * 60_000L
     private val cache = LinkedHashMap<String, ImageBitmap>(64, 0.75f, true)
 
     private fun put(url: String, image: ImageBitmap) {
@@ -67,7 +69,7 @@ object Images {
 
     suspend fun load(url: String): ImageBitmap? {
         cached(url)?.let { return it }
-        synchronized(this) { if (url in failed) return null }
+        synchronized(this) { if (System.currentTimeMillis() - (failed[url] ?: 0L) < RETRY_MS) return null }
         return parallel.withPermit {
             withContext(Dispatchers.IO) {
                 runCatching {
@@ -79,7 +81,7 @@ object Images {
                 }.getOrNull()
             }
         }.also { image ->
-            synchronized(this) { if (image != null) put(url, image) else failed += url }
+            synchronized(this) { if (image != null) put(url, image) else failed[url] = System.currentTimeMillis() }
         }
     }
 }

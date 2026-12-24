@@ -182,6 +182,7 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
         if (playlist.type != PlaylistType.XTREAM) return@withContext emptyList()
         val api = Xtream(playlist)
         api.get(api.action("get_series_info", "series_id" to series.seriesId), XtreamParsing::episodes)
+            .distinctBy { it.id }
             .sortedWith(compareBy({ it.season }, { it.episode }))
             .map { it to api.episode(it.id, it.extension) }
     }

@@ -498,7 +498,9 @@ class PlayerActivity : ComponentActivity() {
                 }
                 val tv = castTarget
                 if (tv != null) {
-                    // Auf dem Fernseher weiter: Das Handy spielt nicht mit (Konten mit einer Verbindung).
+                    // Auf dem Fernseher weiter: Das Handy spielt nicht mit (Konten mit einer Verbindung). Dort, wo der
+                    // Film zuletzt stand – bisher begann er auf dem Fernseher immer von vorn.
+                    castStartPositionMs = resume
                     castTo(tv, switching = true)
                 } else startVod(request, resume)
             } else {
@@ -737,8 +739,8 @@ class PlayerActivity : ComponentActivity() {
         if (ts == null || !ts.hasData) {
             message = when {
                 ts != null -> "Zeitversatz startet gerade …"
-                dnaPendingShift != null -> "Zurückspulen erst nach dem Anhalten (Einstellungen → Zwischenspeichern)"
-                else -> "Zurückspulen ist aus (Einstellungen → Wiedergabe → Zeitversatz)"
+                dnaPendingShift != null -> "Zurückspulen erst nach dem Anhalten (Einstellungen → Bedienung → Zwischenspeichern)"
+                else -> "Zurückspulen ist aus (Einstellungen → Bedienung → Live-TV anhalten und zurückspulen)"
             }
             handler.postDelayed({ message = null }, 3_000)
             return
@@ -1168,7 +1170,7 @@ class PlayerActivity : ComponentActivity() {
         while (liveStalls.isNotEmpty() && now - liveStalls.first() > DROP_WINDOW_MS) liveStalls.removeFirst()
         if (recent.size < DROP_WARN_COUNT || liveStalls.isEmpty()) return
         // Kein automatischer Wechsel auf HLS mehr (0.45): Der Neustart war selbst ein sichtbarer Hänger, und HLS lief
-        // bei vielen Anbietern schlechter. Wer HLS will, stellt es unter Einstellungen → Wiedergabe ein.
+        // bei vielen Anbietern schlechter. Wer HLS will, stellt es unter Einstellungen → Wiedergabe → Technik ein.
         val channel = playing
         if (message == null && (dropWarnedAt == 0L || now - dropWarnedAt > DROP_WINDOW_MS)) {
             dropWarnedAt = now
@@ -2508,7 +2510,7 @@ class PlayerActivity : ComponentActivity() {
     /** Warum keine Datei von OpenSubtitles kam – ohne eigenen API-Schlüssel auf diesem Gerät wird gar nicht gesucht. */
     private fun noFileReason(): String = when {
         settings.openSubtitlesApiKey.isBlank() ->
-            "OpenSubtitles: auf diesem Gerät ist kein API-Key eingetragen (Einstellungen → Untertitel)"
+            "OpenSubtitles: auf diesem Gerät ist kein API-Key eingetragen (Einstellungen → Untertitel & Übersetzung)"
         !settings.onlineSubtitles -> "OpenSubtitles ist in den Einstellungen aus"
         else -> "Keine Datei bei OpenSubtitles"
     }
@@ -3031,7 +3033,7 @@ class PlayerActivity : ComponentActivity() {
                     Translators.remote.abort(e.message ?: "keine Antwort")
                     aheadTranslations[next.startMs] = next.text.orEmpty()
                     if (++hangs > MAX_TRANSLATOR_RESTARTS) {
-                        showOriginalInstead(format, "${e.message}. Test: Einstellungen → Untertitel → Übersetzer testen")
+                        showOriginalInstead(format, "${e.message}. Test: Einstellungen → Netz & Daten → Prüfen & Testen → Übersetzer testen")
                         break
                     }
                     subtitleStatus = "Übersetzer hing, startet neu ($hangs/$MAX_TRANSLATOR_RESTARTS) – solange Original"
@@ -4403,7 +4405,7 @@ class PlayerActivity : ComponentActivity() {
         Log.w(SUBTITLE_TAG, "OpenSubtitles: $text")
         return (if ("allowed" in text && ("subtitles" in text || "download" in text)) {
             "OpenSubtitles-Tageslimit erreicht (ohne Konto 5, mit kostenlosem Konto 20 Downloads pro Tag). " +
-                "Konto eintragen: Einstellungen → Einrichtung per Handy"
+                "Konto eintragen: Einstellungen → Playlists → Einrichtung per Handy"
         } else {
             "OpenSubtitles: ${text.ifEmpty { error.javaClass.simpleName }}"
         }).also { lastOnlineProblem = "$it (Originalmeldung: ${text.take(160)})" }
@@ -4835,9 +4837,12 @@ class PlayerActivity : ComponentActivity() {
         // Archiv-Sendungen und der 4K-Test gehören nicht zu „Weiter schauen“.
         if (request.kind == HistoryKind.CATCHUP || UhdSelfTest.isTest(request.key)) return
         val p = player ?: return
-        val position = p.currentPosition
+        // Läuft der Film auf dem Fernseher, zählt die Stelle dort (das Handy steht noch, wo die Übertragung begann).
+        val tv = castRemux?.takeIf { castTarget != null }
+        if (tv == null && castingRemote && !playsHere) return
+        val position = tv?.let { (it.position() * 1000).toLong() } ?: p.currentPosition
         if (position < 5_000) return
-        val duration = p.duration.takeIf { it != C.TIME_UNSET } ?: 0L
+        val duration = tv?.let { (it.duration * 1000).toLong() } ?: p.duration.takeIf { it != C.TIME_UNSET } ?: 0L
         container.scope.launch {
             container.content.recordProgress(
                 HistoryEntity(
@@ -5113,9 +5118,11 @@ class PlayerActivity : ComponentActivity() {
             val live = isLive
             val urls = if (vod != null) listOf(source) else de.ayutv.data.net.DlnaCast.liveUrls(source)
             // Erst hier aufhören: Viele Konten erlauben nur eine Verbindung, die braucht jetzt der Fernseher.
-            if (!live) saveProgress()
             // Filme: hier stehen geblieben – dort geht es auf dem Fernseher weiter (beim Umschalten zwischen Fernsehern bleibt der Wert).
-            if (!live && player?.playbackState != androidx.media3.common.Player.STATE_IDLE) castStartPositionMs = player?.currentPosition ?: 0L
+            if (!live && playsHere) {
+                saveProgress()
+                castStartPositionMs = player?.currentPosition ?: 0L
+            }
             // Tonspur wie hier gewählt (für den umverpackten Film auf dem Fernseher).
             val audioLanguages = castAudioLanguages()
             // 4K-Sender (oder hier gerade 4K): dem Fernseher als 4K ankündigen, damit er in voller Auflösung spielt.
@@ -5349,6 +5356,7 @@ class PlayerActivity : ComponentActivity() {
                         // Für den Fehlerbericht: alle 15 s den Stand der Weiterleitung festhalten.
                         if (SystemClock.elapsedRealtime() - lastSaved > 15_000) {
                             lastSaved = SystemClock.elapsedRealtime()
+                            saveProgress()
                             de.ayutv.data.Diagnostics.saveCast(
                                 this@PlayerActivity, "${renderer.name} · $title · läuft seit ${(lastSaved - started) / 1000} s",
                                 listOf("Art: ${castMode ?: "?"} · ${if (relay.remux != null) "Film umverpackt" else if (relay.liveWindow) "Live (eigene Liste)" else "Weiterleitung"}",
@@ -5371,6 +5379,8 @@ class PlayerActivity : ComponentActivity() {
     private val castStoppedCallback: () -> Unit = {
         runOnUiThread {
             if (castTarget != null) {
+                // Die Weiterleitung ist schon zu; die Stelle des Fernsehers steht noch in der Fernbedienung.
+                val tvPosition = castPosition
                 castJob?.cancel()
                 castTarget = null
                 castingTo = null
@@ -5378,7 +5388,8 @@ class PlayerActivity : ComponentActivity() {
                 castMode = null
                 clearRemoteState()
                 message = "Fernseher beendet – läuft wieder hier"
-                resumeHere()
+                handler.postDelayed({ if (message?.startsWith("Fernseher beendet") == true) message = null }, 4_000)
+                resumeHere(tvPosition)
             }
         }
     }
@@ -5478,8 +5489,7 @@ class PlayerActivity : ComponentActivity() {
                 runCatching { de.ayutv.data.net.LgWebOs.stop(container.http, renderer.host, lgKeys) }
             }
             de.ayutv.data.net.DlnaCast.stop(container.http, renderer)
-            resumeHere()
-            tvPosition?.takeIf { it > 1 }?.let { player?.seekTo((it * 1000).toLong()) }
+            resumeHere(tvPosition)
         }
     }
 
@@ -5495,10 +5505,27 @@ class PlayerActivity : ComponentActivity() {
     }
 
     /** Zurück aufs Handy: den Sender, der zuletzt auf dem Fernseher lief (beim Umschalten blieb das Handy still). */
-    private fun resumeHere() {
+    private fun resumeHere(tvPosition: Double? = null) {
         val channel = playing
-        if (isLive && channel != null) playChannel(channel) else restartStream()
+        val request = vod
+        val positionMs = tvPosition?.takeIf { it > 1 }?.let { (it * 1000).toLong() } ?: castStartPositionMs
+        when {
+            isLive && channel != null -> playChannel(channel)
+            // Film gleich auf dem Fernseher gestartet: Hier ist er noch gar nicht geladen (das Bild blieb schwarz).
+            request != null && player?.mediaItemCount == 0 -> startVod(request, positionMs)
+            else -> {
+                if (request != null) player?.seekTo(positionMs)
+                restartStream()
+            }
+        }
     }
+
+    /** Hat das Handy den Film selbst geladen (sonst gilt [castStartPositionMs], etwa beim Wechsel zwischen Fernsehern)? */
+    private val playsHere: Boolean
+        get() = player?.let { it.mediaItemCount > 0 && it.playbackState != Player.STATE_IDLE } == true
+
+    /** Stelle im Film für den nächsten Fernseher: wo das Handy steht, sonst wo der vorige Fernseher war. */
+    private fun handOverMs(): Long = if (playsHere) player?.currentPosition ?: 0L else castStartPositionMs
 
     /** Stelle im Film beim Start der Übertragung (für den Fernseher). */
     private var castStartPositionMs = 0L
@@ -6214,6 +6241,8 @@ class PlayerActivity : ComponentActivity() {
 
     /** Laufende Übertragung still beenden, um auf einen anderen Fernseher zu wechseln (ohne zurück aufs Handy). */
     private fun endCastQuietly() {
+        // Der nächste Fernseher macht dort weiter, wo dieser gerade ist.
+        castRemux?.position()?.takeIf { it > 1 }?.let { castStartPositionMs = (it * 1000).toLong() }
         castTarget?.let { old -> container.scope.launch { runCatching { de.ayutv.data.net.DlnaCast.stop(container.http, old) } } }
         castJob?.cancel()
         releaseCastRelay()
@@ -6223,6 +6252,7 @@ class PlayerActivity : ComponentActivity() {
         dnaClient = null
         castStatus = null
         castMode = null
+        clearRemoteState()
     }
 
     /** Fernbedienung: auf einen anderen Fernseher wechseln (Auswahl, auch wenn einer zuletzt benutzt wurde). */
@@ -6355,7 +6385,7 @@ class PlayerActivity : ComponentActivity() {
         val request = if (isLive) {
             playing?.let { de.ayutv.data.remote.RemotePlay(live = true, url = it.url, title = it.name, image = it.logo, userAgent = it.userAgent ?: settings.userAgent) }
         } else {
-            vod?.let { de.ayutv.data.remote.RemotePlay(false, it.url, it.title, it.key, it.kind, it.subtitle, it.image, p.currentPosition, settings.userAgent) }
+            vod?.let { de.ayutv.data.remote.RemotePlay(false, it.url, it.title, it.key, it.kind, it.subtitle, it.image, handOverMs(), settings.userAgent) }
         }
         if (request == null || request.url.startsWith("file:")) {
             showNotice("Aufnahmen und Downloads lassen sich nicht übertragen")
@@ -6369,6 +6399,7 @@ class PlayerActivity : ComponentActivity() {
                     client.address = tv.address
                     client.pin = pin
                     // Erst hier loslassen: Viele Konten erlauben nur eine Verbindung, der Fernseher braucht sie.
+                    if (!request.live) castStartPositionMs = request.positionMs
                     p.stop()
                     released = true
                     client.play(request, tv.address, pin)
@@ -6399,7 +6430,7 @@ class PlayerActivity : ComponentActivity() {
         }
         android.app.AlertDialog.Builder(this)
             .setTitle(tv.name)
-            .setMessage("PIN vom Fernseher eingeben: dort Einstellungen → Daten & Info → Handy als Fernbedienung.")
+            .setMessage("PIN vom Fernseher eingeben: dort Einstellungen → Netz & Daten → Handy als Fernbedienung.")
             .setView(input)
             .setPositiveButton("Verbinden") { _, _ -> input.text.toString().trim().takeIf { it.isNotEmpty() }?.let(onPin) }
             .setNegativeButton("Abbrechen", null)
@@ -6414,13 +6445,14 @@ class PlayerActivity : ComponentActivity() {
                 de.ayutv.player.cast.Cast.Media(c.url, c.name, title, c.logo, live = true, positionMs = 0)
             }
         } else {
-            vod?.let { de.ayutv.player.cast.Cast.Media(it.url, it.title, it.subtitle, it.image, live = false, positionMs = p.currentPosition) }
+            vod?.let { de.ayutv.player.cast.Cast.Media(it.url, it.title, it.subtitle, it.image, live = false, positionMs = handOverMs()) }
         }
         if (media == null || media.url.startsWith("file:")) {
             showNotice("Aufnahmen und Downloads lassen sich nicht übertragen")
             return
         }
         if (de.ayutv.player.cast.Cast.play(this, media)) {
+            if (!media.live) castStartPositionMs = media.positionMs
             castingTo = name
             p.pause()
             showNotice("📺 Läuft auf $name (📺 nochmal: zurück aufs Handy)")
@@ -7213,7 +7245,7 @@ class PlayerActivity : ComponentActivity() {
                         else "Sender liefert gerade nichts" +
                             (if (streamViaProxy()) " (Anbieter oder Proxy-Weg)" else " (Anbieter)")
                         else -> "Stream nicht verfügbar (${error.errorCodeName})"
-                    }.let { base -> de.ayutv.data.net.AppProxy.recentFailure()?.let { "$it (Einstellungen → Proxy)" } ?: base }
+                    }.let { base -> de.ayutv.data.net.AppProxy.recentFailure()?.let { "$it (Einstellungen → Netz & Daten → Proxy)" } ?: base }
                     if (tryNextVariant(reason)) return
                     // Live-Sender fallen beim Anbieter oft nur kurz aus: in größeren Abständen selbst weiter versuchen,
                     // statt aufzugeben. Umschalten geht jederzeit.

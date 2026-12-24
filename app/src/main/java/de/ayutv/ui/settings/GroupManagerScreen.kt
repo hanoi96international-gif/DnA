@@ -191,8 +191,8 @@ fun GroupManagerScreen(playlist: PlaylistEntity, onBack: () -> Unit) {
                     locked = locked,
                     onLongToggleLock = {
                         when {
-                            !hasPin -> lockHint = "Zuerst unter Einstellungen → Kindersicherung eine PIN festlegen"
-                            !unlocked -> lockHint = "Zum Ändern der Sperren zuerst mit der PIN entsperren (Einstellungen → Kindersicherung)"
+                            !hasPin -> lockHint = "Zuerst unter Einstellungen → Bedienung → Kindersicherung eine PIN festlegen"
+                            !unlocked -> lockHint = "Zum Ändern der Sperren zuerst mit der PIN entsperren (Einstellungen → Bedienung → Kindersicherung)"
                             else -> {
                                 lockHint = null
                                 scope.launch { container.parental.setLocked(lockKey, !locked) }

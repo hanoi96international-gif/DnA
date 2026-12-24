@@ -145,7 +145,7 @@ fun ProfilePicker(onClose: () -> Unit) {
             Spacer(Modifier.height(16.dp))
             Text(
                 "Jedes Profil hat eigene Favoriten und „Weiter schauen“. Kinderprofile halten die Kindersicherung gesperrt " +
-                    "(PIN unter Einstellungen → Kindersicherung). Zweimal lange OK löscht ein Profil.",
+                    "(PIN unter Einstellungen → Bedienung → Kindersicherung). Zweimal lange OK löscht ein Profil.",
                 color = AyuColors.TextSecondary,
                 fontSize = 13.sp,
             )

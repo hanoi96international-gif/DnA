@@ -59,7 +59,7 @@ class MainActivity : ComponentActivity() {
             if (isFinishing || isDestroyed) return@launch
             android.app.AlertDialog.Builder(this@MainActivity)
                 .setTitle("Beim letzten Mal ist etwas schiefgegangen")
-                .setMessage("$report\n\nAlles Weitere steht im Fehlerbericht: Einstellungen → Daten & Info → Fehlerbericht.")
+                .setMessage("$report\n\nAlles Weitere steht im Fehlerbericht: Einstellungen → Netz & Daten → Fehlerbericht.")
                 .setPositiveButton("OK", null)
                 .show()
         }

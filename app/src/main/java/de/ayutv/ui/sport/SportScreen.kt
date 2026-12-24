@@ -274,7 +274,7 @@ fun SportScreen() {
                 shown.isEmpty() -> EmptyHint(
                     if (filter == SportFilter.Teams && teams.isEmpty()) "Noch keinem Verein gefolgt" else "Gerade keine Spiele im TV-Guide",
                     if (filter == SportFilter.Teams && teams.isEmpty()) "Auf einem Spiel OK gedrückt halten und einen der beiden Vereine wählen."
-                    else "Sport erscheint hier, sobald der TV-Guide ihn kennt (Einstellungen → Anzeige → TV-Guide aus dem Internet).",
+                    else "Sport erscheint hier, sobald der TV-Guide ihn kennt (Einstellungen → Bedienung → TV-Guide).",
                 )
                 else -> LazyColumn(
                     modifier = Modifier.fillMaxSize().focusRestorer(),

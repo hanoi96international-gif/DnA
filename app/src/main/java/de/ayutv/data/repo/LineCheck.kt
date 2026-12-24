@@ -36,7 +36,7 @@ class LineCheck(private val http: OkHttpClient) {
             (providerKbps?.let { p ->
                 val direct = directKbps
                 if (direct != null) "\nVom Anbieter (Film): über Proxy ${"%.0f".format(p / 1000.0)} Mbit/s · direkt ${"%.0f".format(direct / 1000.0)} Mbit/s" +
-                    (if (direct > p * 2) " – der Proxy bremst: Einstellungen → Proxy → „Videostreams über den Proxy“ aus" else "")
+                    (if (direct > p * 2) " – der Proxy bremst: Einstellungen → Netz & Daten → Proxy → „Videostreams über den Proxy“ aus" else "")
                 else "\nVom Anbieter geladen (Film): bis ${"%.0f".format(p / 1000.0)} Mbit/s – Live-Sender kommen in Echtzeit, nie schneller als ihre Datenrate (kein Limit der App)"
             } ?: "")
     }

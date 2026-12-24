@@ -273,7 +273,7 @@ fun SettingsScreen(app: AppState) {
         item { Section("Abgleich mit dem Fire TV") }
         item {
             Column(Modifier.width(560.dp)) {
-                Label("Favoriten, Verlauf, eigene und ausgeblendete Gruppen zwischen PC und Fire TV abgleichen – so hat jedes Gerät eine Kopie. Adresse und PIN: Fire TV → Einstellungen → Handy als Fernbedienung.", Type.small, maxLines = 3)
+                Label("Favoriten, Verlauf, eigene und ausgeblendete Gruppen zwischen PC und Fire TV abgleichen – so hat jedes Gerät eine Kopie. Adresse und PIN: Fire TV → Einstellungen → Netz & Daten → Handy als Fernbedienung.", Type.small, maxLines = 3)
                 Row {
                     Field("Adresse des Fire TV (z. B. http://192.168.178.40:8096)", user.syncAddress, { v -> app.store.updateUser { it.copy(syncAddress = v.trim()) } }, Modifier.weight(1f))
                     Spacer(Modifier.width(8.dp))
@@ -492,7 +492,10 @@ private fun ProfileSection(app: AppState, dialogState: androidx.compose.runtime.
                             add(MenuItem("Umbenennen") { dialog = { NameDialog(app, "Profil umbenennen", p.name, { app.store.updateProfile(p.copy(name = it)) }, { dialog = null }) } })
                             add(MenuItem(if (p.pin.isEmpty()) "🔒 PIN festlegen" else "PIN entfernen") {
                                 if (p.pin.isNotEmpty()) app.store.updateProfile(p.copy(pin = ""))
-                                else dialog = { NameDialog(app, "PIN für „${p.name}“ (Ziffern)", onDone = { pin -> app.store.updateProfile(p.copy(pin = pin.filter(Char::isDigit))) }, onDismiss = { dialog = null }) }
+                                else dialog = { NameDialog(app, "PIN für „${p.name}“ (Ziffern)", onDone = { pin ->
+                                    val digits = pin.filter(Char::isDigit)
+                                    if (digits.isEmpty()) app.toast("Bitte nur Ziffern eingeben") else app.store.updateProfile(p.copy(pin = digits))
+                                }, onDismiss = { dialog = null }) }
                             })
                             if (p.id != 0L && p.id != current) add(MenuItem("Löschen") {
                                 // Weg sind auch Favoriten, Gruppen und Verlauf: erst fragen (wie bei Playlists und Gruppen).

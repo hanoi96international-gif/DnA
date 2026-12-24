@@ -213,7 +213,7 @@ fun LiveScreen() {
                     scope.launch {
                         content.hideGroupEverywhere(GroupKind.LIVE, name)
                         if (selectedGroup == name) selectedGroup = null
-                        notice = "„$name“ ausgeblendet (Favoriten und eigene Gruppen behalten ihre Sender). Wieder einblenden: Einstellungen → Playlist → Gruppen"
+                        notice = "„$name“ ausgeblendet (Favoriten und eigene Gruppen behalten ihre Sender). Wieder einblenden: Einstellungen → Playlists → Gruppen"
                     }
                 }
             },

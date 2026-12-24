@@ -828,7 +828,7 @@ class SubtitleRepository(
                 }
                 Log.w(TAG, "Suche fehlgeschlagen: HTTP ${response.code} ${OpenSubtitlesParsing.message(body)}")
                 lastProblem = "OpenSubtitles-Suche: " + when (response.code) {
-                    401, 403 -> "API-Schlüssel abgelehnt (Einstellungen → Einrichtung per Handy)"
+                    401, 403 -> "API-Schlüssel abgelehnt (Einstellungen → Playlists → Einrichtung per Handy)"
                     429 -> "zu viele Anfragen, kurz warten"
                     in 500..599 -> "Server gestört (HTTP ${response.code})"
                     else -> "HTTP ${response.code} ${OpenSubtitlesParsing.message(body).orEmpty()}"

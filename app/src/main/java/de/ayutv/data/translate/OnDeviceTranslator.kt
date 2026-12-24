@@ -134,7 +134,7 @@ class OnDeviceTranslator(
                 pendingPreparation(pair)
                 throw IOException(
                     "Übersetzer ${describe(pair)} wird einmalig vorbereitet, sobald kein Film läuft (jetzt frei $freeMb MB, " +
-                        "nötig ca. $needMb MB). Sofort: Film beenden, Einstellungen → Untertitel → Übersetzer testen"
+                        "nötig ca. $needMb MB). Sofort: Film beenden, Einstellungen → Netz & Daten → Prüfen & Testen → Übersetzer testen"
                 )
             }
             onProgress("Bereite Übersetzer ${describe(pair)} einmalig vor …")

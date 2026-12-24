@@ -310,7 +310,7 @@ class PhoneSetupServer(private val container: AppContainer) {
             DnA-TV → Proxy 1 → Proxy 2 → Anbieter, der Anbieter sieht nur die IP von Proxy 2, deine eigene IP kennt allein
             Proxy 1 (beide Proxys müssen Tunnel erlauben: SOCKS5 immer, HTTP-Proxys meist). Steht der Weg auf „Aus“, schaltet
             eine neu eingetragene Adresse den Proxy gleich ein. Auf einzelne Playlists einschränken: am Fernseher unter
-            Einstellungen → Proxy.</p>
+            Einstellungen → Netz &amp; Daten → Proxy.</p>
             <label>Weg<select name=proxy_route>${
                 listOf("off" to "Aus", "first" to "Nur Proxy 1", "second" to "Nur Proxy 2", "chain" to "Proxy 1 + Proxy 2").joinToString("") { (value, label) ->
                     val current = when {

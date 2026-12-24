@@ -152,7 +152,7 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
     val nextCountdown = if (nextCardVisible && !nextCancelled && player.playing) ((remainingMs + 999) / 1000).toInt() else -1
 
     fun seek(delta: Long) {
-        player.seekBy(delta)
+        if (player.seekable) player.seekBy(delta) else if (player.playing || player.paused) app.toast("Dieser Film lässt sich nicht spulen")
         show()
     }
 
@@ -356,12 +356,13 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
                 if (first && nextCountdown >= 0 && button != RemoteButton.OK) nextCancelled = true
                 when (button) {
                     RemoteButton.OK, RemoteButton.PLAY_PAUSE -> {
-                        if (first) {
+                        // Aufgegeben: noch einmal versuchen, an derselben Stelle.
+                        if (first && player.error != null) app.restartPlayback() else if (first) {
                             if (layer == Layer.INFO || !player.playing || button == RemoteButton.PLAY_PAUSE) player.togglePause()
                             show()
                         }
                     }
-                    RemoteButton.PLAY -> { player.resume(); show() }
+                    RemoteButton.PLAY -> { if (player.error != null) app.restartPlayback() else player.resume(); show() }
                     RemoteButton.PAUSE -> { player.pause(); show() }
                     RemoteButton.STOP -> app.stopPlayback()
                     RemoteButton.LEFT, RemoteButton.REWIND -> seek(seekStep(button, forward = false, shift = e.isShiftPressed))
@@ -416,7 +417,7 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Label(problem, Type.heading, maxLines = 3)
                     Spacer(Modifier.height(6.dp))
-                    Label(if (live != null) "↑/↓ anderer Sender · OK Senderliste · Zurück beendet" else "Zurück beendet", Type.small)
+                    Label(if (live != null) "↑/↓ anderer Sender · OK Senderliste · Zurück beendet" else "OK versucht es noch einmal · Zurück beendet", Type.small)
                 }
             }
             player.buffering && !hasFrame -> Box(Modifier.align(Alignment.Center)) { Label("Lädt …", Type.heading) }

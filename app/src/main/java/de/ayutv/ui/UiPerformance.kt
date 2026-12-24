@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicLong
 object UiPerformance {
     /**
      * Weniger Bewegung: schwaches Gerät, vom System als Gerät mit wenig Speicher gemeldet, oder vom Nutzer gewählt
-     * (*Einstellungen → Anzeige → Flüssige Bedienung*). Als Compose-Zustand: Umschalten wirkt sofort.
+     * (*Einstellungen → Bedienung → Aussehen → Flüssige Bedienung*). Als Compose-Zustand: Umschalten wirkt sofort.
      */
     var reduced: Boolean by androidx.compose.runtime.mutableStateOf(false)
         private set
