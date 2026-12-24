@@ -346,7 +346,7 @@ class PlayerActivity : ComponentActivity() {
         override fun closeOverlay() = this@PlayerActivity.closeOverlay()
         override fun startEpisode(next: ContentRepository.NextEpisode) {
             saveProgress()
-            PlayerActivity.startVod(
+            finishFor(vodIntent(
                 this@PlayerActivity,
                 VodRequest(
                     key = Episodes.key(next.series.key, next.episode.id),
@@ -356,8 +356,7 @@ class PlayerActivity : ComponentActivity() {
                     image = next.episode.image ?: next.series.cover,
                     url = next.url,
                 ),
-            )
-            finish()
+            ))
         }
     })
     val nextEpisode get() = episodes.nextEpisode
@@ -437,6 +436,7 @@ class PlayerActivity : ComponentActivity() {
                 AyuTheme { FitToScreen { PlayerScreen(this) } }
             }
         }
+        watchFirstPicture()
 
         // Anstoß eines gefolgten Vereins (oder andere Erinnerung), während hier etwas läuft: einblenden.
         lifecycleScope.launch {
@@ -1107,7 +1107,7 @@ class PlayerActivity : ComponentActivity() {
         }
         AppRestart.mark(this, now)
         AppRestart.open(this, RestartActivity.intent(this, again.putExtra(EXTRA_RESTARTED, what)))
-        finish()
+        finishNow()
     }
 
     /**
@@ -1236,7 +1236,7 @@ class PlayerActivity : ComponentActivity() {
             // Umschalten. Im Wiedergabe-Protokoll stand dann „50 fps auf 59,9 Hz“, obwohl der Fernseher längst 50 Hz hatte.
             frameRateMatcher.currentRefreshRate().takeIf { it > 0f }?.let { stats = stats.copy(displayHz = it) }
             // Fernseher aus: nicht wieder anlaufen lassen, das macht [tvOn].
-            if (p != null && !isFinishing && !stoppedForTvOff && (resumeAfterSwitch || isLive && !timeshifted) && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            if (p != null && !isFinishing && !handover.leaving && !stoppedForTvOff && (resumeAfterSwitch || isLive && !timeshifted) && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                 if (p.playbackState == Player.STATE_IDLE) p.prepare()
                 p.playWhenReady = true
             }
@@ -1856,6 +1856,8 @@ class PlayerActivity : ComponentActivity() {
     }
 
     fun playChannel(channel: ChannelEntity) {
+        // Schon wieder verlassen (Sender noch gar nicht geladen): nichts mehr öffnen.
+        if (handover.leaving) return
         val p = ensureEngineFor(channel.key, channel.name, adaptLiveUrl(channel.url)) ?: return
         if (castTarget == null && activeTv == null) freeConnection()
         recordWatch()
@@ -2172,6 +2174,7 @@ class PlayerActivity : ComponentActivity() {
     // ---------------------------------------------------------------- VOD
 
     private fun startVod(request: VodRequest, resumeMs: Long) {
+        if (handover.leaving) return
         val p = ensureEngineFor(request.key, request.title) ?: return
         loadSourceAvSync()
         watchStartedAt = SystemClock.elapsedRealtime()
@@ -4909,10 +4912,7 @@ class PlayerActivity : ComponentActivity() {
                 dueReminder = null
                 lifecycleScope.launch {
                     val channel = container.content.channel(reminder.channelKey) ?: return@launch
-                    if (isLive) playChannel(channel) else {
-                        startActivity(liveIntent(this@PlayerActivity, channel.key, null))
-                        finish()
-                    }
+                    if (isLive) playChannel(channel) else finishFor(liveIntent(this@PlayerActivity, channel.key, null))
                 }
             }
             KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
@@ -7374,6 +7374,8 @@ class PlayerActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
+        // Schon verlassen, wartet nur noch auf die Menüs dahinter.
+        if (handover.leaving) return true
         if (notePresence(event)) return true
         // Fernbedienung: Lautstärketasten des Handys regeln den Fernseher (DLNA).
         if (castTarget != null && remoteHasVolume && (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN)) {
@@ -7609,12 +7611,123 @@ class PlayerActivity : ComponentActivity() {
      */
     override fun onPause() {
         super.onPause()
-        if (!isFinishing || inPip || castingRemote) return
-        val p = player ?: return
-        if (!p.playWhenReady) return
-        de.ayutv.player.dna.engine.DnaLog.i(TAG, "Player wird verlassen – Wiedergabe sofort angehalten")
-        p.playWhenReady = false
+        if (isFinishing) quietForLeaving()
     }
+
+    private fun quietForLeaving() {
+        if (inPip || castingRemote) return
+        // Wie in onStop: Ab hier beginnt nichts mehr von selbst.
+        hidden = true
+        streamGeneration++
+        val p = player ?: return
+        if (p.playWhenReady) {
+            de.ayutv.player.dna.engine.DnaLog.i(TAG, "Player wird verlassen – Wiedergabe sofort angehalten")
+            p.playWhenReady = false
+        }
+        // Noch kein Bild: gleich beenden. Sonst legte er während des Schließens noch einen Decoder an und hielte die (oft einzige)
+        // Verbindung zum Anbieter. Ist schon ein Bild da, bleibt es stehen, bis die Menüs zu sehen sind.
+        if (isLive && dna?.renderedFrames == 0) p.stop()
+    }
+
+    // ---------------------------------------------------------------- Seitenwechsel ohne Sprung auf 59,94 Hz
+
+    /** Eigener Handler: [playChannel] verwirft alles, was in [handler] wartet – sonst schlösse ein gleich wieder verlassener Player nie. */
+    private val handoverHandler = Handler(Looper.getMainLooper())
+
+    private val handover = ScreenHandover(object : ScreenHandover.Screen {
+        override fun seeThrough(on: Boolean): Boolean =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && runCatching { setTranslucent(on) }.getOrDefault(false)
+
+        override fun after(ms: Long, block: () -> Unit) { handoverHandler.postDelayed(block, ms) }
+
+        override fun menusNextPicture(drawn: () -> Unit) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+            val menus = FrameRateMatcher.menusBehind(this@PlayerActivity)?.window?.decorView ?: return
+            menus.viewTreeObserver.registerFrameCommitCallback { handoverHandler.post(drawn) }
+            menus.invalidate()
+        }
+
+        override fun hold(ready: () -> Unit): Boolean {
+            val wanted = window.attributes
+            @Suppress("DEPRECATION")
+            val mode = if (handoverForTest && wanted.preferredDisplayModeId == 0) windowManager.defaultDisplay.mode else null
+            return rateHolder.show(mode?.modeId ?: wanted.preferredDisplayModeId, mode?.refreshRate ?: wanted.preferredRefreshRate, ready)
+        }
+
+        override fun showMenus() {
+            // Folgt gleich der nächste Player, bleibt das letzte Bild stehen, bis er da ist.
+            if (!openingNext) window.attributes = window.attributes.apply { alpha = 0f }
+        }
+    })
+    private val rateHolder by lazy { RateHolder(this) }
+    private var openingNext = false
+
+    /** Wird gerade verlassen (wartet nur noch auf die Menüs dahinter). */
+    internal val leaving: Boolean get() = handover.leaving
+
+    /** Nur wenn die App dem Fernseher einen Modus vorgibt, muss immer eines ihrer Fenster sichtbar sein. */
+    private val overMenus: Boolean
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            (handoverForTest || !hasTouchscreen() && window.attributes.preferredDisplayModeId != 0) &&
+            FrameRateMatcher.menusBehind(this) != null
+
+    /** In onCreate nach dem Aufbau der Oberfläche: Sobald das erste Bild steht, dürfen die Menüs dahinter anhalten. */
+    private fun watchFirstPicture() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        if (!overMenus) return handover.nothingBehind()
+        window.decorView.viewTreeObserver.registerFrameCommitCallback { handoverHandler.post(handover::drawn) }
+        // Kommt eine Meldung nicht, halten die Menüs trotzdem bald an. Gezählt ab dem ersten Zeichnen: Stockt das Öffnen länger als
+        // die Frist, verschwänden die Menüs sonst, bevor der Player etwas zeigt.
+        val tree = window.decorView
+        tree.viewTreeObserver.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                tree.viewTreeObserver.removeOnPreDrawListener(this)
+                handoverHandler.postDelayed(handover::waitedLongEnough, ScreenHandover.GIVE_UP_MS)
+                return true
+            }
+        })
+    }
+
+    override fun onEnterAnimationComplete() {
+        super.onEnterAnimationComplete()
+        handover.entered()
+    }
+
+    /**
+     * Verlassen. Liegen die Menüs dahinter, wartet der Player, bis sie gezeichnet sind (meist 0,2–0,4 s): Schlösse er sofort, wäre
+     * so lange kein Fenster der App zu sehen, und der Fernseher spränge auf seinen Standard (siehe [ScreenHandover]). Dann blendet er
+     * sich aus und schließt kurz darauf.
+     */
+    override fun finish() {
+        val from = SystemClock.elapsedRealtime()
+        handover.leave(menusBehind = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && overMenus) {
+            super.finish()
+            if (SystemClock.elapsedRealtime() - from > 50) de.ayutv.player.dna.engine.DnaLog.i(TAG,
+                "Seitenwechsel: Player schließt nach ${SystemClock.elapsedRealtime() - from} ms, Bildwiederholrate dabei " +
+                    if (rateHolder.counted) "gehalten" else "nicht eigens gehalten")
+            rateHolder.release()
+        }
+        if (!isFinishing) quietForLeaving()
+    }
+
+    /**
+     * Weiter mit einem anderen Player (nächste Folge, Sender aus einer Erinnerung). Er öffnet erst, wenn die Menüs dahinter stehen:
+     * Sie überbrücken dann auch diesen Wechsel (siehe [ScreenHandover]). Zu sehen sind sie dabei nicht.
+     */
+    private fun finishFor(next: Intent) {
+        val visible = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        openingNext = true
+        handover.leave(menusBehind = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && overMenus) {
+            // Inzwischen die Home-Taste gedrückt: nichts mehr öffnen.
+            if (!visible || lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) startActivity(next)
+            super.finish()
+            rateHolder.release()
+        }
+        if (!isFinishing) quietForLeaving()
+    }
+
+    /** Sofort schließen: Die App startet neu. */
+    private fun finishNow() = handover.leave(menusBehind = false) { super.finish() }
 
     override fun onStop() {
         super.onStop()
@@ -7712,6 +7825,7 @@ class PlayerActivity : ComponentActivity() {
         if (CastService.onStopped === castStoppedCallback) CastService.onStopped = null
         watchdogJob?.cancel()
         handler.removeCallbacksAndMessages(null)
+        handoverHandler.removeCallbacksAndMessages(null)
         frameRateMatcher.reset()
         audioAhead.release()
         frameProbe?.release()
@@ -8007,6 +8121,10 @@ class PlayerActivity : ComponentActivity() {
                 .putExtra(EXTRA_VOD_SUBTITLE, request.subtitle)
                 .putExtra(EXTRA_VOD_IMAGE, request.image)
                 .putExtra(EXTRA_VOD_URL, request.url)
+
+        /** Rundgang (Emulator mit Touchscreen): Seitenwechsel wie auf dem Fernseher ([ScreenHandover]). */
+        @androidx.annotation.VisibleForTesting
+        internal var handoverForTest = false
 
         fun startLive(
             context: Context, channelKey: String, group: String?, favoritesOnly: Boolean = false, alternatives: List<String> = emptyList(),

@@ -560,8 +560,10 @@ private fun SpotlightCarousel(spots: List<Spotlight>) {
                 repeat(count) { i ->
                     androidx.compose.foundation.layout.Box(
                         Modifier.height(6.dp).width(if (i == index) 22.dp else 6.dp)
-                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(3.dp))
-                            .background(if (i == index) androidx.compose.ui.graphics.Color.White else androidx.compose.ui.graphics.Color.White.copy(alpha = 0.35f)),
+                            .background(
+                                if (i == index) androidx.compose.ui.graphics.Color.White else androidx.compose.ui.graphics.Color.White.copy(alpha = 0.35f),
+                                androidx.compose.foundation.shape.RoundedCornerShape(3.dp),
+                            ),
                     )
                 }
             }
@@ -573,14 +575,16 @@ private fun SpotlightCarousel(spots: List<Spotlight>) {
 private fun SpotlightCard(spot: Spotlight) {
     val context = coil3.compose.LocalPlatformContext.current
     var focused by remember { androidx.compose.runtime.mutableStateOf(false) }
+    val imageShown = remember(spot.image) { androidx.compose.runtime.mutableStateOf(false) }
     de.ayutv.ui.components.Card(
         onClick = spot.play,
         modifier = Modifier.fillMaxWidth().height(250.dp).onFocusChanged { focused = it.hasFocus }.focusGlow(focused),
-        shape = androidx.tv.material3.CardDefaults.shape(androidx.compose.foundation.shape.RoundedCornerShape(18.dp)),
-        colors = androidx.tv.material3.CardDefaults.colors(containerColor = AyuColors.Surface, focusedContainerColor = AyuColors.Surface),
-        border = androidx.tv.material3.CardDefaults.border(
-            border = androidx.tv.material3.Border(androidx.compose.foundation.BorderStroke(1.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.08f))),
-            focusedBorder = androidx.tv.material3.Border(androidx.compose.foundation.BorderStroke(2.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.9f))),
+        // Die Fläche nur, solange kein Bild sie ganz abdeckt: Sonst zeichnet der Grafikchip sie bei jedem Bild umsonst mit.
+        look = de.ayutv.ui.components.CardLook(
+            corner = 18.dp,
+            container = if (imageShown.value) androidx.compose.ui.graphics.Color.Transparent else AyuColors.Surface,
+            lineColor = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.08f),
+            focusedLine = 2.dp, focusedLineColor = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.9f),
         ),
         focusedScale = 1.04f,
     ) {
@@ -592,6 +596,8 @@ private fun SpotlightCard(spot: Spotlight) {
                 }
                 coil3.compose.AsyncImage(
                     model = request,
+                    // Durchsichtige Bilder (selten) behalten ihre Fläche.
+                    onSuccess = { imageShown.value = (it.result.image as? coil3.BitmapImage)?.bitmap?.hasAlpha() == false },
                     contentDescription = null,
                     contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
@@ -644,8 +650,7 @@ private fun SpotlightCard(spot: Spotlight) {
                 // Kennzeichen: LIVE in Rot gefüllt, sonst als Umriss in der Akzentfarbe.
                 val live = spot.label.contains("live", ignoreCase = true)
                 androidx.compose.foundation.layout.Box(
-                    Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
-                        .background(if (live) AyuColors.Live else accent.copy(alpha = 0.16f))
+                    Modifier.background(if (live) AyuColors.Live else accent.copy(alpha = 0.16f), androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                 ) {
                     Text(
@@ -676,8 +681,8 @@ private fun SpotlightCard(spot: Spotlight) {
                 Spacer(Modifier.height(16.dp))
                 // „Abspielen“ als Knopf: bei Fokus weiß gefüllt (wie in Streaming-Apps), sonst dezent.
                 androidx.compose.foundation.layout.Box(
-                    Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
-                        .background(if (focused) androidx.compose.ui.graphics.Color.White else androidx.compose.ui.graphics.Color.White.copy(alpha = 0.12f))
+                    Modifier
+                        .background(if (focused) androidx.compose.ui.graphics.Color.White else androidx.compose.ui.graphics.Color.White.copy(alpha = 0.12f), androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
                         .padding(horizontal = 18.dp, vertical = 8.dp),
                 ) {
                     Text(

@@ -37,6 +37,26 @@ class InterlaceFlowTest {
     }
 
     @Test
+    fun threePicturesOutForOneIn() {
+        // Kurzbericht 24.12.: rund 73 Bilder/s aus einem 1080i-Sender mit 25 Bildern/s – fast genau 3 × 25. Egal wie der Decoder die drei
+        // auf die 40 ms verteilt: Nichts darf doppelt gezeichnet werden, und er gilt als einer, der selbst umrechnet.
+        for (times in listOf(listOf(0L, 0L, 20_000L), listOf(0L, 20_000L, 20_000L), listOf(0L, 13_333L, 26_667L))) {
+            val flow = InterlaceFlow()
+            var drawn = 0
+            for (i in 0 until 150) {
+                repeat(2) { flow.input(field = true) }
+                for (t in times) if (flow.output(i * 40_000L + t)) {
+                    drawn++
+                    if (InterlaceFlow.drawSecondField(flow.intervalUs, secondAtNs = 1, nowNs = 0) && flow.measured) drawn++
+                }
+            }
+            assertEquals("$times", 150 * times.distinct().size, drawn)
+            assertTrue("$times", flow.decoderConverts)
+            assertFalse("$times", flow.decoderConvertsNot)
+        }
+    }
+
+    @Test
     fun fiftyWholePicturesPerSecondProveNothing() {
         // 1080p50 oder 720p50 mit erlaubten Halbbildern: ein Bild hinein, eins heraus.
         val flow = InterlaceFlow().play(300, perPicture = 1, fields = false, pictureUs = 20_000L)

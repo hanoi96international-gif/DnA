@@ -404,6 +404,118 @@ class DeviceTourTest {
             }
         }
 
+        // Dieselben Seiten wie oben („ui“) mit den sparsamen Zeilen: Sie müssen genauso aussehen und sich genauso bedienen lassen.
+        section("ui_reduced_pages") {
+            de.ayutv.ui.UiPerformance.force(true)
+            try {
+                ActivityScenario.launch(MainActivity::class.java).use {
+                    Thread.sleep(3_000)
+                    key(KeyEvent.KEYCODE_DPAD_DOWN); key(KeyEvent.KEYCODE_DPAD_CENTER); Thread.sleep(1_500)
+                    shot("02r_live_reduced")
+                    key(KeyEvent.KEYCODE_DPAD_RIGHT); Thread.sleep(800)
+                    shot("03r_live_focus_reduced")
+                    fun next(name: String, photo: Boolean = true) {
+                        key(KeyEvent.KEYCODE_DPAD_LEFT, 4)
+                        key(KeyEvent.KEYCODE_DPAD_DOWN); key(KeyEvent.KEYCODE_DPAD_CENTER); Thread.sleep(1_500)
+                        if (photo) shot(name)
+                    }
+                    next("04r_guide", photo = false)
+                    next("04br_sport_reduced")
+                    next("05r_movies_reduced")
+                    next("05br_series_reduced")
+                    next("06r_search_reduced")
+                    // Das gewählte Suchfeld muss rot umrandet sein (rechts neben der Seitenleiste ist sonst nichts so rot).
+                    val red = instrumentation.uiAutomation.takeScreenshot().let { picture ->
+                        val copy = picture.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                        (copy.width / 12 until copy.width).sumOf { x ->
+                            (0 until copy.height).count { y ->
+                                val c = copy.getPixel(x, y)
+                                android.graphics.Color.red(c) > 200 && android.graphics.Color.green(c) < 90 && android.graphics.Color.blue(c) < 90
+                            }
+                        }
+                    }
+                    log("ui_reduced_pages: Suchfeld, rote Punkte: $red")
+                    assertTrue("Gewähltes Suchfeld ist nicht umrandet ($red rote Punkte)", red > 1_000)
+                    next("06br_apps", photo = false)
+                    next("07r_settings_reduced")
+                }
+            } finally {
+                de.ayutv.ui.UiPerformance.force(false)
+            }
+        }
+
+        // Ein Tastendruck in einer Liste zeichnet auf schwachen Geräten höchstens ein paar Bilder. Bis 0.74.4 baute die Bibliothek
+        // die alte und die neue Zeile rund neun Bilder lang neu auf (Kurzbericht 24.12.: Start und Live-TV ruckeln).
+        section("ui_row_frames") {
+            fun shell(command: String) = instrumentation.uiAutomation.executeShellCommand(command).let { fd ->
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(fd).use { it.readBytes().decodeToString().trim() }
+            }
+            val scale = shell("settings get global animator_duration_scale")
+            // Der Rundgang läuft ohne Animationen; hier zählen sie gerade.
+            shell("settings put global animator_duration_scale 1")
+            de.ayutv.ui.UiPerformance.force(true)
+            val frames = java.util.concurrent.atomic.AtomicInteger()
+            val listener = android.view.Window.OnFrameMetricsAvailableListener { _, _, dropped -> frames.addAndGet(1 + dropped) }
+            try {
+                ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                    Thread.sleep(3_000)
+                    key(KeyEvent.KEYCODE_DPAD_LEFT, 4)
+                    Thread.sleep(1_500)
+                    scenario.onActivity { it.window.addOnFrameMetricsAvailableListener(listener, android.os.Handler(it.mainLooper)) }
+                    Thread.sleep(1_000)
+                    val idle = frames.getAndSet(0)
+                    repeat(2) {
+                        key(KeyEvent.KEYCODE_DPAD_DOWN); Thread.sleep(700)
+                        key(KeyEvent.KEYCODE_DPAD_UP); Thread.sleep(700)
+                    }
+                    val drawn = frames.get()
+                    shot("01r_nav_focus")
+                    log("ui_row_frames: $drawn Bilder für 4 Tasten (ohne Taste $idle in 1 s)")
+                    assertTrue("kein Bild für 4 Tasten: Die Seitenleiste reagiert nicht", drawn >= 4)
+                    assertTrue("$drawn Bilder für 4 Tasten", drawn <= 20 + 3 * idle)
+                }
+            } finally {
+                de.ayutv.ui.UiPerformance.force(false)
+                shell(if (scale.isEmpty() || scale == "null") "settings delete global animator_duration_scale" else "settings put global animator_duration_scale $scale")
+            }
+        }
+
+        // Player öffnen und nach verschieden langer Zeit verlassen, so wie auf dem Fernseher (die Menüs bleiben sichtbar, bis er steht;
+        // er schließt, sobald sie stehen). Er muss immer schließen – auch wenn er noch gar nichts geladen hatte.
+        section("player_handover") {
+            PlayerActivity.handoverForTest = true
+            try {
+                ActivityScenario.launch(MainActivity::class.java).use {
+                    Thread.sleep(2_500)
+                    val channel = channels.first { "/movie/" !in it.url }
+                    val menus = container.foreground?.get() as? MainActivity ?: error("Menüs nicht vorn")
+                    for (stayMs in listOf(0L, 200L, 600L, 1_200L, 2_500L, 7_000L)) {
+                        instrumentation.runOnMainSync { PlayerActivity.startLive(menus, channel.key, null) }
+                        assertTrue("Player öffnet nicht", waitFor(10_000) { container.foreground?.get() is PlayerActivity })
+                        val player = container.foreground?.get() as PlayerActivity
+                        Thread.sleep(stayMs)
+                        val from = android.os.SystemClock.elapsedRealtime()
+                        instrumentation.runOnMainSync { player.finish() }
+                        val closed = waitFor(12_000) { player.isFinishing && container.foreground?.get() === menus }
+                        val ms = android.os.SystemClock.elapsedRealtime() - from
+                        // Vor dem ersten Bild verlassen: Danach soll kein Decoder mehr entstehen (höchstens einer, der gerade begonnen hat).
+                        val after = de.ayutv.player.dna.engine.DnaEngineCore.journal().takeLastWhile { "Player wird verlassen" !in it }
+                        log("player_handover: nach $stayMs ms verlassen, zu=$closed in $ms ms, danach angelegte Decoder: ${after.count { " Video: " in it }}")
+                        assertTrue("Player nach $stayMs ms verlassen: schließt nicht", closed)
+                        assertTrue("Player nach $stayMs ms verlassen: schließt erst nach $ms ms", ms < 9_000)
+                    }
+                    // Und die Menüs lassen sich danach bedienen.
+                    key(KeyEvent.KEYCODE_DPAD_LEFT, 4); key(KeyEvent.KEYCODE_DPAD_DOWN); key(KeyEvent.KEYCODE_DPAD_CENTER); Thread.sleep(1_500)
+                    shot("08_after_handover")
+                    de.ayutv.player.dna.engine.DnaEngineCore.journal().filter { "Seitenwechsel" in it }.takeLast(8)
+                        .forEach { log("player_handover: $it") }
+                    assertTrue("Menüs nach dem Player nicht mehr vorn", container.foreground?.get() === menus)
+                }
+            } finally {
+                PlayerActivity.handoverForTest = false
+            }
+        }
+
         // 3. Live: Start, Zappen, Senderliste, Menü
         val live = channels.filter { "/movie/" !in it.url }
         live.forEachIndexed { index, channel -> section("live[$index]") {

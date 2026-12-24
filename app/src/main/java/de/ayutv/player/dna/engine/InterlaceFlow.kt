@@ -20,7 +20,7 @@ internal class InterlaceFlow {
     var measured = false
         private set
 
-    /** Der Decoder gibt nachweislich zwei Bilder je Bild des Senders aus: Er rechnet die Halbbilder selbst um. */
+    /** Der Decoder gibt nachweislich zwei (oder drei) Bilder je Bild des Senders aus: Er rechnet die Halbbilder selbst um. */
     var decoderConverts = false
         private set
 
@@ -80,7 +80,9 @@ internal class InterlaceFlow {
         if (halvesIn >= PROOF_HALVES) {
             // Ein Decoder, der nicht umrechnet, gibt je zwei Halbbilder ein Bild aus; 50 Vollbilder/s ergeben 50 Bilder/s.
             val perPicture = out * 2.0 / halvesIn
-            decoderConverts = measured && intervalUs < DOUBLE_BELOW_US && perPicture in 1.8..2.2
+            // Manche geben je Bild sogar drei aus (Kurzbericht 24.12.: rund 73 je Sekunde aus 25 Bildern, also 3 × 25). Liegen zwei davon
+            // auf derselben Stelle, hat [output] sie schon aussortiert; sonst sind es drei eigene Zeiten – umgerechnet ist beides.
+            decoderConverts = measured && intervalUs < DOUBLE_BELOW_US && perPicture in 1.8..3.3
             decoderConvertsNot = measured && intervalUs >= DOUBLE_BELOW_US && perPicture < 1.2
             out = 1
             halvesIn = 0

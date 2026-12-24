@@ -1,7 +1,7 @@
 package de.ayutv.ui.theme
 
-import androidx.tv.material3.ClickableSurfaceDefaults
-import androidx.tv.material3.ClickableSurfaceBorder
+import de.ayutv.ui.components.ClickableSurfaceDefaults
+import de.ayutv.ui.components.SurfaceLines
 import androidx.tv.material3.Border
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -861,7 +861,7 @@ fun AuroraIntro(onDone: () -> Unit) {
 
 /** Gut sichtbare Fokusmarkierung für Listen und Raster: heller Rahmen zusätzlich zur Fokusfarbe. */
 object AyuFocus {
-    val border: ClickableSurfaceBorder
+    val border: SurfaceLines
         @Composable get() = ClickableSurfaceDefaults.border(
             focusedBorder = Border(BorderStroke(2.dp, AyuColors.Accent)),
         )

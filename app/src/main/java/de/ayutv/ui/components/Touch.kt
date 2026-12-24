@@ -6,6 +6,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -26,24 +27,17 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.tv.material3.Border
 import androidx.tv.material3.ButtonColors
 import androidx.tv.material3.ButtonDefaults
-import androidx.tv.material3.CardBorder
-import androidx.tv.material3.CardColors
 import androidx.tv.material3.CardDefaults
-import androidx.tv.material3.CardShape
-import androidx.tv.material3.ClickableSurfaceBorder
-import androidx.tv.material3.ClickableSurfaceColors
-import androidx.tv.material3.ClickableSurfaceDefaults
-import androidx.tv.material3.ClickableSurfaceScale
-import androidx.tv.material3.ClickableSurfaceShape
+import androidx.tv.material3.ClickableSurfaceDefaults as LibraryDefaults
 import androidx.tv.material3.OutlinedButtonDefaults
 import androidx.tv.material3.SurfaceColors
 
@@ -195,29 +189,43 @@ fun Modifier.touchClick(
         }
 }
 
+/**
+ * Anklickbare Fläche (Zeilen, Seitenleiste, kleine Schaltflächen). Auf schwachen Geräten die sparsame [LightSurface], sonst die aus
+ * der Bibliothek. [fillsCorners]: Der Inhalt reicht bis in die Ecken (Bilder) und muss rund zugeschnitten werden.
+ */
 @Composable
 fun Surface(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
-    enabled: Boolean = true,
     focusFirst: Boolean = false,
-    shape: ClickableSurfaceShape = ClickableSurfaceDefaults.shape(),
-    colors: ClickableSurfaceColors = ClickableSurfaceDefaults.colors(),
-    scale: ClickableSurfaceScale = ClickableSurfaceDefaults.scale(),
-    border: ClickableSurfaceBorder = ClickableSurfaceDefaults.border(),
+    shape: Shape = ClickableSurfaceDefaults.shape(),
+    colors: SurfaceTones = ClickableSurfaceDefaults.colors(),
+    scale: Float = ClickableSurfaceDefaults.scale(),
+    border: SurfaceLines = ClickableSurfaceDefaults.border(),
+    fillsCorners: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
-) = androidx.tv.material3.Surface(
-    onClick = onClick,
-    modifier = modifier.touchClick(onClick, onLongClick, enabled, focusFirst),
-    onLongClick = onLongClick,
-    enabled = enabled,
-    shape = shape,
-    colors = colors,
-    scale = scale,
-    border = border,
-    content = content,
-)
+) {
+    val touch = modifier.touchClick(onClick, onLongClick, focusFirst = focusFirst)
+    if (de.ayutv.ui.UiPerformance.reduced) {
+        LightSurface(onClick, onLongClick, shape, colors, scale, border, fillsCorners, touch, content)
+        return
+    }
+    androidx.tv.material3.Surface(
+        onClick = onClick,
+        modifier = touch,
+        onLongClick = onLongClick,
+        shape = LibraryDefaults.shape(shape),
+        colors = LibraryDefaults.colors(
+            containerColor = colors.container, contentColor = colors.content,
+            focusedContainerColor = colors.focusedContainer, focusedContentColor = colors.focusedContent,
+            pressedContainerColor = colors.pressedContainer,
+        ),
+        scale = LibraryDefaults.scale(focusedScale = scale),
+        border = LibraryDefaults.border(border = border.rest, focusedBorder = border.focused),
+        content = content,
+    )
+}
 
 /** Nicht anklickbare Fläche (Dialoge): unverändert, nur damit beide Formen unter einem Namen erreichbar sind. */
 @Composable
@@ -244,40 +252,39 @@ fun OutlinedButton(
     content: @Composable RowScope.() -> Unit,
 ) = androidx.tv.material3.OutlinedButton(onClick = onClick, modifier = modifier.touchClick(onClick), colors = colors, content = content)
 
+/**
+ * Kachel. Auf schwachen Geräten die sparsame [LightCard] (sofort in voller Größe statt 0,3 s lang zu wachsen: Jeder Tastendruck
+ * kostete sonst rund 18 ganze Bilder, die der Stick nicht rechtzeitig schafft), sonst die aus der Bibliothek.
+ */
 @Composable
 fun Card(
     onClick: () -> Unit,
+    look: CardLook,
     modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
-    shape: CardShape = CardDefaults.shape(),
-    colors: CardColors = CardDefaults.colors(),
     focusedScale: Float = 1.1f,
-    border: CardBorder = CardDefaults.border(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val reduced = de.ayutv.ui.UiPerformance.reduced
+    if (de.ayutv.ui.UiPerformance.reduced) {
+        LightCard(onClick, onLongClick, look, focusedScale, modifier.touchClick(onClick, onLongClick), content)
+        return
+    }
+    val text = de.ayutv.ui.theme.AyuColors.TextPrimary
     androidx.tv.material3.Card(
         onClick = onClick,
-        modifier = modifier.touchClick(onClick, onLongClick).then(if (reduced) Modifier.snapScale(focusedScale) else Modifier),
+        modifier = modifier.touchClick(onClick, onLongClick),
         onLongClick = onLongClick,
-        shape = shape,
-        colors = colors,
-        scale = CardDefaults.scale(focusedScale = if (reduced) 1f else focusedScale),
-        border = border,
+        shape = CardDefaults.shape(androidx.compose.foundation.shape.RoundedCornerShape(look.corner)),
+        colors = CardDefaults.colors(
+            containerColor = look.container, contentColor = text,
+            // Sonst nähme die Bibliothek mit Fokus die blassere Schriftfarbe: Der gewählte Sender war schlechter zu lesen.
+            focusedContainerColor = look.focusedContainer, focusedContentColor = text,
+        ),
+        scale = CardDefaults.scale(focusedScale = focusedScale),
+        border = CardDefaults.border(
+            border = Border(BorderStroke(look.line, look.lineColor)),
+            focusedBorder = Border(BorderStroke(look.focusedLine, look.focusedLineColor)),
+        ),
         content = content,
     )
-}
-
-/**
- * Gewählte Karte sofort in voller Größe statt 0,3 s lang zu wachsen (schwache Geräte): Jeder Tastendruck kostete sonst rund
- * 18 ganze Bilder, die der Stick nicht rechtzeitig schafft (Kurzbericht 22.12.: 75–89 % der Bilder auf Start, Filme und
- * Serien über 25 ms) – die Auswahl hinkte der Taste hinterher. Liest den Fokus nur beim Zeichnen, baut nichts neu auf.
- */
-private fun Modifier.snapScale(focusedScale: Float): Modifier = composed {
-    val focused = remember { mutableStateOf(false) }
-    Modifier.onFocusChanged { focused.value = it.hasFocus }.graphicsLayer {
-        val scale = if (focused.value) focusedScale else 1f
-        scaleX = scale
-        scaleY = scale
-    }
 }

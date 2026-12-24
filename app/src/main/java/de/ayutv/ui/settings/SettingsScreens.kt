@@ -51,7 +51,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.ayutv.ui.components.Button
 import androidx.tv.material3.ButtonDefaults
-import androidx.tv.material3.ClickableSurfaceDefaults
+import de.ayutv.ui.components.ClickableSurfaceDefaults
 import androidx.tv.material3.MaterialTheme
 import de.ayutv.ui.components.OutlinedButton
 import de.ayutv.ui.components.Surface

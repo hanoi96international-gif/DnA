@@ -47,9 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Border
-import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
@@ -82,7 +80,7 @@ fun ProgrammeEntity.progress(now: Long = System.currentTimeMillis()): Float =
 fun SectionTitle(text: String, modifier: Modifier = Modifier) {
     // Überschrift mit kurzem Akzentstrich davor (wie in hochwertigen Streaming-Apps).
     Row(modifier.padding(start = 4.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.width(4.dp).height(20.dp).clip(RoundedCornerShape(2.dp)).background(AyuColors.Accent))
+        Box(Modifier.width(4.dp).height(20.dp).background(AyuColors.Accent, RoundedCornerShape(2.dp)))
         Spacer(Modifier.width(10.dp))
         Text(
             text = text,
@@ -92,37 +90,24 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier) {
     }
 }
 
-/** Rahmen der Kacheln: ruhig eine hauchfeine Linie, mit Fokus weiß (dazu das Leuchten von [focusGlow]). */
-val CardHairline: androidx.tv.material3.CardBorder
-    @Composable get() = CardDefaults.border(
-        border = Border(androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.07f))),
-        focusedBorder = Border(androidx.compose.foundation.BorderStroke(2.5.dp, Color.White.copy(alpha = 0.92f))),
-    )
-
 @Composable
 fun ProgressLine(progress: Float, modifier: Modifier = Modifier, color: Color = AyuColors.Progress) {
+    // Zwei gerundete Striche ohne Zuschnitt: Ein Zuschnitt je Balken kostet den Grafikchip einen eigenen Auftrag je Kachel.
     Box(
-        modifier
-            .fillMaxWidth()
-            .height(3.dp)
-            .clip(RoundedCornerShape(2.dp))
-            .background(Color.White.copy(alpha = 0.15f))
-    ) {
-        Box(
-            Modifier
-                .fillMaxWidth(progress.coerceIn(0f, 1f))
-                .height(3.dp)
-                .background(color)
-        )
-    }
+        modifier.fillMaxWidth().height(3.dp).drawBehind {
+            val round = androidx.compose.ui.geometry.CornerRadius(size.height / 2)
+            drawRoundRect(Color.White.copy(alpha = 0.15f), cornerRadius = round)
+            val done = size.width * progress.coerceIn(0f, 1f)
+            if (done > 0f) drawRoundRect(color, size = androidx.compose.ui.geometry.Size(done.coerceAtLeast(size.height), size.height), cornerRadius = round)
+        },
+    )
 }
 
 @Composable
 fun ChannelLogo(url: String?, name: String, modifier: Modifier = Modifier) {
     Box(
-        modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(AyuColors.SurfaceRaised),
+        // Nur die Fläche ist rund, das Logo reicht nicht bis in die Ecken: kein Zuschnitt nötig.
+        modifier.background(AyuColors.SurfaceRaised, RoundedCornerShape(8.dp)),
         contentAlignment = Alignment.Center,
     ) {
         if (url.isNullOrBlank()) {
@@ -194,8 +179,7 @@ fun ChannelCard(
         onClick = onClick,
         onLongClick = onLongClick,
         modifier = Modifier.width(220.dp).onFocusChanged { focused = it.hasFocus }.focusGlow(focused),
-        colors = CardDefaults.colors(containerColor = AyuColors.Surface, focusedContainerColor = AyuColors.SurfaceRaised),
-        border = CardHairline,
+        look = CardLook(container = AyuColors.Surface, focusedContainer = AyuColors.SurfaceRaised, fillsCorners = false),
     ) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -244,8 +228,7 @@ fun PosterCard(
             modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).onFocusChanged { focused = it.hasFocus }.focusGlow(focused),
             // Ohne eigene Fläche: Platzhalter oder Poster decken alles ab. Sie wurde sonst unter jedem Poster bei jedem Bild
             // mitgezeichnet (im Raster zusammen mehr als ein halber Bildschirm).
-            colors = CardDefaults.colors(containerColor = Color.Transparent),
-            border = CardHairline,
+            look = CardLook(container = Color.Transparent),
         ) {
             Box(Modifier.fillMaxSize()) {
                 // Ohne Poster (oder wenn es nicht lädt): ruhiger Verlauf mit dem Anfangsbuchstaben, darüber das Bild. Ist das
@@ -407,8 +390,7 @@ fun EveningCard(
         onClick = onClick,
         onLongClick = onLongClick,
         modifier = Modifier.width(260.dp).onFocusChanged { focused = it.hasFocus }.focusGlow(focused),
-        colors = CardDefaults.colors(containerColor = AyuColors.Surface, focusedContainerColor = AyuColors.SurfaceRaised),
-        border = CardHairline,
+        look = CardLook(container = AyuColors.Surface, focusedContainer = AyuColors.SurfaceRaised),
     ) {
         Column {
             // Mit Sendungsbild bringt [ProgrammeImage] die Fläche schon mit.
@@ -421,8 +403,8 @@ fun EveningCard(
                     ChannelLogo(channel.logo, channel.name, Modifier.align(Alignment.BottomStart).padding(8.dp).size(width = 56.dp, height = 34.dp))
                 }
                 Box(
-                    Modifier.align(Alignment.TopStart).padding(8.dp).clip(RoundedCornerShape(6.dp))
-                        .background(Color.Black.copy(alpha = 0.65f)).padding(horizontal = 8.dp, vertical = 3.dp),
+                    Modifier.align(Alignment.TopStart).padding(8.dp)
+                        .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 3.dp),
                 ) {
                     Text(
                         (if (reminded) "⏰ " else "") + formatTime(programme.start),

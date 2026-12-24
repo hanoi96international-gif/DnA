@@ -1,0 +1,7 @@
+<resources>
+    <!-- Durchsichtig öffnen, siehe values/themes.xml und ScreenHandover. ScreenHandover macht den Player gleich nach seinem ersten Bild
+         undurchsichtig (Activity.setTranslucent, ab Android 11). -->
+    <style name="Theme.AyuTV.Player.OverMenus">
+        <item name="android:windowIsTranslucent">true</item>
+    </style>
+</resources>
