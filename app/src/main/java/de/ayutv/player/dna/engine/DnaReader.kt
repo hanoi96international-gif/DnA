@@ -494,7 +494,17 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                     loader.load(segment)
                 } catch (e: IOException) {
                     if (!sink.alive(gen)) return
-                    if (++failures > 6) throw e
+                    failures++
+                    // Live: Diesen Abschnitt gibt es nicht (mehr) – der nächste zählt. Früher hing der Sender 10 s daran und startete dann neu.
+                    if (live && failures == 2 && GONE.any { it in e.message.orEmpty() }) {
+                        DnaLog.i(TAG, "Abschnitt fehlt beim Anbieter (${e.message}) – überspringe ihn")
+                        // Das letzte Bild davor ist vollständig: ausgeben, sonst ginge es mit der Lücke verloren.
+                        tsDemuxer.flush()
+                        segment = loader.nextSegment() ?: break
+                        failures = 0
+                        continue
+                    }
+                    if (failures > 6) throw e
                     sink.onInfo("Abschnitt nicht geladen (${e.message}) – neuer Versuch")
                     Thread.sleep(minOf(500L * failures, 3_000L))
                     continue
@@ -548,6 +558,8 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
 
         private const val TAG = "DnaReader"
         private const val MAX_ATTEMPTS = 8
+        /** Antworten für einen HLS-Abschnitt, den es nicht (mehr) gibt. */
+        private val GONE = listOf("HTTP 404", "HTTP 410")
         /** Kopf einer Datei lesen: kann der Server nicht springen, höchstens so weit überlesen (Anfang größer Kopfdaten). */
         private const val HEADER_SKIP_LIMIT = 32L * 1024 * 1024
         private const val REACH_MARGIN_US = 8_000_000L

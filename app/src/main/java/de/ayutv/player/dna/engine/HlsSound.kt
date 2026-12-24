@@ -42,9 +42,24 @@ internal class HlsSound(
     })
     private var plain: Pair<Track, AudioFramer>? = null
 
+    /** Bis dahin (ms) keinen Ton holen: Der Server dafür hängt, und jedes Warten kostet Vorrat des Bildes. */
+    private var quietUntilMs = 0L
+
+    private fun nowMs() = System.nanoTime() / 1_000_000
+
     /** Ton bis zum Ende von [samples] (dem Bild-Abschnitt mit [durationUs]) laden. */
     fun load(samples: List<Sample>, durationUs: Long) {
         val untilUs = samples.lastOrNull { it.track.codec.kind == Kind.VIDEO }?.timeUs ?: return
+        val startMs = nowMs()
+        if (quietUntilMs != 0L && startMs < quietUntilMs) return
+        loadUntil(untilUs, durationUs)
+        val tookMs = nowMs() - startMs
+        val behind = lastUs == NONE || distance(lastUs, untilUs) > SLACK_US
+        quietUntilMs = if (behind && tookMs > SLOW_MS && running()) nowMs() + minOf(tookMs * 5, QUIET_MAX_MS) else 0
+        if (quietUntilMs != 0L) DnaLog.i(TAG, "Ton kommt nicht nach ($tookMs ms gewartet) – Bild erst einmal ohne")
+    }
+
+    private fun loadUntil(untilUs: Long, durationUs: Long) {
         var loadedUs = 0L
         while (running() && (lastUs == NONE || distance(lastUs, untilUs) > SLACK_US) && loadedUs <= durationUs + EXTRA_US) {
             val segment = waiting ?: next(durationUs) ?: return
@@ -54,12 +69,13 @@ internal class HlsSound(
                 return
             }
             waiting = segment
+            val askedMs = nowMs()
             val data = try {
                 loader.load(segment) to loader.init(segment)
             } catch (e: IOException) {
                 if (!running()) return
                 DnaLog.i(TAG, "Ton-Abschnitt nicht geladen: ${e.message}")
-                if (++failures % TRIES != 0) {
+                if (++failures % TRIES != 0 && nowMs() - askedMs < SLOW_MS) {
                     Thread.sleep(300)
                     continue
                 }
@@ -213,6 +229,9 @@ internal class HlsSound(
         /** So viele Bild-Abschnitte lang wartet der Ton auf die neue Uhr, die er schon angekündigt hat. */
         const val WAIT_SEGMENTS = 3
         const val TRIES = 3
+        /** So lange (ms) darf der Ton das Bild höchstens aufhalten, ohne dass er danach eine Weile ausgesetzt wird. */
+        const val SLOW_MS = 4_000L
+        const val QUIET_MAX_MS = 60_000L
         const val CLOCK_US = (1L shl 33) * 100 / 9
         const val TS_SYNC: Byte = 0x47
         const val TS_PACKET = 188

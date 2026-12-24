@@ -55,7 +55,8 @@ class HlsReaderTest {
             start()
         }
         val sink = Collect()
-        val reader = DnaReader(OkHttpClient(), DnaReader.Config(audioLanguage = { "de" }), sink)
+        val http = OkHttpClient.Builder().readTimeout(5, TimeUnit.SECONDS).build()
+        val reader = DnaReader(http, DnaReader.Config(audioLanguage = { "de" }), sink)
         reader.open("http://127.0.0.1:${server.address.port}/$path", null, null, live = false)
         reader.start(1, startUs, true) { _, block -> block() }
         val done = sink.finished.await(25, TimeUnit.SECONDS)
@@ -162,6 +163,20 @@ class HlsReaderTest {
         assertTrue(hole.of(Kind.AUDIO).last().timeUs > 11_000_000)
     }
 
+    /** Der Server der Tonliste antwortet nie: Einmal warten, dann läuft das Bild ohne ihn weiter. */
+    @Test
+    fun hangingSoundServerIsLeftAlone() {
+        for (name in listOf("ts/de.m3u8", "ts/de_1.ts")) {
+            val started = System.nanoTime()
+            val (sink, asked) = play("ts/master.m3u8") { asked, _, data -> if (asked == name) Thread.sleep(20_000); data }
+            val seconds = (System.nanoTime() - started) / 1_000_000_000.0
+            assertNull(sink.error)
+            assertEquals(300, sink.of(Kind.VIDEO).size)
+            assertEquals("$name: $asked", 1, asked[name]!!.get())
+            assertTrue("$name: dauerte $seconds s", seconds < 9)
+        }
+    }
+
     /** Live: Listen rücken nach, die Tonliste einen Abschnitt später als die des Bildes. */
     @Test
     fun liveListsMoveOn() {
@@ -178,6 +193,17 @@ class HlsReaderTest {
             }
         }
         check(sink)
+    }
+
+    /** Live fehlt ein Abschnitt beim Anbieter: mit dem nächsten weiter, statt 10 s zu warten und den Sender neu zu starten. */
+    @Test
+    fun missingLiveSegmentIsSkipped() {
+        val list = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:4,\nbild_0.ts\n#EXTINF:4,\nweg.ts\n#EXTINF:4,\nbild_2.ts\n"
+        val started = System.nanoTime()
+        val (sink, asked) = play("ts/bild.m3u8") { name, n, data -> if (name != "ts/bild.m3u8") data else (if (n == 1) list else "$list#EXT-X-ENDLIST\n").toByteArray() }
+        assertNull(sink.error)
+        assertEquals("$asked", 200, sink.of(Kind.VIDEO).size)
+        assertTrue("dauerte zu lange", System.nanoTime() - started < 5_000_000_000)
     }
 
     /** Der Sender startet neu und zählt seine Abschnitte wieder von vorn: weiterladen statt ewig auf die alte Nummer zu warten. */
