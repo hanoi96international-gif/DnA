@@ -11,6 +11,10 @@ import java.util.zip.CRC32
  * - **Neustart beim Anbieter**: Sein Umrechner beginnt von vorn, die Uhr wieder bei derselben Startzeit – mit neuem
  *   Inhalt. Ab dem ersten Schlüsselbild nahtlos anschließen.
  *
+ * Springt sie ein Stück vor ([HOLE_US] bis [AHEAD_US]), fehlt im Strom etwas: Die Quelle des Anbieters war kurz weg. Die Lücke
+ * wird herausgeschnitten, für Bild und Ton gleich weit. Bis 0.74.3 blieb sie stehen, und die Wiedergabe sprang hin und her,
+ * bis beide darüber hinweg waren.
+ *
  * Bis 0.73.0 entschied allein die Zeit („diese Zeit gab es schon“). Neu umgerechnete Sender beginnen aber nach jedem
  * Neustart im selben Raster: Jedes neue Bild galt als Wiederholung und wurde verworfen, bis der Strom so lange lief wie vor
  * dem Neustart. Kurzbericht 23.12.: RTL UHD – Daten kamen an, trotzdem fiel der Vorrat von 20 s auf 0, und das Bild stand.
@@ -37,6 +41,9 @@ internal class LiveTimeline(
         var foreignUs = NONE
         /** Normale Proben, seit etwas zurückgehalten wird. */
         var regular = 0
+        /** Bis hierher ausgegeben (Medienzeit), und nach einer herausgeschnittenen Lücke: Früheres überschneidet sich damit. */
+        var outUs = NONE
+        var outFloorUs = NONE
 
         fun at(timeUs: Long): Long? = seen[timeUs]
         fun unique(sum: Long): Boolean = contents[sum] == 1
@@ -59,8 +66,12 @@ internal class LiveTimeline(
     }
 
     private val tracks = HashMap<Int, Known>()
-    /** Medienzeit = Zeit im Strom − [baseUs]. */
+    /** Medienzeit = Zeit im Strom − [baseUs] − herausgeschnittene Lücken davor ([cuts]). */
     private var baseUs = NONE
+
+    /** Herausgeschnittene Lücke: Alles nach [afterUs] (Zeit im Strom) rückt um [lengthUs] vor. */
+    private class Cut(val afterUs: Long, val lengthUs: Long)
+    private val cuts = ArrayList<Cut>()
     /** Größte angenommene Zeit aller Spuren: Maßstab für Spuren, die es bisher nicht gab. */
     private var latestUs = NONE
     /** Nach einem Neustart: Früheres gehört vor das Schlüsselbild, an dem angeschlossen wurde. */
@@ -99,7 +110,8 @@ internal class LiveTimeline(
             waitForKey(sample, kind)
             return
         }
-        val known = tracks.getOrPut(sample.track.id) { Known(kind) }
+        // Dieselbe Nummer kann nach einem Neustart beim Anbieter eine andere Art Spur tragen (Ton statt Bild).
+        val known = tracks[sample.track.id]?.takeIf { it.kind == kind } ?: Known(kind).also { tracks[sample.track.id] = it }
         val sum = checksum(sample.data)
         val before = known.at(sample.timeUs)
         val jumped = jumped(sample.timeUs, known)
@@ -140,6 +152,7 @@ internal class LiveTimeline(
         endReplay(null)
         tracks.clear()
         baseUs = NONE
+        cuts.clear()
         latestUs = NONE
         floorUs = NONE
         reconnected = false
@@ -148,6 +161,8 @@ internal class LiveTimeline(
     private fun jumped(timeUs: Long, known: Known): Boolean {
         val reference = if (known.maxUs != NONE) known.maxUs else latestUs
         if (reference == NONE) return false
+        // Weiter vorn als alles bisher: Im Strom fehlt ein Stück (erst sammeln, siehe [closeHole]).
+        if (timeUs - latestUs > HOLE_US) return true
         val back = reference - timeUs
         val allowed = when {
             known.maxUs == NONE -> NEW_TRACK_BACK_US
@@ -165,7 +180,7 @@ internal class LiveTimeline(
     private fun decide(known: Known, trackId: Int) {
         if (known.foreign < FOREIGN_MIN) return
         if (known.kind == Kind.VIDEO) {
-            restart()
+            if (!closeHole(trackId)) restart()
             return
         }
         val pictures = tracks.values.filter { it.kind == Kind.VIDEO }
@@ -175,8 +190,39 @@ internal class LiveTimeline(
             held.removeAll(own.toSet())
             val fresh = Known(known.kind).also { tracks[trackId] = it }
             own.forEach { pass(it, fresh, checksum(it.data)) }
-        } else if (pictures.isEmpty() || known.foreign >= FOREIGN_AUDIO_ONLY) restart()
+        } else if (pictures.isEmpty() || known.foreign >= FOREIGN_AUDIO_ONLY) {
+            if (!closeHole(trackId)) restart()
+        }
     }
+
+    /**
+     * Alles Zurückgehaltene der Spur [trackId] liegt ein Stück weiter vorn: Die Lücke herausschneiden. Die gemerkten Proben
+     * bleiben, denn nach dem Neuverbinden wiederholt der Anbieter oft auch das vor der Lücke. false = keine Lücke.
+     */
+    private fun closeHole(trackId: Int): Boolean {
+        val times = held.filter { it.track.id == trackId }.map { it.timeUs }
+        val start = times.minOrNull() ?: return false
+        if (start - latestUs <= HOLE_US || times.max() - latestUs > AHEAD_US + HOLE_US) return false
+        val lengthUs = start - latestUs - (if (tracks[trackId]?.kind == Kind.VIDEO) pictureStep(times) else stepUs)
+        note("Im Strom fehlen ${lengthUs / 1000} ms (Quelle beim Anbieter war kurz weg) – schließe die Lücke", false)
+        endReplay(null)
+        cuts += Cut(latestUs, lengthUs)
+        if (cuts.size > CUTS_MAX) {
+            // Sehr alte Lücken: Was davor lag, kommt nicht mehr.
+            baseUs += cuts.removeAt(0).lengthUs
+        }
+        latestUs = start - 1
+        tracks.values.forEach { it.outFloorUs = it.outUs }
+        val pending = held.toList()
+        dropHeld()
+        reconnected = false
+        pending.forEach(::accept)
+        return true
+    }
+
+    /** Bildabstand aus den ersten Bildern nach der Lücke (Dekodier-Reihenfolge, deshalb sortiert). */
+    private fun pictureStep(times: List<Long>): Long =
+        times.sorted().zipWithNext { a, b -> b - a }.filter { it > 0 }.minOrNull()?.coerceIn(8_000L, 50_000L) ?: DEFAULT_STEP_US
 
     /** Wirklich eine Wiederholung: alles Zurückgehaltene gehört dazu, auch ein halb angekommener Anfang. */
     private fun confirmReplay() {
@@ -233,6 +279,7 @@ internal class LiveTimeline(
         endReplay(null)
         dropHeld()
         tracks.clear()
+        cuts.clear()
         waitingForKey = false
         reconnected = false
         baseUs = start.timeUs - lastMediaUs().coerceAtLeast(0) - stepUs
@@ -259,11 +306,21 @@ internal class LiveTimeline(
         if (latestUs == NONE || sample.timeUs > latestUs) latestUs = sample.timeUs
         if (baseUs == NONE) baseUs = sample.timeUs - lastMediaUs().coerceAtLeast(0)
         if (floorUs != NONE && sample.timeUs < floorUs) return
+        val us = mediaUs(sample.timeUs)
+        // Nach einer Lücke beginnt der Ton oft etwas vor dem Bild: Was sich mit schon Ausgegebenem überschneidet, entfällt.
+        if (known.kind == Kind.AUDIO && known.outFloorUs != NONE && us <= known.outFloorUs) return
+        if (known.outUs == NONE || us > known.outUs) known.outUs = us
         emit(sample)
     }
 
+    private fun mediaUs(timeUs: Long): Long {
+        var us = timeUs - baseUs
+        for (cut in cuts) if (timeUs > cut.afterUs) us -= cut.lengthUs
+        return us
+    }
+
     private fun emit(sample: Sample) =
-        output(Sample(sample.track, sample.data, sample.timeUs - baseUs, sample.keyframe, sample.audio, sample.durationUs))
+        output(Sample(sample.track, sample.data, mediaUs(sample.timeUs), sample.keyframe, sample.audio, sample.durationUs))
 
     private fun hold(sample: Sample) {
         if (held.isEmpty()) tracks.values.forEach { it.regular = 0 }
@@ -324,6 +381,9 @@ internal class LiveTimeline(
         private const val NEW_TRACK_BACK_US = 5_000_000L
         /** Weiter voraus ist keine Lücke mehr, sondern eine andere Uhr. */
         private const val AHEAD_US = 15_000_000L
+        /** Springt der ganze Strom so weit vor, fehlt darin ein Stück (kürzere Lücken überbrückt die Wiedergabe). */
+        private const val HOLE_US = 1_500_000L
+        private const val CUTS_MAX = 200
         private const val DEFAULT_STEP_US = 20_000L
         /** So viele Proben in Folge auf fremder Zeit, bis der Sprung gilt (Ton, während ein Bild erwartet wird: etwa 3 s). */
         private const val FOREIGN_MIN = 8

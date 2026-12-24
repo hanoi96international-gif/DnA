@@ -261,6 +261,56 @@ class FrameRatePolicyTest {
         assertTrue(decide(hz5994, now + MIN_GAP_MS) is Decision.Later)
     }
 
+    /**
+     * Kurzbericht 24.12., 01:56: vier Rücksprünge in einer Viertelstunde, dazwischen hielt der Fernseher die 50 Hz minutenlang.
+     * Jeder davon wird in Sekunden berichtigt; erst bei [FrameRatePolicy.MAX_WITH_FALLBACKS] Wechseln ist Pause.
+     */
+    @Test
+    fun everyLateFallbackIsCorrectedWithinSeconds() {
+        val policy = FrameRatePolicy()
+        policy.noteSwitch(hz50.id, start, player = false)
+        policy.noteReached(hz50.id)
+        fun decide(current: Mode, now: Long) = policy.decide(50f, live = false, current = current, modes = modes, home = Family.PAL, now = now)
+        var now = start
+        repeat(FrameRatePolicy.MAX_WITH_FALLBACKS - 1) {
+            assertEquals(it >= FrameRatePolicy.RESTLESS, policy.restless(now))
+            now += 90_000
+            assertEquals(now + 5_000, (decide(hz5994, now) as Decision.Later).atMs)
+            now += 5_000
+            assertTrue(decide(hz5994, now) is Decision.Switch)
+            policy.noteSwitch(hz50.id, now, player = true)
+            policy.noteReached(hz50.id)
+        }
+        assertFalse(policy.bounces)
+        now += 90_000
+        val pause = decide(hz5994, now) as Decision.Later
+        assertEquals(start + FrameRatePolicy.WINDOW_MS, pause.atMs)
+        assertEquals("50 Hz bleiben verlangt", hz50.id, pause.holdModeId)
+        // Ein Film mit anderer Rate darf trotz der Berichtigungen weiter umschalten, sobald insgesamt wieder Platz ist.
+        assertTrue(policy.summary(), policy.summary().contains("nach Rücksprung 9× neu eingestellt"))
+    }
+
+    /** Bleibt ein Wechsel in einen Modus aus, in dem der Fernseher schon lief, ist das kein endgültiges Nein. */
+    @Test
+    fun knownModeIsNotGivenUpAfterOneMiss() {
+        val policy = FrameRatePolicy()
+        assertTrue("nie darin gelaufen", policy.noteRefused(hz24.id))
+        policy.noteSwitch(hz50.id, start, player = false)
+        policy.noteReached(hz50.id)
+        fun decide(now: Long) = policy.decide(50f, live = false, current = hz5994, modes = modes, home = Family.PAL, now = now)
+        var now = start + 10 * 60_000L
+        assertTrue(decide(now) is Decision.Later)
+        now += 5_000
+        assertTrue(decide(now) is Decision.Switch)
+        policy.noteSwitch(hz50.id, now, player = true)
+        assertFalse(policy.noteRefused(hz50.id))
+        val again = decide(now + 6_000) as Decision.Later
+        assertEquals("Abstand zum letzten Wechsel", now + MIN_GAP_MS, again.atMs)
+        assertEquals(hz50.id, again.holdModeId)
+        assertFalse(policy.noteRefused(hz50.id))
+        assertTrue("dreimal ausgeblieben", policy.noteRefused(hz50.id))
+    }
+
     /** Ein neues Fenster (Player öffnet) verlangt weiter 50 Hz, auch wenn der Fernseher gerade zurückgesprungen ist. */
     @Test
     fun newWindowKeepsDemandingTheWantedMode() {

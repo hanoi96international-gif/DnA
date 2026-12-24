@@ -32,9 +32,8 @@ class FrameRateMatcher(private val activity: Activity) {
     /** Das System hat den Wechsel nicht ausgeführt (Fire TV: „Originalbildrate anpassen“ aus). Einmal je Modus und App-Start. */
     var onIgnored: () -> Unit = {}
 
-    /** Der Fernseher springt nach jedem Umstellen wieder zurück: Die App gibt auf. Einmal je Player. */
+    /** Der Fernseher springt immer wieder zurück: Hinweis, wie sich die Rate am Fire TV fest einstellen lässt. Einmal je App-Start. */
     var onBounces: () -> Unit = {}
-    private var bouncesTold = false
 
     /** Live-Rate: Familie, auf die Live-TV fest eingestellt wird (aus den bisher geschauten Sendern). */
     var liveHome: FrameRatePolicy.Family = FrameRatePolicy.Family.PAL
@@ -122,10 +121,7 @@ class FrameRateMatcher(private val activity: Activity) {
                 demand(activity, current.id, current.refreshRate)
                 if (isLive) keep(current)
                 note(decision.note)
-                if (policy.bounces && !bouncesTold) {
-                    bouncesTold = true
-                    onBounces()
-                }
+                tellBounces(now)
                 return false
             }
             is Decision.Later -> {
@@ -148,6 +144,12 @@ class FrameRateMatcher(private val activity: Activity) {
                 return true
             }
         }
+    }
+
+    private fun tellBounces(now: Long) {
+        if (bouncesTold || !policy.bounces && !policy.restless(now)) return
+        bouncesTold = true
+        onBounces()
     }
 
     /** Hat der Fernseher einen Modus, in dem 24 Bilder/s aufgehen (24, 48, 72, 120 Hz)? */
@@ -216,12 +218,18 @@ class FrameRateMatcher(private val activity: Activity) {
         val t = Runnable {
             timeout = null
             if (activity.windowManager.defaultDisplay.mode.modeId != modeId) {
-                de.ayutv.player.dna.engine.DnaLog.w(TAG, "Anzeige: Wechsel nach ${Timing.MAX_SWITCH_MS / 1000} s nicht ausgeführt – Modus bis zum Neustart nicht mehr verlangt")
-                lastEvent = "Fernseher hat den Wechsel nicht ausgeführt – bis zum Neustart kein neuer Versuch"
-                if (keptModeId == modeId) keptModeId = 0
-                if (policy.noteRefused(modeId)) onIgnored()
-                // Wieder den Modus verlangen, in dem der Fernseher läuft: kein späterer Wechsel durch das System.
-                activity.windowManager.defaultDisplay.mode.let { demand(activity, it.modeId, it.refreshRate) }
+                if (policy.noteRefused(modeId)) {
+                    de.ayutv.player.dna.engine.DnaLog.w(TAG, "Anzeige: Wechsel nach ${Timing.MAX_SWITCH_MS / 1000} s nicht ausgeführt – Modus bis zum Neustart nicht mehr verlangt")
+                    lastEvent = "Fernseher hat den Wechsel nicht ausgeführt – bis zum Neustart kein neuer Versuch"
+                    if (keptModeId == modeId) keptModeId = 0
+                    onIgnored()
+                    // Wieder den Modus verlangen, in dem der Fernseher läuft: kein späterer Wechsel durch das System.
+                    activity.windowManager.defaultDisplay.mode.let { demand(activity, it.modeId, it.refreshRate) }
+                } else {
+                    // Er lief darin schon: später noch einmal (die Regeln bestimmen, wann).
+                    de.ayutv.player.dna.engine.DnaLog.w(TAG, "Anzeige: Wechsel nach ${Timing.MAX_SWITCH_MS / 1000} s nicht ausgeführt – später noch einmal")
+                    lastEvent = "Fernseher hat den Wechsel nicht ausgeführt – später noch einmal"
+                }
             } else policy.noteReached(modeId)
             finishSwitch()
         }
@@ -253,6 +261,7 @@ class FrameRateMatcher(private val activity: Activity) {
 
     companion object {
         private const val TAG = "AyuDisplay"
+        private var bouncesTold = false
 
         /** Regeln und Verlauf für alle Fenster der App gemeinsam (Player und Menüs zählen gemeinsam). */
         val policy = FrameRatePolicy()
@@ -596,7 +605,7 @@ class FrameRateMatcher(private val activity: Activity) {
                     policy.noteSwitch(wanted, now, player = false)
                     demandAnew(activity, wanted, rateOf(wanted), current.id, current.refreshRate)
                     // Hat der Fernseher den Modus angenommen? Nein: bis zum Neustart nicht mehr verlangen (kein Versuch bei
-                    // jeder Rückkehr in die Menüs). Ja: merken (ein späterer Rückfall bekommt dann nur einen Versuch).
+                    // jeder Rückkehr in die Menüs). Ja: merken (ein späterer Rücksprung wird dann berichtigt).
                     if (wanted != 0) {
                         val ref = java.lang.ref.WeakReference(activity)
                         menuHandler.postDelayed({
@@ -604,9 +613,11 @@ class FrameRateMatcher(private val activity: Activity) {
                             if (policy.lastSwitchAt != now) return@postDelayed
                             val reached = runCatching { a.windowManager.defaultDisplay.mode.modeId }.getOrDefault(0)
                             if (reached == wanted) policy.noteReached(wanted)
-                            else if (resumed(a) && policy.noteRefused(wanted)) {
-                                de.ayutv.player.dna.engine.DnaLog.w(TAG, "Anzeige: Menüs – Wechsel nicht ausgeführt, bis zum Neustart kein neuer Versuch")
-                                if (keptModeId == wanted) keptModeId = 0
+                            else if (resumed(a)) {
+                                val refused = policy.noteRefused(wanted)
+                                de.ayutv.player.dna.engine.DnaLog.w(TAG, "Anzeige: Menüs – Wechsel nicht ausgeführt, " +
+                                    if (refused) "bis zum Neustart kein neuer Versuch" else "später noch einmal")
+                                if (refused && keptModeId == wanted) keptModeId = 0
                                 applyKept(a, enabled = true)
                             }
                         }, Timing.MAX_SWITCH_MS + Timing.SETTLE_MS)

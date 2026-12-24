@@ -24,7 +24,10 @@ class TsDemuxer(private val output: Output) {
     private val carry = ByteArray(PACKET)
     private var carried = 0
     private var pmtPid = -1
-    private var pmtVersion = -1
+    /** Zuletzt übernommene Spurliste: Inhalt der PMT ohne Kopf und Prüfsumme (siehe [newPmt]). */
+    private var pmtContent: ByteArray? = null
+    /** Geänderte Spurliste ohne gültige Prüfsumme: gilt erst, wenn sie genauso noch einmal kommt. */
+    private var pmtDoubtful: ByteArray? = null
     /** Programmnummer aus der PAT: Dienst-Kennung in SDT und EIT (-1 = noch unbekannt). */
     private var programNumber = -1
     // Zuletzt gemeldete Senderangaben: SDT und EIT wiederholen sich alle paar Sekunden, gemeldet wird nur eine Änderung.
@@ -77,10 +80,7 @@ class TsDemuxer(private val output: Output) {
 
     /** Am Ende eines Stroms: angefangene PES ausgeben. */
     fun flush() {
-        streams.values.forEach {
-            it.finish()
-            it.emitPending()
-        }
+        streams.values.forEach { it.last() }
     }
 
     private fun resync(data: ByteArray, from: Int, end: Int): Int {
@@ -218,7 +218,7 @@ class TsDemuxer(private val output: Output) {
             if (program != 0) {
                 if (pid != pmtPid) {
                     pmtPid = pid
-                    pmtVersion = -1
+                    pmtContent = null
                 }
                 if (program != programNumber) {
                     programNumber = program
@@ -232,10 +232,37 @@ class TsDemuxer(private val output: Output) {
         }
     }
 
+    /**
+     * Neue oder geänderte Spurliste? Verglichen wird der Inhalt, nicht die Versionsnummer: Startet die Quelle beim Anbieter neu,
+     * vergibt sein Umrechner die Spuren neu, die Version beginnt aber wieder bei derselben Zahl. Die Änderung blieb dann
+     * unbemerkt, der Ton lief auf einer anderen Nummer weiter und kam nicht mehr an (Kurzbericht 24.12., Sky Bundesliga: 28 s
+     * Bild im Vorrat, kein Ton, Wiedergabe stand).
+     */
+    private fun newPmt(d: ByteArray, sectionLength: Int): Boolean {
+        val end = 3 + sectionLength - 4 // ohne CRC
+        if (end < 12) return false
+        fun same(old: ByteArray?): Boolean = old != null && old.size == end - 8 && old.indices.all { old[it] == d[8 + it] }
+        if (same(pmtContent)) {
+            pmtDoubtful = null
+            return false
+        }
+        if (pmtContent != null) {
+            // Dieselbe PID kann Listen mehrerer Programme führen: Nur die eigene zählt.
+            val program = ((d[3].toInt() and 0xFF) shl 8) or (d[4].toInt() and 0xFF)
+            if (programNumber >= 0 && program != programNumber) return false
+            if (!DvbSi.crcOk(d, 0, 3 + sectionLength) && !same(pmtDoubtful)) {
+                pmtDoubtful = d.copyOfRange(8, end)
+                return false
+            }
+        }
+        pmtDoubtful = null
+        pmtContent = d.copyOfRange(8, end)
+        return true
+    }
+
     private fun parsePmt(d: ByteArray, sectionLength: Int) {
-        val version = (d[5].toInt() shr 1) and 0x1F
-        if (version == pmtVersion) return
-        pmtVersion = version
+        val before = pmtContent != null
+        if (!newPmt(d, sectionLength)) return
         val programInfoLength = ((d[10].toInt() and 0x0F) shl 8) or (d[11].toInt() and 0xFF)
         var i = 12 + programInfoLength
         val end = 3 + sectionLength - 4
@@ -276,10 +303,14 @@ class TsDemuxer(private val output: Output) {
             } else Track(pid, codec, descriptors.language)
             tracks += track
             val existing = streams[pid]
-            if (existing == null || existing.track != track) streams[pid] = Stream(track)
+            if (existing == null || existing.track != track) {
+                existing?.last() // Das letzte Stück der bisherigen Spur gehört noch ihr.
+                streams[pid] = Stream(track)
+            }
         }
+        streams.filterKeys { it !in seen }.values.forEach { it.last() }
         streams.keys.retainAll(seen)
-        DnaLog.i("DnaTs", "Spuren im Strom: " + summary.joinToString() +
+        DnaLog.i("DnaTs", (if (before) "Spuren im Strom geändert: " else "Spuren im Strom: ") + summary.joinToString() +
             (if (tracks.none { it.codec == Codec.TELETEXT || it.codec == Codec.DVBSUB }) " – keine Untertitel/Videotext vom Anbieter" else ""))
         output.onTracks(tracks)
     }
@@ -403,6 +434,12 @@ class TsDemuxer(private val output: Output) {
         private val audio = if (track.codec.kind == Kind.AUDIO) AudioFramer(track) else null
         /** H.264/HEVC: Bilder werden an den Bildgrenzen im Videostrom getrennt (wie VLC/ExoPlayer), nicht an den PES-Grenzen. */
         private val units = if (track.codec == Codec.H264 || track.codec == Codec.HEVC) AccessUnits(track) else null
+
+        /** Alles noch Zurückgehaltene ausgeben (Ende des Stroms oder der Spur). */
+        fun last() {
+            finish()
+            emitPending()
+        }
 
         fun reset() {
             length = 0
