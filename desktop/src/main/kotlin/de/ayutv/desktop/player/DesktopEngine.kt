@@ -4,6 +4,7 @@ import de.ayutv.player.dna.engine.Codec
 import de.ayutv.player.dna.engine.DnaReader
 import de.ayutv.player.dna.engine.Kind
 import de.ayutv.player.dna.engine.Sample
+import de.ayutv.player.dna.engine.SpareAudio
 import de.ayutv.player.dna.engine.SubtitleImage
 import de.ayutv.player.dna.engine.Track
 import de.ayutv.player.dna.engine.trackStarved
@@ -235,11 +236,23 @@ class DesktopEngine(
         audioTrack = track
         preferredAudioLanguage = track.language
         if (!live && seekable) seekTo(positionUs) else synchronized(lock) {
-            audioQueue.forEach { queuedBytes -= it.data.size }
+            // Live: Der Ton der neuen Spur liegt schon bereit. Früher fehlte er, bis der Vorrat (bis 8 s) durch war.
+            val now = if (clock.started) clock.nowUs() else seekTargetUs
+            val before = audioQueue.toList()
+            before.forEach { queuedBytes -= it.data.size }
             audioQueue.clear()
+            before.forEach { spareAudio.add(it, now) }
+            spareAudio.take(track, now).forEach {
+                audioQueue.addLast(it)
+                queuedBytes += it.data.size
+            }
+            (lock as Object).notifyAll()
         }
         output.onTracks(videoTrack, audioTracks, textTracks, track)
     }
+
+    /** Live: die letzten Sekunden Ton der anderen Spuren, für den Wechsel (nur unter [lock]). */
+    private val spareAudio = SpareAudio()
 
     fun setPreferredAudioLanguage(language: String?) {
         preferredAudioLanguage = language
@@ -251,6 +264,7 @@ class DesktopEngine(
             generation++
             videoQueue.clear()
             audioQueue.clear()
+            spareAudio.clear()
             queuedBytes = 0
             (lock as Object).notifyAll()
         }
@@ -299,11 +313,15 @@ class DesktopEngine(
                 return
             }
             Kind.VIDEO -> if (track != videoTrack) return
-            Kind.AUDIO -> if (track != audioTrack) return
+            Kind.AUDIO -> if (track != audioTrack && !live) return
         }
         synchronized(lock) {
             // Erst hier entscheidet sich, ob die Probe noch gilt (gerade gespult): sonst läge ein altes Tonstück im neuen Vorrat.
             if (gen != generation) return
+            if (track.codec.kind == Kind.AUDIO && track != audioTrack) {
+                spareAudio.add(sample, if (clock.started) clock.nowUs() else seekTargetUs)
+                return
+            }
             if (track.codec.kind == Kind.VIDEO) videoQueue.addLast(sample) else audioQueue.addLast(sample)
             queuedBytes += sample.data.size
             val end = sample.timeUs + sample.durationUs

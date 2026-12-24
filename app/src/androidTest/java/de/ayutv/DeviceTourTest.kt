@@ -1934,6 +1934,32 @@ class DeviceTourTest {
                 Thread.sleep(1_000)
             }
         } }
+        // HLS mit Ton in eigenen Listen: blieb bis 0.74.3 stumm.
+        liveChannels.firstOrNull { it.name == "HLS Ton getrennt" }?.let { channel -> section("dna_hls_sound") {
+            val scenario = launchPlayer(PlayerActivity.liveIntent(app, channel.key, null))
+            try {
+                assertTrue("kein Bild", waitFor(20_000) { dnaPicture() })
+                waitFor(15_000) { onMain { dna()?.player?.isPlaying == true } }
+                Thread.sleep(1_000)
+                val a0 = dnaAudio()
+                val (p0, r0, _) = dnaStats()
+                Thread.sleep(5_000)
+                val a1 = dnaAudio()
+                val (p1, r1, _) = dnaStats()
+                var audio = emptyList<String>()
+                androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    audio = dna()?.player?.currentTracks?.groups?.filter { it.type == C.TRACK_TYPE_AUDIO }
+                        ?.map { g -> "${g.getTrackFormat(0).language}/sel=${g.isSelected}" }.orEmpty()
+                }
+                log("dna_hls_sound: ton=$audio advanced_ms=${p1 - p0} rendered=${r1 - r0} audio=${if (a0 != null && a1 != null) a1.since(a0, 5_000) else "nicht messbar"} ${engineInfo()}")
+                assertTrue("keine Tonspur: $audio", audio.any { it.endsWith("sel=true") })
+                assertTrue("Ton läuft nicht", a0 != null && a1 != null && a1.writtenFrames - a0.writtenFrames > 48_000)
+                assertTrue("Uhr steht (${p1 - p0} ms in 5 s)", p1 - p0 > 3_000)
+            } finally {
+                runCatching { scenario.close() }
+                Thread.sleep(1_000)
+            }
+        } }
         // DVB-Untertitel im Live-TV (Bilduntertitel wie bei Sender/Sender): Spur erkannt, mit Wunschsprache eingeschaltet, im Bild.
         liveChannels.firstOrNull { it.name == "DVB Untertitel Test" }?.let { dvb -> section("dna_dvb_subtitles") {
             val scenario = launchPlayer(PlayerActivity.liveIntent(app, dvb.key, null))

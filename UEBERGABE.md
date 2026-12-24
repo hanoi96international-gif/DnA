@@ -38,8 +38,8 @@ Das Repository ist öffentlich. Keine Zugangsdaten, Anbieter- oder Proxy-Adresse
 - **Ruckeln auf Start und in Live TV (Menüs):** Ursache nicht belegt. Der nächste Kurzbericht zeigt, ob die ganze App stand.
 - **App öffnet sich nach dem Update nicht wieder:** Android 11 erlaubt den Start aus dem Hintergrund nach dem eigenen Update nicht
   (geprüft im Android-Quelltext, keine Ausnahme passt). Die App sagt es deshalb vor dem Installieren.
-- **Aufnahmen von HLS-Sendern mit Ton in eigener Liste** enthalten nur das Bild (Windows und Android nicht angepasst).
-- **Windows, Live-TV:** Nach dem Wechsel der Tonspur von Hand fehlt der Ton für die Länge des Vorrats; das Bild läuft weiter.
+- **Aufnahmen von HLS-Sendern:** Am Fire TV gehen sie gar nicht (die App sagt es). Unter Windows fehlt der Ton, wenn er in einer
+  eigenen Liste steht.
 
 ### 50 Hz
 Eingebaut, am Gerät nicht belegt. Vorrang des Nutzers (24.12.): „Fest 50 Hz“ muss halten. Eigene Regeln in `FixedRateGuard` (Tests mit nachgebautem Fernseher in

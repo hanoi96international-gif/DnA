@@ -19,6 +19,12 @@ ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=3840x2160:rate=25" -f lavfi
 # HLS (wie bei vielen Anbietern)
 ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=1280x720:rate=25" -f lavfi -i "sine=frequency=550:sample_rate=48000" \
   -t 60 -c:v libx264 -preset veryfast -g 50 -pix_fmt yuv420p -c:a aac -f hls -hls_time 2 -hls_list_size 0 hls/index.m3u8
+# HLS, bei dem der Ton in eigenen Listen steht (öffentliche Sender, Mediatheken)
+mkdir -p hls_ton && (cd hls_ton && ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=1280x720:rate=25" -f lavfi -i "sine=frequency=550:sample_rate=48000" \
+  -f lavfi -i "sine=frequency=700:sample_rate=48000" -t 60 -map 0:v -map 1:a -map 2:a -c:v libx264 -preset veryfast -g 50 -pix_fmt yuv420p -c:a aac \
+  -f hls -hls_time 2 -hls_list_size 0 -master_pl_name master.m3u8 \
+  -var_stream_map "v:0,agroup:ton,name:bild a:0,agroup:ton,language:eng,default:yes,name:en a:1,agroup:ton,language:deu,name:de" \
+  -hls_segment_filename '%v_%d.ts' '%v.m3u8')
 
 # Film mit eingebetteten englischen Untertiteln
 python3 - <<'PY'
@@ -122,6 +128,8 @@ http://10.0.2.2:8000/dvbsub.ts
 http://10.0.2.2:8000/tongap.ts
 #EXTINF:-1 tvg-chno="10" group-title="Test Ton",Tonspur setzt aus
 http://10.0.2.2:8000/tonspur.ts
+#EXTINF:-1 tvg-chno="11" group-title="Test Ton",HLS Ton getrennt
+http://10.0.2.2:8000/hls_ton/master.m3u8
 #EXTINF:-1 group-title="Filme Test",Testfilm (2024)
 http://10.0.2.2:8000/movie/test/test/1001.mkv
 #EXTINF:-1 group-title="Tontest",Tontest TrueHD 5.1 (2025)
