@@ -1470,7 +1470,7 @@ class DnaEngineCore(
                 // gleich der eigene – sonst kostet jeder Senderwechsel wieder mehrere Sekunden Fehlversuche.
                 // 10-Bit-H.264, das kein Decoder im Gerät kann: gleich der eigene (die anderen bleiben sonst ~20 s stumm).
                 val noDecoder = cfg.h264HighProfile && videoCandidates.isEmpty()
-                useSoftwareVideo = NativeVideo.preferred(cfg.mime) && softVideoSupported(cfg) || 
+                useSoftwareVideo = NativeVideo.preferred(cfg.mime) && softVideoSupported(cfg) ||
                     (noDecoder || hardwareFailedRecently(softwareKey(cfg, live))) && softVideoSupported(cfg) ||
                     emergencySoftware && emergencySoftwareSupported(cfg)
                 if (noDecoder) DnaLog.i(TAG, "Bild: H.264 mit ${cfg.bitDepth} Bit, Farbformat ${cfg.chroma} – kein Decoder im Gerät" +

@@ -1747,8 +1747,10 @@ class DeviceTourTest {
                 de.ayutv.player.DecoderQuarantine.clear(app)
                 Thread.sleep(4_500)
                 fun play(key: String) = launchPlayer(PlayerActivity.liveIntent(app, key, null))
+                // Ohne den zweiten Versuch von [launchPlayer]: Der Player schließt sich hier von selbst, das zählte sonst doppelt.
                 fun restartAsked(): android.content.Intent? {
-                    val scenario = play(hd.key)
+                    Thread.sleep(1_500)
+                    val scenario = ActivityScenario.launch<PlayerActivity>(PlayerActivity.liveIntent(app, hd.key, null))
                     try {
                         return asked.poll(20, java.util.concurrent.TimeUnit.SECONDS)
                     } finally {
