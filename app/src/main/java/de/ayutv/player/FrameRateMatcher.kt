@@ -141,6 +141,13 @@ class FrameRateMatcher(private val activity: Activity) {
         }
     }
 
+    /** Hat der Fernseher einen Modus, in dem 24 Bilder/s aufgehen (24, 48, 72, 120 Hz)? */
+    @Suppress("DEPRECATION")
+    fun hasFilmMode(): Boolean = runCatching {
+        val display = activity.windowManager.defaultDisplay
+        supportedModes(display, display.mode.modeId).any { m -> (m.refreshRate / 24f).let { kotlin.math.abs(it - kotlin.math.round(it)) < 0.01f && it > 0.9f } }
+    }.getOrDefault(true)
+
     @Suppress("DEPRECATION")
     fun currentRefreshRate(): Float = runCatching { activity.windowManager.defaultDisplay.refreshRate }.getOrDefault(0f)
 

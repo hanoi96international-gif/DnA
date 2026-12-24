@@ -65,6 +65,8 @@ class DnaEngineCore(
         val displaySync: Boolean = true,
         /** Live: bei knappem Vorrat kurz langsamer statt anzuhalten; Puffer lernt je Sender mit. */
         val liveCatchUp: Boolean = true,
+        /** Filme mit 24 Bildern/s an einem Display mit 50 Hz mit 25 abspielen (siehe [FilmPace]). */
+        val filmPace: Boolean = false,
         /** Tunneling: Bild und Ton gleicht das Gerät selbst ab (experimentell). */
         val tunneling: Boolean = false,
     )
@@ -367,6 +369,9 @@ class DnaEngineCore(
         rateMeasured = false
         lastStallMs = SystemClock.elapsedRealtime()
         catchUp = 1f
+        filmPace = 1f
+        earlyFrameRate = 0f
+        clock.setSpeed(playSpeed)
         source.open(url, userAgent, reconnectUrl, live)
         this.live = live
         durationUs = -1
@@ -694,13 +699,50 @@ class DnaEngineCore(
 
     /** Live: kurz langsamer, um den Vorrat aufzufüllen (1 = normal). Wirkt zusätzlich zum gewählten Tempo. */
     @Volatile private var catchUp = 1f
-    /** Tatsächliches Tempo: gewählt × Live-Ausgleich. */
-    private val playSpeed: Float get() = speed * catchUp
+    /** Film an 50 Hz mit 25 statt 24 Bildern/s (1 = nein), siehe [FilmPace]. */
+    @Volatile private var filmPace = 1f
+    /** Diese Tonausgabe macht das Tempo nicht mit: für die Sitzung ohne. */
+    private val pace: Float get() = if (speed == 1f && !paceRefused) filmPace else 1f
+    /** Tempo, mit dem der Film gerade läuft, damit er zum Display passt (1 = unverändert). */
+    val displayPace: Float get() = pace
+    /** Tatsächliches Tempo: gewählt × Live-Ausgleich × Anpassung ans Display. */
+    private val playSpeed: Float get() = speed * catchUp * pace
 
     private fun applyPlaySpeed() {
         val s = playSpeed
         clock.setSpeed(s)
-        currentAudioTrack?.let { t -> runCatching { t.playbackParams = PlaybackParams().setSpeed(s).setPitch(1f) } }
+        currentAudioTrack?.let { setTrackSpeed(it, s) }
+    }
+
+    private fun setTrackSpeed(t: AudioTrack, s: Float) {
+        val taken = runCatching {
+            t.playbackParams = PlaybackParams().setSpeed(s).setPitch(1f)
+            kotlin.math.abs(t.playbackParams.speed - s) < 0.001f
+        }.getOrDefault(false)
+        // Beim Durchreichen geht es nie: Dort legt der Ton-Thread gleich eine andere Tonausgabe an.
+        if (taken || pace == 1f || passthrough || t.channelCount > 2) return
+        paceRefused = true
+        clock.setSpeed(playSpeed)
+        DnaLog.w(TAG, "Film: Tonausgabe nimmt kein anderes Tempo an – weiter mit der Bildrate des Films")
+    }
+
+    private var lastPaceCheckMs = 0L
+
+    /** Passt das Tempo des Films noch zum Display? [now]: sofort nachsehen (neue Bildrate), sonst höchstens zweimal je Sekunde. */
+    private fun updateFilmPace(now: Boolean = false) {
+        if (!config.filmPace || live) return
+        val ms = SystemClock.elapsedRealtime()
+        if (!now && ms - lastPaceCheckMs < 500) return
+        lastPaceCheckMs = ms
+        val fps = streamFrameRate.takeIf { it > 0f } ?: earlyFrameRate.takeIf { it > 0f } ?: videoTrack?.frameRate ?: 0f
+        val hz = FilmPace.testDisplayHz.takeIf { it > 0f } ?: VsyncSampler.displayHz()
+        val wanted = if (tunnelActive) 1f else FilmPace.factor(fps, hz)
+        if (wanted == filmPace) return
+        filmPace = wanted
+        applyPlaySpeed()
+        DnaLog.i(TAG, if (wanted == 1f) "Film: läuft wieder im eigenen Tempo (Display ${"%.1f".format(java.util.Locale.GERMANY, hz)} Hz)"
+            else "Film: ${"%.3f".format(java.util.Locale.GERMANY, fps)} Bilder/s passen nicht auf ${"%.0f".format(java.util.Locale.GERMANY, hz)} Hz – " +
+                "Tempo ${"%.1f".format(java.util.Locale.GERMANY, wanted * 100)} %, jedes Bild gleich lang")
     }
 
     // ---------------------------------------------------------------- Live: Tempo statt Anhalten, Puffer lernt mit
@@ -804,6 +846,9 @@ class DnaEngineCore(
      */
     private val fpsTimes = HashSet<Long>()
 
+    /** Vorläufige Bildrate eines Films aus den ersten Bildern: für das Tempo, bevor der Ton beginnt. */
+    @Volatile private var earlyFrameRate = 0f
+
     private fun resetStreamFps() {
         streamFrameRate = 0f
         fpsCount = 0
@@ -821,17 +866,19 @@ class DnaEngineCore(
         fpsMinUs = minOf(fpsMinUs, timeUs)
         fpsMaxUs = maxOf(fpsMaxUs, timeUs)
         val span = fpsMaxUs - fpsMinUs
-        // Über mindestens 3 s (B-Bilder kommen umsortiert, die Spanne stimmt trotzdem).
-        if (fpsCount < 60 || span < 3_000_000) return
-        val fps = ((fpsCount - 1) * 1_000_000.0 / span).toFloat()
-        // Live-Fernsehen sendet nie 24/48 fps (das sind Kinofilme): dort nur die Fernseh-Bildraten. 47,7 fps eines
-        // Senders mit Halbbildern war in Wahrheit 50 – der Fernseher sollte auf 50 Hz, nicht 48.
-        val candidates = if (live) listOf(25f, 29.97f, 30f, 50f, 59.94f, 60f) else listOf(23.976f, 24f, 25f, 29.97f, 30f, 48f, 50f, 59.94f, 60f)
-        val rounded = candidates.minBy { kotlin.math.abs(it - fps) }
-        if (kotlin.math.abs(rounded - fps) / rounded < (if (live) 0.06f else 0.03f)) {
+        if (!live && config.filmPace && earlyFrameRate == 0f && fpsCount >= FilmPace.EARLY_FRAMES + 8) {
+            earlyFrameRate = FilmPace.nearest(FilmPace.rateOf(fpsTimes, FilmPace.EARLY_FRAMES), live = false)
+            if (earlyFrameRate > 0f) updateFilmPace(now = true)
+        }
+        // Über mindestens 3 s.
+        if (fpsCount < 68 || span < 3_300_000) return
+        val fps = FilmPace.rateOf(fpsTimes, 60)
+        val rounded = FilmPace.nearest(fps, live)
+        if (rounded > 0f) {
             streamFrameRate = rounded
             fpsTimes.clear()
             DnaLog.i(TAG, "Bildrate des Stroms: ${"%.2f".format(fps)} → $rounded fps")
+            updateFilmPace(now = true)
         } else resetStreamFps()
     }
 
@@ -879,7 +926,7 @@ class DnaEngineCore(
             val track = currentAudioTrack
             // Nur Stereo-PCM: Mehrkanal geht auf manchen Geräten (Fire TV, HDMI) über einen direkten Weg, der eine
             // geänderte Abtastrate nicht verträgt – dort blieb der Ton (DD+ dekodiert) stumm.
-            if (!config.displaySync || passthrough || playSpeed != 1f || paused || buffering || track == null ||
+            if (!config.displaySync || passthrough || speed * catchUp != 1f || paused || buffering || track == null ||
                 track.channelCount > 2 || track === refusedTrack
             ) {
                 reset(track)
@@ -1076,6 +1123,7 @@ class DnaEngineCore(
         val current = audioTrack
         if (current == null || current !in audios) audioTrack = chooseAudio(audios)
         decideTunneling(videoTrack)
+        updateFilmPace(now = true)
         listener.onTracks(videoTrack, audios, texts, audioTrack)
     }
 
@@ -2747,6 +2795,7 @@ class DnaEngineCore(
         // Schritt klein. Gegen den Mittelwert zählt er einmal; seine Größe erscheint etwas zu klein (der Mittelwert zieht
         // währenddessen schon nach, nachgerechnet: 200 ms erscheinen als 120–150 ms).
         private var offsetBaseUs = Long.MIN_VALUE
+        private var offsetPace = 1f
         private var jumpArmed = true
         private var windowJumpUs = 0L
 
@@ -2778,11 +2827,17 @@ class DnaEngineCore(
         }
 
         private fun noteClockJump(clockUs: Long, nowNs: Long) {
-            if (playSpeed != 1f) {
+            if (speed * catchUp != 1f) {
                 offsetBaseUs = Long.MIN_VALUE
                 return
             }
-            val offsetUs = clockUs - nowNs / 1000
+            // Film an 50 Hz: Die Uhr des Films läuft gleichmäßig schneller als die echte.
+            val current = pace
+            if (current != offsetPace) {
+                offsetPace = current
+                offsetBaseUs = Long.MIN_VALUE
+            }
+            val offsetUs = (clockUs / current.toDouble()).toLong() - nowNs / 1000
             val base = offsetBaseUs
             if (base == Long.MIN_VALUE) {
                 offsetBaseUs = offsetUs
@@ -2827,7 +2882,7 @@ class DnaEngineCore(
                     // Ton an die Bildwechsel angeglichen (DisplaySync): Steht das dauerhaft an der Grenze (±0,30 %), laufen
                     // Uhr und Display weiter auseinander, als der Ausgleich schafft.
                     (if (kotlin.math.abs(resample) >= 0.005) ", Ton an Bildwechsel ${"%+.2f".format(java.util.Locale.GERMANY, resample)} %" else "") +
-                    (if (playSpeed != 1f) ", Tempo ${(playSpeed * 100).toInt()} %" else ""))
+                    (if (playSpeed != 1f) ", Tempo ${"%.1f".format(java.util.Locale.GERMANY, playSpeed * 100)} %" else ""))
                 leadSumUs = 0
                 leadCount = 0
                 leadMinUs = Long.MAX_VALUE
@@ -2987,17 +3042,28 @@ class DnaEngineCore(
         }
         fun newTrack(t: AudioTrack) {
             runCatching { t.setVolume(volume) }
-            if (playSpeed != 1f) runCatching { t.playbackParams = PlaybackParams().setSpeed(playSpeed).setPitch(1f) }
+            if (playSpeed != 1f) setTrackSpeed(t, playSpeed)
             owned(gen) { currentAudioTrack = t }
             track = t
             playingSinceMs = 0L
         }
         /** Mehrkanalton, den die Tonausgabe nicht annimmt (5.1/7.1 auf manchen Handys): so viele Kanäle auf Stereo. */
         var downmixFrom = 0
+        /** Diese Tonausgabe wurde wegen eines anderen Tempos so angelegt (dekodiert, Stereo statt Durchreichen bzw. 5.1). */
+        var openedForSpeed = false
+        /**
+         * Anderes Tempo (Film an 50 Hz, Tempo im Menü): Das kann nur dekodierter Ton in Stereo. Dolby zum Durchreichen und Mehrkanal
+         * spielt die Tonausgabe immer im normalen Tempo – das Menü blieb dort ohne Wirkung.
+         */
+        fun speedNeedsStereo(): Boolean = !live && playSpeed != 1f
         /** PCM-Tonausgabe anlegen; schafft das Gerät die Kanalzahl nicht, Stereo mit Heruntermischen. */
         fun openPcm(rate: Int, channels: Int) {
             downmixFrom = 0
-            val t = try {
+            if (channels > 2 && speedNeedsStereo()) {
+                downmixFrom = channels
+                openedForSpeed = true
+            }
+            val t = if (downmixFrom > 0) createPcmTrack(rate, 2) else try {
                 createPcmTrack(rate, channels)
             } catch (e: Exception) {
                 if (channels <= 2) throw e
@@ -3245,7 +3311,15 @@ class DnaEngineCore(
                     continue
                 }
                 updateCatchUp()
+                updateFilmPace()
                 if (sample.track != audioTrack) continue // Ton aufgegeben oder Spur gewechselt
+                // Tempo geändert: Braucht es eine andere Art Tonausgabe? Dann neu anlegen und an der laufenden Uhr einsteigen.
+                if (!live && format != null && if (speedNeedsStereo()) passthroughMode || (track?.channelCount ?: 0) > 2 else openedForSpeed) {
+                    DnaLog.i(TAG, "Ton: neue Tonausgabe fürs Tempo ${"%.1f".format(java.util.Locale.GERMANY, playSpeed * 100)} %")
+                    releaseAll()
+                    format = null
+                    joinLate = clock.started
+                }
                 val f = sample.audio ?: AudioInfo(sample.track.sampleRate, sample.track.channels, 0, sample.track.csd.firstOrNull())
                 val durUs = if (f.samplesPerFrame > 0 && f.sampleRate > 0) f.samplesPerFrame * 1_000_000L / f.sampleRate else sample.durationUs
                 // Vor der Spulstelle: Ton überspringen.
@@ -3262,6 +3336,13 @@ class DnaEngineCore(
                 // Bild läuft schon ohne Ton (Wechsel des Tonwegs, Ton kam zu spät): an der laufenden Uhr einsteigen.
                 if ((joinLate || audioLate) && clock.started && clock.audio == null) {
                     if (sample.timeUs + durUs < clock.nowUs()) continue
+                    // Was in der alten Tonausgabe noch lag, ist weg: Das Bild läuft weiter, der Ton setzt an der richtigen Stelle ein
+                    // (sonst spränge die Uhr zum Ton vor).
+                    while (joinLate && alive(gen) && !paused && !buffering) {
+                        val aheadUs = ((sample.timeUs - clock.nowUs()) / playSpeed).toLong()
+                        if (aheadUs !in 10_000L..3_000_000L) break
+                        Thread.sleep((aheadUs / 1000).coerceAtMost(20))
+                    }
                 }
                 joinLate = false
                 if (buffering && started) {
@@ -3292,6 +3373,7 @@ class DnaEngineCore(
                         outRate = 0
                         val codec = sample.track.codec
                         passthroughMode = false
+                        openedForSpeed = false
                         pathSinceMs = SystemClock.elapsedRealtime()
                         pathInputs = 0
                         pathOutputs = 0
@@ -3302,7 +3384,7 @@ class DnaEngineCore(
                                 outChannels = f.channels.coerceAtLeast(1)
                                 openPcm(outRate, outChannels)
                             }
-                            !avoidPassthrough && shouldPassThrough(codec) -> {
+                            !avoidPassthrough && shouldPassThrough(codec) && !speedNeedsStereo().also { if (it) openedForSpeed = true } -> {
                                 passthroughMode = true
                                 audioDecoderName = "Durchreichen an Receiver ($codec)"
                                 outRate = f.sampleRate.takeIf { it > 0 } ?: 48_000
@@ -3886,6 +3968,8 @@ class DnaEngineCore(
         const val DECODER_HUNG = "Bild-Decoder des Geräts hängt"
         /** So viele Nachfragen (je 1 s) ohne Antwort des Bild-Threads gelten als Hänger, auch ohne laufende Freigabe. */
         private const val STUCK_TICKS = 15
+        /** Eine Tonausgabe hat das Tempo für Filme an 50 Hz nicht angenommen (siehe [setTrackSpeed]). */
+        @Volatile private var paceRefused = false
         /** Nur für den Rundgang: die Decoder des Emulators behandeln wie die eines echten Geräts. */
         @Volatile internal var emulatorCounts = false
         /** So lange läuft die Freigabe des vorigen Bild-Decoders schon (ms), 0 = keine (Rundgang, Bericht). */

@@ -575,6 +575,8 @@ class PlayerActivity : ComponentActivity() {
             deinterlace = settings.deinterlace,
             displaySync = settings.displaySync,
             liveCatchUp = settings.liveCatchUp,
+            // Nur wo der Fernseher nicht auf die Rate des Films umschaltet: fest 50 Hz, Anpassung aus oder kein Modus dafür.
+            filmPace = settings.filmPace && (!settings.matchFrameRate || afrFixed || !frameRateMatcher.hasFilmMode()),
             tunneling = settings.tunneling,
         )
         val processors = listOfNotNull(
@@ -1242,6 +1244,12 @@ class PlayerActivity : ComponentActivity() {
         }
         cushionActive = wanted
         p.setPlaybackSpeed(if (wanted) CUSHION_SPEED else 1f)
+    }
+
+    /** So lange dauert es wirklich, [mediaMs] zu sehen: Tempo im Menü, Film an 50 Hz (siehe FilmPace). */
+    fun realMs(mediaMs: Long): Long {
+        val speed = (player?.playbackParameters?.speed ?: 1f) * ((player as? de.ayutv.player.dna.engine.DnaEnginePlayer)?.displayPace ?: 1f)
+        return if (speed > 0f) (mediaMs / speed).toLong() else mediaMs
     }
 
     private fun displaySwitching() = frameRateMatcher.switching || SystemClock.elapsedRealtime() < displaySwitchGraceUntil
@@ -7555,7 +7563,8 @@ class PlayerActivity : ComponentActivity() {
                 listOfNotNull(streamSiLabel().takeIf { it.isNotEmpty() && isLive }) +
                 // Decoder, Zähler und Zustand ausdrücklich: Im Protokoll darunter stehen sie nur am Anfang der Wiedergabe.
                 listOfNotNull((player as? de.ayutv.player.dna.engine.DnaEnginePlayer)?.let {
-                    "Bild: Decoder ${it.videoDecoderName ?: "?"}, gezeigt ${it.renderedFrames}, verworfen ${it.droppedFrames}, Decoder ${it.decoderSpeedPercent} % Echtzeit, " +
+                    (if (it.displayPace != 1f) "Film an 50 Hz angepasst: Tempo ${"%.1f".format(java.util.Locale.GERMANY, it.displayPace * 100)} % · " else "") +
+                        "Bild: Decoder ${it.videoDecoderName ?: "?"}, gezeigt ${it.renderedFrames}, verworfen ${it.droppedFrames}, Decoder ${it.decoderSpeedPercent} % Echtzeit, " +
                         "Display $playbackHz Hz · ${runCatching { it.engineState() }.getOrDefault("")}" +
                         (if (probeSummary.isNotEmpty()) " · Bild-Probe: $probeSummary" else "")
                 }) +

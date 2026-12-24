@@ -759,7 +759,7 @@ private fun VodControls(activity: PlayerActivity) {
             Text(formatDuration(position), color = Color.White, fontSize = 14.sp)
             Spacer(Modifier.weight(1f))
             if (duration > 0) {
-                Text("noch ${formatDuration(duration - position)}  ·  Ende ${formatTime(System.currentTimeMillis() + duration - position)}", color = AyuColors.TextSecondary, fontSize = 14.sp)
+                Text("noch ${formatDuration(duration - position)}  ·  Ende ${formatTime(System.currentTimeMillis() + activity.realMs(duration - position))}", color = AyuColors.TextSecondary, fontSize = 14.sp)
             }
         }
         if (activity.showTech) {

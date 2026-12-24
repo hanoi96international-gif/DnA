@@ -147,6 +147,8 @@ data class AppSettings(
      * häufiges Umschalten mehrfach abgestürzt. Gilt nur mit [matchFrameRate] und ohne [frameRateFilmsOnly].
      */
     val frameRateFixed50: Boolean = true,
+    /** Filme mit 24 Bildern/s an einem Display mit 50 Hz mit 25 abspielen, siehe [de.ayutv.player.dna.engine.FilmPace]. */
+    val filmPace: Boolean = true,
     val liveFormat: LiveFormat = LiveFormat.TS,
     val userAgent: String = DEFAULT_USER_AGENT,
     val zapWithUpDown: Boolean = true,
@@ -329,6 +331,7 @@ class SettingsStore(private val context: Context) {
         val afr = booleanPreferencesKey("match_frame_rate_v2")
         val afrFilmsOnly = booleanPreferencesKey("match_frame_rate_films_only")
         val afrFixed50 = booleanPreferencesKey("match_frame_rate_fixed_50")
+        val filmPace = booleanPreferencesKey("film_pace_50")
         val liveFormat = stringPreferencesKey("live_format")
         val userAgent = stringPreferencesKey("user_agent")
         val zap = booleanPreferencesKey("zap_up_down")
@@ -493,6 +496,7 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.afr] = next.matchFrameRate
             prefs[Keys.afrFilmsOnly] = next.frameRateFilmsOnly
             prefs[Keys.afrFixed50] = next.frameRateFixed50
+            prefs[Keys.filmPace] = next.filmPace
             prefs[Keys.liveFormat] = next.liveFormat.name
             prefs[Keys.userAgent] = next.userAgent
             prefs[Keys.zap] = next.zapWithUpDown
@@ -580,6 +584,7 @@ class SettingsStore(private val context: Context) {
         matchFrameRate = this[Keys.afr] ?: true,
         frameRateFilmsOnly = this[Keys.afrFilmsOnly] ?: false,
         frameRateFixed50 = this[Keys.afrFixed50] ?: true,
+        filmPace = this[Keys.filmPace] ?: true,
         liveFormat = enumOrDefault(this[Keys.liveFormat], LiveFormat.TS),
         userAgent = this[Keys.userAgent]?.takeIf { it.isNotBlank() } ?: AppSettings.DEFAULT_USER_AGENT,
         zapWithUpDown = this[Keys.zap] ?: true,

@@ -261,6 +261,8 @@ class DnaEnginePlayer(
     val decoderSpeedPercent: Int get() = core.decoderSpeedPercent
     /** Bildrate des Stroms aus den Zeitstempeln (0 = noch unbekannt). */
     val streamFrameRate: Float get() = core.streamFrameRate
+    /** Film mit 24 Bildern/s an 50 Hz: Tempo, mit dem er läuft (1 = unverändert), siehe [FilmPace]. */
+    val displayPace: Float get() = core.displayPace
     /** Zustand der Engine für Protokoll und Tests (Vorrat, Uhr, Ton). */
     fun engineState(): String = core.stateLine()
     /** Warum Bilder verworfen wurden (seit dem Start des Stroms), für das Wiedergabe-Protokoll; leer = keine. */

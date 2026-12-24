@@ -338,7 +338,7 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                             },
                             "Empfohlen: Fest 50 Hz. Deutsches TV läuft mit 50 Bildern/s, der Fire TV gibt sonst 60 Hz aus – das ruckelt bei Schwenks. " +
                                 "Fest 50 Hz: Der Fernseher schaltet nur einmal beim Öffnen der App auf 50 Hz, danach nie mehr, egal ob Sender oder " +
-                                "Film (Filme mit 24 Bildern/s laufen dann minimal ungleichmäßig). Noch schonender: am Fire TV unter Einstellungen → " +
+                                "Film (Filme mit 24 Bildern/s: siehe nächste Zeile). Noch schonender: am Fire TV unter Einstellungen → " +
                                 "Display & Audio → Display → Videoauflösung eine Auflösung mit 50 Hz wählen – dann schaltet gar nichts mehr um. " +
                                 "An (schonend): Live-TV einmal auf 50 Hz, Filme einmal beim Start auf ihre Rate; nie zwei Wechsel in einer Minute. " +
                                 "Nur Filme und Serien: Live-TV schaltet nie um. Ist der Fernseher nach einem Wechsel nicht erreichbar, schaltet " +
@@ -361,6 +361,15 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                 }
                             }
                         }
+                    }
+                    item {
+                        SettingRow(
+                            "Filme flüssig bei 50 Hz",
+                            onOff(settings.filmPace),
+                            "Empfohlen: An. Kinofilme haben 24 Bilder/s, das geht in 50 Hz nicht auf – Schwenks ruckeln leicht. An: Solche Filme " +
+                                "laufen mit 25 Bildern/s, also 4 % schneller wie im Fernsehen und auf DVD, die Tonhöhe bleibt gleich. Dolby-Ton " +
+                                "kommt dabei als Stereo. Mit Surround-Anlage und lieber Dolby 5.1: Aus. Wirkt nur, wenn der Fernseher mit 50 Hz läuft.",
+                        ) { update { it.copy(filmPace = !it.filmPace) } }
                     }
                     item {
                         SettingRow(
