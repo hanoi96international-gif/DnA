@@ -2479,7 +2479,7 @@ private class TestProxy(private val user: String, private val password: String) 
 }
 
 /** Antwortet wie DeepL: jede Zeile wird zu „TR:<Zeile>“. Zählt Anfragen und Texte. */
-private class FakeDeepL : AutoCloseable {
+internal class FakeDeepL : AutoCloseable {
     private val socket = java.net.ServerSocket(0)
     val url get() = "http://127.0.0.1:${socket.localPort}"
     @Volatile var requests = 0

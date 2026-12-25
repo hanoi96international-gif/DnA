@@ -45,6 +45,7 @@ class SubtitleSearchTest {
 
     /** Diese Dateien findet die Suche, die beliebteste zuerst. */
     @Volatile private var offered = listOf<String>()
+    @Volatile private var offeredLanguage = "de"
     @Volatile private var downloads = 0
 
     private val shop = Interceptor { chain ->
@@ -57,9 +58,9 @@ class SubtitleSearchTest {
             url.encodedPath.endsWith("/login") -> answer(200, """{"token":"test","user":{"allowed_downloads":1000}}""")
             url.encodedPath.endsWith("/subtitles") -> {
                 val byHash = url.queryParameter("moviehash") != null && url.queryParameter("query") == null
-                val german = url.queryParameter("languages")?.split(',')?.contains("de") ?: true
-                val hits = if (byHash || !german) emptyList() else offered.mapIndexed { i, name ->
-                    """{"attributes":{"language":"de","release":"$name","download_count":${1000 - i},"feature_details":{"title":"Testfilm","year":2020,""" +
+                val wanted = url.queryParameter("languages")?.split(',')?.contains(offeredLanguage) ?: true
+                val hits = if (byHash || !wanted) emptyList() else offered.mapIndexed { i, name ->
+                    """{"attributes":{"language":"$offeredLanguage","release":"$name","download_count":${1000 - i},"feature_details":{"title":"Testfilm","year":2020,""" +
                         """"feature_type":"Movie","feature_id":1},"files":[{"file_id":${i + 1}}]}}"""
                 }
                 answer(200, hits.joinToString(",", """{"data":[""", "]}"))
@@ -191,6 +192,42 @@ class SubtitleSearchTest {
         val ms = play("spur-falsche-datei", "gesprochen_spur.mkv", listOf("falsch", "versatz"), 90_000)
         assertTrue("Erst nach $ms ms", ms < 30_000)
         assertTrue("$downloads Dateien geladen", downloads in 2..3)
+    }
+
+    @Test
+    fun fileInAnotherLanguageIsTranslated() {
+        // Der Film hat keine eigene Spur, und auf Deutsch gibt es nichts: Die englische Datei wird geholt und mit DeepL (nachgestellt) übersetzt.
+        val server = FakeDeepL()
+        de.ayutv.data.repo.Translators.deeplBase = server.url
+        translate(TranslationProvider.DEEPL)
+        runBlocking { app.container.settings.update { it.copy(deeplKey = "test:fx") } }
+        offered = listOf("spur")
+        offeredLanguage = "en"
+        try {
+            val request = VodRequest("test:vod:nur-englisch", HistoryKind.VOD, "Testfilm (2020)", null, null, "$base/gesprochen.mkv")
+            ActivityScenario.launch<PlayerActivity>(PlayerActivity.vodIntent(app, request)).use { scenario ->
+                assertTrue("Film startet nicht", waitFor(40_000) { scenario.read { it.player?.playbackState } == Player.STATE_READY })
+                scenario.onActivity { it.loadSubtitles("de") }
+                var right = 0
+                var seen = 0
+                val end = System.currentTimeMillis() + 60_000
+                while (System.currentTimeMillis() < end) {
+                    val (at, cue) = scenario.read { (it.player?.currentPosition ?: 0L) to it.translatedCue }
+                    val now = truth.indexOfFirst { at in it.start + 700..it.end - 500 }
+                    if (now >= 0) {
+                        seen++
+                        if (cue?.replace('\n', ' ') == "TR:Line ${now + 1}: where is my brother?") right++
+                        else Log.i(TAG, "nur-englisch: bei $at ms „$cue“ statt Zeile ${now + 1}")
+                    }
+                    Thread.sleep(200)
+                }
+                Log.i(TAG, "nur-englisch: im Bild richtig $right von $seen, ${server.requests} Anfragen, Verlauf ${scenario.read { it.statusHistory.toList() }.takeLast(6)}")
+                assertTrue("Falsche Zeilen im Bild ($right von $seen richtig)", seen >= 5 && right * 10 >= seen * 9)
+            }
+        } finally {
+            de.ayutv.data.repo.Translators.deeplBase = null
+            server.close()
+        }
     }
 
     @Test
