@@ -21,8 +21,8 @@ import java.io.File
  * auf dem Thread, der sie zuerst öffnet (Room: im Hintergrund), nicht beim App-Start. Gelingt das nicht, bleibt sie
  * vorerst unverschlüsselt in Gebrauch (nichts geht verloren) und wird beim nächsten Start erneut versucht.
  *
- * [rawKey]: 32 Byte. [keyLost]: Der bisherige Schlüssel ließ sich nicht mehr entschlüsseln (Keystore zurückgesetzt);
- * eine damit verschlüsselte Datei ist unlesbar und wird beiseitegelegt (nicht gelöscht), statt bei jedem Start abzustürzen.
+ * [rawKey]: 32 Byte. [keyLost]: Der bisherige Schlüssel ließ sich nicht mehr entschlüsseln (Keystore zurückgesetzt) und ist durch
+ * einen neuen ersetzt; eine damit verschlüsselte Datei kann niemand mehr lesen, sie wird neu angelegt.
  *
  * Beschädigte Datei (Stecker gezogen, Speicherfehler): Beim Öffnen fällt es gleich auf, mitten in der Datei erst bei einer Abfrage
  * – dann merkt es sich eine Markierung, und der nächste Start behebt es. Gerettet wird, was sich noch lesen lässt, der Rest kommt
@@ -58,8 +58,8 @@ class EncryptedOpenHelperFactory(
                 val backup = file?.let { File(it.path + "-plain") }
                 if (file != null && backup != null && !file.exists() && backup.exists()) backup.renameTo(file)
                 if (keyLost && file != null && file.exists() && !isPlain(file)) {
-                    Log.w(TAG, "Schlüssel der Datenbank verloren – sie wird neu angelegt (alte Datei beiseitegelegt)")
-                    listOf("", "-wal", "-shm").forEach { File(file.path + it).renameTo(File(file.path + ".unlesbar" + it)) }
+                    Log.w(TAG, "Schlüssel der Datenbank verloren – sie wird neu angelegt")
+                    deleteFiles(file)
                 }
                 // Nur einmal: Hat [database] sie eben beiseitegelegt, steht die Markierung noch, das Gerettete aber schon in refill.
                 if (file != null && refill == null && mark?.exists() == true) refill = setAside(file, key)
@@ -125,7 +125,7 @@ class EncryptedOpenHelperFactory(
 
     /**
      * Beschädigte Datenbank aus dem Weg räumen; liefert, was davon wieder in die neue kommt. Ließ sich gar nichts retten, bleibt
-     * die alte Datei liegen („.unlesbar“), sonst wird sie gelöscht: Auf dem kleinen Speicher kostet sie nur Platz.
+     * die alte Datei noch einen Monat liegen („.unlesbar“, siehe StorageCleaner), sonst wird sie gelöscht: Sie kostet nur Platz.
      */
     private fun setAside(file: File, key: ByteArray): Map<String, SafeCopy.Table> {
         File(file.path + DAMAGED).createNewFile()

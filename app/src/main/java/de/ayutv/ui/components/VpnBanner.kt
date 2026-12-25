@@ -15,24 +15,19 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Text
 import de.ayutv.data.net.DeviceVpn
-import de.ayutv.data.net.VpnGuard
-import de.ayutv.ui.LocalContainer
 import de.ayutv.ui.theme.AyuColors
-import kotlinx.coroutines.launch
 
 /** Das VPN des Geräts ist ausgefallen, DnA-TV sendet nichts: sagen, warum, und die VPN-App mit einem Druck öffnen (Startseite). */
 @Composable
 fun VpnBanner(modifier: Modifier = Modifier) {
     val reason = DeviceVpn.blocking.collectAsStateWithLifecycle().value ?: return
-    val container = LocalContainer.current
     val context = LocalContext.current
-    val scope = rememberTaskScope()
     val apps = remember { DeviceVpn.apps(context) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(reason, fontSize = 15.sp, color = AyuColors.TextSecondary)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for ((name, open) in apps.take(3)) BannerButton("$name öffnen") { runCatching { context.startActivity(open) } }
-            BannerButton("Ohne VPN weiter") { scope.launch { container.settings.update { it.copy(vpnGuard = VpnGuard.OFF) } } }
+            BannerButton("Dieses Mal ohne VPN") { DeviceVpn.waive() }
         }
     }
 }

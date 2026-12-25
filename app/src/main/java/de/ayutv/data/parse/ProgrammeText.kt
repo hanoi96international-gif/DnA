@@ -10,7 +10,6 @@ object ProgrammeText {
     private const val REPEAT = 1
     private const val LIVE = 2
 
-    /** „A – B“, „A - B“, „A vs. B“, „A v B“, „A gegen B“. */
     /** „A – B“, „A - B“, „A vs. B“, „A VS B“ (Event-Sender schreiben groß), „A v B“, „A gegen B“, „A @ B“. */
     private val PAIRING = Regex(Hid.s("GD0dXn9+KGCY68T9o63Ae0om6zYtVDdefQo5Zb9/GEB+UXxpfmCkbCMLLwQoFj4GsCIYPQ=="))
     /** Sender, auf denen eine Paarung oder „Live“ für ein Spiel genügt, auch ohne Sport-Kategorie im TV-Guide. */

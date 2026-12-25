@@ -11,6 +11,10 @@ on:
         description: Zusätzlich auf einem gebremsten Gerät prüfen (Tempo eines Fire TV Sticks)
         type: boolean
         default: false
+      haenger:
+        description: Zusätzlich viele Läufe mit zufälligen Tasten nebeneinander (einen seltenen Hänger einfangen)
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -20,7 +24,7 @@ permissions:
 # Neuer Push auf denselben PR: den alten Lauf abbrechen (main und Tags laufen immer zu Ende).
 concurrency:
   # Die Prüfung auf dem gebremsten Gerät dauert Stunden: eigene Gruppe, damit gewöhnliche Läufe nicht darauf warten.
-  group: build-${{ github.event.pull_request.number || github.ref }}${{ inputs.langsam && '-langsam' || '' }}
+  group: build-${{ github.event.pull_request.number || github.ref }}${{ inputs.langsam && '-langsam' || inputs.haenger && '-haenger' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -569,6 +573,49 @@ jobs:
           name: security-results
           path: ci-sicher
           retention-days: 7
+
+  # Seltener Hänger: viele Läufe mit zufälligen Tasten nebeneinander, jeder mit eigenem Anfang.
+  hangs:
+    if: github.event_name == 'workflow_dispatch' && inputs.haenger
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        anfang: [100, 200, 300, 400, 500, 600]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: KVM aktivieren
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Testinhalte erzeugen und bereitstellen
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg espeak-ng > /dev/null
+          ci/make-test-media.sh ci-media
+          nohup python3 ci/test_server.py ci-media > http.log 2>&1 &
+
+      - name: APKs aus dem Build übernehmen
+        uses: actions/download-artifact@v5
+        with:
+          name: ${{ needs.build.outputs.apks }}
+          path: app/build/outputs/apk
+
+      - name: Zufällige Tasten im Emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: default
+          arch: x86_64
+          profile: tv_1080p
+          ram-size: 3072M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim
+          disable-animations: true
+          script: ci/run-random-keys.sh suche ${{ matrix.anfang }}
 
   # So langsam wie ein Fire TV Stick: findet Warten und Wettläufe, die auf dem schnellen Emulator nie auffallen.
   slow:

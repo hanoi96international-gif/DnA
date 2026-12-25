@@ -28,9 +28,11 @@ class FireTvLink(private val store: Store, http: OkHttpClient) {
         val client = link?.takeIf { it.first == "$address $device" }?.second ?: connect(address, id, key).also { link = "$address $device" to it }
         try {
             return client.call(path, body)
-        } catch (e: LocalLink.NotPaired) {
+        } catch (e: IOException) {
+            // Kopplung am Fernseher aufgehoben, oder unter der Adresse antwortet inzwischen ein anderer: neu koppeln.
+            if (e !is LocalLink.NotPaired && e !is LocalLink.WrongSecret) throw e
             store.updateUser { it.copy(syncDevice = "") }
-            throw e
+            throw LocalLink.NotPaired()
         }
     }
 

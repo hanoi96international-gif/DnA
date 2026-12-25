@@ -320,7 +320,6 @@ data class AppSettings(
         return copy(proxyScope = scope, proxyMode = if (proxyMode == ProxyMode.OFF) ProxyMode.OFF else scope)
     }
 
-    /** Eigener Schlüssel aus den Einstellungen, sonst der in die App eingebaute. */
     /** Nur der eigene Schlüssel des Nutzers (die App bringt keinen mit). */
     val openSubtitlesApiKey: String get() = openSubtitlesKey.trim()
     val onlineSubtitlesEnabled: Boolean get() = onlineSubtitles && openSubtitlesApiKey.isNotBlank()

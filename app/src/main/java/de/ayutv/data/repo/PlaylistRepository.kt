@@ -143,7 +143,6 @@ class PlaylistRepository(
         }
     }
 
-    /** Playlist ein- oder ausschalten. Daten bleiben erhalten; eine nie geladene Playlist wird jetzt geladen. */
     /** Playlist umbenennen (nur der angezeigte Name; Zugang und Inhalte bleiben). */
     suspend fun rename(id: Long, name: String) {
         val trimmed = name.trim().take(60)
@@ -152,6 +151,7 @@ class PlaylistRepository(
         db.playlists().update(playlist.copy(name = trimmed))
     }
 
+    /** Playlist ein- oder ausschalten. Daten bleiben erhalten; eine nie geladene Playlist wird jetzt geladen. */
     suspend fun setEnabled(id: Long, enabled: Boolean) {
         db.playlists().setEnabled(id, enabled)
         if (!enabled) {
@@ -1412,13 +1412,13 @@ class PlaylistRepository(
         if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return File(url.removePrefix("file://"))
         importDir.mkdirs()
         val target = File(importDir, name)
-        // Die Liste des Anbieters enthält in jeder Zeile die Zugangsdaten: nur verschlüsselt auf den Speicher, mit einem Schlüssel,
-        // den es allein im Arbeitsspeicher gibt. Freie Programmdaten aus dem Internet sind öffentlich.
-        val seal = if (public) null else de.ayutv.data.security.StreamSeal()
-        if (seal == null) sealed.remove(target.path) else sealed[target.path] = seal
         var wait = 2_000L
         repeat(attempts) { attempt ->
             stopIfCancelled()
+            // Die Liste des Anbieters enthält in jeder Zeile die Zugangsdaten: nur verschlüsselt auf den Speicher, mit einem Schlüssel,
+            // den es allein im Arbeitsspeicher gibt (je Versuch ein neuer). Freie Programmdaten aus dem Internet sind öffentlich.
+            val seal = if (public) null else de.ayutv.data.security.StreamSeal()
+            if (seal == null) sealed.remove(target.path) else sealed[target.path] = seal
             try {
                 val call = importHttp.newCall(Request.Builder().url(url).build())
                 if (limitMinutes > 0) call.timeout().timeout(limitMinutes, TimeUnit.MINUTES)

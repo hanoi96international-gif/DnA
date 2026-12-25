@@ -19,6 +19,7 @@ object Credentials {
     private const val TAG = "Credentials"
     private const val PREFIX = "enc1:"
     private const val ALIAS = "dna_tv_credentials"
+    private const val PROBE = "dna_tv_probe"
     private const val IV_BYTES = 12
 
     /**
@@ -46,14 +47,14 @@ object Credentials {
         }
     }
 
-    /** Klartext eines gespeicherten Werts; null, wenn er sich nicht mehr entschlüsseln lässt. */
+    /** Klartext eines gespeicherten Werts; null, wenn er sich nicht (oder gerade nicht) entschlüsseln lässt. */
     fun reveal(stored: String?): String? {
         if (stored.isNullOrEmpty() || !isProtected(stored)) return stored
         revealed[stored]?.let { return it }
         return runCatching {
             val data = Base64.decode(stored.removePrefix(PREFIX), Base64.NO_WRAP)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, data, 0, IV_BYTES))
+            cipher.init(Cipher.DECRYPT_MODE, key(create = false), GCMParameterSpec(128, data, 0, IV_BYTES))
             String(cipher.doFinal(data, IV_BYTES, data.size - IV_BYTES), Charsets.UTF_8)
         }.onSuccess {
             if (revealed.size > 64) revealed.clear()
@@ -66,25 +67,51 @@ object Credentials {
 
     /** Liegt der Schlüssel in der Hardware (TrustZone, StrongBox), aus der ihn auch das System nicht herausgeben kann? */
     fun inHardware(): Boolean = runCatching {
-        val key = key()
+        val key = key(create = false)
         val info = javax.crypto.SecretKeyFactory.getInstance(key.algorithm, "AndroidKeyStore")
             .getKeySpec(key, android.security.keystore.KeyInfo::class.java) as android.security.keystore.KeyInfo
         @Suppress("DEPRECATION") info.isInsideSecureHardware
     }.getOrDefault(false)
 
+    /** Arbeitet der Schlüsselspeicher gerade überhaupt? Mit einem Probeschlüssel, der gleich wieder verschwindet. */
+    fun works(): Boolean = runCatching {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, generate(PROBE))
+        cipher.doFinal(ByteArray(16))
+        keystore().deleteEntry(PROBE)
+    }.isSuccess
+
+    /** Der Schlüssel ist nachweislich nicht mehr zu gebrauchen: Der nächste [protect] legt einen neuen an. */
     @Synchronized
-    private fun key(): SecretKey {
+    fun forgetKey() {
+        cachedKey = null
+        runCatching { keystore().deleteEntry(ALIAS) }
+    }
+
+    private fun keystore(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+    /**
+     * „Diesen Schlüssel gibt es nicht“ sagt Android auch, wenn der Dienst nur gerade nicht antwortet. Ein neuer ersetzte dann den alten, und
+     * alles damit Verschlüsselte wäre verloren. Beim Entschlüsseln entsteht deshalb nie einer, sonst erst, wenn der Dienst nachweislich
+     * arbeitet und den alten auch dann nicht kennt.
+     */
+    @Synchronized
+    private fun key(create: Boolean = true): SecretKey {
         cachedKey?.let { return it }
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(ALIAS, null) as? SecretKey)?.let { cachedKey = it; return it }
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
-        generator.init(
-            KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+        fun existing() = (keystore().getKey(ALIAS, null) as? SecretKey)?.also { cachedKey = it }
+        existing()?.let { return it }
+        check(create && works()) { "Schlüssel nicht erreichbar" }
+        return existing() ?: generate(ALIAS).also { cachedKey = it }
+    }
+
+    private fun generate(alias: String): SecretKey = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+        init(
+            KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .setKeySize(256)
                 .build()
         )
-        return generator.generateKey().also { cachedKey = it }
+        generateKey()
     }
 }

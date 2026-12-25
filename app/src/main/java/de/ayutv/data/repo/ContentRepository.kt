@@ -183,7 +183,6 @@ class ContentRepository(
         )
     }
 
-    /** Ein Spiel oder eine Live-Übertragung mit dem Sender, auf dem es läuft. */
     /** Ein Spiel auf dem besten Sender [channel]; [alsoOn]: dieselbe Übertragung auf anderen Sendern (je die beste Fassung). */
     data class SportEvent(val programme: ProgrammeEntity, val channel: ChannelEntity, val alsoOn: List<ChannelEntity> = emptyList()) {
         val otherChannels: Int get() = alsoOn.size

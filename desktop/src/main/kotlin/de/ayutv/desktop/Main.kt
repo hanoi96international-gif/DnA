@@ -91,7 +91,14 @@ fun main(args: Array<String>) {
     if (args.firstOrNull() == "--selftest") return SelfTest.run(args.getOrNull(1))
     if (args.firstOrNull() == "--tour") return Tour.run(args.getOrNull(1))
     // Schlüssel zuerst: Alles, was die App liest und schreibt, ist verschlüsselt.
-    de.ayutv.desktop.data.WindowsVault.install(Store.defaultDir())
+    try {
+        de.ayutv.desktop.data.WindowsVault.install(Store.defaultDir())
+    } catch (e: de.ayutv.desktop.data.WindowsVault.Unavailable) {
+        javax.swing.JOptionPane.showMessageDialog(
+            null, "DnA-TV kann deine Daten gerade nicht öffnen. Verloren ist nichts.\n\n${e.message}", "DnA-TV", javax.swing.JOptionPane.ERROR_MESSAGE,
+        )
+        return
+    }
     Log.init(Store.defaultDir())
     val store = Store(Store.defaultDir())
     de.ayutv.DispatcherNudge.start { 2_000 }

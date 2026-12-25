@@ -64,6 +64,7 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
         if (process.endsWith(":mt")) return DispatcherNudge.start { 2_000 }
         // Der Neustart-Prozess auch nicht: Er beendet nur die App und öffnet sie wieder.
         if (process.endsWith(":restart")) return
+        if (!de.ayutv.data.security.Vault.ready()) return waitForKey()
         AppTime.follow(this)
         DispatcherNudge.start { if (visible || openPlayers > 0) 2_000 else 10_000 }
         de.ayutv.ui.UiPerformance.init(this)
@@ -222,6 +223,12 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
             kotlinx.coroutines.delay(3_000)
             runCatching { de.ayutv.data.security.Vault.protectLeftovers(this@AyuApp, started) }.onFailure { de.ayutv.Log.w("AyuVault", "Altes", it) }
             runCatching { de.ayutv.data.repo.EmbeddedPrep(this@AyuApp, container).hideOldNames() }
+            runCatching {
+                de.ayutv.data.security.Vault.dropLost(this@AyuApp) {
+                    container.recordings.dropLost()
+                    SingletonImageLoader.get(this@AyuApp).diskCache?.clear()
+                }
+            }.onFailure { de.ayutv.Log.w("AyuVault", "Unlesbares", it) }
             // Große Aufnahmen nur, solange niemand schaut (Fernsehen hat Vorrang); sonst eben später.
             while (container.recordings.readable().isNotEmpty()) {
                 if (openPlayers == 0) runCatching { container.recordings.protectOld { openPlayers == 0 } }
@@ -234,6 +241,15 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
             container.recordings.rescheduleAll()
             container.updates.dropOldSessions()
         }
+    }
+
+    /**
+     * Der Schlüsselspeicher des Geräts antwortet nicht: Nichts Gespeichertes lässt sich öffnen, und was die App jetzt schriebe, ersetzte es.
+     * Sie endet deshalb, ohne etwas anzufassen. Öffnet sie gerade jemand, wartet [KeyWaitActivity] im eigenen Prozess und öffnet sie wieder.
+     */
+    private fun waitForKey() {
+        if (opening()) startActivity(android.content.Intent(this, KeyWaitActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        android.os.Process.killProcess(android.os.Process.myPid())
     }
 
     /**
@@ -250,7 +266,6 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) getProcessName()
         else runCatching { java.io.File("/proc/self/cmdline").readText().trimEnd('\u0000') }.getOrDefault(packageName)
 
-    /** Logos und Poster: kleiner Speicher-Cache (Fire TV Stick hat wenig RAM), großer Disk-Cache. */
     /**
      * Speicher abgeben, sobald die Menüs nicht mehr zu sehen sind oder das System knapp wird: Die App bleibt für das
      * Handy im Hintergrund erreichbar, soll dem Fire TV dabei aber keinen Platz wegnehmen. Bilder kommen beim
@@ -270,6 +285,7 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
         }
     }
 
+    /** Logos und Poster: kleiner Speicher-Cache (Fire TV Stick hat wenig RAM), großer Disk-Cache. */
     override fun newImageLoader(context: PlatformContext): ImageLoader = ImageLoader.Builder(context)
         .components { add(OkHttpNetworkFetcherFactory(callFactory = { container.http })) }
         .memoryCache { MemoryCache.Builder().maxSizePercent(context, 0.15).build() }

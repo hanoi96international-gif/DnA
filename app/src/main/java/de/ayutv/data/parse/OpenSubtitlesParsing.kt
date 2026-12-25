@@ -304,7 +304,6 @@ object OpenSubtitlesParsing {
         return matching.filter { it.year == null || kotlin.math.abs(it.year - year) <= 1 }.singleOrNull()
     }
 
-    /** Gehört die Folge [c] sicher zur Serie [names] (wenn OpenSubtitles die Serie nennt)? Ohne Angabe: ja. */
     /**
      * Gehört der Treffer dem Titel nach zu [title]? Mindestens die Hälfte der kennzeichnenden Wörter muss in die eine
      * oder andere Richtung übereinstimmen (Zusätze wie „20th Anniversary“ oder Untertitel des Films stören so nicht).
@@ -327,6 +326,7 @@ object OpenSubtitlesParsing {
         java.text.Normalizer.normalize(text.lowercase(), java.text.Normalizer.Form.NFKD).replace(Regex("""\p{M}+"""), "")
             .replace("ß", "ss").split(Regex("""[^a-z0-9]+""")).filter { it.length >= 2 && it !in TITLE_STOPWORDS }.toSet()
 
+    /** Gehört die Folge [c] sicher zur Serie [names] (wenn OpenSubtitles die Serie nennt)? Ohne Angabe: ja. */
     fun belongsToSeries(c: SubtitleCandidate, names: Collection<String>): Boolean {
         val parent = c.parentTitle ?: return true
         val key = nameKey(parent)

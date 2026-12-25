@@ -75,16 +75,9 @@ object DlnaCast {
         "Pause" to "Pause", "GetVolume" to "Lautstärke", "SetVolume" to "Lautstärke",
     )
 
-    /**
-     * Netzwerke im Haus (WLAN, LAN) mit ihrer IPv4-Adresse. Ohne VPN-Tunnel (Punkt-zu-Punkt): Läuft ein VPN, ginge die
-     * Suche sonst in den Tunnel statt ins WLAN und fände keinen Fernseher.
-     */
-    fun lanInterfaces(): List<Pair<NetworkInterface, Inet4Address>> = runCatching {
-        NetworkInterface.getNetworkInterfaces().toList()
-            .filter { runCatching { it.isUp && !it.isLoopback && !it.isPointToPoint && !it.isVirtual && it.supportsMulticast() }.getOrDefault(false) }
-            .filterNot { it.name.startsWith("tun") || it.name.startsWith("ppp") || it.name.startsWith("rmnet") || it.name.startsWith("ccmni") }
-            .mapNotNull { ni -> ni.inetAddresses.toList().filterIsInstance<Inet4Address>().firstOrNull { it.isSiteLocalAddress }?.let { ni to it } }
-    }.getOrDefault(emptyList())
+    /** Netzwerke im Haus (WLAN, LAN), in denen sich ein Fernseher suchen lässt. */
+    fun lanInterfaces(): List<Pair<NetworkInterface, Inet4Address>> =
+        HomeNetwork.interfaces().filter { (ni, _) -> runCatching { ni.supportsMulticast() }.getOrDefault(false) }
 
     /** Eigene Adresse, unter der der Fernseher [host] das Handy erreicht (gleiches Netz), sonst die erste im Haus. */
     fun localAddressFor(host: String): InetAddress? {

@@ -301,8 +301,7 @@ class YuvFrame(
 ) : AutoCloseable {
     val matrix: YuvVideo.Matrix = YuvVideo.matrixFor(height, transfer)
 
-    /** Bild eingepasst (mit schwarzen Rändern) in [dstWidth] × [dstHeight] zeichnen. */
-    /** [fit]: 0 = ganzes Bild (Ränder), 1 = Bild füllen (Ränder abschneiden), 2 = strecken. */
+    /** In [dstWidth] × [dstHeight] zeichnen. [fit]: 0 = ganzes Bild (schwarze Ränder), 1 = Bild füllen (Ränder abschneiden), 2 = strecken. */
     fun draw(canvas: Canvas, dstWidth: Float, dstHeight: Float, fit: Int = 0) {
         val effect = YuvVideo.effect ?: return
         if (dstWidth <= 0f || dstHeight <= 0f) return

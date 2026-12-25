@@ -85,7 +85,7 @@ class Profiles(private val context: Context, private val container: AppContainer
             File(dir, "${current.id}.json").writeSealed(sync.export())
             // Vor dem Leeren lesen: Lässt sich die Datei gerade nicht lesen, bleibt alles, wie es ist.
             val saved = File(dir, "${target.id}.json").takeIf { it.isFile }?.let { file ->
-                file.inputStream().close()
+                file.readBytes()
                 // Mit einem Schlüssel verschlüsselt, den es nicht mehr gibt (Schlüsselspeicher zurückgesetzt): Das Profil beginnt leer.
                 SealedStore.files.readText(file)
             }

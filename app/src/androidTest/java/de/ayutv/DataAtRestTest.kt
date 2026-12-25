@@ -9,6 +9,7 @@ import de.ayutv.data.db.PlaylistType
 import de.ayutv.data.security.Vault
 import de.ayutv.data.security.readSealed
 import de.ayutv.data.security.securePrefs
+import de.ayutv.data.security.writeSealed
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -20,7 +21,8 @@ import java.io.File
  * Was DnA-TV auf dem Gerät ablegt, darf niemand lesen können, der an die Dateien kommt (USB-Debugging, Sicherung, ausgebauter
  * Speicher) – auch nicht das, was frühere Versionen lesbar geschrieben haben. Und trotzdem darf beim Update nichts verloren gehen.
  *
- * Mit `-e schritt anlegen` und danach `-e schritt pruefen` läuft er über ein echtes Update von 0.74.9 hinweg.
+ * Mit `-e schritt anlegen` und danach `-e schritt pruefen` läuft er über ein echtes Update von 0.74.9 hinweg, mit `-e schritt verlieren`
+ * und danach `-e schritt verloren` über den Verlust des Schlüssels.
  */
 class DataAtRestTest {
     private val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as AyuApp
@@ -30,11 +32,13 @@ class DataAtRestTest {
     @Test
     fun oldDataIsKeptAndNothingIsReadable() {
         val step = InstrumentationRegistry.getArguments().getString("schritt")
+        if (step == "verlieren") return loseKey()
+        if (step == "verloren") startedWithoutKey()
         if (step != "pruefen") plant()
         if (step == "anlegen") return
         try {
             // In einem Zug (ohne Neustart der App dazwischen) selbst anstoßen, was sonst beim Start läuft.
-            if (step == null) {
+            if (step == null || step == "verloren") {
                 Vault.protectLeftovers(app, System.currentTimeMillis() + 1)
                 de.ayutv.data.security.SealedStore.files.hideNames(File(app.filesDir, "subtitles"))
             }
@@ -46,6 +50,35 @@ class DataAtRestTest {
                 container.db.favorites().remove("$PLAYLIST:c:1")
             }
         }
+    }
+
+    private val lostSubtitle = File(app.filesDir, "subtitles/verloren.srt")
+    private val lostRecording = File(app.getExternalFilesDir(null) ?: app.filesDir, "recordings/verloren.ts")
+
+    /** Der Schlüsselspeicher des Geräts hat den Schlüssel nicht mehr (von Android zurückgesetzt). Weiter in einem neuen Prozess. */
+    private fun loseKey() {
+        runBlocking {
+            container.db.playlists().insert(PlaylistEntity(id = PLAYLIST, name = "Klartextliste", type = PlaylistType.M3U, url = "http://$SERVER/l.m3u"))
+            container.settings.update { it.copy(openSubtitlesUser = "${WORD}nutzer") }
+        }
+        lostSubtitle.apply { parentFile?.mkdirs() }.writeSealed("$WORD verloren")
+        lostRecording.apply { parentFile?.mkdirs() }.let { de.ayutv.data.security.SealedMedia.writer(it) }.use { it.write(ByteArray(300_000)) }
+        java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry("dna_tv_credentials")
+        log("Schlüssel gelöscht")
+    }
+
+    /** Die App geht leer auf, statt abzustürzen, und was nie wieder jemand öffnen kann, belegt keinen Platz. */
+    private fun startedWithoutKey() {
+        runBlocking {
+            assertEquals(emptyList<String>(), container.db.playlists().all().map { it.name })
+            assertEquals("", container.settings.current().openSubtitlesUser)
+        }
+        fun left() = listOf(lostSubtitle, lostRecording).filter { it.exists() } +
+            File(app.applicationInfo.dataDir, "databases").listFiles().orEmpty().filter { ".unlesbar" in it.name }
+        val until = System.currentTimeMillis() + 60_000
+        while (left().isNotEmpty() && System.currentTimeMillis() < until) Thread.sleep(500)
+        assertTrue("Liegt noch da: ${left()}", left().isEmpty())
+        log("neuer Schlüssel, Unlesbares ist weg")
     }
 
     /** Alles so, wie es 0.74.9 hinterließ; dazu Werte über die App selbst. */

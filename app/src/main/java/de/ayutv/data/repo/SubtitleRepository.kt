@@ -4,6 +4,7 @@ import de.ayutv.data.security.SealedStore
 import de.ayutv.data.security.readSealedLines
 import de.ayutv.data.security.appendSealed
 import de.ayutv.data.security.readSealed
+import de.ayutv.data.security.sealedLines
 import de.ayutv.data.security.writeSealed
 import de.ayutv.Log
 import de.ayutv.BuildConfig
@@ -188,10 +189,14 @@ class SubtitleRepository(
         progress: (String) -> Unit = {},
     ): Result? = withContext(Dispatchers.IO) {
         cached(key, language)?.let { file ->
-            // Aus früheren Fassungen kann hier eine Datei in der falschen Sprache liegen.
-            val other = otherLanguage(language, runCatching { file.readSealed() }.getOrDefault("")) ?: return@withContext Result(file, Source.CACHE)
-            noteOtherLanguage(language, other, "die gespeicherte Datei")
-            markWrong(key, language)
+            val text = runCatching { file.readSealed() }.getOrNull()
+            if (text == null) file.delete() // nicht mehr zu lesen: neu suchen
+            else {
+                // Aus früheren Fassungen kann hier eine Datei in der falschen Sprache liegen.
+                val other = otherLanguage(language, text) ?: return@withContext Result(file, Source.CACHE)
+                noteOtherLanguage(language, other, "die gespeicherte Datei")
+                markWrong(key, language)
+            }
         }
 
         if (settings.onlineSubtitlesEnabled) {
@@ -672,14 +677,14 @@ class SubtitleRepository(
      * löschen und die Datei für diesen Film sperren, damit die nächste Suche einen anderen Treffer nimmt.
      */
     fun markWrong(key: String, language: String) {
-        sourceFile(key, language).takeIf { it.isFile }?.readSealed()?.trim()?.toLongOrNull()?.let { fileId ->
+        sourceFile(key, language).sealedLines().firstOrNull()?.trim()?.toLongOrNull()?.let { fileId ->
             runCatching { badFile(key, language).appendSealed("$fileId\n") }
         }
         listOf(cacheFile(key, language), sourceFile(key, language), timingFile(key, language)).forEach { it.delete() }
     }
 
     private fun badFileIds(key: String, language: String): Set<Long> =
-        badFile(key, language).takeIf { it.isFile }?.readSealedLines()?.mapNotNull { it.trim().toLongOrNull() }?.toSet().orEmpty()
+        badFile(key, language).sealedLines().mapNotNull { it.trim().toLongOrNull() }.toSet()
 
     /** TMDB-Kennung, Originaltitel und Jahr eines Xtream-Films (player_api get_vod_info). */
     private data class MovieInfo(val tmdbId: String?, val originalTitle: String?, val year: Int?)

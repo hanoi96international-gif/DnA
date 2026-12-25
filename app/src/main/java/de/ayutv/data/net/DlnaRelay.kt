@@ -771,14 +771,6 @@ class DlnaRelay(
     /** Gerade laufender Abruf eines Stücks (beim Umschalten abgebrochen: die eine Verbindung gehört dem neuen Sender). */
     @Volatile private var feedCall: okhttp3.Call? = null
 
-    /**
-     * Anderen Sender in dieselbe Liste: Der Mediaplayer des Fernsehers läuft weiter und spielt nach etwa 1–3 s den neuen.
-     *
-     * Teile, die der Fernseher schon abgeholt hat, bleiben (er spielt sie noch zu Ende). Die übrigen des alten Senders
-     * fallen weg, und ihre Nummern bekommt der neue Sender: So fragt der Fernseher als Nächstes genau nach dessen erstem
-     * Teil. Vorher liefen die Nummern weiter, und der LG wartete auf einen Teil, den es nicht mehr gab – er hing, bis man
-     * ihn neu startete.
-     */
     /** Erstes Stück des Senders nach dem letzten [switchTo] (-1: noch nie umgeschaltet). */
     private var switchFirstSeq = -1L
 
@@ -788,6 +780,14 @@ class DlnaRelay(
     /** Nach [switchTo]: Der Fernseher hat schon ein Stück des neuen Senders abgeholt (er folgt dem Umschalten). */
     val switchFollowed: Boolean get() = synchronized(window) { switchFirstSeq >= 0 && lastServedSeq >= switchFirstSeq }
 
+    /**
+     * Anderen Sender in dieselbe Liste: Der Mediaplayer des Fernsehers läuft weiter und spielt nach etwa 1–3 s den neuen.
+     *
+     * Teile, die der Fernseher schon abgeholt hat, bleiben (er spielt sie noch zu Ende). Die übrigen des alten Senders
+     * fallen weg, und ihre Nummern bekommt der neue Sender: So fragt der Fernseher als Nächstes genau nach dessen erstem
+     * Teil. Vorher liefen die Nummern weiter, und der LG wartete auf einen Teil, den es nicht mehr gab – er hing, bis man
+     * ihn neu startete.
+     */
     fun switchTo(newSource: String) {
         synchronized(window) {
             source = newSource

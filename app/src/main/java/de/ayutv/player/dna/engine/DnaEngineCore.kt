@@ -201,10 +201,10 @@ class DnaEngineCore(
     /** Ton der gewählten Spur, der schon geladen, aber noch nicht gespielt ist (Filmreihenfolge). */
     fun bufferedAudio(): List<Sample> = synchronized(lock) { audioQueue.toList() }
 
-    /** Name des laufenden Ton-Decoders (Anzeige, Fehlerbericht). */
     /** Kanäle des laufenden Tons laut Ton-Rahmen (0 = noch unbekannt): Die Spurliste eines TS nennt sie nicht. */
     @Volatile var audioChannels = 0
         private set
+    /** Name des laufenden Ton-Decoders (Anzeige, Fehlerbericht). */
     @Volatile var audioDecoderName: String? = null
         private set
 
@@ -1178,7 +1178,6 @@ class DnaEngineCore(
         if (mine) videoHandler?.post { feedVideo() }
     }
 
-    /** Vorrat voll: warten statt weiterlesen (begrenzter Speicher, auch bei 4K). */
     /**
      * Filme: vorübergehend weiter vorausladen (µs, 0 = wie eingestellt), z. B. solange Untertitel am Ton ausgerichtet
      * werden – der vorausgeladene Ton wird nebenbei ausgewertet. Die Grenze in Bytes ([Config.maxBufferBytes]) gilt weiter.
@@ -1192,6 +1191,7 @@ class DnaEngineCore(
     /** Eine Prüfung für die ganze Wiedergabe (fragt das System höchstens alle 2 s – nicht bei jeder Probe). */
     private val memoryHeadroom by lazy { appContext?.let { de.ayutv.player.MemoryHeadroom(it) } }
 
+    /** Vorrat voll: warten statt weiterlesen (begrenzter Speicher, auch bei 4K). */
     private fun waitForRoom(gen: Int, limitUs: Long) {
         val headroomOk = memoryHeadroom?.ok() ?: true
         val effectiveMaxBytes = if (headroomOk) config.maxBufferBytes else (config.maxBufferBytes * 2 / 3)
@@ -3198,9 +3198,11 @@ class DnaEngineCore(
         videoHandler?.postDelayed(check, AUDIO_START_GRACE_MS)
     }
 
-    /** Der gewählte Tonweg versagt (Decoder stumm, Tonausgabe nimmt nichts an): auf den nächsten wechseln. */
-    /** [hard]: die Tonausgabe meldet einen echten Fehler (nicht nur „spielt noch nicht“ – das kann auch ein langsames HDMI sein). */
-    /** [deadOutput]: Die Tonausgabe selbst ist weg (ERROR_DEAD_OBJECT), nicht der Tonweg kaputt. */
+    /**
+     * Der gewählte Tonweg versagt (Decoder stumm, Tonausgabe nimmt nichts an): auf den nächsten wechseln. [hard]: Die Tonausgabe meldet einen
+     * echten Fehler (nicht nur „spielt noch nicht“, das kann auch ein langsames HDMI sein). [deadOutput]: Die Tonausgabe selbst ist weg
+     * (ERROR_DEAD_OBJECT), nicht der Tonweg kaputt.
+     */
     private class AudioPathFailed(message: String, val hard: Boolean = false, val deadOutput: Boolean = false) : Exception(message)
 
     private fun audioLoop(gen: Int, previous: Thread? = null) {
@@ -4526,10 +4528,9 @@ class DnaEngineCore(
             "${cfg.mime}/${cfg.bitDepth}/${if (cfg.width >= 3000) "4k" else "hd"}/${if (live) "live" else "film"}"
         /** Nach so langer Zeit wird ein gescheiterter Decoder des Geräts wieder versucht. */
         private const val HARDWARE_RETRY_MS = 12L * 3_600_000
-        /** Später als das ist ein Bild verworfen. */
-        /** Bis so spät wird ein Bild noch gezeigt; danach nur, wenn seit dem letzten gezeigten [MIN_FRAME_GAP_NS] vergangen ist. */
         /** Höchstens so viele Vorlauf-Bilder vor dem Einstiegs-Schlüsselbild verwerfen (offene Bildgruppe: meist 2–3). */
         private const val MAX_LEADING_FRAMES = 8
+        /** Bis so spät wird ein Bild noch gezeigt; danach nur, wenn seit dem letzten gezeigten [MIN_FRAME_GAP_NS] vergangen ist. */
         private const val LATE_US = 120_000L
         /** So lange (ms) ohne Bild aus dem Decoder gilt bei ruhiger Wiedergabe als Stocken (siehe outputGaps). */
         private const val OUTPUT_GAP_MS = 150L
@@ -4872,7 +4873,6 @@ class DnaEngineCore(
 
         fun hasDecoder(mime: String): Boolean = codecList.any { it.supportedTypes.any { t -> t.equals(mime, true) } }
 
-        /** NAL-Typ des ersten Bild-NALs (HEVC), -1 wenn keiner. */
         /**
          * H.264: Bild, auf das sich kein anderes bezieht (alle Slices mit nal_ref_idc 0, etwa B-Bilder bei IBBP) – lässt
          * sich auslassen, ohne dass folgende Bilder Fehler bekommen.
@@ -4895,6 +4895,7 @@ class DnaEngineCore(
             return slices > 0
         }
 
+        /** NAL-Typ des ersten Bild-NALs (HEVC), -1 wenn keiner. */
         fun firstVclType(data: ByteArray): Int {
             var i = 0
             while (i + 3 < data.size) {

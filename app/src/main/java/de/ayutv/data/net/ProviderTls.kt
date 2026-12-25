@@ -29,8 +29,9 @@ import javax.net.ssl.X509ExtendedTrustManager
  * Ablauf je Server (Name und Port aus der Playlist):
  * 1. Verbindungsprobe auf den üblichen Ports, ohne Zugangsdaten ([probe]).
  * 2. Die nächste echte Anfrage geht über HTTPS. Kommt eine brauchbare Antwort, bleibt es dabei; kommt keine, wird dieselbe
- *    Anfrage sofort wie bisher gestellt und HTTPS erst am nächsten Tag wieder versucht. Listen und Videos werden getrennt
- *    beurteilt: Mancher Anbieter liefert nur die Listen über HTTPS.
+ *    Anfrage sofort wie bisher gestellt und HTTPS erst am nächsten Tag wieder versucht. Listen, Bilder und Videos werden getrennt
+ *    beurteilt: Mancher Anbieter liefert nur die Listen über HTTPS. Bleibt auf einem bewährten Weg ein Video aus, zeigt der Vergleich
+ *    ohne HTTPS, woran es liegt ([mayCompare]).
  * 3. Leitet der Anbieter auf einen anderen Server um (Lastverteiler), gilt für den dasselbe ([redirects]).
  *
  * Zertifikate: Ein gültiges ist Pflicht für alle Dienste der App. Nur Server, die sonst gar nicht verschlüsselt würden, dürfen
@@ -50,6 +51,8 @@ object ProviderTls : Interceptor {
     data class Tls(val port: Int, val pin: String?)
 
     @Volatile var onlyEncrypted = false
+    /** So lange ohne Antwort, dass es beim Wegschalten nicht nur Ungeduld war. Für Tests kürzer. */
+    @Volatile internal var silentMs = 4_000L
     /** Ist der Weg ohnehin verschlüsselt (VPN-Tunnel, HTTPS-Proxy)? */
     @Volatile var pathEncrypted: () -> Boolean = { false }
 
@@ -57,8 +60,14 @@ object ProviderTls : Interceptor {
     private val found = ConcurrentHashMap<String, Tls>()
     /** Server → bis wann HTTPS nicht versucht wird. Schlüssel: „server:port“ (keine Verbindung) oder „server:port art“ (keine brauchbare Antwort). */
     private val refused = ConcurrentHashMap<String, Long>()
-    private val proven: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** Wege, auf denen schon etwas Brauchbares kam. true: nachweislich ein Video – dann ist ein Nein des Servers ein echtes Nein. */
+    private val proven = ConcurrentHashMap<String, Boolean>()
     private val failures = ConcurrentHashMap<String, Int>()
+    /** Wege, auf denen mehrmals nichts kam, bis der Nutzer wegschaltete: Die nächste Anfrage vergleicht. */
+    private val doubted: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** Vergleiche ohne HTTPS, die nichts brachten, je Weg, siehe [mayCompare]. */
+    private val vain = ConcurrentHashMap<String, Vain>()
+    private class Vain { val since = System.currentTimeMillis(); val paths: MutableSet<String> = ConcurrentHashMap.newKeySet() }
     /** Probe ohne Erfolg. Ob der Server kein HTTPS kann oder nur gerade kein Netz da ist, zeigt erst die nächste Antwort. */
     private val noTls: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val hints = ConcurrentHashMap<String, Int>()
@@ -66,8 +75,11 @@ object ProviderTls : Interceptor {
     private val background by lazy { Executors.newSingleThreadExecutor { r -> Thread(r, "ProviderTls").apply { isDaemon = true } } }
     @Volatile private var client: OkHttpClient? = null
 
-    /** Versuch einer Anfrage: Welche noch unbestätigten HTTPS-Wege hat sie benutzt? */
-    private class Attempt { val used: MutableSet<String> = ConcurrentHashMap.newKeySet() }
+    /** Versuch einer Anfrage: Welche HTTPS-Wege hat sie benutzt, und welche zum Vergleich ausgelassen? */
+    private class Attempt(val path: String) {
+        val used: MutableSet<String> = ConcurrentHashMap.newKeySet()
+        val skipped: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    }
 
     /** Einmal beim Start: [http] (über ihn läuft auch die Probe, also über Proxy und Tunnel) und das Gemerkte. */
     fun start(http: OkHttpClient, memory: Memory) {
@@ -77,7 +89,7 @@ object ProviderTls : Interceptor {
             val parts = value.split(' ')
             when (parts[0]) {
                 "tls" -> parts.getOrNull(1)?.toIntOrNull()?.let { found[key] = Tls(it, parts.getOrNull(2)) }
-                "ok" -> proven += key
+                "ok" -> proven[key] = parts.getOrNull(1) == MEDIA
                 "nein" -> parts.getOrNull(1)?.toLongOrNull()?.let { refused[key] = it }
             }
         }
@@ -102,8 +114,8 @@ object ProviderTls : Interceptor {
 
     /** Alles vergessen und neu prüfen (Einstellungen: „Verbindung zum Anbieter“). */
     fun forget() {
-        val keys = found.keys + refused.keys + proven
-        found.clear(); refused.clear(); proven.clear(); failures.clear(); noTls.clear()
+        val keys = found.keys + refused.keys + proven.keys
+        found.clear(); refused.clear(); proven.clear(); failures.clear(); noTls.clear(); doubted.clear(); vain.clear()
         for (key in keys) memory?.put(key, null)
     }
 
@@ -141,43 +153,94 @@ object ProviderTls : Interceptor {
                 if (kindOf(request.url) == LIST && !refused.containsKey(key)) probe(key) else later(key)
             }
         }
+        val kind = kindOf(request.url)
+        val path = request.url.encodedPath
         var last: IOException? = null
-        // Wege, die in dieser Anfrage nicht gingen. Geht es unverschlüsselt auch nicht, lag es nicht an ihnen.
-        val blamed = LinkedHashSet<String>()
-        fun acquit() = blamed.forEach { refused.remove(it); memory?.put(it, null) }
+        // Wege, die in dieser Anfrage nicht gingen, und wie bewährt sie bis dahin waren. Geht es unverschlüsselt auch nicht, lag es nicht an ihnen.
+        val blamed = LinkedHashMap<String, Boolean?>()
+        fun blame(ways: Collection<String>) = ways.forEach { way ->
+            blamed[way] = proven[way]
+            refuse(way, if (proven.containsKey(way)) HOUR else DAY)
+        }
+        fun acquit() {
+            for ((way, before) in blamed) {
+                refused.remove(way)
+                if (before != null) prove(way, before) else memory?.put(way, null)
+                vain.compute(way) { _, old -> old?.takeIf { now() - it.since < HOUR } ?: Vain() }!!.paths += path
+            }
+            blamed.clear()
+        }
         repeat(MAX_TRIES) {
-            val attempt = Attempt()
+            val attempt = Attempt(path)
+            val start = now()
             val url = secure(request.url, attempt)
-            if (!url.isHttps) refusePlain(url)
+            if (!url.isHttps) try {
+                refusePlain(url)
+            } catch (e: IOException) {
+                // „Nur verschlüsselt“: Ob es am HTTPS lag, bleibt offen. Sonst hieße es nach einem Aussetzer einen Tag lang „kann kein HTTPS“.
+                acquit()
+                throw last ?: e
+            }
             val response = try {
                 chain.proceed(request.newBuilder().url(url).tag(Attempt::class.java, attempt).build())
             } catch (e: IOException) {
-                if (chain.call().isCanceled()) throw e
-                val fresh = attempt.used.filter { it !in proven }
-                val retry = if (fresh.isNotEmpty()) { fresh.forEach { refuse(it, DAY) }; blamed += fresh; true } else failedAgain(attempt.used)
-                if (!retry) {
+                val fresh = attempt.used.filterNot(proven::containsKey)
+                if (chain.call().isCanceled()) {
+                    acquit()
+                    // Weggeschaltet, während HTTPS schwieg: Geschieht das mehrmals nacheinander, vergleicht die nächste Anfrage. Sonst liefe hier
+                    // womöglich nie ein Sender an, denn bis zum Ende wartet niemand.
+                    if (now() - start > silentMs && !AppProxy.gateClosed)
+                        doubted += attempt.used.filter { failures.merge(it, 1, Int::plus)!! >= if (proven.containsKey(it)) MAX_FAILURES else 2 }
+                    throw e
+                }
+                // Ist nur das VPN gerade weg, sagt das nichts über HTTPS.
+                val broken = if (AppProxy.stoppedByGate(url.toString()) || AppProxy.gateClosed) emptyList() else fresh.ifEmpty { failedAgain(attempt.used, path) }
+                if (broken.isEmpty()) {
                     acquit()
                     noTls -= keyOf(request.url)
                     throw e
                 }
+                blame(broken)
                 last = e
                 return@repeat
             }
             // Der Server ist da, nur eben ohne HTTPS.
             if (!url.isHttps && noTls.remove(keyOf(url))) refuse(keyOf(url), DAY)
-            val fresh = attempt.used.filter { it !in proven }
-            if (fresh.isEmpty() || usable(response, kindOf(request.url))) {
-                attempt.used.forEach { failures.remove(it) }
-                fresh.forEach(::prove)
-                if (blamed.isNotEmpty() && response.code !in 200..399) acquit()
+            blame(attempt.skipped)
+            val fresh = attempt.used.filterNot(proven::containsKey)
+            val good = usable(response, kind)
+            val broken = when {
+                good || response.code in NO_VERDICT -> emptyList()
+                fresh.isNotEmpty() -> fresh
+                // Ob über diesen Weg überhaupt Videos kommen, ist noch offen (bis 0.75.0 galt schon ein Senderlogo als Beweis).
+                kind == MEDIA -> attempt.used.filter { proven[it] == false && mayCompare(it, path) }
+                else -> emptyList()
+            }
+            if (broken.isEmpty()) {
+                attempt.used.forEach(failures::remove)
+                if (!good) acquit()
+                val type = response.header("Content-Type").orEmpty().lowercase()
+                // Ein Bild ohne Endung in der Adresse beweist nichts über Videos.
+                if (good && !(kind == MEDIA && type.startsWith("image/"))) {
+                    val video = kind == MEDIA && VIDEO_TYPES.any(type::contains)
+                    attempt.used.filter { proven[it].let { known -> known == null || video && !known } }.forEach { prove(it, video) }
+                }
                 return response
             }
             response.close()
-            fresh.forEach { refuse(it, DAY) }
-            blamed += fresh
+            blame(broken)
         }
+        acquit()
         throw last ?: IOException("Keine brauchbare Antwort vom Server")
     }
+
+    /**
+     * Über einen bewährten Weg kommt nichts. Gibt es den Sender nicht, oder liefert der Anbieter ihn nur ohne HTTPS? Das zeigt nur ein
+     * Vergleich – je Sender einmal, und bringt er bei mehreren nichts, eine Stunde lang keiner mehr: Sonst ginge jede tote Adresse auch noch
+     * lesbar hinaus.
+     */
+    private fun mayCompare(way: String, path: String): Boolean =
+        !onlyEncrypted && vain[way]?.takeIf { now() - it.since < HOUR }?.let { path !in it.paths && it.paths.size < MAX_COMPARES } != false
 
     /**
      * Netzwerk-Interceptor: Umleitungen auf „http://“ gehen ebenfalls auf HTTPS, sobald der Zielserver es kann. Hier ist auch die
@@ -208,6 +271,12 @@ object ProviderTls : Interceptor {
         val tls = found[key] ?: return url
         val use = "$key ${kindOf(url)}"
         if (isRefused(use)) return url
+        if (use in doubted && mayCompare(use, attempt.path)) {
+            doubted -= use
+            failures -= use
+            attempt.skipped += use
+            return url
+        }
         attempt.used += use
         return url.newBuilder().scheme("https").port(tls.port).build()
     }
@@ -222,23 +291,19 @@ object ProviderTls : Interceptor {
         return start.isNotEmpty() && !start.startsWith("<!doctype") && !start.startsWith("<html")
     }
 
-    /** Ein bestätigter Weg scheitert. Erst beim dritten Mal in Folge ist es nicht mehr das Netz: eine Stunde wie früher. */
-    private fun failedAgain(used: Set<String>): Boolean {
-        val broken = used.filter { failures.merge(it, 1, Int::plus)!! >= MAX_FAILURES }
-        if (broken.isEmpty() || onlyEncrypted) return false
-        broken.forEach { failures.remove(it); refuse(it, HOUR) }
-        return true
-    }
+    /** Ein bestätigter Weg scheitert. Erst beim dritten Mal in Folge ist es vielleicht nicht mehr das Netz: eine Stunde wie früher, falls es so geht. */
+    private fun failedAgain(used: Set<String>, path: String): List<String> =
+        used.filter { failures.merge(it, 1, Int::plus)!! >= MAX_FAILURES && mayCompare(it, path) }.onEach(failures::remove)
 
-    private fun prove(use: String) {
-        proven += use
-        memory?.put(use, "ok")
+    private fun prove(use: String, video: Boolean) {
+        proven[use] = video
+        memory?.put(use, if (video) "ok $MEDIA" else "ok")
     }
 
     private fun refuse(key: String, ms: Long) {
         val until = now() + ms
         refused[key] = until
-        proven -= key
+        proven.remove(key)
         memory?.put(key, "nein $until")
     }
 
@@ -273,7 +338,15 @@ object ProviderTls : Interceptor {
             }
             Trust.learning[host] = ""
             val pin = try {
-                probe.newCall(Request.Builder().url(HttpUrl.Builder().scheme("https").host(host).port(port).build()).head().build()).execute().close()
+                AppProxy.trying(host, port) { trial ->
+                    try {
+                        probe.newCall(Request.Builder().url(HttpUrl.Builder().scheme("https").host(host).port(port).build()).head().build()).execute().close()
+                    } catch (e: IOException) {
+                        // Ohne VPN, Netz oder Proxy sagt das nichts über den Server: beim nächsten Mal wieder fragen.
+                        if (e is java.net.UnknownHostException || e is java.net.NoRouteToHostException || trial.wayBroken || AppProxy.gateClosed) return
+                        throw e
+                    }
+                }
                 Trust.learning[host].orEmpty()
             } catch (_: IOException) {
                 continue
@@ -358,13 +431,22 @@ object ProviderTls : Interceptor {
         return okhttp3.HttpUrl.Companion.run { text.toHttpUrlOrNull() }?.takeIf { !AppProxy.isLocal(it.host) }?.let(::keyOf)
     }
 
-    /** Listen und Anmeldung (player_api.php, get.php, xmltv.php) oder alles andere (Videos, Bilder). */
-    private fun kindOf(url: HttpUrl): String = if (url.encodedPath.endsWith(".php", ignoreCase = true)) LIST else MEDIA
+    /** Listen und Anmeldung (player_api.php, get.php, xmltv.php), Bilder oder alles andere (Videos). */
+    private fun kindOf(url: HttpUrl): String = when (url.encodedPath.substringAfterLast('/').substringAfterLast('.', "").lowercase()) {
+        "php" -> LIST
+        "png", "jpg", "jpeg", "webp", "gif", "svg", "ico", "bmp" -> IMAGE
+        else -> MEDIA
+    }
 
     private const val LIST = "liste"
+    private const val IMAGE = "bild"
     private const val MEDIA = "video"
+    private val VIDEO_TYPES = listOf("video/", "audio/", "mpegurl", "octet-stream", "mp2t")
+    /** Sagt nichts über den Weg: Anmeldung am Proxy, Stelle hinter dem Ende, zu viele Anfragen. */
+    private val NO_VERDICT = setOf(407, 416, 429)
     private const val MAX_TRIES = 4
     private const val MAX_FAILURES = 3
+    private const val MAX_COMPARES = 10
     private const val HOUR = 3_600_000L
     private const val DAY = 24 * HOUR
 }

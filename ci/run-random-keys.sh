@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
 # Läuft im gestarteten Emulator: beschädigte Datenbank und zufällige Tasten der Fernbedienung quer durch die App (RandomKeysTest).
+# Mit „suche <Anfang>“ nur die Tasten, zwölf Läufe ab diesem Anfang: Damit lässt sich ein seltener Hänger einfangen.
 set -x
 mkdir -p ci-keys
+runs=("1" "2 -e schwach 1" "3" "4 -e schwach 1")
+if [ "$1" = suche ]; then
+  runs=()
+  for i in $(seq "$2" $(($2 + 11))); do [ $((i % 2)) = 0 ] && runs+=("$i -e schwach 1") || runs+=("$i"); done
+fi
 adb wait-for-device
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 status=0
 adb logcat -G 16M
+if [ "$1" != suche ]; then
 # Zuerst: Beschädigte Datenbank – die App muss starten, Playlists und Favoriten müssen zurückkommen (DatabaseDamageTest).
 adb logcat -c
 timeout 300 adb shell am instrument -w -e class de.ayutv.DatabaseDamageTest,de.ayutv.GuideDamageTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/schaden.txt
@@ -41,22 +48,29 @@ adb logcat -d -v time > ci-keys/logcat_quellen.txt 2>&1 || true
 grep -E "AyuQuellen|EPG-Quelle" ci-keys/logcat_quellen.txt | cut -c1-900
 grep -q "^OK (" ci-keys/quellen.txt || { echo "::error::Sender bekommen ein falsches Programm"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/quellen.txt | tail -40; status=1; }
 adb shell am force-stop de.ayutv
-# Ruhebildschirm: nur über den Menüs, nie hinter dem Player (IdleScreenTest).
+# Startseite: ▶ und OK auf „Start“ führen zum großen Vorschlag (StartPageTest). Ruhebildschirm: nur über den Menüs, nie hinter dem
+# Player (IdleScreenTest).
 adb logcat -c
-timeout 300 adb shell am instrument -w -e class de.ayutv.IdleScreenTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/ruhe.txt
+timeout 420 adb shell am instrument -w -e class de.ayutv.StartPageTest,de.ayutv.IdleScreenTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/ruhe.txt
 adb logcat -d -v time > ci-keys/logcat_ruhe.txt 2>&1 || true
-grep -E "AyuRuhe|Seitenwechsel: Player schließt" ci-keys/logcat_ruhe.txt | cut -c1-300
-grep -q "^OK (" ci-keys/ruhe.txt || { echo "::error::Ruhebildschirm kommt hinter dem Player oder gar nicht"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/ruhe.txt | tail -40; status=1; }
+grep -E "AyuStart|AyuRuhe|Seitenwechsel: Player schließt" ci-keys/logcat_ruhe.txt | cut -c1-300
+grep -q "^OK (" ci-keys/ruhe.txt || { echo "::error::Startseite oder Ruhebildschirm verhält sich falsch"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/ruhe.txt | tail -40; status=1; }
 adb shell am force-stop de.ayutv
+fi
 # Bildausgabe mitschreiben: Steht sie, liest der Test dort den Grund ab (RandomKeysTest.lookAtDisplay).
 adb root > /dev/null 2>&1 && adb wait-for-device
 adb shell atrace --async_start -c -b 4096 gfx view
 # Jeder Lauf beginnt mit der App frisch gestartet, aber mit dem Stand (Einstellungen, Verlauf) des vorigen.
-for run in "1" "2 -e schwach 1" "3" "4 -e schwach 1"; do
+for run in "${runs[@]}"; do
   seed=${run%% *}
   adb logcat -c
   timeout 420 adb shell am instrument -w -e class de.ayutv.RandomKeysTest -e sekunden 180 -e seed $run de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > "ci-keys/lauf_$seed.txt"
   adb logcat -d -v time > "ci-keys/logcat_$seed.txt" 2>&1 || true
+  # Stand die Bildausgabe, die Aufzeichnung der letzten Sekunden gleich sichern: Sie läuft weiter und überschreibt sich.
+  if grep -q "dequeueBuffer failed" "ci-keys/logcat_$seed.txt"; then
+    adb shell atrace --async_dump -b 4096 gfx view > "ci-keys/bild_$seed.txt"
+    python3 -I ci/frame-stall.py "ci-keys/bild_$seed.txt" || true
+  fi
   { set +x; } 2>/dev/null
   echo "== Lauf $seed"
   grep -E "AyuKeys" "ci-keys/logcat_$seed.txt" | cut -c1-400 | tail -140

@@ -73,6 +73,8 @@ class ProviderTlsTest {
 
     @After fun stop() {
         servers.forEach { it.close() }
+        AppProxy.gate = null
+        ProviderTls.silentMs = 4_000
         ProviderTls.onlyEncrypted = false
         ProviderTls.pathEncrypted = { false }
         ProviderTls.forget()
@@ -80,7 +82,9 @@ class ProviderTlsTest {
 
     private fun get(url: String): Pair<Int, String> = http.newCall(Request.Builder().url(url).build()).execute().use { it.code to it.body.string() }
     private fun list(server: Server, host: String = "anbieter.example") = "http://$host:${server.port}/player_api.php?username=klartext"
-    private fun video(server: Server, host: String = "anbieter.example") = "http://$host:${server.port}/live/klartext/geheim/1.ts"
+    private fun video(server: Server, host: String = "anbieter.example", number: Int = 1) = "http://$host:${server.port}/live/klartext/geheim/$number.ts"
+    private fun logo(server: Server) = "http://anbieter.example:${server.port}/logos/1.png"
+    private val picture = Triple(200, "image/png", "PNG")
 
     @Test
     fun everythingGoesEncryptedWhenTheProviderCan() {
@@ -222,6 +226,120 @@ class ProviderTlsTest {
         assertEquals("{}", get(list(plain)).second)
         assertTrue(plain.seen.isEmpty())
         socket.close()
+    }
+
+    /** Senderlogos über HTTPS, Videos nur ohne: Das Logo durfte früher für beides bürgen, und kein Sender lief mehr an. */
+    @Test
+    fun aLogoProvesNothingAboutVideos() {
+        val plain = Server(null) { if (it.endsWith(".png")) picture else panel(it) }
+        val secure = Server(first) { if (it.endsWith(".png")) picture else if (".php" in it) panel(it) else Triple(404, "text/plain", "") }
+        ProviderTls.hint(list(plain), secure.port)
+        get(list(plain))
+        repeat(2) { assertEquals("PNG", get(logo(plain)).second) }
+        repeat(2) { assertEquals("GGG", get(video(plain)).second) }
+        assertTrue("Logos bleiben verschlüsselt: ${plain.seen}", plain.seen.none { it.endsWith(".png") })
+        assertEquals(ProviderTls.State.LISTS_ONLY, ProviderTls.state(list(plain)))
+    }
+
+    /** Gemerkt von 0.75.0, vielleicht nur wegen eines Logos: Ein Nein wird einmal nachgeprüft. */
+    @Test
+    fun aProofFromTheOldVersionIsChecked() {
+        val plain = Server(null) { if ("tot" in it) Triple(404, "text/plain", "") else panel(it) }
+        val secure = Server(first) { if (".php" in it) panel(it) else Triple(404, "text/plain", "") }
+        ProviderTls.hint(list(plain), secure.port)
+        get(list(plain))
+        val way = "anbieter.example:${plain.port} video"
+        memory[way] = "ok"
+        start()
+        // Den Sender gibt es auch ohne HTTPS nicht: Es bleibt dabei, und dieselbe Adresse geht nicht noch einmal lesbar hinaus.
+        repeat(3) { assertEquals(404, get("http://anbieter.example:${plain.port}/live/klartext/geheim/tot.ts").first) }
+        assertEquals(1, plain.seen.size)
+        assertEquals("ok", memory[way])
+        assertEquals("GGG", get(video(plain)).second)
+        assertTrue(memory[way], memory[way]!!.startsWith("nein"))
+    }
+
+    /** Kam schon ein Video über HTTPS, ist ein Nein ein Nein: Die Adresse eines toten Senders geht nie lesbar hinaus. */
+    @Test
+    fun aDeadChannelIsNeverSentReadable() {
+        val plain = Server(null, panel)
+        val secure = Server(first) { if (it.endsWith("/1.ts")) panel(it) else Triple(404, "text/plain", "") }
+        ProviderTls.hint(video(plain), secure.port)
+        ProviderTls.learn(video(plain))
+        assertEquals("GGG", get(video(plain)).second)
+        for (number in 2..5) assertEquals(404, get(video(plain, number = number)).first)
+        assertTrue("lesbar: ${plain.seen}", plain.seen.isEmpty())
+        assertEquals("ok video", memory["anbieter.example:${plain.port} video"])
+        // Auch nach einem Neustart.
+        start()
+        assertEquals(404, get(video(plain, number = 6)).first)
+        assertTrue("lesbar: ${plain.seen}", plain.seen.isEmpty())
+    }
+
+    /** Wegschalten, solange nichts kommt: Es wartet nie jemand bis zum Ende, also fiel auch nie auf, dass es an HTTPS liegt. */
+    @Test
+    fun silenceUntilTheUserSwitchesIsComparedToo() {
+        val silent = java.util.concurrent.CountDownLatch(1)
+        val plain = Server(null, panel)
+        val secure = Server(first) { if (".ts" in it) silent.await(20, TimeUnit.SECONDS); panel(it) }
+        ProviderTls.silentMs = 200
+        ProviderTls.hint(video(plain), secure.port)
+        ProviderTls.learn(video(plain))
+        fun switchAway(after: Long) {
+            val call = http.newCall(Request.Builder().url(video(plain)).build())
+            val waiting = kotlin.concurrent.thread { runCatching { call.execute().close() } }
+            Thread.sleep(after)
+            call.cancel()
+            waiting.join(5_000)
+        }
+        repeat(3) { switchAway(80) }
+        assertTrue("schnell weitergezappt sagt nichts", plain.seen.isEmpty())
+        repeat(2) { switchAway(500) }
+        assertTrue("noch nichts lesbar: ${plain.seen}", plain.seen.isEmpty())
+        assertEquals("GGG", get(video(plain)).second)
+        assertEquals(1, plain.seen.size)
+        silent.countDown()
+    }
+
+    /** „Nur verschlüsselt“: Ein Aussetzer beim ersten Versuch hieß einen Tag lang „kann kein HTTPS“. */
+    @Test
+    fun oneFailureWithOnlyEncryptedIsNotRemembered() {
+        val plain = Server(null, panel)
+        val secure = Server(first) { if (".ts" in it) throw IOException("Aussetzer") else panel(it) }
+        ProviderTls.onlyEncrypted = true
+        ProviderTls.hint(list(plain), secure.port)
+        get(list(plain))
+        val error = runCatching { get(video(plain)) }.exceptionOrNull()
+        assertFalse("$error", "kann kein HTTPS" in error!!.message.orEmpty())
+        runCatching { get(video(plain)) }
+        assertEquals("jedes Mal wieder über HTTPS", 2, secure.seen.count { ".ts" in it })
+        assertTrue(plain.seen.isEmpty())
+        assertEquals(ProviderTls.State.SELF_SIGNED, ProviderTls.state(list(plain)))
+    }
+
+    /** Das VPN ist weg: Über HTTPS sagt das nichts, der bewährte Weg bleibt. */
+    @Test
+    fun aMissingVpnIsNotBlamedOnHttps() {
+        val works = java.util.concurrent.atomic.AtomicBoolean(true)
+        val plain = Server(null, panel)
+        val secure = Server(first) { if (works.get()) panel(it) else throw IOException("abgerissen") }
+        ProviderTls.hint(video(plain), secure.port)
+        ProviderTls.learn(video(plain))
+        assertEquals("GGG", get(video(plain)).second)
+        works.set(false)
+        AppProxy.gate = object : AppProxy.Gate {
+            override val required = true
+            override val problem = "Kein VPN"
+            override fun isUp() = false
+            override fun awaitUp(timeoutMs: Long) = false
+            override fun covers(local: InetAddress?) = false
+            override fun source(target: InetAddress): InetAddress? = null
+        }
+        repeat(5) { assertTrue(runCatching { get(video(plain)) }.isFailure) }
+        AppProxy.gate = null
+        works.set(true)
+        assertEquals("GGG", get(video(plain)).second)
+        assertTrue("lesbar: ${plain.seen}", plain.seen.isEmpty())
     }
 
     /** Der Anbieter nennt seinen Port, während die Suche auf den üblichen Ports schon läuft: Der Hinweis zählt trotzdem. */

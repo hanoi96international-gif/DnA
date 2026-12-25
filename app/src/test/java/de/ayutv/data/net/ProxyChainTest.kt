@@ -265,6 +265,58 @@ class ProxyChainTest {
         assertTrue(wrongHttp?.message.orEmpty(), wrongHttp?.message.orEmpty().contains("Art HTTP richtig?"))
     }
 
+    /** Der Server hinter der Kette lehnt ab: Im Player hieß es „Proxy 2 …“, und der Nutzer suchte den Fehler bei den Proxys. */
+    @Test
+    fun aRefusingServerIsNotBlamedOnTheProxies() {
+        val p2 = FakeProxy(ProxyType.SOCKS5, null, null, emptyMap(), deny = setOf("provider.example"), refusal = 5).closeLater()
+        val p1 = FakeProxy(ProxyType.HTTP, null, null, mapOf("proxy2.example" to p2.port)).closeLater()
+        val second = ProxyHop(ProxyType.SOCKS5, "proxy2.example", 1080)
+        val refused = runCatching { ProxyChain.open(listOf(ProxyHop(ProxyType.HTTP, "127.0.0.1", p1.port), second), "provider.example", 80) }.exceptionOrNull() as ProxyChain.ChainException
+        assertTrue(refused.message!!, refused.beyond && refused.byTarget)
+        AppProxy.configure(ProxyConfig(ProxyMode.ALL, ProxyType.HTTP, "127.0.0.1", p1.port, route = ProxyRoute.CHAIN, second = second), emptySet())
+        fun call() = runCatching { client().newCall(Request.Builder().url("https://provider.example/").build()).execute().close() }
+        // Nur ein Versuch, ob es dort HTTPS gibt: gar keine Meldung.
+        AppProxy.trying("provider.example", 443) { trial ->
+            assertTrue(call().isFailure)
+            assertFalse("Der Weg bis zum Server ging", trial.wayBroken)
+        }
+        assertNull(AppProxy.lastFailure?.message)
+        assertTrue(call().isFailure)
+        assertNull("Der Player nennt den Proxy nicht", AppProxy.recentFailure())
+        assertTrue(AppProxy.lastFailure!!.message, AppProxy.lastFailure!!.message.endsWith("lehnt die Verbindung ab"))
+        // Erreicht Proxy 1 den zweiten nicht, liegt es an den Proxys, und der Versuch sagt nichts über den Server.
+        p2.close()
+        AppProxy.trying("provider.example", 443) { trial ->
+            assertTrue(call().isFailure)
+            assertTrue("Der Weg war gestört", trial.wayBroken)
+        }
+        assertTrue(call().isFailure)
+        assertNotNull(AppProxy.recentFailure())
+    }
+
+    /** Das VPN ist weg: Der Eingang sagt richtig ab, statt nur aufzulegen. Den Grund hat schon die Sperre genannt, nicht „Proxy nicht erreichbar“. */
+    @Test
+    fun relayAnswersWhenTheVpnIsGone() {
+        val blamed = Collections.synchronizedList(ArrayList<String>())
+        val relay = ProxyChain.Relay({ listOf(ProxyHop(ProxyType.SOCKS5, "203.0.113.5", 1080)) }, { target, e -> blamed += "$target ${e.message}" }).closeLater()
+        AppProxy.gate = object : AppProxy.Gate {
+            override val required = true
+            override val problem = "Kein VPN"
+            override fun isUp() = false
+            override fun awaitUp(timeoutMs: Long) = false
+            override fun covers(local: InetAddress?) = false
+            override fun source(target: InetAddress): InetAddress? = null
+        }
+        try {
+            val error = runCatching { Socket(relay.proxy).use { it.connect(InetSocketAddress.createUnresolved("provider.example", 80), 5_000) } }.exceptionOrNull()
+            assertEquals("SOCKS: Host unreachable", error?.message)
+            assertEquals("Kein VPN", AppProxy.lastFailure?.message)
+            assertTrue("$blamed", blamed.isEmpty())
+        } finally {
+            AppProxy.gate = null
+        }
+    }
+
     @Test
     fun relayRefusesOtherApps() {
         val relay = ProxyChain.Relay({ listOf(ProxyHop(ProxyType.HTTP, "127.0.0.1", 9)) }).closeLater()
@@ -486,6 +538,8 @@ class ProxyChainTest {
         val names: Map<String, Int>,
         val deny: Set<String> = emptySet(),
         tls: javax.net.ssl.SSLContext? = null,
+        /** Absage bei SOCKS5: 2 = gesperrt, 5 = der Server lehnt ab. */
+        val refusal: Int = 2,
     ) : AutoCloseable {
         private val server = tls?.serverSocketFactory?.createServerSocket(0, 16, InetAddress.getLoopbackAddress()) ?: ServerSocket(0, 16, InetAddress.getLoopbackAddress())
         val port: Int get() = server.localPort
@@ -557,7 +611,7 @@ class ProxyChainTest {
             targets += "$host:$port"
             val upstream = connect(host, port)
             if (upstream == null) {
-                out.write(byteArrayOf(5, 2, 0, 1, 0, 0, 0, 0, 0, 0))
+                out.write(byteArrayOf(5, refusal.toByte(), 0, 1, 0, 0, 0, 0, 0, 0))
                 return c.close()
             }
             out.write(byteArrayOf(5, 0, 0, 1, 127, 0, 0, 1, 0, 0))

@@ -1587,7 +1587,6 @@ private fun LanguageList(selected: String, onSelect: (String) -> Unit) {
 }
 private fun SubtitleSize.next(): SubtitleSize = SubtitleSize.entries[(ordinal + 1) % SubtitleSize.entries.size]
 
-/** Nächster Wert einer Auswahl (Einstellungen per OK durchschalten). */
 /** VPN-Tunnel an/aus: fragt beim ersten Mal die Erlaubnis des Systems ab. Die Datei kommt vom Handy oder (am Handy) aus einem Ordner. */
 @Composable
 private fun TunnelRow(settings: de.ayutv.data.AppSettings, touch: Boolean, update: ((de.ayutv.data.AppSettings) -> de.ayutv.data.AppSettings) -> Unit) {
@@ -1615,7 +1614,10 @@ private fun TunnelRow(settings: de.ayutv.data.AppSettings, touch: Boolean, updat
                 runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) } }.getOrNull()
             }
             note = if (text == null) "Datei nicht lesbar" else de.ayutv.data.net.TunnelConfig.problem(text)
-            if (note == null) { update { it.copy(tunnelConfig = text!!) }; turnOn() }
+            if (note != null) return@launch
+            update { it.copy(tunnelConfig = text!!) }
+            // Ein anderes VPN läuft: nur speichern, der Tunnel würde es abschalten.
+            if (!de.ayutv.data.net.DeviceVpn.foreign) turnOn()
         }
     }
     val ready = settings.tunnelConfig.isNotBlank()
@@ -1652,6 +1654,7 @@ private fun TunnelRow(settings: de.ayutv.data.AppSettings, touch: Boolean, updat
     }
 }
 
+/** Nächster Wert einer Auswahl (Einstellungen per OK durchschalten). */
 private inline fun <reified T : Enum<T>> T.cycle(): T = enumValues<T>().let { it[(ordinal + 1) % it.size] }
 
 /** Speichert bei jeder Eingabe: Auf Fire TV schließt man die Tastatur oft mit "Zurück" statt "Fertig". */

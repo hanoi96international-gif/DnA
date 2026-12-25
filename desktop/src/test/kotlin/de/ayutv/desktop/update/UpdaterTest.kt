@@ -40,6 +40,23 @@ class UpdaterTest {
         assertNull(Updater.parseRelease("""{"tag_name":"v1","assets":[{"name":"DnA-TV-Windows-Setup.exe","browser_download_url":"u","digest":"md5:1"}]}""")!!.sha256)
     }
 
+    /** Der Installer des letzten Updates bleibt nicht im Temp-Ordner liegen. */
+    @Test
+    fun removesTheLastInstaller() {
+        val temp = java.nio.file.Files.createTempDirectory("dna-temp").toFile()
+        val before = System.getProperty("java.io.tmpdir")
+        try {
+            System.setProperty("java.io.tmpdir", temp.path)
+            java.io.File(Updater.folder().apply { mkdirs() }, "DnA-TV-0.1.0-Setup.exe").writeText("x")
+            java.io.File(temp, "fremd.txt").writeText("bleibt")
+            Updater(okhttp3.OkHttpClient(), "0.2.0").tidy()
+            assertEquals(listOf("fremd.txt"), temp.list().orEmpty().toList())
+        } finally {
+            System.setProperty("java.io.tmpdir", before)
+            temp.deleteRecursively()
+        }
+    }
+
     @Test
     fun comparesVersions() {
         assertTrue(Updater.isNewer("0.41.1", "0.41.0"))

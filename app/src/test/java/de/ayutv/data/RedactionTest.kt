@@ -27,6 +27,24 @@ class RedactionTest {
         assertEquals("Archiv /timeshift/…", Redaction.apply("Archiv /timeshift/wer/geheim/30/2026-10-29:07-36/102.ts"))
     }
 
+    /** Geräte im Heimnetz heißen oft nach ihrem Besitzer. */
+    @Test
+    fun deviceNamesInTheHomeNetworkDisappear() {
+        for ((line, hidden) in listOf(
+            "http://laptop-vorname:8096/liste.m3u lädt" to "http://Heimnetz/… lädt",
+            "Unable to resolve host \"laptop-vorname\": No address" to "Unable to resolve host \"Heimnetz\": No address",
+            "Failed to connect to Laptop-Vorname.fritz.box/192.168.178.20:8096" to "Failed to connect to Heimnetz/Heimnetz",
+            "failed to connect to laptop-vorname/192.168.178.20 (port 8096)" to "failed to connect to Heimnetz/Heimnetz (port 8096)",
+        )) {
+            assertEquals(hidden, Redaction.apply(line))
+            assertEquals(hidden, Redaction.apply(hidden))
+        }
+        // Eine Playlist oder ein Proxy im Heimnetz behält ihren Namen, ein Anbieter mit der Endung „.box“ gehört nicht dazu.
+        Redaction.name("raspberry", "Proxy 2")
+        assertEquals("Failed to connect to Proxy 2/Heimnetz", Redaction.apply("Failed to connect to raspberry/192.168.178.21:1080"))
+        assertTrue(Redaction.apply("line.anbieter.box antwortet nicht").matches(Regex("""Server \d+ antwortet nicht""")))
+    }
+
     /** Beim Merken und im Bericht: Zweimal bearbeitet ist wie einmal. */
     @Test
     fun secondPassChangesNothing() {
@@ -60,6 +78,7 @@ class RedactionTest {
             "TV-Guide epgshare01.online 312 Sender, api.opensubtitles.com HTTP 429",
             "Decoder OMX.MTK.VIDEO.DECODER.AVC, 1920x1080@50",
             "de.ayutv.data.security.Vault, com.squareup.okhttp3, androidx.media3.common.PlaybackException",
+            "de.ayutv.ui.home und okhttp3.internal, Live/Aufnahme, 12/25 Bilder",
         )) assertEquals(line, Redaction.apply(line))
         assertEquals("verschlüsselt (Cloudflare)", Redaction.apply("verschlüsselt (1.1.1.1)"))
     }

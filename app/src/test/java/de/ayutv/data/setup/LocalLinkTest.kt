@@ -139,10 +139,14 @@ class LocalLinkTest {
         tv.server = tv.newServer()
         val device = LocalLink.Client(id, key, tv::send)
         assertEquals("$id|/info|", device.call("/info").text)
-        // Neu gekoppelt: ersetzt das alte, statt sich zu sammeln; ein zweites Gerät kommt dazu.
+        // Zwei Handys desselben Modells heißen gleich: Beide bleiben gekoppelt, statt sich abwechselnd zu trennen.
         val again = LocalLink.Devices.parse(tv.devices.add("MeinHandy"))!!
         tv.devices.add("PC")
-        assertEquals(listOf("MeinHandy", "PC"), tv.devices.names)
+        assertEquals(listOf("MeinHandy (2×)", "PC"), tv.devices.names)
+        assertEquals("$id|/info|", device.call("/info").text)
+        // Immer wieder neu gekoppelt: sammelt sich trotzdem nicht an, das älteste fällt weg.
+        repeat(2) { tv.devices.add("MeinHandy") }
+        assertEquals(listOf("PC", "MeinHandy (3×)"), tv.devices.names)
         assertNull(tv.devices.secret(id))
         assertArrayEquals(again.second, tv.devices.secret(again.first))
         tv.server.forget()

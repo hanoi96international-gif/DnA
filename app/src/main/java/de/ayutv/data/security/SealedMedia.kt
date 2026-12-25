@@ -34,6 +34,10 @@ object SealedMedia {
         }
     }.getOrDefault(false)
 
+    /** Mit einem Schlüssel verschlüsselt, den es nicht mehr gibt: Nicht einmal das erste volle Stück lässt sich öffnen. */
+    fun isLost(file: File): Boolean = isSealed(file) && file.length() >= HEAD + STEP &&
+        runCatching { RandomAccessFile(file, "r").use { Parts(salt(it)).read(it, 0) } == null }.getOrDefault(false)
+
     /** Länge des Inhalts (nicht der Datei). */
     fun length(file: File): Long = if (isSealed(file)) plainLength(file.length()) else file.length()
 

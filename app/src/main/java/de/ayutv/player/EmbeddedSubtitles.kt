@@ -204,9 +204,8 @@ class EmbeddedSubtitles(
         }
     }
 
-    /** Einblendungen ab [fromMs] in zeitlicher Reihenfolge, die [wanted] erfüllen. */
     /**
-     * Einblendungen ab [fromMs] (vor [untilMs]), die [wanted] erfüllen. Mit [untilMs] endet die Suche dort, statt bei
+     * Einblendungen ab [fromMs] (vor [untilMs]) in zeitlicher Reihenfolge, die [wanted] erfüllen. Mit [untilMs] endet die Suche dort, statt bei
      * jedem Aufruf alle restlichen Zeilen des Films unter der Sperre zu prüfen (lief alle 250 ms im Hauptthread).
      */
     fun upcoming(format: Format, fromMs: Long, limit: Int, untilMs: Long = Long.MAX_VALUE, wanted: (Entry) -> Boolean): List<Entry> {

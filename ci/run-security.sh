@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Läuft im gestarteten Emulator: Was die App speichert, ist nicht lesbar (auch nach dem Update von der Vorversion), beim Schließen
-# verschwinden die Spuren, und ohne VPN geht nichts hinaus. Mit „vpn“ als Angabe nur der letzte Punkt (für ein neueres Android).
+# verschwinden die Spuren, ein Ausfall des Schlüsselspeichers kostet keine Daten, und ohne VPN geht nichts hinaus. Mit „vpn“ als Angabe
+# nur die letzten beiden Punkte (für ein neueres Android).
 set -x
 mkdir -p ci-sicher
 adb wait-for-device
@@ -38,9 +39,46 @@ vpn() {
   grep -q "> 203\.0\.113\.60\.81:" "ci-sicher/leitung$1.txt" && grep -q "gegenprobe\.example" "ci-sicher/leitung$1.txt" || { echo "::error::Der Mitschnitt der Leitung funktioniert nicht"; status=1; }
   if [ -n "$own" ]; then echo "::error::Beim Ausfall des VPN ging etwas daran vorbei"; status=1; fi
 }
+# Der Schlüsselspeicher des Geräts antwortet beim Start nicht: Die App muss warten, ohne eine einzige Datei anzufassen, und danach mit allen
+# Daten aufgehen. Bis 0.75.0 legte sie einen neuen Schlüssel an und war leer.
+keystore() {
+  local service=keystore data=/data/data/de.ayutv before after front
+  adb root; sleep 2; adb wait-for-device
+  [ -n "$(adb shell getprop init.svc.keystore2)" ] && service=keystore2
+  files() { adb shell "find $data/databases $data/files $data/shared_prefs -type f | sort | xargs md5sum"; }
+  front() { adb shell dumpsys activity activities | grep -m1 -oE "(mResumedActivity|topResumedActivity).*" | grep -oE "de\.ayutv/[A-Za-z.]+"; }
+  run "schluessel_anlegen$1" 300 DataAtRestTest "Daten für die Prüfung des Schlüsselspeichers ließen sich nicht anlegen" -e schritt anlegen
+  adb shell am force-stop de.ayutv
+  before=$(files)
+  adb logcat -c
+  adb shell stop $service
+  adb shell am start -n de.ayutv/.MainActivity
+  for _ in $(seq 40); do sleep 1; [ "$(front)" = de.ayutv/.KeyWaitActivity ] && break; done
+  front=$(front); sleep 5; after=$(files)
+  { set +x; } 2>/dev/null
+  adb exec-out screencap -p > "ci-sicher/schluessel$1.png"
+  echo "Schlüsselspeicher aus: $front, $(echo "$before" | wc -l) Dateien"
+  [ "$front" = de.ayutv/.KeyWaitActivity ] || { echo "::error::Schlüsselspeicher antwortet nicht: Der Hinweis fehlt"; status=1; }
+  [ -n "$before" ] && [ "$before" = "$after" ] || { echo "::error::Schlüsselspeicher antwortet nicht: Die App hat Dateien verändert"; diff <(echo "$before") <(echo "$after"); status=1; }
+  set -x
+  adb shell start $service
+  for _ in $(seq 40); do sleep 1; [ "$(front)" = de.ayutv/.MainActivity ] && break; done
+  [ "$(front)" = de.ayutv/.MainActivity ] || { echo "::error::Schlüsselspeicher wieder da: Die App geht nicht von selbst auf"; status=1; }
+  adb logcat -d -v time > "ci-sicher/logcat_schluessel$1.txt" 2>&1 || true
+  run "schluessel_pruefen$1" 300 DataAtRestTest "Nach einem Ausfall des Schlüsselspeichers fehlen Daten" -e schritt pruefen
+  # Der Hauptschlüssel liegt zweimal da: Ist eine Fassung weg, gilt die andere.
+  run "schluessel_anlegen2$1" 300 DataAtRestTest "Daten für die zweite Fassung des Schlüssels ließen sich nicht anlegen" -e schritt anlegen
+  adb shell am force-stop de.ayutv
+  adb shell rm $data/shared_prefs/db_key.xml
+  run "schluessel_kopie$1" 300 DataAtRestTest "Ohne die erste Fassung des Schlüssels fehlen Daten" -e schritt pruefen
+  # Ist er für immer verloren, geht die App leer auf und räumt weg, was niemand mehr öffnen kann.
+  run "schluessel_verlieren$1" 300 DataAtRestTest "Der Schlüssel ließ sich nicht löschen" -e schritt verlieren
+  run "schluessel_verloren$1" 300 DataAtRestTest "Ohne den Schlüssel startet die App nicht, oder Unlesbares bleibt liegen" -e schritt verloren
+}
 if [ "$1" = vpn ]; then
   adb install -r app/build/outputs/apk/debug/app-debug.apk
   adb install -r "$test_apk"
+  keystore -neu
   vpn -neu
   exit $status
 fi
@@ -60,5 +98,6 @@ run ablage 300 DataAtRestTest "Gespeicherte Daten sind lesbar"
 run spuren 400 TracesTest "Beim Schließen bleiben Spuren"
 run fenster 200 PrivateWindowTest "Der Passwort-Manager des Geräts sieht die Felder der App"
 run tunnel 400 TunnelTest "Eigener VPN-Tunnel klappt nicht"
+keystore ""
 vpn ""
 exit $status

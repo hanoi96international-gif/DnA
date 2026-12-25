@@ -3,6 +3,9 @@ package de.ayutv.ui.home
 import de.ayutv.data.attempt
 import de.ayutv.ui.components.focusNow
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.foundation.layout.Arrangement
@@ -78,6 +81,10 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
     val recordings by container.recordings.all.collectAsStateWithLifecycle()
     var pendingDelete by remember { mutableStateOf<String?>(null) }
     var pickingProfile by remember { mutableStateOf(false) }
+    // ▶ oder OK auf „Start“ in der Leiste führt zum großen Vorschlag, nicht zum Profil-Knopf ganz rechts in derselben Höhe. Fehlt das VPN,
+    // zuerst zu dessen Hinweis: Ohne es geht sonst nichts.
+    val playFocus = remember { FocusRequester() }
+    val vpnFocus = remember { FocusRequester() }
     // Nach der Auswahl zurück auf den Profil-Knopf (sonst sprang der Fokus in die Seitenleiste).
     val profileFocus = remember { FocusRequester() }
     var profileClosed by remember { mutableIntStateOf(0) }
@@ -220,7 +227,11 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(28.dp),
     ) {
         item(key = "header", contentType = "header") {
-            Row(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier.fillMaxWidth().focusProperties {
+                    onEnter = { if (requestedFocusDirection == FocusDirection.Right && !vpnFocus.focusNow()) playFocus.focusNow() }
+                }.focusGroup(),
+            ) {
                 Column(Modifier.weight(1f)) {
                     Text(greeting(minute), style = MaterialTheme.typography.headlineMedium)
                     Text(
@@ -228,7 +239,7 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
                         style = MaterialTheme.typography.bodyMedium, color = AyuColors.TextSecondary,
                     )
                     SyncBanner(sync)
-                    de.ayutv.ui.components.VpnBanner(Modifier.padding(top = 8.dp))
+                    de.ayutv.ui.components.VpnBanner(Modifier.padding(top = 8.dp).focusRequester(vpnFocus))
                     de.ayutv.ui.components.UpdateBanner(Modifier.padding(top = 8.dp))
                 }
                 ProfileChip(Modifier.focusRequester(profileFocus)) { pickingProfile = true }
@@ -238,7 +249,7 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
         }
 
         if (spotlights.isNotEmpty()) {
-            item(key = "spotlight", contentType = "spotlight") { SpotlightCarousel(spotlights) }
+            item(key = "spotlight", contentType = "spotlight") { SpotlightCarousel(spotlights, Modifier.focusRequester(playFocus)) }
         }
 
         if (liveSport.isNotEmpty()) {
@@ -520,17 +531,11 @@ private fun greeting(now: Long): String = when (java.util.Calendar.getInstance()
 }
 
 /**
- * Große Kachel oben wie ein Kino-Plakat: das Bild (Poster oder Sendungsbild) füllt die ganze Kachel, von links legt
- * sich ein dunkler Verlauf darüber, darauf Kennzeichen, großer Titel, Untertitel, Fortschritt und „Abspielen“. Ohne Bild
- * steht das Senderlogo rechts in einem weichen Lichtkegel der Akzentfarbe. Ein einziges Bild, keine Überblendung:
- * kostet beim Scrollen nichts.
- */
-/**
  * Mehrere Titelbilder nacheinander: wechselt alle 9 Sekunden, solange die Kachel nicht gewählt ist; gewählt blättern
  * ◀ ▶ (◀ auf dem ersten Bild geht wie gewohnt zur Seitenleiste). Punkte unten zeigen, wie viele es gibt.
  */
 @Composable
-private fun SpotlightCarousel(spots: List<Spotlight>) {
+private fun SpotlightCarousel(spots: List<Spotlight>, modifier: Modifier = Modifier) {
     var index by remember { mutableStateOf(0) }
     var focused by remember { mutableStateOf(false) }
     val count = spots.size
@@ -545,7 +550,7 @@ private fun SpotlightCarousel(spots: List<Spotlight>) {
         }
     }
     androidx.compose.foundation.layout.Box(
-        Modifier.fillMaxWidth()
+        modifier.fillMaxWidth()
             .onFocusChanged { focused = it.hasFocus }
             .onPreviewKeyEvent { event ->
                 if (count < 2 || event.nativeKeyEvent.action != android.view.KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
@@ -577,6 +582,12 @@ private fun SpotlightCarousel(spots: List<Spotlight>) {
     }
 }
 
+/**
+ * Große Kachel oben wie ein Kino-Plakat: das Bild (Poster oder Sendungsbild) füllt die ganze Kachel, von links legt
+ * sich ein dunkler Verlauf darüber, darauf Kennzeichen, großer Titel, Untertitel, Fortschritt und „Abspielen“. Ohne Bild
+ * steht das Senderlogo rechts in einem weichen Lichtkegel der Akzentfarbe. Ein einziges Bild, keine Überblendung:
+ * kostet beim Scrollen nichts.
+ */
 @Composable
 private fun SpotlightCard(spot: Spotlight) {
     val context = coil3.compose.LocalPlatformContext.current

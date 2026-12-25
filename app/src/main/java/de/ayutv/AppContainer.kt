@@ -116,7 +116,6 @@ class AppContainer(val context: Context) {
         }
     }
 
-    /** Spiele der gefolgten Vereine als Erinnerungen vormerken (nach jedem TV-Guide-Update). */
     /** Läuft gerade ein Sender oder Film im Player? */
     val watching: Boolean get() = foreground?.get().let { it is de.ayutv.player.PlayerActivity }
 
@@ -137,6 +136,7 @@ class AppContainer(val context: Context) {
         refreshTeamReminders()
     }
 
+    /** Spiele der gefolgten Vereine als Erinnerungen vormerken (nach jedem TV-Guide-Update). */
     suspend fun refreshTeamReminders() {
         runCatching {
             val current = settings.current()
@@ -149,10 +149,10 @@ class AppContainer(val context: Context) {
         // SOCKS5 mit Anmeldung: Java holt die Zugangsdaten über den systemweiten Authenticator.
         java.net.Authenticator.setDefault(AppProxy.socksAuthenticator)
         de.ayutv.data.net.SecureTunnel.install(context, scope) { http.connectionPool.evictAll() }
-        de.ayutv.data.net.DeviceVpn.install(context, scope) { long ->
+        de.ayutv.data.net.DeviceVpn.install(context, scope) { catchUp ->
             http.connectionPool.evictAll()
             // Was ohne VPN nicht ging (Senderliste, TV-Guide), jetzt nachholen.
-            if (long && de.ayutv.data.net.DeviceVpn.required) scope.launch { runCatching { syncWhenIdle(10_000) } }
+            if (catchUp) scope.launch { runCatching { syncWhenIdle(10_000) } }
         }
         val servers = context.securePrefs("secure_hosts")
         scope.launch(Dispatchers.IO) {

@@ -85,6 +85,7 @@ sourceSets {
             "de/ayutv/data/net/SpeedStats.kt",
             "de/ayutv/data/net/SecureNet.kt",
             "de/ayutv/data/net/ProviderTls.kt",
+            "de/ayutv/data/net/HomeNetwork.kt",
             "de/ayutv/data/net/DlnaCast.kt",
             "de/ayutv/data/net/DlnaRelay.kt",
             // Von DlnaRelay benutzt (umverpackte Filme; die native Bibliothek gibt es nur in der Android-App).

@@ -2,7 +2,7 @@
 
 package de.ayutv.player
 
-import de.ayutv.data.security.readSealedLines
+import de.ayutv.data.security.sealedLines
 import de.ayutv.data.security.readSealed
 import de.ayutv.data.security.writeSealed
 import de.ayutv.data.security.securePrefs
@@ -874,7 +874,6 @@ class PlayerActivity : ComponentActivity() {
     val engineLabel: String
         get() = "DNA Player · DNA Engine" + (dna?.videoDecoderName?.let { " · $it" } ?: "")
 
-    /** Player mit anderer Decoder-Konfiguration neu aufbauen und an derselben Stelle weiterspielen. */
     /**
      * Handy ab Android 12: Media3 dekodiert dort von sich aus asynchron, und genau so sind die Hardware-Decoder
      * (MediaTek im Xiaomi 11T, Snapdragon, Exynos) für 4K HEVC/HDR getestet. Der erzwungene langsame Modus führte beim
@@ -885,6 +884,7 @@ class PlayerActivity : ComponentActivity() {
         hasTouchscreen() && Build.VERSION.SDK_INT >= 31 &&
             !securePrefs(DECODER_PREFS).getBoolean(PHONE_ASYNC_BROKEN, false)
 
+    /** Player mit anderer Decoder-Konfiguration neu aufbauen und an derselben Stelle weiterspielen. */
     private fun rebuildPlayer(
         asyncDecoding: Boolean = asyncDecodingActive,
         forcePcm: Boolean = forcePcmActive,
@@ -1910,7 +1910,7 @@ class PlayerActivity : ComponentActivity() {
         container.scope.launch(Dispatchers.IO) {
             runCatching {
                 synchronized(de.ayutv.data.parse.WatchLog) {
-                    val lines = if (file.isFile) file.readSealedLines() else emptyList()
+                    val lines = file.sealedLines()
                     file.writeSealed(de.ayutv.data.parse.WatchLog.append(lines, entry, System.currentTimeMillis()).joinToString("\n") + "\n")
                 }
             }
@@ -2710,7 +2710,6 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
-    /** Eingebettete Untertitel, die Text enthalten (keine Bild-Untertitel), bevorzugt Englisch. */
     /**
      * Eingebettete Spur, die sich am besten übersetzen lässt: vollständige vor erzwungenen (die nur
      * fremdsprachige Stellen zeigen), Englisch zuerst (direkte Modelle, beste Qualität), Text vor
@@ -3909,10 +3908,6 @@ class PlayerActivity : ComponentActivity() {
     var autoSwitched by mutableStateOf<Int?>(null); private set
 
     /**
-     * Sprache, für die im Menü zwischen OpenSubtitles und Übersetzung gewählt werden kann (nur Filme mit
-     * übersetzbarer eingebetteter Spur).
-     */
-    /**
      * Sprache, für die das Menü die Wahl der Quelle zeigt: OpenSubtitles (menschlich übersetzt) oder Übersetzung
      * (DeepL bzw. Gerät) – der Spur des Films oder, ohne eigene Spur, einer Datei in anderer Sprache (meist Englisch).
      */
@@ -4506,7 +4501,6 @@ class PlayerActivity : ComponentActivity() {
     private var speechRounds = 0
     @Volatile private var speechCpuMs = 0L
 
-    /** Rechnung der Ausrichtung am Ton: auf dem Thread für Nebenarbeit, Rechenzeit fürs Wiedergabe-Protokoll mitzählen. */
     /** Gegenprobe zum Datei-Hash (siehe [SpeechRecheck.HashCheck]): Zeigt der Ton sicher eine andere Lage, gilt der Ton. */
     private suspend fun checkHashBySpeech(position: Long, playedMs: Long) {
         if (playedMs >= SpeechRecheck.HASH_GIVE_UP_MS || aheadSpeech.tooSlow) { hashProven = true; return }
@@ -4547,6 +4541,7 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
+    /** Rechnung der Ausrichtung am Ton: auf dem Thread für Nebenarbeit, Rechenzeit fürs Wiedergabe-Protokoll mitzählen. */
     private suspend fun <T> speechWork(block: () -> T): T = withContext(SideWork.dispatcher) {
         val start = SystemClock.currentThreadTimeMillis()
         try {
@@ -4756,13 +4751,13 @@ class PlayerActivity : ComponentActivity() {
     /** Letzter Grund, warum Untertitel aus dem Internet nicht geladen werden konnten (steht im Untertitel-Menü). */
     var lastOnlineProblem by mutableStateOf<String?>(null); private set
 
-    /** Fehler von OpenSubtitles verständlich machen, vor allem das Tageslimit. */
     /** Untertitel-Ereignis ins Protokoll und in den Fehlerbericht. */
     private fun subLog(message: String, routine: Boolean = false) {
         Log.i(SUBTITLE_TAG, message)
         de.ayutv.data.repo.SubtitleJournal.add(message, routine)
     }
 
+    /** Fehler von OpenSubtitles verständlich machen, vor allem das Tageslimit. */
     private fun describeOnlineProblem(error: Throwable): String {
         val text = error.message.orEmpty()
         Log.w(SUBTITLE_TAG, "OpenSubtitles: $text")
@@ -5296,11 +5291,6 @@ class PlayerActivity : ComponentActivity() {
     }
 
     /**
-     * Den laufenden Sender bzw. Film auf [renderer] abspielen. Erst direkt (der Fernseher holt den Stream selbst, das
-     * Handy ist frei); prüft, ob er wirklich abspielt. Geht das nicht (Anbieter nur über den Proxy erreichbar, verlangt
-     * die Kennung der App, Format), leitet das Handy den Stream im WLAN weiter.
-     */
-    /**
      * Weiterleitung über das Handy (Proxy der App): Das Handy darf in den Standby (Bildschirm aus), die Weiterleitung
      * läuft als Dienst weiter. Manche Handys (Samsung, Xiaomi …) beenden Apps im Standby trotzdem, um Akku zu sparen –
      * einmal anbieten, DnA-TV davon auszunehmen.
@@ -5352,6 +5342,10 @@ class PlayerActivity : ComponentActivity() {
     private val subtitlesAligned: Boolean
         get() = externalCues.isEmpty() || externalExact || subtitleAutoSynced || syncedBySpeech || syncedByReference || elasticTiming != null
 
+    /**
+     * Den laufenden Sender bzw. Film auf [renderer] abspielen: immer über das Handy, das den Stream im WLAN weiterreicht. Selbst abholen
+     * darf ihn der Fernseher nicht, sonst kennte er die Zugangsdaten und verbände sich an Proxy und VPN vorbei.
+     */
     fun castTo(renderer: de.ayutv.data.net.DlnaCast.Renderer, switching: Boolean = false) {
         // Film mit geladenen Untertiteln, noch nicht angepasst: erst hier fertig anpassen (der Film läuft so lange
         // normal auf dem Handy weiter, höchstens 30 s), dann übertragen – mit der richtigen Zeitlage. So muss beim
@@ -6500,10 +6494,6 @@ class PlayerActivity : ComponentActivity() {
 
     // ---------------------------------------------------------------- Chromecast (Handy)
 
-    /**
-     * 📺 auf dem Handy: auf einen Fernseher übertragen – einen Fire TV (oder anderen Fernseher) mit DnA-TV im selben
-     * WLAN, oder einen Chromecast / Google-TV (nur mit Google-Play-Diensten). Fire TV kann kein Chromecast.
-     */
     /** Nur auf Handy/Tablet: Ein Fernseher spielt nicht auf einem anderen Fernseher ab (auch wenn er einen Touchscreen meldet). */
     val castAvailable: Boolean by lazy { hasTouchscreen() && !de.ayutv.ui.apps.AppLauncher.isTv(this) }
     /** Name des Fernsehers, auf dem gerade gespielt wird. */
@@ -6537,6 +6527,10 @@ class PlayerActivity : ComponentActivity() {
     /** Fernbedienung: auf einen anderen Fernseher wechseln (Auswahl, auch wenn einer zuletzt benutzt wurde). */
     fun chooseOtherTv() = toggleCast(choose = true)
 
+    /**
+     * 📺 auf dem Handy: auf einen Fernseher übertragen – einen Fire TV (oder anderen Fernseher) mit DnA-TV im selben
+     * WLAN, oder einen Chromecast / Google-TV (nur mit Google-Play-Diensten). Fire TV kann kein Chromecast.
+     */
     fun toggleCast(choose: Boolean = false) {
         // Bildschirm wird gespiegelt: zuerst anbieten, das Spiegeln zu beenden (sonst gab es dafür keine Option).
         if (!choose && castingTo == null && castTarget == null) mirrorDisplay?.let { display ->
@@ -6847,11 +6841,13 @@ class PlayerActivity : ComponentActivity() {
         container.scope.launch { container.settings.update { it.copy(loudnessLevel = on) } }
     }
 
-    /** Bildrate anpassen – bei „nur Filme“ nicht im Live-TV (Beamer: kein Schwarzbild beim Umschalten). */
     /** „Fest 50 Hz“: Der Fernseher bleibt immer bei 50 Hz, die Bildrate von Sender oder Film spielt keine Rolle. */
     private val afrFixed: Boolean get() = settings.matchFrameRate && settings.frameRateFixed50 && !settings.frameRateFilmsOnly
 
-    /** Bildwiederholrate richtet sich nach dem laufenden Sender/Film (schonend, siehe FrameRatePolicy). */
+    /**
+     * Bildwiederholrate richtet sich nach dem laufenden Sender/Film (schonend, siehe FrameRatePolicy). Bei „nur Filme“ nicht im Live-TV
+     * (Beamer: kein Schwarzbild beim Umschalten).
+     */
     private val afrActive: Boolean get() = settings.matchFrameRate && !afrFixed && !(isLive && settings.frameRateFilmsOnly)
 
     /**
@@ -8220,13 +8216,13 @@ class PlayerActivity : ComponentActivity() {
         private const val DROP_WINDOW_MS = 10 * 60_000L
         /** Angenommene Dauer einer Einblendung ohne bekanntes Ende (Live-Übersetzung, Zeilen überspringen). */
         private const val ASSUMED_LINE_MS = 3_000L
-        /** Vorlauf der Übersetzung: so viel Film wird vorab übersetzt, höchstens so lange angehalten. */
         /** Größe des Player-Vorrats beim letzten Start (MB), für den Kurzbericht. */
         @Volatile @JvmStatic var lastBufferBudgetMb = 0
+        /** Vorlauf der Übersetzung: so viel Film wird vorab übersetzt, höchstens so lange angehalten. */
         private const val PREROLL_WINDOW_MS = 60_000L
+        private const val PREROLL_MAX_MS = 40_000L
         /** Ab so einem Sprung gilt der Vorlauf nicht mehr (kleinere: dieselbe Stelle neu geladen). */
         private const val PREROLL_SEEK_JUMP_MS = 1_000L
-        private const val PREROLL_MAX_MS = 40_000L
         /** So oft wird ein hängender Übersetzer neu gestartet, bevor die Spur im Original bleibt. */
         private const val MAX_TRANSLATOR_RESTARTS = 2
         /** So viele Zeilen gehen höchstens in eine Anfrage an einen Übersetzer im Internet (DeepL erlaubt 50). */
