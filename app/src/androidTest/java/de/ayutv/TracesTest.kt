@@ -63,6 +63,9 @@ class TracesTest {
         app.securePrefs("traces").edit().putBoolean("owed", true).commit()
         ActivityScenario.launch(MainActivity::class.java).use {
             assertTrue("nicht nachgeholt: ${left()}", waitFor(20) { left().none { it.startsWith("timeshift").not() } })
+            // Und es kommt nichts wieder (der Bericht über einen Absturz entsteht beim Start aus dem alten Protokoll).
+            Thread.sleep(3_000)
+            assertTrue("wieder da: ${left()}", left().none { it.startsWith("timeshift").not() })
             runBlocking { assertNotNull("„Weiter schauen“ ist weg", app.container.db.history().byKey(film)) }
 
             // Nur kurz weg: nichts löschen.

@@ -38,13 +38,15 @@ class Traces(private val context: Context, private val container: AppContainer, 
     private val prefs by lazy { context.securePrefs("traces") }
     private val lock = Mutex()
     private var pending: Job? = null
+    @Volatile private var away = false
 
     /** Die App ist nicht mehr zu sehen. */
     fun hidden() {
+        away = true
         pending?.cancel()
         pending = container.scope.launch(Dispatchers.IO) {
             if (!container.settings.current().wipeOnClose) return@launch
-            prefs.edit().putBoolean(OWED, true).commit()
+            lock.withLock { prefs.edit().putBoolean(OWED, true).commit() }
             runCatching {
                 WorkManager.getInstance(context).enqueueUniqueWork(
                     WORK, ExistingWorkPolicy.REPLACE, OneTimeWorkRequestBuilder<Sweep>().setInitialDelay(2, TimeUnit.MINUTES).build(),
@@ -58,14 +60,24 @@ class Traces(private val context: Context, private val container: AppContainer, 
 
     /** Die App ist wieder da. Beim allerersten Mal nach dem Start: nachholen, was beim letzten Schließen nicht mehr ging. */
     fun shown() {
+        away = false
         pending?.cancel()
-        val first = !caughtUp
-        caughtUp = true
         pending = container.scope.launch(Dispatchers.IO) {
             runCatching { WorkManager.getInstance(context).cancelUniqueWork(WORK) }
-            if (!prefs.getBoolean(OWED, false)) return@launch
-            if (first && container.settings.current().wipeOnClose) lock.withLock { wipe(context, container, timeshift = false) }
-            prefs.edit().putBoolean(OWED, false).commit()
+            catchUp()
+            lock.withLock { if (!away) prefs.edit().putBoolean(OWED, false).commit() }
+        }
+    }
+
+    /**
+     * Einmal nach dem Start nachholen, was beim letzten Schließen nicht mehr ging. Danach darf die App wieder ansehen, was vom letzten Mal
+     * übrig ist: Der Bericht über einen Absturz entsteht aus dem alten Protokoll. Ohne dieses Warten lag er manchmal nach dem Löschen wieder da.
+     */
+    suspend fun catchUp() = withContext(Dispatchers.IO) {
+        lock.withLock {
+            if (caughtUp) return@withContext
+            if (prefs.getBoolean(OWED, false) && container.settings.current().wipeOnClose) wipe(context, container, timeshift = false)
+            caughtUp = true
         }
     }
 

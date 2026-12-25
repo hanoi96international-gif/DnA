@@ -57,6 +57,8 @@ class MainActivity : ComponentActivity() {
         // Hauptthreads: Dafür liest die App das Systemprotokoll bzw. die Stapel aller Threads – auf dem Fire TV teils Sekunden.
         if (savedInstanceState == null) lifecycleScope.launch(BackgroundErrors.handler) {
             val app = applicationContext
+            // Erst löschen, was vom letzten Schließen noch offen ist, sonst entstünde der Bericht aus schon fälligen Spuren.
+            runCatching { (app as AyuApp).traces.catchUp() }
             val report = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 CrashReport.takePending(app)?.also { de.ayutv.data.Diagnostics.saveCrash(app, it) }
             } ?: return@launch
