@@ -3,6 +3,7 @@
 unregelmäßigen Abständen, dazu leises Raumrauschen. Legt im aktuellen Ordner an:
   gesprochen.mkv          ohne eigene Untertitel
   gesprochen_spur.mkv     mit eingebetteter englischer Spur, deren Zeiten genau stimmen
+  gesprochen_ohne_angabe.mkv  mit eingebetteter deutscher Spur ohne Namen und Sprachkürzel
   untertitel/genau.srt    die Zeiten im Film
   untertitel/versatz.srt  4,3 s zu spät (andere Fassung)
   untertitel/schnitt.srt  2 s zu spät, nach einer fehlenden Szene 6 s zu früh
@@ -78,5 +79,7 @@ subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "test
                 "gesprochen.mkv"], check=True)
 subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", "gesprochen.mkv", "-i", "untertitel/spur.srt", "-map", "0", "-map", "1", "-c", "copy",
                 "-c:s", "srt", "-metadata:s:s:0", "language=eng", "gesprochen_spur.mkv"], check=True)
+subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", "gesprochen.mkv", "-i", "untertitel/genau.srt", "-map", "0", "-map", "1", "-c", "copy",
+                "-c:s", "srt", "gesprochen_ohne_angabe.mkv"], check=True)
 os.remove("gesprochen.wav")
 print(f"Gesprochener Film: {TOTAL} s, {len(lines)} Zeilen")

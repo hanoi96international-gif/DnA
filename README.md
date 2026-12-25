@@ -88,7 +88,7 @@ DnA-TV ist ein reiner Player. Sender, Filme und Serien kommen aus deinem eigenen
 - **Halbbilder flüssig:** 1080i-Sendungen (50 Halbbilder je Sekunde) werden auf der Grafikkarte zu 50 Vollbildern umgerechnet.
 - **Ton:** Dolby Digital und Dolby Digital Plus werden an Soundbar oder Receiver durchgereicht, sonst im Gerät dekodiert; hängt ein Weg, wechselt DnA-TV automatisch auf den nächsten.
 - **Auf den Fernseher:** Übertragung an LG-Fernseher (webOS), DLNA-Fernseher und Fernseher mit DnA-TV; beim Umschalten prüft das Handy, ob der Fernseher folgt.
-- **Untertitel automatisch passend:** Untertitel aus dem Internet werden an den eigenen Untertiteln des Films (sofort beim Laden) oder am Ton ausgerichtet, die Übereinstimmung wird in Prozent angezeigt. Eine Datei zu einem anderen Film fällt gleich auf und wird ersetzt; Spuren, die nur Schilder oder Lieder zeigen, zählen nicht als Vorlage. Passt keine Datei, wird übersetzt.
+- **Untertitel automatisch passend:** Untertitel aus dem Internet werden an den eigenen Untertiteln des Films (sofort beim Laden) oder am Ton ausgerichtet, die Übereinstimmung wird in Prozent angezeigt. Eine Datei zu einem anderen Film fällt gleich auf und wird ersetzt; Spuren, die nur Schilder oder Lieder zeigen, zählen nicht als Vorlage. Hat der Film selbst Untertitel in der gewünschten Sprache, nennt sie aber nicht, erkennt die App sie an den ersten Zeilen und zeigt sie direkt. Passt keine Datei, wird übersetzt.
 
 ### Weitere Verbesserungen
 

@@ -2498,6 +2498,11 @@ class PlayerActivity : ComponentActivity() {
         val label = Languages.label(language)
         subtitleJob?.cancel()
         subtitleJob = lifecycleScope.launch {
+            if (request != null && chosen != PlayerMemory.SOURCE_FILE && recognizeTextTrack(language)) {
+                selectTextLanguage(language)
+                subtitleStatus = "Untertitel: $label"
+                return@launch
+            }
             // 2. Eingebettete Untertitel einer anderen Sprache übersetzen (auch Bild-Untertitel per Texterkennung), wenn
             //    so gewählt oder für diesen Film schon entschieden, und bei Sendern. Englisch geht vor (direkte Modelle).
             //    Kurzer Vorlauf: Die erste Minute wird übersetzt, bevor es weitergeht.
@@ -2667,7 +2672,7 @@ class PlayerActivity : ComponentActivity() {
         }
         return candidates.sortedWith(
             compareBy<Pair<Tracks.Group, Int>> { (g, i) -> g.getTrackFormat(i).isForcedSubtitle() }
-                .thenBy { (g, i) -> Languages.normalize(g.getTrackFormat(i).language) != "en" }
+                .thenBy { (g, i) -> textLanguage(g.getTrackFormat(i)) != "en" }
                 .thenBy { (g, i) -> g.getTrackFormat(i).isBitmapSubtitle() }
                 .thenBy { (g, i) -> g.getTrackFormat(i).isSdhSubtitle() }
         ).firstOrNull()
@@ -2679,10 +2684,30 @@ class PlayerActivity : ComponentActivity() {
 
     /** Vollständige Spur in [language] (erzwungene Untertitel zählen nicht, sie zeigen nur einzelne Stellen). */
     private fun fullTextTrack(language: String): Pair<Tracks.Group, Int>? = textTracks()
-        .filter { (g, i) -> Languages.normalize(g.getTrackFormat(i).language) == Languages.normalize(language) && !g.getTrackFormat(i).isForcedSubtitle() }
+        .filter { (g, i) -> g.getTrackFormat(i).let { textLanguage(it) == Languages.normalize(language) && !it.isForcedSubtitle() } }
         .minByOrNull { (g, i) -> if (g.getTrackFormat(i).isSdhSubtitle()) 1 else 0 }
 
     private fun hasTextTrack(language: String): Boolean = fullTextTrack(language) != null
+
+    /** Sprache der Spur laut Datei, sonst an ihren Zeilen erkannt. */
+    private fun textLanguage(format: Format): String? = Languages.normalize(format.language) ?: embedded?.recognizedLanguage(format)
+
+    /**
+     * Hinterlegte Untertitel ohne Sprachangabe („Spur 1“): an den ersten gelesenen Zeilen erkennen, ob sie in [language] sind. Früher
+     * suchte die App im Internet nach etwas, das im Film schon steckt. Ohne solche Spur wird nicht gewartet.
+     */
+    private suspend fun recognizeTextTrack(language: String): Boolean {
+        val unknown = textTracks().map { (g, i) -> g.getTrackFormat(i) }
+            .filter { Languages.normalize(it.language) == null && !it.isForcedSubtitle() && !it.isBitmapSubtitle() }
+        if (unknown.isEmpty()) return false
+        val started = SystemClock.elapsedRealtime()
+        while (!hasTextTrack(language)) {
+            if (unknown.all { textLanguage(it) != null } || SystemClock.elapsedRealtime() - started > RECOGNIZE_WAIT_MS) return false
+            delay(100)
+        }
+        subLog("Spur ohne Angabe als ${Languages.label(language)} erkannt nach ${SystemClock.elapsedRealtime() - started} ms")
+        return true
+    }
 
     private fun selectTextLanguage(language: String) {
         val p = player ?: return
@@ -2887,7 +2912,7 @@ class PlayerActivity : ComponentActivity() {
         val translator = translator()
         if (warmUpJob?.isActive == true || liveTranslateTarget != null || translator == null) return
         val target = settings.lastTranslationTarget.ifEmpty { return }
-        val source = bestTranslationSource()?.let { (g, i) -> Languages.normalize(g.getTrackFormat(i).language) } ?: return
+        val source = bestTranslationSource()?.let { (g, i) -> textLanguage(g.getTrackFormat(i)) } ?: return
         if (source == target || Translators.remote.isWarm(source, target)) return
         // Rechnet das Handy mit oder übersetzt DeepL, braucht der Fernseher das Modell nicht. Ist das DeepL-Kontingent
         // leer, übersetzt das Gerät: dann das Modell wie ohne DeepL vorab laden.
@@ -2924,7 +2949,7 @@ class PlayerActivity : ComponentActivity() {
         // Nur die Vorlage: Gemerkt wird die gewünschte Sprache. Sonst zeigte die nächste Folge die Spur in der Fremdsprache.
         selectTrack(group, index, remember = false)
         if (vod != null) memoryKey()?.let { key -> container.playerMemory.update(key) { it.copy(text = null, load = target) } }
-        liveSourceLanguage = Languages.normalize(format.language)
+        liveSourceLanguage = textLanguage(format)
         unlabelledTexts.clear()
         cueTranslations.clear()
         liveTranslateTarget = target
@@ -3031,6 +3056,13 @@ class PlayerActivity : ComponentActivity() {
                 { it.startMs !in aheadTranslations && (it.text != null || it.image != null) }
             while (true) {
                 val store = embedded ?: break
+                // Spur ohne Angabe, erst jetzt erkannt: Sie ist schon in der gewünschten Sprache und braucht keine Übersetzung.
+                if (store.recognizedLanguage(format) == target) {
+                    subLog("Spur ohne Angabe ist schon ${Languages.label(target)} – keine Übersetzung nötig")
+                    stopLiveTranslation()
+                    subtitleStatus = "Untertitel: ${Languages.label(target)}"
+                    return@launch
+                }
                 val position = player?.currentPosition ?: 0L
                 // Kommt das Gerät nicht hinterher, die Zeilen überspringen, die vorbei wären, bevor ihre
                 // Übersetzung fertig ist: lieber jede zweite Zeile übersetzt als jede zu spät (dann bliebe alles im Original).
@@ -8161,6 +8193,8 @@ class PlayerActivity : ComponentActivity() {
         private const val PREPARED_MIN_LINES = 10
         /** DeepL: So lange bleibt eine noch nicht übersetzte Zeile leer, bevor das Original erscheint. */
         private const val ONLINE_HOLD_MS = 1_500L
+        /** So lange höchstens auf die ersten Zeilen einer Spur ohne Sprachangabe warten (der Player liest 30–60 s voraus). */
+        private const val RECOGNIZE_WAIT_MS = 3_000L
         /** DeepL: Ab so einem Sprung gibt es an der neuen Stelle einen kurzen Vorlauf. */
         private const val ONLINE_SEEK_JUMP_MS = 5_000L
         private const val DROP_WARN_COUNT = 3

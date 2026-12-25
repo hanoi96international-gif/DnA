@@ -126,6 +126,22 @@ internal object NalUnits {
     fun isKeyframe(codec: Codec, data: ByteArray): Boolean = TsDemuxer.isKeyframe(codec, data)
 }
 
+/**
+ * Sprache aus dem Namen einer Spur („Deutsch“, „German (Forced)“), wenn die Datei kein Sprachkürzel nennt.
+ * null, wenn keine oder mehr als eine genannt ist.
+ */
+internal fun languageFromName(name: String?): String? =
+    name?.lowercase()?.split(NO_LETTERS)?.mapNotNullTo(HashSet()) { LANGUAGE_NAMES[it] }?.singleOrNull()
+
+private val NO_LETTERS = Regex("[^\\p{L}]+")
+private val LANGUAGE_NAMES = mapOf(
+    "de" to "deutsch german ger deu", "en" to "englisch english eng", "fr" to "französisch french français francais",
+    "es" to "spanisch spanish español espanol castellano", "it" to "italienisch italian italiano", "tr" to "türkisch turkish türkçe turkce",
+    "pl" to "polnisch polish polski", "ru" to "russisch russian русский", "nl" to "niederländisch dutch nederlands",
+    "pt" to "portugiesisch portuguese português portugues", "ar" to "arabisch arabic العربية", "ja" to "japanisch japanese 日本語",
+    "ko" to "koreanisch korean 한국어", "zh" to "chinesisch chinese 中文",
+).flatMap { (code, names) -> names.split(' ').map { it to code } }.toMap()
+
 /** Sprachkürzel aus Containern (ISO 639-2, „und“ = unbekannt) einheitlich. */
 internal fun normalizeLanguage(code: String?): String? {
     val c = code?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != "und" && it != "unk" } ?: return null

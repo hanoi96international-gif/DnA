@@ -274,7 +274,7 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         var type = 0
         var codecId = ""
         var private: ByteArray? = null
-        var language: String? = "eng" // Matroska-Standard, wenn nichts angegeben ist
+        var language: String? = null
         var bcp47: String? = null
         var name: String? = null
         var isDefault = true
@@ -381,7 +381,8 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
             }
         }
         if (number < 0) return null
-        val lang = normalizeLanguage(bcp47 ?: language)
+        // Ohne Angabe gilt nach Matroska Englisch. Heißt die Spur aber „Deutsch“, stimmt der Name.
+        val lang = normalizeLanguage(bcp47 ?: language) ?: languageFromName(name) ?: "en".takeIf { bcp47 == null && language == null }
         val track = buildTrack(
             number, type, codecId, private, lang, name, isDefault, forced, width, height, rate.toInt(), channels, bitDepth,
             hdr, codecDelayNs, seekPreRollNs, if (defaultDurationNs > 0) 1e9f / defaultDurationNs else 0f,

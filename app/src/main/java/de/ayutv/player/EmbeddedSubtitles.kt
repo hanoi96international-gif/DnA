@@ -9,6 +9,7 @@ import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.text.Cue
 import androidx.media3.common.util.UnstableApi
+import de.ayutv.data.Languages
 import java.util.TreeMap
 import java.util.concurrent.ConcurrentHashMap
 
@@ -55,6 +56,9 @@ class EmbeddedSubtitles(
         /** Zusammengeführt aus beidem, bei so vielen gelesenen Einblendungen. */
         var merged: List<Long> = emptyList()
         var mergedAt = -1
+        /** An den Texten erkannte Sprache (nur ohne Angabe in der Datei) und bei so vielen Einblendungen zuletzt versucht. */
+        var recognized: String? = null
+        var recognizedAt = 0
 
         /** Alle bekannten Startzeiten: die aus dem Verzeichnis und die gelesenen. */
         fun starts(): List<Long> {
@@ -93,6 +97,19 @@ class EmbeddedSubtitles(
 
     /** Bild-Untertitel (PGS, DVB, VobSub): ursprüngliches Format steht nach der Umwandlung in codecs. */
     internal fun isBitmap(format: Format) = format.codecs in BITMAP_TYPES || format.sampleMimeType in BITMAP_TYPES
+
+    /** Sprache einer Spur ohne Angabe, an den schon gelesenen Texten erkannt. null: (noch) nicht erkannt oder die Datei nennt sie. */
+    fun recognizedLanguage(format: Format): String? {
+        if (Languages.normalize(format.language) != null) return null
+        val track = find(format) ?: return null
+        synchronized(track) {
+            if (track.recognized == null && track.entries.size != track.recognizedAt && track.recognizedAt < RECOGNIZE_LINES) {
+                track.recognizedAt = track.entries.size
+                track.recognized = Languages.recognize(track.entries.values.asSequence().mapNotNull { it.text }.take(RECOGNIZE_LINES).toList())
+            }
+            return track.recognized
+        }
+    }
 
     /** Gibt es schon mitgelesene Einblendungen dieser Spur? */
     fun hasEntries(format: Format): Boolean = find(format)?.let { synchronized(it) { it.entries.isNotEmpty() } } == true
@@ -252,6 +269,7 @@ class EmbeddedSubtitles(
         fun trackKey(format: Format): String = format.id ?: format.language ?: "spur"
 
         private const val MAX_ENTRIES = 3_000
+        private const val RECOGNIZE_LINES = 60
         /** Näher beieinander: dieselbe Einblendung, einmal aus dem Verzeichnis und einmal gelesen. */
         private const val SAME_MS = 20L
         private const val OPEN_END_MS = 6_000L

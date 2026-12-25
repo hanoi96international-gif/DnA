@@ -36,6 +36,24 @@ class EmbeddedIndexTest {
     }
 
     @Test
+    fun trackWithoutLanguageIsRecognisedByItsLines() {
+        val store = EmbeddedSubtitles()
+        val lines = listOf("Wo ist mein Bruder?", "Er war gestern noch hier, das weiß ich genau.", "Wir müssen los, bevor es dunkel wird.",
+            "Das glaube ich dir nicht.", "Setz dich bitte und hör mir zu.")
+        val unnamed = track("a").buildUpon().setLanguage(null).build()
+        val named = track("b")
+        lines.forEachIndexed { i, text ->
+            assertEquals("nach $i Zeilen", null, store.recognizedLanguage(unnamed))
+            for (format in listOf(unnamed, named)) store.add(format, (i + 1) * 4_000_000L, 1_000_000, listOf(Cue.Builder().setText(text).build()))
+        }
+        assertEquals("de", store.recognizedLanguage(unnamed))
+        // Was die Datei nennt, gilt.
+        assertEquals(null, store.recognizedLanguage(named))
+        store.clear()
+        assertEquals(null, store.recognizedLanguage(unnamed))
+    }
+
+    @Test
     fun guessedTimesCanBeDropped() {
         val store = EmbeddedSubtitles()
         store.setIndex(track("a"), starts(1_000, 5_000, 9_000), sure = false)

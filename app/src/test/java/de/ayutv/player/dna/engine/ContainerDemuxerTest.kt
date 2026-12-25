@@ -182,6 +182,27 @@ class ContainerDemuxerTest {
     }
 
     @Test
+    fun trackNameTellsTheLanguageWhenTheFileDoesNot() {
+        val whole = resource("namen.mkv")
+        fun languages(file: ByteArray) = MkvDemuxer(SourceReader(ArrayByteSource(file), bufferSize = 4096)).init().tracks
+            .filter { it.codec.kind == Kind.TEXT }.map { it.language }
+        assertEquals(listOf("de", "en", "en", null), languages(whole))
+        // Ganz ohne Kürzel gilt nach Matroska Englisch, außer der Name nennt genau eine andere Sprache.
+        val bare = whole.copyOf()
+        for (i in 0 until bare.size - 6) {
+            if (String(bare, i, 6, Charsets.ISO_8859_1) == "\u0022\u00B5\u009D\u0082en") {
+                bare[i] = 0xEC.toByte()
+                bare[i + 1] = 0x84.toByte()
+            }
+        }
+        assertEquals(listOf("de", "de", "en", null), languages(bare))
+        assertEquals("de", languageFromName("GER SDH"))
+        assertEquals("fr", languageFromName("Français [Forced]"))
+        assertEquals(null, languageFromName("Untertitel 1"))
+        assertEquals(null, languageFromName(null))
+    }
+
+    @Test
     fun indexNamesEveryTextLineOfTheFilm() {
         for (name in listOf("texts_mkvmerge.mkv", "texts_ffmpeg.mkv", "texts.mp4")) {
             val r = read(name)

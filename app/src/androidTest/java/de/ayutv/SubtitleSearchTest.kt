@@ -1,6 +1,7 @@
 package de.ayutv
 
 import android.util.Log
+import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -190,6 +191,37 @@ class SubtitleSearchTest {
                 assertTrue("Ausgerichtet erst nach der ersten Zeile", scenario.read { it.player?.currentPosition ?: 0L } < 20_000)
             }
             assertTrue("$file: erst nach $ms ms", ms < 15_000)
+        }
+    }
+
+    @Test
+    fun ownTrackWithoutALanguageIsRecognised() {
+        // Der Film bringt deutsche Untertitel mit, nennt aber keine Sprache: gleich diese zeigen und nichts aus dem Internet holen.
+        offered = listOf("versatz")
+        downloads = 0
+        val request = VodRequest("test:vod:ohne-angabe", HistoryKind.VOD, "Testfilm (2020)", null, null, "$base/gesprochen_ohne_angabe.mkv")
+        ActivityScenario.launch<PlayerActivity>(PlayerActivity.vodIntent(app, request)).use { scenario ->
+            assertTrue("Film startet nicht", waitFor(40_000) { scenario.read { it.player?.playbackState } == Player.STATE_READY })
+            val started = System.currentTimeMillis()
+            scenario.onActivity { it.loadSubtitles("de") }
+            fun shown() = scenario.read { player -> player.player?.currentTracks?.groups.orEmpty().any { it.type == C.TRACK_TYPE_TEXT && it.isSelected } }
+            val found = waitFor(10_000) { shown() && scenario.read { it.subtitleStatus } == "Untertitel: Deutsch" }
+            Log.i(TAG, "ohne-angabe: erkannt=$found nach ${System.currentTimeMillis() - started} ms, geladen $downloads, Verlauf ${scenario.read { it.statusHistory.toList() }.takeLast(6)}")
+            assertTrue("Spur nicht erkannt", found)
+            var right = 0
+            var seen = 0
+            val end = System.currentTimeMillis() + 40_000
+            while (System.currentTimeMillis() < end) {
+                val (at, cue) = scenario.read { player -> player.player.let { (it?.currentPosition ?: 0L) to it?.currentCues?.cues?.joinToString(" ") { cue -> cue.text ?: "" } } }
+                truth.firstOrNull { at in it.start + 700..it.end - 500 }?.let {
+                    seen++
+                    if (cue?.replace('\n', ' ') == it.text) right++
+                }
+                Thread.sleep(200)
+            }
+            Log.i(TAG, "ohne-angabe: im Bild richtig $right von $seen")
+            assertTrue("Falsche Zeilen im Bild ($right von $seen richtig)", seen >= 5 && right * 10 >= seen * 9)
+            assertEquals("Dateien geladen", 0, downloads)
         }
     }
 
