@@ -103,6 +103,20 @@ class SubtitleSearchTest {
         Unit
     }
 
+    /** Mit DeepL (nachgestellt) als Übersetzer. */
+    private fun withDeepL(block: (FakeDeepL) -> Unit) {
+        val server = FakeDeepL()
+        de.ayutv.data.repo.Translators.deeplBase = server.url
+        translate(TranslationProvider.DEEPL)
+        runBlocking { app.container.settings.update { it.copy(deeplKey = "test:fx") } }
+        try {
+            block(server)
+        } finally {
+            de.ayutv.data.repo.Translators.deeplBase = null
+            server.close()
+        }
+    }
+
     private fun <T> ActivityScenario<PlayerActivity>.read(block: (PlayerActivity) -> T): T {
         var value: Result<T>? = null
         onActivity { value = Result.success(block(it)) }
@@ -198,15 +212,25 @@ class SubtitleSearchTest {
     }
 
     @Test
+    fun anotherHitReplacesTheTranslation() {
+        // Mit Übersetzer, und der beliebteste Treffer gehört zu einem anderen Film: Die Spur wird übersetzt, nebenbei werden die anderen
+        // Treffer an ihr gemessen, und der passende löst die Übersetzung ab.
+        withDeepL {
+            val ms = play("spur-zweiter-treffer", "gesprochen_spur.mkv", listOf("falsch", "versatz"), 60_000) { scenario ->
+                assertEquals(null, scenario.read { it.liveTranslateTarget })
+                assertTrue("Übersetzung lief nicht", scenario.read { it.statusHistory.toList() }.any { it.startsWith("Übersetze") })
+            }
+            assertTrue("Erst nach $ms ms", ms < 20_000)
+            assertEquals("Dateien geladen", 2, downloads)
+        }
+    }
+
+    @Test
     fun fileInAnotherLanguageIsTranslated() {
         // Der Film hat keine eigene Spur, und auf Deutsch gibt es nichts: Die englische Datei wird geholt und mit DeepL (nachgestellt) übersetzt.
-        val server = FakeDeepL()
-        de.ayutv.data.repo.Translators.deeplBase = server.url
-        translate(TranslationProvider.DEEPL)
-        runBlocking { app.container.settings.update { it.copy(deeplKey = "test:fx") } }
-        offered = listOf("spur")
-        offeredLanguage = "en"
-        try {
+        withDeepL { server ->
+            offered = listOf("spur")
+            offeredLanguage = "en"
             val request = VodRequest("test:vod:nur-englisch", HistoryKind.VOD, "Testfilm (2020)", null, null, "$base/gesprochen.mkv")
             ActivityScenario.launch<PlayerActivity>(PlayerActivity.vodIntent(app, request)).use { scenario ->
                 assertTrue("Film startet nicht", waitFor(40_000) { scenario.read { it.player?.playbackState } == Player.STATE_READY })
@@ -227,9 +251,6 @@ class SubtitleSearchTest {
                 Log.i(TAG, "nur-englisch: im Bild richtig $right von $seen, ${server.requests} Anfragen, Verlauf ${scenario.read { it.statusHistory.toList() }.takeLast(6)}")
                 assertTrue("Falsche Zeilen im Bild ($right von $seen richtig)", seen >= 5 && right * 10 >= seen * 9)
             }
-        } finally {
-            de.ayutv.data.repo.Translators.deeplBase = null
-            server.close()
         }
     }
 

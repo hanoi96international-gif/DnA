@@ -3790,12 +3790,16 @@ class PlayerActivity : ComponentActivity() {
         return estimated to SubtitleAlign.align(references, starts, global?.ratio ?: 1.0, global?.offsetMs ?: 0L)
     }
 
-    /** Bis zu zwei weitere Dateien derselben Suche laden und an der Spur messen; true, wenn eine übernommen wurde. */
-    private suspend fun compareCandidates(language: String, references: List<Long>, current: Int): Boolean {
+    /**
+     * Bis zu zwei weitere Dateien derselben Suche laden und an der Spur messen; true, wenn eine übernommen wurde. [background]: Bis
+     * dahin läuft die Übersetzung der Spur. Nur eine klar passende Datei löst sie ab.
+     */
+    private suspend fun compareCandidates(language: String, references: List<Long>, current: Int, background: BackgroundCheck? = null): Boolean {
         val request = vod ?: return false
         val wanted = de.ayutv.data.repo.OpenSubtitlesQuota.candidatesPerFilm - 1
-        if (wanted <= 0 || externalLanguage != language || !container.subtitles.hasAlternatives(request.key, language)) return false
-        speechSyncInfo = "Vergleiche weitere Untertitel-Dateien ${if (hasHashReference) "mit einer zeitgenauen Datei" else "mit der Spur des Films"} …"
+        fun stillAsked() = if (background == null) externalLanguage == language else backgroundCheck === background && liveTranslateTarget == language
+        if (wanted <= 0 || !stillAsked() || !container.subtitles.hasAlternatives(request.key, language)) return false
+        if (background == null) speechSyncInfo = "Vergleiche weitere Untertitel-Dateien ${if (hasHashReference) "mit einer zeitgenauen Datei" else "mit der Spur des Films"} …"
         // Alle weiteren Treffer gleichzeitig laden und gleichzeitig vergleichen (früher eine nach der anderen).
         val alternatives = container.subtitles.downloadAlternatives(request.key, language, settings, filmInfo(), wanted)
         if (alternatives.isEmpty()) return false
@@ -3811,15 +3815,21 @@ class PlayerActivity : ComponentActivity() {
             }
         }
         scored.forEach { subLog("Weitere Datei „${it.alternative.release}“ passt zu ${it.percent} % (bisher $current %)") }
-        val best = scored.filter { it.result != null && it.percent >= ELASTIC_MIN_PERCENT && it.percent >= current + 10 }
-            .maxByOrNull { it.percent }
+        val needed = if (background == null) maxOf(ELASTIC_MIN_PERCENT, current + 10) else fitPercent(references.size)
+        val best = scored.filter { it.result != null && it.percent >= needed }.maxByOrNull { it.percent }
         scored.filter { it !== best }.forEach { container.subtitles.dropAlternative(it.alternative) }
-        if (best == null || externalLanguage != language) {
+        if (best == null || !stillAsked()) {
             best?.let { container.subtitles.dropAlternative(it.alternative) }
             return false
         }
         val file = container.subtitles.adoptAlternative(request.key, language, best.alternative)
         subtitleFiles[language] = file
+        if (background != null) {
+            backgroundCheck = null
+            stopLiveTranslation()
+            adoptAligned(language, best.cues, best.global, best.result!!, best.percent)
+            return true
+        }
         beginExternal(language, best.cues, null)
         elasticTiming = best.result!!.timing
         best.global?.let { subtitleTiming = it }
@@ -4641,6 +4651,18 @@ class PlayerActivity : ComponentActivity() {
             if (result == null || percent < needed) {
                 // Nach 60 Einblendungen ohne klares Passen aufgeben (die Übersetzung bleibt).
                 if (n >= BACKGROUND_GIVE_UP) {
+                    // Vorher die anderen Treffer der Suche messen: Oft ist nur der beliebteste zu einer anderen Fassung. Bei 5 Downloads am
+                    // Tag nicht, die Übersetzung ist ja da.
+                    if (check.language !in comparedLanguages && de.ayutv.data.repo.OpenSubtitlesQuota.daily > 10) {
+                        comparedLanguages += check.language
+                        check.checking = true
+                        val replaced = try {
+                            compareCandidates(check.language, references, percent, check)
+                        } finally {
+                            check.checking = false
+                        }
+                        if (replaced || backgroundCheck !== check || liveTranslateTarget != check.language) return@launch
+                    }
                     subLog("OpenSubtitles-Datei passt nach $n Einblendungen nicht klar – Übersetzung bleibt")
                     backgroundCheck = null
                     // Für diesen Film entschieden: beim nächsten Mal gleich die Übersetzung (auch wenn die Datei gespeichert ist).
