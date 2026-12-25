@@ -204,8 +204,10 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
     // Info nach 5 Sekunden ohne Eingabe ausblenden (nicht bei Pause, Fehler oder offener Stream-Info).
     LaunchedEffect(lastInput, layer, player.playing, tech) {
         if (layer != Layer.INFO || tech) return@LaunchedEffect
+        val since = lastInput
         delay(5_000)
-        if (player.playing && player.error == null) layer = Layer.NONE
+        // Kam gerade jetzt eine Taste, bleibt stehen, was sie geöffnet hat (neu gestellt wird der Zeitgeber erst mit dem nächsten Bild).
+        if (player.playing && player.error == null && layer == Layer.INFO && lastInput == since) layer = Layer.NONE
     }
     // Stream-Info jede Sekunde neu lesen, solange sie offen ist.
     LaunchedEffect(tech, playback) {
@@ -219,7 +221,7 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
     LaunchedEffect(tech) {
         val config = de.ayutv.data.net.AppProxy.current
         if (tech && config.active && de.ayutv.data.net.ProxyCheck.stale(config)) {
-            runCatching { de.ayutv.data.net.ProxyCheck.run(de.ayutv.desktop.data.Network.http, config) }
+            runCatching { de.ayutv.data.net.ProxyCheck.run(de.ayutv.desktop.data.Network.http, config, askDirect = false) }
         }
     }
     // Beim Umschalten kurz die Info zeigen.
@@ -603,7 +605,7 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
             MenuDialog(
                 app, "Auf Fernseher abspielen",
                 choices.map { tv ->
-                    MenuItem("📺  ${tv.name}" + if (tv is de.ayutv.desktop.remote.CastTarget.Dlna) "  (direkt, volle Qualität)" else "") { app.castTo(tv) }
+                    MenuItem("📺  ${tv.name}" + if (tv is de.ayutv.desktop.remote.CastTarget.Dlna) "  (volle Qualität)" else "") { app.castTo(tv) }
                 },
                 onDismiss = { app.castChoices = null },
             )

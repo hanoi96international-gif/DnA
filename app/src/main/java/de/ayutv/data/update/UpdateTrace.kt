@@ -1,5 +1,6 @@
 package de.ayutv.data.update
 
+import de.ayutv.data.security.securePrefs
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.Context
@@ -22,7 +23,7 @@ object UpdateTrace {
     private const val REPLACED = "replaced"
     private const val OPENED = "opened"
 
-    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private fun prefs(context: Context) = context.securePrefs(PREFS)
 
     /**
      * Der Installer wird gleich für [version] geöffnet. true = schon einmal für ein Update, das dann nicht installiert wurde: Von damals

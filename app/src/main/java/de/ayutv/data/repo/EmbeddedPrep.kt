@@ -1,7 +1,11 @@
 package de.ayutv.data.repo
 
+import de.ayutv.data.security.SealedStore
+import de.ayutv.data.security.readSealedLines
+import de.ayutv.data.security.writeSealed
+import de.ayutv.data.security.securePrefs
 import android.content.Context
-import android.util.Log
+import de.ayutv.Log
 import de.ayutv.data.attempt
 import de.ayutv.AppContainer
 import de.ayutv.data.translate.SubtitleSentences
@@ -34,7 +38,7 @@ class EmbeddedPrep(private val context: Context, private val container: AppConta
         FAILED,
     }
 
-    private val prefs = context.getSharedPreferences("embedded_prep", Context.MODE_PRIVATE)
+    private val prefs = context.securePrefs("embedded_prep")
     private val dir = File(context.filesDir, "embedded-lines")
 
     /** Nur Dateien (mkv, mp4 …) lassen sich so lesen, keine Live-Streams oder HLS-Listen. */
@@ -157,7 +161,7 @@ class EmbeddedPrep(private val context: Context, private val container: AppConta
     private fun linesFile(key: String) = File(dir, safeName(key) + ".tsv")
 
     private fun readLines(key: String): List<EmbeddedReader.Line> = runCatching {
-        linesFile(key).readLines().mapNotNull { line ->
+        linesFile(key).readSealedLines().mapNotNull { line ->
             val parts = line.split('\t', limit = 3)
             if (parts.size < 3) null
             else EmbeddedReader.Line(parts[0].toLongOrNull() ?: return@mapNotNull null, parts[1].toLongOrNull() ?: -1L, parts[2].replace("\\n", "\n"))
@@ -166,13 +170,7 @@ class EmbeddedPrep(private val context: Context, private val container: AppConta
 
     private fun writeLines(key: String, lines: List<EmbeddedReader.Line>) {
         dir.mkdirs()
-        val target = linesFile(key)
-        val temp = File(dir, target.name + ".tmp")
-        temp.writeText(lines.joinToString("\n", postfix = "\n") { "${it.startMs}\t${it.endMs}\t" + it.text.replace("\n", "\\n").replace('\t', ' ') })
-        if (!temp.renameTo(target)) {
-            target.delete()
-            temp.renameTo(target)
-        }
+        linesFile(key).writeSealed(lines.joinToString("\n", postfix = "\n") { "${it.startMs}\t${it.endMs}\t" + it.text.replace("\n", "\\n").replace('\t', ' ') })
     }
 
     private fun save(key: String, vararg values: String?) {
@@ -190,7 +188,15 @@ class EmbeddedPrep(private val context: Context, private val container: AppConta
         return true
     }
 
-    private fun safeName(key: String) = key.replace(Regex("[^A-Za-z0-9_-]"), "_").takeLast(120)
+    private fun safeName(key: String): String {
+        moved
+        return SealedStore.files.hiddenName(key.replace(Regex("[^A-Za-z0-9_-]"), "_").takeLast(120))
+    }
+
+    /** Zeilen älterer Versionen (lesbar, mit der Adresse des Films im Namen) einmal umziehen. */
+    private val moved by lazy { SealedStore.files.hideNames(dir) }
+
+    fun hideOldNames() = moved
 
     companion object {
         private const val TAG = "DnAEmbeddedPrep"

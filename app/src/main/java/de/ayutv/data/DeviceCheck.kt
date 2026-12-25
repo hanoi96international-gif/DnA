@@ -37,9 +37,9 @@ object DeviceCheck {
         add(translatorLine(context, settings))
         add(lineCheck(container, settings))
         if (settings.proxyMode != de.ayutv.data.net.ProxyMode.OFF) {
-            val proxy = runCatching { de.ayutv.data.net.ProxyCheck.run(container.http, settings.proxyConfig) }.getOrNull()
+            val proxy = runCatching { de.ayutv.data.net.ProxyCheck.run(container.http, settings.proxyConfig, askDirect = false) }.getOrNull()
             if (proxy == null || proxy.ways.isEmpty()) add("Proxy: geht nicht – ${proxy?.error ?: "keine Antwort"}")
-            proxy?.ways?.forEach { w -> add("Über ${w.label}: " + (w.seen?.label ?: "geht nicht – ${w.error ?: "keine Antwort"}")) }
+            proxy?.ways?.forEach { w -> add("Über ${w.label}: " + (w.seen?.country ?: "geht nicht – ${w.error ?: "keine Antwort"}")) }
         }
         if (settings.translationProvider == TranslationProvider.DEEPL) {
             val usage = runCatching { de.ayutv.data.translate.DeepLTranslator(container.http, settings.deeplKey, null).usage() }

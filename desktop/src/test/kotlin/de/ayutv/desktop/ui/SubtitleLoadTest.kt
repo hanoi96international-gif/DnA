@@ -1,5 +1,7 @@
 package de.ayutv.desktop.ui
 
+import de.ayutv.data.security.SealedStore
+import de.ayutv.data.security.writeSealed
 import de.ayutv.desktop.data.Store
 import de.ayutv.desktop.data.Sync
 import de.ayutv.desktop.data.TimingMark
@@ -54,12 +56,15 @@ class SubtitleLoadTest {
     /** Datei Nr. [number] der Suche, schon geladen: Zeile k heißt „Zeile k“ und beginnt bei [starts]. */
     private fun cached(number: Int, starts: List<Long>, name: String = "Zeile") {
         val dir = File(store.dir, "subtitles").apply { mkdirs() }
-        File(dir, "test_1.de${if (number > 0) ".$number" else ""}.srt").writeText(
+        File(dir, "$FILE.de${if (number > 0) ".$number" else ""}.srt").writeSealed(
             starts.withIndex().filter { it.value >= 0 }.joinToString("\n") { (i, at) ->
                 "${i + 1}\n${SubtitleFiles.formatMs(at)} --> ${SubtitleFiles.formatMs(at + 1_200)}\n$name $i\n"
             },
         )
     }
+
+    /** Im Namen der Datei steht nicht, um welchen Film es geht. */
+    private val FILE get() = SealedStore.files.hiddenName("test_1")
 
     private fun checkShown(lines: List<Long>, name: String = "Zeile") {
         val shown = onUi { app.subtitleCues }
@@ -102,7 +107,7 @@ class SubtitleLoadTest {
         assertEquals(1, store.user.value.subtitleTimings[film.key]?.variant)
         // Beim nächsten Mal gleich die richtige.
         onUi { app.subtitlesOff() }
-        File(store.dir, "subtitles/test_1.de.srt").delete()
+        File(store.dir, "subtitles/$FILE.de.srt").delete()
         onUi { app.loadSubtitles(film, "de") }
         assertTrue(waitFor(10_000) { app.shownSubtitle == "de" })
         checkShown(lines)

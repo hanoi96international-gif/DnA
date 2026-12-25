@@ -1,5 +1,9 @@
 package de.ayutv.data.profile
 
+import de.ayutv.data.security.SealedStore
+import de.ayutv.data.security.readSealed
+import de.ayutv.data.security.writeSealed
+import de.ayutv.data.security.securePrefs
 import android.content.Context
 import de.ayutv.AppContainer
 import de.ayutv.data.remote.DeviceSync
@@ -27,7 +31,7 @@ data class Profile(val id: String, val name: String, val emoji: String = "🙂",
  * Ein Kinderprofil hält die Kindersicherung gesperrt; heraus kommt man nur mit der PIN.
  */
 class Profiles(private val context: Context, private val container: AppContainer) {
-    private val prefs = context.getSharedPreferences("profiles", Context.MODE_PRIVATE)
+    private val prefs = context.securePrefs("profiles")
     private val dir = File(context.filesDir, "profiles").apply { mkdirs() }
     private val json = Json { ignoreUnknownKeys = true }
     private val lock = Mutex()
@@ -77,16 +81,14 @@ class Profiles(private val context: Context, private val container: AppContainer
         val sync = DeviceSync(container)
         val db = container.db
         withContext(Dispatchers.IO) {
-            // Erst vollständig daneben schreiben, dann tauschen: Ein Abbruch mittendrin lässt die alte Datei heil.
-            val file = File(dir, "${current.id}.json")
-            val fresh = File(dir, "${current.id}.neu")
-            fresh.writeText(sync.export())
-            if (!fresh.renameTo(file)) {
-                fresh.copyTo(file, overwrite = true)
-                fresh.delete()
-            }
+            // Verschlüsselt und in einem Zug ersetzt: Ein Abbruch mittendrin lässt die alte Datei heil.
+            File(dir, "${current.id}.json").writeSealed(sync.export())
             // Vor dem Leeren lesen: Lässt sich die Datei gerade nicht lesen, bleibt alles, wie es ist.
-            val saved = File(dir, "${target.id}.json").takeIf { it.isFile }?.readText()
+            val saved = File(dir, "${target.id}.json").takeIf { it.isFile }?.let { file ->
+                file.inputStream().close()
+                // Mit einem Schlüssel verschlüsselt, den es nicht mehr gibt (Schlüsselspeicher zurückgesetzt): Das Profil beginnt leer.
+                SealedStore.files.readText(file)
+            }
             // Leeren und Füllen in einem Zug: Endet die App dazwischen, stünde das alte Profil sonst leer da – und beim nächsten
             // Wechsel würde dieser leere Stand über seine gesicherten Favoriten geschrieben.
             db.withTransaction {
@@ -97,7 +99,7 @@ class Profiles(private val context: Context, private val container: AppContainer
                 if (saved != null) try {
                     sync.import(saved, shared = false)
                 } catch (e: IllegalArgumentException) {
-                    android.util.Log.w("AyuProfiles", "Profil ${target.id} unlesbar", e)
+                    de.ayutv.Log.w("AyuProfiles", "Profil ${target.id} unlesbar", e)
                 }
             }
             prefs.edit().putString("active", target.id).commit()

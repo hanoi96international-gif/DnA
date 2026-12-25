@@ -1,6 +1,7 @@
 package de.ayutv.data.remote
 
-import android.util.Log
+import de.ayutv.data.security.Seal
+import de.ayutv.Log
 import de.ayutv.data.repo.Translators
 import de.ayutv.data.translate.HelperReply
 import de.ayutv.data.translate.HelperRequest
@@ -29,8 +30,8 @@ import java.security.SecureRandom
 
 /**
  * Handy-Seite von „Handy übersetzt für den Fernseher“: eine kleine Schnittstelle im Heimnetz, die Untertitelzeilen
- * mit dem Übersetzer des Handys übersetzt. Erreichbar nur mit dem zufälligen Schlüssel in der Adresse, den allein
- * der gekoppelte Fernseher bekommt. Läuft, solange die Fernbedienung auf dem Handy offen ist.
+ * mit dem Übersetzer des Handys übersetzt. Anfragen und Antworten sind mit einem zufälligen Schlüssel verschlüsselt (AES-256-GCM),
+ * den allein der gekoppelte Fernseher bekommt. Läuft, solange die Fernbedienung auf dem Handy offen ist.
  */
 class TranslationHelperServer {
     data class State(val address: String? = null, val lines: Int = 0, val info: String? = null)
@@ -38,7 +39,8 @@ class TranslationHelperServer {
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
-    private val token = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+    private val token = ByteArray(32).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+    private val seal = Seal(token.toByteArray())
     private val json = Json { ignoreUnknownKeys = true }
     private var scope: CoroutineScope? = null
     private var socket: ServerSocket? = null
@@ -57,7 +59,7 @@ class TranslationHelperServer {
                 return null
             }
         socket = server
-        val address = "http://$ip:${server.localPort}/$token"
+        val address = "http://$ip:${server.localPort}/#$token"
         _state.value = State(address = address)
         val newScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> Log.w(TAG, "Helfer", e) })
         scope = newScope
@@ -107,7 +109,8 @@ class TranslationHelperServer {
             if (header.isEmpty()) break
             if (header.startsWith("Content-Length:", ignoreCase = true)) length = header.substringAfter(':').trim().toIntOrNull()?.coerceIn(0, MAX_BODY) ?: 0
         }
-        if (path != "/$token/translate") return respond(client, 404, "{}")
+        // Nur mit dem Schlüssel, den allein der gekoppelte Fernseher (verschlüsselt) bekommen hat.
+        if (path != "/translate") return respond(client, 404, ByteArray(0))
         val body = ByteArray(length).also { target ->
             var read = 0
             while (read < target.size) {
@@ -115,25 +118,25 @@ class TranslationHelperServer {
                 if (n < 0) break
                 read += n
             }
-        }.toString(Charsets.UTF_8)
-        val ask = runCatching { json.decodeFromString(HelperRequest.serializer(), body) }.getOrElse { return respond(client, 400, "{}") }
-        if (ask.texts.size > MAX_LINES) return respond(client, 400, "{}")
+        }
+        val plain = seal.open("ask", body)?.toString(Charsets.UTF_8) ?: return respond(client, 403, ByteArray(0))
+        val ask = runCatching { json.decodeFromString(HelperRequest.serializer(), plain) }.getOrElse { return respond(client, 400, ByteArray(0)) }
+        if (ask.texts.size > MAX_LINES) return respond(client, 400, ByteArray(0))
         val texts = runCatching {
             work.withPermit { Translators.remote.translate(ask.texts, ask.target, ask.source) }
         }.getOrElse {
             Log.w(TAG, "Übersetzung", it)
             _state.value = _state.value.copy(info = "Fehler: ${it.message}")
-            return respond(client, 503, "{}")
+            return respond(client, 503, ByteArray(0))
         }
         _state.value = _state.value.copy(lines = _state.value.lines + texts.size, info = null)
-        respond(client, 200, json.encodeToString(HelperReply.serializer(), HelperReply(texts)))
+        respond(client, 200, seal.seal("reply", json.encodeToString(HelperReply.serializer(), HelperReply(texts)).toByteArray()))
     }
 
-    private fun respond(client: Socket, code: Int, body: String) {
-        val bytes = body.toByteArray(Charsets.UTF_8)
+    private fun respond(client: Socket, code: Int, bytes: ByteArray) {
         runCatching {
             client.getOutputStream().apply {
-                write("HTTP/1.1 $code X\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                write("HTTP/1.1 $code X\r\nContent-Type: application/octet-stream\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
                 write(bytes)
                 flush()
             }

@@ -4,7 +4,7 @@ import de.ayutv.data.parse.Hid
 
 import ai.onnxruntime.OrtEnvironment
 import android.os.Process
-import android.util.Log
+import de.ayutv.Log
 import de.ayutv.data.Languages
 import de.ayutv.data.repo.Translator
 import kotlinx.coroutines.asCoroutineDispatcher

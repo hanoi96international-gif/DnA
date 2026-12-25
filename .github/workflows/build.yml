@@ -274,7 +274,6 @@ jobs:
           mkdir -p out
           cp apk/release/app-release.apk out/DnA-TV.apk
           if [ -f apk/release/app-phone.apk ]; then cp apk/release/app-phone.apk out/DnA-TV-Handy.apk; fi
-          cp apk/debug/app-debug.apk out/DnA-TV-debug.apk
 
       - name: Versionsnummer lesen
         id: version
@@ -298,6 +297,18 @@ jobs:
           make_latest: true
           overwrite_files: true
           files: out/DnA-TV*.apk
+
+      # Die Testfassung gehört nicht zu den Downloads: Wer sie installierte, dessen Daten ließen sich mit einem Rechner auslesen.
+      # Der nächste Bau braucht sie als Vorversion für den Upgrade-Test.
+      - name: Testfassung für den nächsten Upgrade-Test ablegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp apk/debug/app-debug.apk DnA-TV-debug.apk
+          gh release view testfassung --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
+            gh release create testfassung --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Nur für automatische Tests" --notes "Bitte nicht installieren. Die App gibt es unter „Latest“."
+          gh release upload testfassung DnA-TV-debug.apk --clobber --repo "$GITHUB_REPOSITORY"
 
   # Rundgang auf einem Android-TV-Emulator: echte Wiedergabe, Screenshots, Messwerte.
   # Fire TV Stick 4K hat einen 32-Bit-ARM-Prozessor: App mit armeabi-v7a-Bibliotheken im Emulator
@@ -400,7 +411,9 @@ jobs:
         run: |
           # Die veröffentlichte Debug-APK der letzten Version (gleiche Signatur) statt sie neu zu bauen:
           # spart auf langsamen Runnern fast eine Stunde. Nur wenn es sie nicht gibt, wird gebaut.
-          if curl -fsSL --retry 3 -o previous-debug.apk "https://github.com/${{ github.repository }}/releases/latest/download/DnA-TV-debug.apk"; then
+          release="https://github.com/${{ github.repository }}/releases"
+          if curl -fsSL --retry 3 -o previous-debug.apk "$release/download/testfassung/DnA-TV-debug.apk" ||
+             curl -fsSL --retry 3 -o previous-debug.apk "$release/latest/download/DnA-TV-debug.apk"; then
             echo "Vorversion aus dem letzten Release geladen"
           else
             rm -f previous-debug.apk
@@ -484,6 +497,77 @@ jobs:
         with:
           name: keys-results
           path: ci-keys
+          retention-days: 7
+
+  # Verschlüsselte Ablage, Spuren, VPN-Notschalter (mit einem zweiten VPN) und eigener Tunnel (mit einem echten WireGuard-Server).
+  security:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: ci/tunnel-server/go.mod
+          cache-dependency-path: ci/tunnel-server/go.sum
+
+      - name: KVM aktivieren
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: VPN-Server für den Test starten
+        run: |
+          (cd ci/tunnel-server && go build -o ../../tunnel .)
+          nohup ./tunnel > tunnel.log 2>&1 &
+          sleep 1; curl -fsS http://127.0.0.1:8090/client.conf > /dev/null
+
+      - name: APKs aus dem Build übernehmen
+        uses: actions/download-artifact@v5
+        with:
+          name: ${{ needs.build.outputs.apks }}
+          path: app/build/outputs/apk
+
+      - name: Vorversion holen
+        run: |
+          release="https://github.com/${{ github.repository }}/releases"
+          curl -fsSL --retry 3 -o previous-debug.apk "$release/download/testfassung/DnA-TV-debug.apk" ||
+            curl -fsSL --retry 3 -o previous-debug.apk "$release/latest/download/DnA-TV-debug.apk" || rm -f previous-debug.apk
+
+      - name: Sicherheit im Emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: default
+          arch: x86_64
+          profile: tv_1080p
+          ram-size: 3072M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim
+          disable-animations: true
+          script: ci/run-security.sh
+
+      # Dasselbe mit einem neueren Android.
+      - name: Notschalter mit Android 14
+        if: always()
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: tv_1080p
+          ram-size: 3072M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim
+          disable-animations: true
+          script: ci/run-security.sh vpn
+
+      - name: Ergebnisse hochladen
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: security-results
+          path: ci-sicher
           retention-days: 7
 
   # So langsam wie ein Fire TV Stick: findet Warten und Wettläufe, die auf dem schnellen Emulator nie auffallen.

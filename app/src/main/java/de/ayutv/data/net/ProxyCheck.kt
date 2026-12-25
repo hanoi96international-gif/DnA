@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit
  */
 object ProxyCheck {
     data class Seen(val ip: String, val country: String) {
-        /** „Germany (DE) · 1.2.3.4“. */
+        /** „Germany (DE) · 1.2.3.4“ – nur dort, wo ausdrücklich nach der Adresse gefragt wurde. */
         val label: String get() = "$country · $ip"
     }
 
@@ -34,6 +34,8 @@ object ProxyCheck {
         /** Weg unvollständig eingetragen (dann wurde über keinen Proxy geprüft). */
         val problem: String? = null,
         val atMs: Long = System.currentTimeMillis(),
+        /** Direkt absichtlich nicht gefragt: Alles läuft über den Proxy, auch dieser Dienst soll die eigene Adresse nicht sehen. */
+        val directHidden: Boolean = false,
     ) {
         /** Der eingestellte Weg. */
         val main: Way? get() = ways.lastOrNull()
@@ -49,7 +51,7 @@ object ProxyCheck {
         fun timeLabel(): String = java.text.SimpleDateFormat("dd.MM. HH:mm", java.util.Locale.GERMANY).format(java.util.Date(atMs))
 
         fun summary(): String = buildString {
-            append("Direkt: ").append(direct?.label ?: "nicht ermittelt")
+            append("Direkt: ").append(direct?.label ?: if (directHidden) "nicht gefragt (alles läuft über den Proxy)" else "nicht ermittelt")
             problem?.let { append("\n").append(it) }
             ways.forEach { w -> append("\nÜber ${w.label}: ").append(w.seen?.label ?: "geht nicht – ${w.error ?: "keine Antwort"}") }
             val main = main ?: return@buildString
@@ -84,32 +86,33 @@ object ProxyCheck {
         return if (hops.size > 1) listOf(config.names.first() to hops.take(1), config.label to hops) else listOf(config.label to hops)
     }
 
-    suspend fun run(http: OkHttpClient, config: ProxyConfig): Result = withContext(Dispatchers.IO) {
+    /** [askDirect]: auch ohne Proxy fragen – dabei sieht der Dienst die eigene Adresse. Nie, solange alles über den Proxy läuft. */
+    suspend fun run(http: OkHttpClient, config: ProxyConfig, askDirect: Boolean = !AppProxy.hidesAddress): Result = withContext(Dispatchers.IO) {
         fun quick() = http.newBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).callTimeout(25, TimeUnit.SECONDS)
-        val direct = runCatching { lookup(quick().proxy(Proxy.NO_PROXY).build()) }.getOrNull()
+        val direct = if (askDirect) runCatching { lookup(quick().proxy(Proxy.NO_PROXY).build()) }.getOrNull() else null
         // Auch bei ausgeschaltetem Proxy testbar (vor dem Einschalten), solange der Weg vollständig eingetragen ist.
-        config.missing?.let { return@withContext Result(direct, emptyList(), it).also { r -> last = r } }
+        config.missing?.let { return@withContext Result(direct, emptyList(), it, directHidden = !askDirect).also { r -> last = r } }
         val ways = plan(config).map { (label, hops) ->
             withProxiedClient(quick(), hops) { client, why ->
                 runCatching { lookup(client) }.fold({ Way(label, key(hops), hops.size, it, null) }, { Way(label, key(hops), hops.size, null, why(it)) })
             }
         }
-        Result(direct, ways).also { last = it }
+        Result(direct, ways, directHidden = !askDirect).also { last = it }
     }
 
     /** Muss vor der Anzeige im Player neu geprüft werden (noch nie, gescheitert oder andere Proxys eingestellt)? */
     fun stale(config: ProxyConfig): Boolean = last?.way(key(config.hops))?.seen == null
 
     /**
-     * Weg für die Stream-Info, z. B. „Proxy 1 (SOCKS5 · Netherlands (NL) · 5.6.7.8) → Proxy 2 (HTTP · Germany (DE) ·
-     * 9.9.9.9)“. Land und IP je Proxy stammen aus der letzten Prüfung genau dieser Proxys: bei Proxy 1 sein Ausgang (das
+     * Weg für die Stream-Info, z. B. „Proxy 1 (SOCKS5 · Netherlands (NL)) → Proxy 2 (HTTP · Germany (DE))“, ohne Adressen: Die
+     * Stream-Info landet auf Fotos und in Berichten. Das Land je Proxy stammt aus der letzten Prüfung genau dieser Proxys: bei Proxy 1 sein Ausgang (das
      * sieht Proxy 2), bei Proxy 2 der Ausgang der Kette (das sieht der Anbieter). Wann geprüft: [checkedAt].
      */
     fun path(config: ProxyConfig, result: Result? = last): String {
         val hops = config.hops
         return hops.indices.joinToString(" → ") { i ->
             val seen = result?.way(key(hops.take(i + 1)))?.seen
-            config.names[i] + " (" + hops[i].type.label + (seen?.let { " · ${it.label}" } ?: "") + ")"
+            config.names[i] + " (" + hops[i].type.label + (seen?.let { " · ${it.country}" } ?: "") + ")"
         }
     }
 
@@ -135,13 +138,13 @@ object ProxyCheck {
      * Client über diese Proxys, mit genau den eingetragenen (vielleicht noch nicht gespeicherten) Anmeldungen. [block]
      * bekommt dazu die passende Erklärung für Fehler: Bei der Kette nennt sie das gescheiterte Glied.
      *
-     * Ein HTTP-Proxy geht wie im Betrieb direkt über OkHttp. Kette und SOCKS5 mit Anmeldung laufen über einen eigenen,
-     * kurzlebigen Eingang ([ProxyChain.Relay]): Java fragt SOCKS-Zugangsdaten sonst nur systemweit ab, also die
-     * gespeicherten statt der gerade eingetragenen.
+     * Ein HTTP-Proxy geht wie im Betrieb direkt über OkHttp. Kette und SOCKS5 laufen über einen eigenen, kurzlebigen Eingang
+     * ([ProxyChain.Relay]): Java fragt SOCKS-Zugangsdaten sonst nur systemweit ab, also die gespeicherten statt der gerade
+     * eingetragenen, und ob ein VPN da sein muss, fragt es gar nicht.
      */
     fun <T> withProxiedClient(base: OkHttpClient.Builder, hops: List<ProxyHop>, block: (OkHttpClient, (Throwable) -> String) -> T): T {
         val hop = hops.singleOrNull()
-        if (hop != null && (hop.type == ProxyType.HTTP || hop.user.isEmpty())) return block(singleClient(base, hop), ::explain)
+        if (hop?.type == ProxyType.HTTP) return block(singleClient(base, hop), ::explain)
         val relay = ProxyChain.Relay({ hops })
         return try {
             block(base.proxy(relay.proxy).build()) { e -> relay.lastError ?: explain(e) }

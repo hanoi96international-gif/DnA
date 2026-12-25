@@ -22,6 +22,8 @@ enum class ProxyMode(val label: String) {
 enum class ProxyType(val label: String) {
     HTTP("HTTP"),
     SOCKS5("SOCKS5"),
+    /** HTTP-Proxy, zu dem die Verbindung mit TLS verschlüsselt ist. */
+    HTTPS("HTTPS (verschlüsselt)"),
 }
 
 /** Welche Proxys DnA-TV nutzt, solange der Proxy an ist ([ProxyMode]). */
@@ -68,6 +70,8 @@ data class ProxyConfig(
     val route: ProxyRoute = ProxyRoute.FIRST,
     /** Proxy 2. */
     val second: ProxyHop = ProxyHop(),
+    /** Auch Untertitel (OpenSubtitles) und Übersetzung (DeepL). Aus: diese beiden direkt, sie sehen dann die eigene Adresse. */
+    val subtitles: Boolean = true,
 ) {
     /** Proxy 1 (die Felder oben). */
     val first: ProxyHop get() = ProxyHop(type, host.trim(), port, user, password, "Proxy 1")
@@ -95,6 +99,12 @@ data class ProxyConfig(
 
     /** Die Kette ist in Betrieb: Verbindungen laufen über Proxy 1 und dann Proxy 2. */
     val chained: Boolean get() = active && route == ProxyRoute.CHAIN
+
+    /** Über den eigenen Eingang ([ProxyChain.Relay]): die Kette, und jeder verschlüsselte Proxy (den kann OkHttp nicht selbst). */
+    val relayed: Boolean get() = active && (route == ProxyRoute.CHAIN || hops.any { it.type == ProxyType.HTTPS })
+
+    /** Die eigene Leitung bis zum ersten Proxy ist verschlüsselt. */
+    val encrypted: Boolean get() = active && hops.first().type == ProxyType.HTTPS
 
     /** Der eine Proxy (nur Proxy 1 oder nur Proxy 2), null bei der Kette. */
     val single: ProxyHop? get() = hops.singleOrNull()
@@ -129,7 +139,7 @@ object AppProxy {
     @Volatile private var relay: ProxyChain.Relay? = null
 
     /** [byProxy]: Liegt es am Proxy (dann sagt es auch der Player), oder schweigt nur der Server dahinter? */
-    class Failure(val at: Long, val message: String, val byProxy: Boolean = true)
+    class Failure(val at: Long, val message: String, val byProxy: Boolean = true, val byGate: Boolean = false)
 
     /** Letzter Fehler am Proxy (nicht erreichbar, Anmeldung abgelehnt). */
     @Volatile var lastFailure: Failure? = null
@@ -140,6 +150,9 @@ object AppProxy {
     /** Die Einstellungen sind da (auch „kein Proxy“ ist eine). */
     val configured: Boolean get() = config != null
 
+    /** Alles läuft über den Proxy: Dann fragt auch kein Test einen fremden Dienst mit der eigenen Adresse. */
+    val hidesAddress: Boolean get() = config?.let { it.active && it.mode == ProxyMode.ALL } == true
+
     /** Neue Einstellungen; [playlistHosts] = Server der gewählten Playlists (nur bei [ProxyMode.SELECTED]). */
     fun configure(next: ProxyConfig, playlistHosts: Set<String>) {
         val changed = next != config
@@ -148,14 +161,22 @@ object AppProxy {
             learned.clear()
             lastFailure = null
         }
+        for (hop in listOf(next.first, next.secondHop)) de.ayutv.data.Redaction.name(hop.host, hop.name)
         config = next
         // Kette aus: Eingang schließen (laufende Verbindungen laufen über ihn zu Ende).
-        if (!next.chained) synchronized(this) {
+        if (!viaRelay(next)) synchronized(this) {
             relay?.close()
             relay = null
         }
         loaded.countDown()
     }
+
+    /**
+     * Über den eigenen Eingang? Immer bei [ProxyConfig.relayed]. Solange ein VPN Pflicht ist, auch bei einem einzelnen SOCKS5-Proxy: Den
+     * erreicht sonst Java selbst, ohne [sockets]. Riss das VPN während einer Anfrage ab, wiederholte OkHttp sie sofort, und der Proxy sah die
+     * eigene Adresse.
+     */
+    private fun viaRelay(c: ProxyConfig): Boolean = c.relayed || c.active && c.single?.type == ProxyType.SOCKS5 && gate?.required == true
 
     /**
      * Weg über die Kette: der lokale Eingang ([ProxyChain.Relay]). Startet er nicht, ein Weg ins Leere – die
@@ -166,27 +187,157 @@ object AppProxy {
         synchronized(this) {
             relay?.takeIf { it.isOpen }?.let { return it.proxy }
             return try {
-                ProxyChain.Relay({ current.takeIf { it.chained }?.hops.orEmpty() }) { fail(it) }.also { relay = it }.proxy
+                ProxyChain.Relay({ current.takeIf { it.active }?.hops.orEmpty() }) { fail(it) }.also { relay = it }.proxy
             } catch (e: IOException) {
-                fail("Proxy-Kette startet nicht (${e.message ?: e.javaClass.simpleName})")
+                fail("${if (current.chained) "Proxy-Kette" else current.label} startet nicht (${e.message ?: e.javaClass.simpleName})")
                 NOWHERE
             }
         }
     }
 
-    /** Gibt es nicht (Endung .invalid): Verbindungen darüber scheitern sicher. */
-    private val NOWHERE = Proxy(Proxy.Type.SOCKS, InetSocketAddress.createUnresolved("proxy-kette.invalid", 9))
+    /**
+     * Sperre, ohne die nichts hinausgeht: der VPN-Tunnel der App ([SecureTunnel]) oder das VPN des Geräts ([DeviceVpn]). Ist es gerade
+     * nicht da, scheitert jede Verbindung ins Internet, statt offen mit der eigenen Adresse zu laufen. Das Heimnetz ist nicht betroffen.
+     */
+    interface Gate {
+        val required: Boolean
+        /** Steht der Tunnel in diesem Augenblick? */
+        fun isUp(): Boolean
+        /** Dasselbe, wartet aber kurz, wenn er gerade aufgebaut wird. */
+        fun awaitUp(timeoutMs: Long): Boolean
+        /** Kommt eine Verbindung mit dieser eigenen Adresse aus dem Tunnel? */
+        fun covers(local: java.net.InetAddress?): Boolean
+        /** Eigene Adresse im Tunnel für eine Verbindung zu [target]. null: Er führt nicht dorthin (manches VPN kann nur IPv4 und lässt IPv6 an sich vorbei). */
+        fun source(target: java.net.InetAddress): java.net.InetAddress?
+        /** Verbindung fest an den Tunnel binden: Reißt er ab, verlässt auch kein Paket von ihr mehr das Gerät. */
+        fun hold(socket: java.net.Socket) = Unit
+        fun hold(socket: java.net.DatagramSocket) = Unit
+        /** Namensdienste hinter dem Tunnel. */
+        val nameServers: List<java.net.InetAddress> get() = emptyList()
+        val problem: String
+    }
+
+    @Volatile var gate: Gate? = null
+
+    /** Vor dem Verbinden: ohne Tunnel gar nicht erst versuchen. */
+    internal fun requireGate(host: String) {
+        val g = gate?.takeIf { it.required } ?: return
+        if (isLocal(host)) return
+        if (g.awaitUp(GATE_WAIT_MS)) {
+            // Es ist wieder da: Was jetzt noch scheitert, liegt nicht mehr daran.
+            if (lastFailure?.byGate == true) lastFailure = null
+            return
+        }
+        fail(g.problem, byGate = true)
+        throw IOException(g.problem)
+    }
+
+    /**
+     * Nach dem Verbinden, bevor etwas gesendet wird: Fiel der Tunnel genau dazwischen aus, liefe die Verbindung an ihm vorbei. [toLocal]: Sie
+     * führt nur zu einem Proxy auf diesem Gerät (eigener Eingang, den Weg nach draußen hat [ProxyChain] geprüft) oder im Heimnetz.
+     */
+    internal fun checkGate(host: String, socket: java.net.Socket?, toLocal: Boolean = false) {
+        val g = gate?.takeIf { it.required } ?: return
+        if (isLocal(host) || (toLocal || g.covers(socket?.localAddress)) && g.isUp()) return
+        runCatching { socket?.close() }
+        fail(g.problem, byGate = true)
+        throw IOException(g.problem)
+    }
+
+    /**
+     * Jede Verbindung fragt unmittelbar vor dem Verbinden noch einmal die Sperre. Der [selector] allein genügt nicht: Wo „direkt“ eingestellt
+     * ist oder eine Anfrage wiederholt wird, fragt ihn niemand, und einen Namen zu suchen dauert manchmal Sekunden. Absender ist immer die
+     * Adresse des VPN: Fällt es genau jetzt aus, kommt über das WLAN keine Verbindung zustande.
+     */
+    val sockets: javax.net.SocketFactory = object : javax.net.SocketFactory() {
+        override fun createSocket(): java.net.Socket = GatedSocket()
+        override fun createSocket(host: String?, port: Int) = createSocket(find(host), port)
+        override fun createSocket(host: java.net.InetAddress?, port: Int) = createSocket().apply { connect(InetSocketAddress(host, port)) }
+        override fun createSocket(host: String?, port: Int, local: java.net.InetAddress?, localPort: Int) = createSocket(find(host), port, local, localPort)
+        override fun createSocket(host: java.net.InetAddress?, port: Int, local: java.net.InetAddress?, localPort: Int) =
+            createSocket().apply { bind(InetSocketAddress(local, localPort)); connect(InetSocketAddress(host, port)) }
+        /** Auch der Name nie über das Gerät. */
+        private fun find(host: String?) = SecureDns.lookup(host.orEmpty()).first()
+    }
+
+    private class GatedSocket : java.net.Socket(Proxy.NO_PROXY) {
+        override fun connect(endpoint: SocketAddress?, timeout: Int) {
+            val target = endpoint as? InetSocketAddress
+            val host = target?.address?.hostAddress ?: target?.hostString.orEmpty()
+            requireGate(host)
+            val g = gate?.takeIf { it.required && !isLocal(host) }
+            if (g != null && target?.address != null) {
+                val own = source(g, target.address)
+                try {
+                    bind(InetSocketAddress(own, 0))
+                    g.hold(this)
+                } catch (e: IOException) {
+                    stopped(g, e)
+                }
+            }
+            try {
+                super.connect(endpoint, timeout)
+            } catch (e: IOException) {
+                // Fiel das VPN genau jetzt aus, liegt es nicht am Server.
+                if (g != null && !g.isUp()) stopped(g, e)
+                throw e
+            }
+            checkGate(host, this)
+        }
+    }
+
+    /** UDP zum Namensdienst [server], nur durch das VPN, auch wenn dessen Adresse nach Heimnetz aussieht (das ist meistens so). */
+    internal fun datagrams(server: InetSocketAddress): java.net.DatagramSocket {
+        val g = gate ?: throw IOException("Kein VPN")
+        val own = source(g, server.address)
+        val socket = java.net.DatagramSocket(null as SocketAddress?)
+        try {
+            socket.bind(InetSocketAddress(own, 0))
+            g.hold(socket)
+            socket.connect(server)
+            return socket
+        } catch (e: IOException) {
+            socket.close()
+            stopped(g, e)
+        }
+    }
+
+    private fun source(g: Gate, target: java.net.InetAddress): java.net.InetAddress =
+        g.source(target) ?: throw IOException("Das VPN führt nicht zu dieser Adresse")
+
+    private fun stopped(g: Gate, cause: IOException): Nothing {
+        fail(g.problem, byGate = true)
+        throw IOException(g.problem, cause)
+    }
+
+    private const val GATE_WAIT_MS = 15_000L
+
+    /** Scheiterte die Wiedergabe von [url] eben daran, dass das VPN (oder der eigene Tunnel) weg ist? Dann ist am Sender oder Film nichts. */
+    fun stoppedByGate(url: String?, now: Long = System.currentTimeMillis()): Boolean {
+        val outside = url.orEmpty().startsWith("http", ignoreCase = true) && hostOf(url)?.let { !isLocal(it) } == true
+        return outside && gate?.required == true && lastFailure?.let { it.byGate && now - it.at < 5_000 } == true
+    }
+
+    /** Dürfen Verbindungen gerade hinaus? Wartet kurz und stößt dabei den eigenen Tunnel an; nicht auf dem Haupt-Thread. */
+    fun gateOpen(): Boolean = gate?.takeIf { it.required }?.awaitUp(GATE_WAIT_MS) ?: true
+
+    /** Ein Proxy, den es nicht gibt, auf diesem Gerät: Verbindungen darüber scheitern sofort, ohne dass jemand nach einem Namen fragt. */
+    private val NOWHERE = Proxy(Proxy.Type.SOCKS, InetSocketAddress(java.net.InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), 9))
 
     /** Läuft eine Verbindung zu [host] über den Proxy? */
     fun proxies(host: String?): Boolean {
         val c = config ?: return false
-        if (!c.active || host.isNullOrBlank() || isLocal(host)) return false
+        return c.active && wanted(c, host)
+    }
+
+    /** Soll [host] nach den Einstellungen über den Proxy (auch wenn dort noch eine Angabe fehlt)? */
+    private fun wanted(c: ProxyConfig, host: String?): Boolean {
+        if (host.isNullOrBlank() || isLocal(host)) return false
         val h = host.lowercase()
         if (c.hops.any { h == it.host.lowercase() }) return false
-        // Untertitel und Übersetzung nie über den Proxy: Er ist für den IPTV-Anbieter da. Über ihn dauerte jede Suche,
-        // jeder Download und jede DeepL-Zeile länger, und bei Zeitüberschreitungen am Proxy (Kurzbericht 21.11.) kamen
-        // die Untertitel erst nach Minuten oder gar nicht.
-        if (isSubtitleService(h)) return false
+        // Untertitel und Übersetzung am Proxy vorbei nur, wenn der Nutzer das so eingestellt hat (schneller bei einem langsamen Proxy).
+        // Bis 0.74.9 gingen sie immer direkt: OpenSubtitles und DeepL kannten so die eigene Adresse samt Konto.
+        if (!c.subtitles && isSubtitleService(h)) return false
         return when (c.mode) {
             ProxyMode.OFF -> false
             ProxyMode.ALL -> true
@@ -201,9 +352,20 @@ object AppProxy {
             // (auch bei einem Fehler, siehe AppContainer), auf einem beschäftigten Stick aber nicht unbedingt in 5 Sekunden.
             if (config == null) runCatching { loaded.await(30, TimeUnit.SECONDS) }
             val c = config
+            // Ihr Name kann ab jetzt in jeder Fehlermeldung stehen: im Protokoll heißt der Server „Server 1“ usw.
+            de.ayutv.data.Redaction.saw(uri?.host)
             return when {
-                c == null || !proxies(uri?.host) -> listOf(Proxy.NO_PROXY)
-                c.chained -> listOf(chainRoute())
+                // Keine Einstellungen (dürfte nie vorkommen): lieber keine Verbindung als eine mit der eigenen Adresse.
+                c == null -> listOf(if (isLocal(uri?.host.orEmpty())) Proxy.NO_PROXY else NOWHERE)
+                runCatching { requireGate(uri?.host.orEmpty()) }.isFailure -> listOf(NOWHERE)
+                // Proxy eingeschaltet, aber Adresse oder Port fehlen (etwa beim Durchschalten der Wege): sperren. Bis 0.74.9 ging bis dahin
+                // alles direkt hinaus, mit der eigenen Adresse.
+                c.mode != ProxyMode.OFF && !c.complete && wanted(c, uri?.host) -> {
+                    fail(c.missing.orEmpty())
+                    listOf(NOWHERE)
+                }
+                !proxies(uri?.host) -> listOf(Proxy.NO_PROXY)
+                viaRelay(c) -> listOf(chainRoute())
                 else -> listOf(c.toProxy())
             }
         }
@@ -212,9 +374,12 @@ object AppProxy {
             // Selbst abgebrochen (Umschalten, Neustart des Streams): kein Fehler des Proxys. Sonst hieß es fälschlich
             // „Proxy nicht erreichbar (Socket closed)“, und der eigentliche Grund ging unter.
             val text = ioe?.message.orEmpty()
+            // Gesperrt: Den Grund hat schon genannt, wer gesperrt hat.
+            if (sa == NOWHERE.address()) return
             if (text.contains("closed", ignoreCase = true) || text.contains("canceled", ignoreCase = true) || ioe is java.io.InterruptedIOException && text.isEmpty()) return
             if (config?.active != true) return
-            val target = uri?.host?.lowercase()
+            // In der Meldung steht nie der Server selbst, sondern „Anbieter 1“ (sie erscheint im Player und in Berichten).
+            val target = uri?.host?.let(de.ayutv.data.Redaction::label)
             // OkHttp meldet hier auch, wenn die Verbindung stand und danach keine Antwort kam („timeout“). Bei SOCKS ist der Proxy
             // dann nachweislich da, und der Server dahinter schweigt – im Kurzbericht 23.12. stand trotzdem „Proxy 1 nicht
             // erreichbar (timeout)“, und im Player hieß es, man solle die Proxy-Einstellungen prüfen.
@@ -223,14 +388,14 @@ object AppProxy {
             // kommt, ist Zufall. Ein stummer Proxy meldet sich schon beim Verbinden („Connect timed out“).
             val silent = ioe is java.net.SocketTimeoutException && (text.equals("timeout", ignoreCase = true) || text.equals("Read timed out", ignoreCase = true))
             if (silent || text.startsWith("unexpected end of stream")) {
-                if (config?.chained == true || config?.single?.type == ProxyType.SOCKS5) fail("${target ?: "Das Ziel"} antwortet nicht ($name ist erreichbar)", byProxy = false)
+                if (config?.relayed == true || config?.single?.type == ProxyType.SOCKS5) fail("${target ?: "Das Ziel"} antwortet nicht ($name ist erreichbar)", byProxy = false)
                 else fail("keine Antwort über $name" + (target?.let { " · Ziel $it" } ?: ""))
                 return
             }
             // Kette: Der Eingang hat schon genau gemeldet, welcher Proxy scheiterte und warum.
             ProxyChain.relayAt(sa)?.let { r ->
                 if (System.currentTimeMillis() - r.lastErrorAt > 15_000) {
-                    fail("Proxy-Kette: keine Verbindung (${ioe?.message ?: "keine Antwort"})" + (target?.let { " · Ziel $it" } ?: ""))
+                    fail("${if (config?.chained == true) "Proxy-Kette" else name}: keine Verbindung (${ioe?.message ?: "keine Antwort"})" + (target?.let { " · Ziel $it" } ?: ""))
                 }
                 return
             }
@@ -270,7 +435,8 @@ object AppProxy {
         var request = chain.request()
         val c = config
         // Bei aktivem Proxy: identifizierenden User-Agent durch einen generischen ersetzen
-        if (c != null && c.active && proxies(request.url.host)) {
+        // (OpenSubtitles verlangt die Kennung der App und lehnt Anfragen ohne sie ab; sie ist bei allen gleich).
+        if (c != null && c.active && proxies(request.url.host) && !isSubtitleService(request.url.host)) {
             val ua = request.header("User-Agent")
             if (ua == null || ua.contains("DnATV", ignoreCase = true) || ua.contains("ExoPlayer", ignoreCase = true)) {
                 request = request.newBuilder()
@@ -279,6 +445,7 @@ object AppProxy {
             }
         }
         val route = chain.connection()?.route()
+        checkGate(request.url.host, chain.connection()?.socket(), toLocal = (route?.proxy?.address() as? InetSocketAddress)?.let { isLocal(it.hostString) } == true)
         val hop = c?.single
         if (hop != null && hop.user.isNotEmpty() && route?.proxy?.type() == Proxy.Type.HTTP && !request.isHttps &&
             request.header("Proxy-Authorization") == null
@@ -314,8 +481,11 @@ object AppProxy {
     fun recentFailure(now: Long = System.currentTimeMillis()): String? =
         lastFailure?.takeIf { it.byProxy && now - it.at < 30_000 }?.message
 
-    private fun fail(message: String, byProxy: Boolean = true) {
-        lastFailure = Failure(System.currentTimeMillis(), message, byProxy)
+    private fun fail(message: String, byProxy: Boolean = true, byGate: Boolean = false) {
+        // Ohne VPN scheitert auch jeder Proxy. Schuld ist dann das VPN: Darauf wartet der Player, bei einem Proxy gäbe er auf.
+        val closed = gate?.takeIf { !byGate && it.required && !it.isUp() }
+        // Der Player zeigt es auf dem Bildschirm: Die Meldungen des Systems nennen Server und Adressen.
+        lastFailure = Failure(System.currentTimeMillis(), closed?.problem ?: de.ayutv.data.Redaction.apply(message), byProxy || closed != null, byGate || closed != null)
     }
 
     private fun basic(hop: ProxyHop) = okhttp3.Credentials.basic(hop.user, hop.password)

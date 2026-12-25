@@ -101,6 +101,8 @@ data class ProxySettings(
     val port2: Int = 0,
     val user2: String = "",
     val password2: String = "",
+    /** Auch OpenSubtitles und DeepL über den Proxy (bei „Alle Verbindungen“). */
+    val subtitles: Boolean = true,
 )
 
 /** Ausrichtung der Untertitel eines Films: gilt für die Datei Nr. [variant] in [language] (null = vor 0.74.8 gemerkt, unbekannt). */
@@ -196,9 +198,13 @@ data class UserData(
     @Transient val parentalUnlocked: Boolean = false,
     /** Wann zuletzt geschaut (Sender, Filme, Folgen): für den Abgleich mit dem Fire TV. */
     val watchedAt: Map<String, Long> = emptyMap(),
-    /** Fire TV für den Abgleich: Adresse (http://…:8096) und PIN; automatisch alle 30 Minuten. */
+    /**
+     * Fire TV für den Abgleich: Adresse (http://…:8096) und der eigene Schlüssel aus der Kopplung; automatisch alle 30 Minuten.
+     * Die PIN steht hier nur, bis damit gekoppelt ist.
+     */
     val syncAddress: String = "",
     val syncPin: String = "",
+    val syncDevice: String = "",
     /** Zuletzt benutzter Fernseher für „Auf Fernseher abspielen“ („dlna:<IP>|<Name>“ oder „firetv“). */
     val lastCastTv: String = "",
     val autoSync: Boolean = false,
@@ -220,6 +226,10 @@ data class UserData(
     val tvMode: Boolean = false,
     /** Namensauflösung verschlüsselt (DNS über HTTPS), mit Rückfall auf die normale. */
     val secureDns: Boolean = true,
+    /** Unverschlüsselte Verbindungen ganz verbieten (außer über einen HTTPS-Proxy). */
+    val onlyEncrypted: Boolean = false,
+    /** Protokoll und Absturzberichte bei jedem Schließen löschen. */
+    val wipeOnClose: Boolean = true,
     /** Design (STANDARD, OLED) und Akzentfarbe (Palette.ACCENTS). */
     val uiTheme: String = "PRESTIGE",
     /** 1 = neues Standard-Design Prestige (0.47) einmal für alle eingeschaltet; danach gilt die eigene Wahl. */

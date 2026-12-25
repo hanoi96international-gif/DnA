@@ -443,7 +443,9 @@ fun PlayerScreen(activity: PlayerActivity) {
     // Overlays blenden sich nach kurzer Zeit aus. Jede Taste setzt den Timer zurück (overlayToken).
     val touchMenu = usingTouch
     LaunchedEffect(activity.overlayToken, activity.overlay) {
-        val timeout = when (activity.overlay) {
+        val token = activity.overlayToken
+        val shown = activity.overlay
+        val timeout = when (shown) {
             Overlay.NONE -> return@LaunchedEffect
             // Angehaltenes Live-TV: Leiste stehen lassen, damit man sieht, wie weit es zurückliegt.
             Overlay.INFO -> if (activity.timeshifted && activity.player?.playWhenReady == false) Long.MAX_VALUE
@@ -458,7 +460,7 @@ fun PlayerScreen(activity: PlayerActivity) {
             Overlay.CHANNELS -> if (activity.miniVideo) Long.MAX_VALUE else 15_000L
         }
         delay(timeout)
-        activity.closeOverlay()
+        activity.hideOverlay(shown, token)
     }
 }
 

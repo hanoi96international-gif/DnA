@@ -68,7 +68,7 @@ data class XtreamMovieInfo(
     val poster: String? = null,
 )
 
-data class XtreamAccount(val status: String?, val expiresAt: Long?, val maxConnections: Int?, val timezone: String? = null)
+data class XtreamAccount(val status: String?, val expiresAt: Long?, val maxConnections: Int?, val timezone: String? = null, val httpsPort: Int? = null)
 
 /**
  * Xtream-Panels liefern Zahlen mal als String, mal als Zahl, mal als null. Deshalb wird hier
@@ -84,7 +84,7 @@ object XtreamParsing {
         val user = root["user_info"] as? JsonObject ?: return null
         if (user.int("auth") == 0) return null
         val server = root["server_info"] as? JsonObject
-        return XtreamAccount(user.str("status"), user.long("exp_date")?.times(1000), user.int("max_connections"), server?.str("timezone"))
+        return XtreamAccount(user.str("status"), user.long("exp_date")?.times(1000), user.int("max_connections"), server?.str("timezone"), server?.int("https_port"))
     }
 
     fun categories(input: InputStream): Map<String, String> {

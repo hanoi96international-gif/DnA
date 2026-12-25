@@ -1,5 +1,6 @@
 package de.ayutv.player
 
+import de.ayutv.data.security.securePrefs
 import android.content.Context
 import android.provider.Settings
 import kotlin.math.abs
@@ -43,7 +44,7 @@ internal object DecoderQuarantine {
         System.currentTimeMillis() - android.os.SystemClock.elapsedRealtime(),
     )
 
-    private fun prefs(context: Context) = context.getSharedPreferences("decoder_quarantine", Context.MODE_PRIVATE)
+    private fun prefs(context: Context) = context.securePrefs("decoder_quarantine")
     private const val COUNT = "boot_count"
     private const val AT = "boot_at"
     private const val CLOCK_SLACK_MS = 10 * 60_000L

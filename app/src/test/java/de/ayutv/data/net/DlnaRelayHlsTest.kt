@@ -6,7 +6,8 @@ import java.net.URLEncoder
 
 class DlnaRelayHlsTest {
     private val base = "http://192.168.1.20:40000"
-    private fun seg(url: String) = "$base/seg?u=" + URLEncoder.encode(url, "UTF-8")
+    private fun link(url: String) = URLEncoder.encode(url, "UTF-8")
+    private fun seg(url: String) = "$base/seg/" + link(url)
 
     @Test
     fun segmentsAndKeysPointToThePhone() {
@@ -21,7 +22,7 @@ class DlnaRelayHlsTest {
             #EXTINF:6.0,
             http://cdn.example.com/x/102.ts
         """.trimIndent()
-        val out = DlnaRelay.rewritePlaylist(list, "http://provider.tv:8080/hls/abc/index.m3u8?token=1", base).lines()
+        val out = DlnaRelay.rewritePlaylist(list, "http://provider.tv:8080/hls/abc/index.m3u8?token=1", base, link = ::link).lines()
         assertEquals("#EXTM3U", out[0])
         assertEquals("#EXT-X-KEY:METHOD=AES-128,URI=\"${seg("http://provider.tv:8080/hls/abc/key.bin")}\"", out[2])
         assertEquals(seg("http://provider.tv:8080/hls/abc/100.ts"), out[4])
@@ -32,7 +33,7 @@ class DlnaRelayHlsTest {
     @Test
     fun variantPlaylistsToo() {
         val list = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000\nhigh/index.m3u8\n"
-        val out = DlnaRelay.rewritePlaylist(list, "http://p.tv/live/1.m3u8", base).lines()
+        val out = DlnaRelay.rewritePlaylist(list, "http://p.tv/live/1.m3u8", base, link = ::link).lines()
         assertEquals("#EXT-X-STREAM-INF:BANDWIDTH=5000000", out[1])
         assertEquals(seg("http://p.tv/live/high/index.m3u8"), out[2])
     }
@@ -62,7 +63,7 @@ class DlnaRelayHlsTest {
     @Test
     fun subtitleTrackWrapsMediaPlaylist() {
         val subs = DlnaRelay.HlsSubtitles({ emptyList() }, "de", "Deutsch", 5400)
-        val out = DlnaRelay.withSubtitles("#EXTM3U\n#EXTINF:6,\n$base/seg?u=x\n", base, "http://p.tv/movie/u/p/1.m3u8", subs)
+        val out = DlnaRelay.withSubtitles("#EXTM3U\n#EXTINF:6,\n$base/seg/x\n", base, "http://p.tv/movie/u/p/1.m3u8", subs, ::link)
         assertEquals(true, out.contains("TYPE=SUBTITLES"))
         assertEquals(true, out.contains("URI=\"$base/subs.m3u8\""))
         assertEquals(true, out.contains(seg("http://p.tv/movie/u/p/1.m3u8")))
@@ -98,10 +99,10 @@ class DlnaRelayHlsTest {
 
     @Test
     fun mediaPlaylistGetsFullHdMaster() {
-        val out = DlnaRelay.masterFor("#EXTM3U\n#EXTINF:6,\nx\n", base, "http://p.tv/live/u/p/1.m3u8", null)
+        val out = DlnaRelay.masterFor("#EXTM3U\n#EXTINF:6,\nx\n", base, "http://p.tv/live/u/p/1.m3u8", null, link = ::link)
         assertEquals(true, out.contains("RESOLUTION=1920x1080"))
         assertEquals(true, out.contains(seg("http://p.tv/live/u/p/1.m3u8")))
-        val master = DlnaRelay.masterFor("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\na.m3u8\n", base, "s", null)
+        val master = DlnaRelay.masterFor("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\na.m3u8\n", base, "s", null, link = ::link)
         assertEquals(true, master.contains("BANDWIDTH=1,RESOLUTION=1920x1080"))
     }
 }

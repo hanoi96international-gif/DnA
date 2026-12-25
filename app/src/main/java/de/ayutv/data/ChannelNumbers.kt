@@ -1,5 +1,6 @@
 package de.ayutv.data
 
+import de.ayutv.data.security.securePrefs
 import android.content.Context
 import de.ayutv.data.db.AyuDatabase
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,7 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
 class ChannelNumbers(context: Context) {
     data class Entry(val number: Int, val name: String, val original: Int)
 
-    private val prefs = context.getSharedPreferences("channel_numbers", Context.MODE_PRIVATE)
+    private val prefs = context.securePrefs("channel_numbers")
     private val _all = MutableStateFlow(load())
     /** Schlüssel des Senders → eigene Nummer. */
     val all: StateFlow<Map<String, Entry>> = _all.asStateFlow()

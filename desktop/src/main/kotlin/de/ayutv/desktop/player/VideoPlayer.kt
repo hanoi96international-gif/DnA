@@ -383,8 +383,8 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
     val textIndexes: List<de.ayutv.player.dna.engine.TextIndex> get() = engine?.textIndexes.orEmpty()
 
     /** Externe Untertitel-Datei (SRT) einblenden. */
-    fun addSubtitleFile(file: File) {
-        val cues = runCatching { de.ayutv.data.parse.Srt.parse(file.readText()) }.getOrDefault(emptyList())
+    fun addSubtitles(text: String) {
+        val cues = runCatching { de.ayutv.data.parse.Srt.parse(text) }.getOrDefault(emptyList())
         externalCues = cues.mapNotNull { c ->
             val start = srtMs(c.start) ?: return@mapNotNull null
             val end = srtMs(c.end) ?: return@mapNotNull null

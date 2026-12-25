@@ -9,7 +9,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
-import android.util.Log
+import de.ayutv.Log
 import de.ayutv.AyuApp
 import de.ayutv.R
 

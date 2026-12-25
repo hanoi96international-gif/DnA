@@ -14,6 +14,7 @@ import de.ayutv.ui.LocalContainer
 import de.ayutv.ui.AyuRoot
 import de.ayutv.ui.components.FitToScreen
 import de.ayutv.ui.components.hasTouchscreen
+import de.ayutv.ui.keepWindowPrivate
 import de.ayutv.ui.theme.AyuTheme
 import kotlinx.coroutines.launch
 
@@ -26,6 +27,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         de.ayutv.player.FrameRateMatcher.withoutTransitionAnimation(this)
+        keepWindowPrivate()
         val container = (application as AyuApp).container
         if (hasTouchscreen()) hideSystemBars()
         // Kurzes Intro nur beim echten Start (nicht nach Drehen o. Ä.), passend zum Design (Standard: keins).
@@ -57,6 +59,8 @@ class MainActivity : ComponentActivity() {
         // Hauptthreads: Dafür liest die App das Systemprotokoll bzw. die Stapel aller Threads – auf dem Fire TV teils Sekunden.
         if (savedInstanceState == null) lifecycleScope.launch(BackgroundErrors.handler) {
             val app = applicationContext
+            // Erst löschen, was vom letzten Schließen noch offen ist, sonst entstünde der Bericht aus schon fälligen Spuren.
+            runCatching { (app as AyuApp).traces.catchUp() }
             val report = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 CrashReport.takePending(app)?.also { de.ayutv.data.Diagnostics.saveCrash(app, it) }
             } ?: return@launch
@@ -109,6 +113,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * In der Übersicht der letzten Apps legt Android ein Bild der Menüs ab (Sender, Filme): ohne Inhalt. Bis Android 12 geht das nur, indem
+     * das Fenster beim Verlassen als vertraulich gilt. Der Fernseher zeigt keine solchen Bilder, dort bliebe nur die Arbeit.
+     */
+    private fun hideFromRecents(leaving: Boolean) {
+        if (android.os.Build.VERSION.SDK_INT >= 33) return setRecentsScreenshotEnabled(false)
+        if (!hasTouchscreen()) return
+        val secure = android.view.WindowManager.LayoutParams.FLAG_SECURE
+        if (leaving) window.addFlags(secure) else window.clearFlags(secure)
+    }
+
     /** Abmeldung der HDMI-Beobachtung der Menüs (siehe [onResume]). */
     private var stopHdmiWatch: (() -> Unit)? = null
 
@@ -121,6 +136,7 @@ class MainActivity : ComponentActivity() {
      */
     override fun onResume() {
         super.onResume()
+        hideFromRecents(false)
         de.ayutv.player.PlayerActivity.menusInFront()
         // Zurück aus dem Player: Ruhebildschirm aus, die Zeit läuft neu.
         idle.touch()
@@ -134,6 +150,7 @@ class MainActivity : ComponentActivity() {
         stopHdmiWatch = de.ayutv.player.FrameRateMatcher.watchHdmi(this) {
             android.widget.Toast.makeText(this, de.ayutv.player.FrameRateMatcher.PROTECT_HINT, android.widget.Toast.LENGTH_LONG).show()
         }
+        de.ayutv.data.net.SecureTunnel.retry()
         // Neue Version bei GitHub? (höchstens alle 6 Stunden nachfragen)
         (application as AyuApp).container.let { c -> c.scope.launch { c.updates.check() } }
         if (!de.ayutv.data.translate.OnDeviceTranslator.hasPendingPreparation(filesDir)) return
@@ -150,7 +167,7 @@ class MainActivity : ComponentActivity() {
             }
             container.scope.launch {
                 runCatching { de.ayutv.data.repo.Translators.remote.preparePending() }
-                    .onSuccess { android.util.Log.i("DnAPrepare", "Vorbereitet: $it") }
+                    .onSuccess { de.ayutv.Log.i("DnAPrepare", "Vorbereitet: $it") }
                 de.ayutv.data.repo.Translators.remote.release()
             }
         }
@@ -158,6 +175,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        hideFromRecents(true)
         prepareJob?.cancel()
         prepareJob = null
         stopHdmiWatch?.invoke()

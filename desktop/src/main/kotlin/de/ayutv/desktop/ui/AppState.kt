@@ -1,5 +1,7 @@
 package de.ayutv.desktop.ui
 
+import de.ayutv.data.security.writeSealed
+import de.ayutv.data.security.readSealed
 import de.ayutv.desktop.data.display
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -103,7 +105,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     }
     var remoteAddress by mutableStateOf<String?>(null); private set
     val updater = de.ayutv.desktop.update.Updater(sync.http)
-    val deviceSync = de.ayutv.desktop.data.DeviceSync(store, sync.http)
+    val fireTv = de.ayutv.desktop.data.FireTvLink(store, sync.http)
+    val deviceSync = de.ayutv.desktop.data.DeviceSync(store)
     val recorder = de.ayutv.desktop.player.Recorder()
     val channelCheck = de.ayutv.desktop.player.ChannelCheck(store)
     /** Zuletzt etwas abgespielt (der Sender-Check wartet danach 5 Minuten). */
@@ -210,7 +213,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             delay(30_000)
             while (true) {
                 val u = store.user.value
-                if (u.autoSync && u.syncAddress.isNotBlank() && u.syncPin.isNotBlank()) syncDevices(quiet = true)
+                if (u.autoSync && fireTv.ready) syncDevices(quiet = true)
                 delay(30 * 60_000L)
             }
         }
@@ -381,17 +384,15 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
 
     // ---------------------------------------------------------------- Auf Fernseher abspielen (LG/DLNA, Fire TV)
 
-    val tvCast = de.ayutv.desktop.remote.TvCast(sync.http)
+    val tvCast = de.ayutv.desktop.remote.TvCast(sync.http, fireTv)
     /** Fernseher, auf dem gerade gespielt wird; Windows ist dann die Fernbedienung. */
     var castTarget by mutableStateOf<de.ayutv.desktop.remote.CastTarget?>(null); private set
     /** Gefundene Fernseher (Auswahl offen); null = keine Auswahl. */
     var castChoices by mutableStateOf<List<de.ayutv.desktop.remote.CastTarget>?>(null)
-    /** Was gerade passiert („Suche …“, „Schalte um auf …“, „direkt, volle Qualität“). */
+    /** Was gerade passiert („Suche …“, „Schalte um auf …“). */
     var castStatus by mutableStateOf<String?>(null); private set
     var castVolume by mutableStateOf<Int?>(null); private set
     private var castRelay: de.ayutv.data.net.DlnaRelay? = null
-    /** Wie der Stream zum Fernseher kommt (gemerkt, damit das Umschalten schnell geht). */
-    private var castViaRelay: Boolean? = null
     private var castJob: Job? = null
     /** Stelle im Film, an der ihn der Fernseher übernommen hat. */
     private var castStartMs = 0L
@@ -409,7 +410,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         toast("Suche Fernseher im Netz …")
         scope.launch {
             val user = store.user.value
-            val found = tvCast.discover(user.syncAddress, user.syncPin)
+            val found = tvCast.discover()
             val last = found.firstOrNull { tvId(it) == user.lastCastTv }
             if (!choose && last != null) {
                 castTo(last)
@@ -430,7 +431,6 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             if (old is de.ayutv.desktop.remote.CastTarget.Dlna) scope.launch { runCatching { de.ayutv.data.net.DlnaCast.stop(sync.http, old.renderer) } }
             castTarget = null
         }
-        castViaRelay = null
         sendToTv(target, playback, switching = false)
     }
 
@@ -455,7 +455,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             }
             val error = when (target) {
                 is de.ayutv.desktop.remote.CastTarget.FireTv -> tvCast.playOnFireTv(
-                    target, live, url, playback.title, keyOf(playback), position, Sync.USER_AGENT,
+                    live, url, playback.title, keyOf(playback), position, Sync.USER_AGENT,
                 )
                 is de.ayutv.desktop.remote.CastTarget.Dlna -> castDlna(target.renderer, url, playback.title, live)
             }
@@ -475,40 +475,21 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             if (store.user.value.lastCastTv != tvId(target)) store.updateUser { it.copy(lastCastTv = tvId(target)) }
             castStatus = when {
                 target is de.ayutv.desktop.remote.CastTarget.FireTv -> "läuft auf dem Fire TV"
-                castRelay != null -> "über diesen PC weitergeleitet – DnA-TV offen lassen"
-                else -> "direkt, volle Qualität"
+                else -> "über diesen PC weitergeleitet – DnA-TV offen lassen"
             }
             if (!switching) toast("📺 Läuft auf ${target.name}")
         }
     }
 
     /**
-     * DLNA (LG & Co.): erst direkt (der Fernseher holt den Stream selbst) und prüfen, ob er wirklich abspielt; sonst
-     * über diesen PC weiterleiten (Proxy, Kennung der App, HLS). Liefert null bei Erfolg.
+     * DLNA (LG & Co.): immer über diesen PC, unverändert weitergeleitet. Selbst abholen darf der Fernseher nicht: Dafür bräuchte er die
+     * Adresse des Anbieters samt Zugangsdaten, und er verbände sich an Proxy und VPN vorbei. Liefert null bei Erfolg.
      */
     private suspend fun castDlna(renderer: de.ayutv.data.net.DlnaCast.Renderer, source: String, title: String, live: Boolean): String? {
         val http = sync.http
-        var error: String? = null
-        val host = runCatching { java.net.URI(source).host }.getOrNull()
-        if (!de.ayutv.data.net.AppProxy.proxies(host) && castViaRelay != true) {
-            for (url in if (live) de.ayutv.data.net.DlnaCast.liveUrls(source) else listOf(source)) {
-                error = de.ayutv.data.net.DlnaCast.play(http, renderer, url, title, live)
-                if (error != null) continue
-                when (de.ayutv.data.net.DlnaCast.awaitPlaying(http, renderer, 12_000)) {
-                    de.ayutv.data.net.DlnaCast.Playback.PLAYING, de.ayutv.data.net.DlnaCast.Playback.UNKNOWN -> {
-                        castViaRelay = false
-                        return null
-                    }
-                    de.ayutv.data.net.DlnaCast.Playback.FAILED -> {
-                        error = "${renderer.name} kann den Stream nicht direkt abspielen"
-                        break
-                    }
-                }
-            }
-        }
         runCatching { de.ayutv.data.net.DlnaCast.stop(http, renderer) }
         val local = withContext(Dispatchers.IO) { de.ayutv.data.net.DlnaCast.localAddressFor(renderer.host) }
-            ?: return error ?: "PC ist nicht im selben Netz wie ${renderer.name}"
+            ?: return "PC ist nicht im selben Netz wie ${renderer.name}"
         val relay = runCatching { de.ayutv.data.net.DlnaRelay(http, source, Sync.USER_AGENT, live, local) }.getOrElse {
             return "Weiterleiten nicht möglich (${it.message})"
         }
@@ -519,12 +500,11 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             (result == de.ayutv.data.net.DlnaCast.Playback.UNKNOWN && relay.bytes.get() > 0)
         ) {
             castRelay = relay
-            castViaRelay = true
             return null
         }
         relay.close()
         runCatching { de.ayutv.data.net.DlnaCast.stop(http, renderer) }
-        return relayError ?: relay.lastError?.let { "Weiterleiten: $it" } ?: error ?: "${renderer.name} spielt den Stream nicht ab"
+        return relayError ?: relay.lastError?.let { "Weiterleiten: $it" } ?: "${renderer.name} spielt den Stream nicht ab"
     }
 
     /** Zurück auf den PC: Fernseher anhalten (DLNA) und hier weiterschauen. */
@@ -534,7 +514,6 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         castTarget = null
         castStatus = null
         castVolume = null
-        castViaRelay = null
         val relay = castRelay
         castRelay = null
         relay?.close()
@@ -809,9 +788,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
 
     /** Mit dem Fire TV abgleichen (Favoriten, Verlauf). */
     suspend fun syncDevices(quiet: Boolean = false) {
-        val u = store.user.value
         deviceSyncStatus = "Gleiche ab …"
-        runCatching { deviceSync.withFireTv(u.syncAddress, u.syncPin) }
+        runCatching { deviceSync.withFireTv(fireTv) }
             .onSuccess { r ->
                 deviceSyncStatus = "${clock(System.currentTimeMillis())}: ${r.text}"
                 if (!quiet || r.favorites + r.history > 0) toast("Abgleich mit dem Fire TV: ${r.text}")
@@ -1069,7 +1047,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             if ((playing as? Playback.Vod)?.key != vod.key) return@onSuccess
             alignJob?.cancel()
             subtitleVariant = variant
-            val text = withContext(Dispatchers.IO) { found.file.readText() }
+            val text = withContext(Dispatchers.IO) { found.file.readSealed() }
             // Weitere Dateien nur fertige: Eine zweite Übersetzung kostete noch einmal so viele Zeichen bei DeepL.
             if (showAlignedToFilm(vod, language, variant, found, text) { find(it, deeplKey = "") }) return@onSuccess
             if ((playing as? Playback.Vod)?.key != vod.key) return@onSuccess
@@ -1132,7 +1110,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                 } finally {
                     subtitleBusy = null
                 }
-                content = withContext(Dispatchers.IO) { file.file.readText() }
+                content = withContext(Dispatchers.IO) { file.file.readSealed() }
             }
             val fit = withContext(Dispatchers.Default) { TrackAlign.fit(texts, SubtitleFiles.cues(content).map { it.first }) } ?: break
             de.ayutv.desktop.Log.info("Untertitel $language, Datei ${number + 1}: passt zu ${fit.percent} % zur Spur des Films")
@@ -1143,7 +1121,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         val chosen = best?.takeIf { it.fit.usable } ?: return false
         val shown = java.io.File(chosen.file.parentFile, chosen.file.nameWithoutExtension + ".sync.srt")
         val aligned = SubtitleFiles.aligned(chosen.text, chosen.fit.timing!!)
-        withContext(Dispatchers.IO) { shown.writeText(aligned) }
+        withContext(Dispatchers.IO) { shown.writeSealed(aligned) }
         subtitleVariant = chosen.number
         showFile(language, shown, aligned)
         chosen.fit.global?.let { rememberTiming(vod, it, language) }
@@ -1186,8 +1164,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     }
 
     private suspend fun showFile(language: String, file: java.io.File, text: String? = null) {
-        val content = text ?: withContext(Dispatchers.IO) { file.readText() }
-        player.addSubtitleFile(file)
+        val content = text ?: withContext(Dispatchers.IO) { file.readSealed() }
+        player.addSubtitles(content)
         player.subtitleDelay(subtitleDelayMs)
         loadedSubtitles[language] = file
         shownSubtitle = language
@@ -1225,7 +1203,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     private suspend fun showSubtitles(vod: Playback.Vod, language: String, file: java.io.File, text: String, timing: SubtitleTiming) {
         val aligned = java.io.File(file.parentFile, file.nameWithoutExtension + ".sync.srt")
         val shifted = SubtitleFiles.shifted(text, timing)
-        withContext(Dispatchers.IO) { aligned.writeText(shifted) }
+        withContext(Dispatchers.IO) { aligned.writeSealed(shifted) }
         if ((playing as? Playback.Vod)?.key == vod.key) showFile(language, aligned, shifted)
     }
 
@@ -1346,6 +1324,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         multiview?.tiles?.forEach { t -> t.player?.let { runCatching { it.release() } } }
         preview?.let { runCatching { it.release() } }
         player.release()
+        if (store.user.value.wipeOnClose) runCatching { de.ayutv.desktop.Log.wipe() }
     }
 }
 

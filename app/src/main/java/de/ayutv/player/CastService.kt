@@ -10,7 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
-import android.util.Log
+import de.ayutv.Log
 import de.ayutv.AyuApp
 import de.ayutv.R
 import de.ayutv.data.net.DlnaCast
@@ -106,8 +106,8 @@ class CastService : Service() {
         /** Beendet, wenn die Benachrichtigung „Beenden“ gedrückt wurde (der Player geht dann wieder aufs Handy). */
         @Volatile var onStopped: (() -> Unit)? = null
 
-        /** Weiterleitung übernehmen (eine vorherige wird beendet) und die Benachrichtigung zeigen. */
-        fun start(context: Context, relay: DlnaRelay, renderer: DlnaCast.Renderer, text: String) {
+        /** Weiterleitung übernehmen (eine vorherige wird beendet) und die Benachrichtigung zeigen. [renderer]: null bei Chromecast. */
+        fun start(context: Context, relay: DlnaRelay, renderer: DlnaCast.Renderer?, text: String) {
             val old = this.relay
             this.relay = relay
             this.renderer = renderer
@@ -132,6 +132,8 @@ class CastService : Service() {
                 container.scope.launch { runCatching { DlnaCast.stop(container.http, tv) } }
                 onStopped?.invoke()
             }
+            // Chromecast: Das Ende der Sitzung meldet sich beim Player selbst.
+            if (stopTv && r != null && tv == null) de.ayutv.player.cast.Cast.stop(context)
             // Noch nicht angelaufen: nicht beenden – Android beendet sonst die ganze App („startForeground fehlt“). Der Dienst
             // sieht beim Anlaufen, dass nichts mehr läuft, und hört von selbst auf.
             if (inFront) runCatching { context.stopService(Intent(context, CastService::class.java)) }

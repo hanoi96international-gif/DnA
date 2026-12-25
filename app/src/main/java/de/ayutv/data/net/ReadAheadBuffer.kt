@@ -26,6 +26,8 @@ class ReadAheadBuffer(
     private val chunk: Int = 256 * 1024,
 ) : Closeable {
     private val channel: FileChannel = RandomAccessFile(file, "rw").channel
+    /** Verschlüsselt mit einem Schlüssel nur im Arbeitsspeicher: Was auf dem Speicher liegt, kann niemand lesen. */
+    private val seal = de.ayutv.data.security.StreamSeal()
     private val lock = Object()
     private var written = 0L
     private var consumed = 0L
@@ -60,6 +62,7 @@ class ReadAheadBuffer(
                 }
                 if (n == 0) continue
                 // Der Bereich hinter [written] gehört nur diesem Thread: Der Leser liest nie über [written] hinaus.
+                seal.apply(buf, 0, n, written)
                 writeRing(written, buf, n)
                 synchronized(lock) { written += n; lock.notifyAll() }
             }
@@ -88,6 +91,7 @@ class ReadAheadBuffer(
         }
         val n = minOf(length.toLong(), available).toInt()
         readRing(consumed, target, offset, n)
+        seal.apply(target, offset, n, consumed)
         synchronized(lock) {
             consumed += n
             lock.notifyAll()

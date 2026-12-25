@@ -1,5 +1,6 @@
 package de.ayutv.data.repo
 
+import de.ayutv.data.security.readSealed
 import de.ayutv.data.AppSettings
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
@@ -73,7 +74,7 @@ class SubtitleReferenceTest {
         assertEquals(false, repo.timing("k", "id")!!.exact)
         val reference = repo.timingReference("k", film, "id", settings, info)
         assertNotNull(reference)
-        assertEquals(srt, reference!!.readText())
+        assertEquals(srt, reference!!.readSealed())
         // Nur Taktgeber: taucht nicht als geladene Sprache auf und wird nicht zweimal geladen.
         assertEquals(setOf("id"), repo.cachedAll("k").keys)
         val before = downloads

@@ -1,5 +1,6 @@
 package de.ayutv.desktop.player
 
+import de.ayutv.data.security.writeSealed
 import de.ayutv.data.parse.OpenSubtitlesParsing
 import de.ayutv.data.parse.Srt
 import de.ayutv.data.parse.SubtitleCandidate
@@ -27,7 +28,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Untertitel für Filme und Folgen: zuerst eine fertige Datei in der Wunschsprache von OpenSubtitles, sonst
- * (mit DeepL-Schlüssel) die englische Datei übersetzen. Ergebnisse bleiben im Datenordner, das zweite Mal geht
+ * (mit DeepL-Schlüssel) die englische Datei übersetzen. Ergebnisse bleiben (verschlüsselt) im Datenordner, das zweite Mal geht
  * es ohne Download.
  *
  * Gesucht wird wie auf dem Fire TV, damit auch deutsche Namen die richtige (englische) Datei finden:
@@ -48,7 +49,7 @@ class Subtitles(private val http: OkHttpClient, private val dir: File) {
     suspend fun find(key: String, title: String, url: String, language: String, account: Account, deeplKey: String, variant: Int = 0, progress: (String) -> Unit = {}): Found =
         withContext(Dispatchers.IO) {
             dir.mkdirs()
-            val cached = File(dir, "${safe(key)}.$language${if (variant > 0) ".$variant" else ""}.srt")
+            val cached = File(dir, "${de.ayutv.data.security.SealedStore.files.hiddenName(safe(key))}.$language${if (variant > 0) ".$variant" else ""}.srt")
             if (cached.isFile && cached.length() > 0) return@withContext Found(cached, "gespeichert")
             if (account.apiKey.isBlank()) throw IOException("Kein OpenSubtitles-Schlüssel. Bitte unter Einstellungen eintragen oder die Sicherung vom Fire TV übernehmen.")
 
@@ -56,7 +57,7 @@ class Subtitles(private val http: OkHttpClient, private val dir: File) {
             val found = candidates(account.apiKey, key, title, url, language)
             if (variant > 0 && found.isNotEmpty() && found.getOrNull(variant) == null) throw IOException("Keine weitere Untertitel-Datei in ${language.uppercase()} gefunden.")
             found.getOrNull(variant)?.let { best ->
-                cached.writeText(download(account, best.fileId))
+                cached.writeSealed(download(account, best.fileId))
                 return@withContext Found(cached, "OpenSubtitles")
             }
             if (deeplKey.isBlank() || language == "en") throw IOException("Keine Untertitel in ${language.uppercase()} gefunden.")
@@ -65,7 +66,7 @@ class Subtitles(private val http: OkHttpClient, private val dir: File) {
             progress("Übersetze englische Untertitel mit DeepL …")
             val cues = Srt.parse(download(account, english.fileId))
             val translated = translate(deeplKey, cues.map { it.text }, language)
-            cached.writeText(Srt.write(cues.mapIndexed { i, c -> c.copy(text = translated[i]) }))
+            cached.writeSealed(Srt.write(cues.mapIndexed { i, c -> c.copy(text = translated[i]) }))
             Found(cached, "DeepL")
         }
 

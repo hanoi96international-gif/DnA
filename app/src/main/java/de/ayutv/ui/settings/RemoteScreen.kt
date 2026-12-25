@@ -78,7 +78,7 @@ fun RemoteScreen(onClose: () -> Unit) {
             }
         } else {
             LaunchedEffect(Unit) {
-                runCatching { client.check(client.address!!, client.pin!!) }
+                runCatching { client.check() }
                     .onSuccess { tvName = it }
                     .onFailure { status = it.message ?: "Fernseher nicht erreichbar (eingeschaltet und DnA-TV geöffnet?)" }
             }
@@ -99,7 +99,7 @@ fun RemoteScreen(onClose: () -> Unit) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Button(onClick = { send { status = "Abgleich: " + client.sync().text } }) { Text("⇅ Favoriten, Verlauf & eigene Gruppen abgleichen") }
                 OutlinedButton(onClick = {
-                    client.pin = null
+                    client.forget()
                     paired = false
                 }) { Text("Anderer Fernseher") }
             }
@@ -115,7 +115,10 @@ fun RemoteScreen(onClose: () -> Unit) {
                         .putExtra(android.content.Intent.EXTRA_TEXT, text)
                     // Zusätzlich in die Zwischenablage: direkt in den Chat mit Claude einfügen.
                     context.getSystemService(android.content.ClipboardManager::class.java)
-                        ?.setPrimaryClip(android.content.ClipData.newPlainText("DnA-TV Kurzbericht", text))
+                        ?.setPrimaryClip(android.content.ClipData.newPlainText("DnA-TV Kurzbericht", text).apply {
+                            // Vertraulich: keine Vorschau, und Tastaturen merken es sich nicht (gilt ab Android 13).
+                            description.extras = android.os.PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+                        })
                     context.startActivity(android.content.Intent.createChooser(share, "Kurzbericht senden"))
                     status = "Kurzbericht kopiert – im Chat mit Claude einfügen oder oben eine App wählen."
                 }
@@ -181,12 +184,8 @@ private fun Pairing(client: RemoteClient, onPaired: (String) -> Unit) {
                 if (Regex(":\\d+$").containsMatchIn(it.substringAfter("://"))) it else "$it:${RemoteServer.PORT}"
             }
             scope.launch {
-                runCatching { client.check(a, pin) }
-                    .onSuccess { name ->
-                        client.address = a
-                        client.pin = pin
-                        onPaired(name)
-                    }
+                runCatching { client.pair(a, pin) }
+                    .onSuccess { name -> onPaired(name) }
                     .onFailure { error = it.message ?: "Keine Verbindung" }
             }
         }) { Text("Verbinden") }

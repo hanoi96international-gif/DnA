@@ -2,28 +2,88 @@ package de.ayutv.data
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RedactionTest {
     @Test
-    fun credentialsDisappearServersStay() {
-        val log = "Öffne http://max:geheim@iptv.example.com:8080/live/maxuser/pw1234/1234.ts?token=abc nach 3 s"
-        assertEquals("Öffne http://iptv.example.com:8080/… nach 3 s", Redaction.apply(log))
+    fun nothingLeadsBackToUserOrProvider() {
+        Redaction.name("line.anbieter-eins.tv", "Anbieter 1")
+        Redaction.name("203.0.113.77", "Proxy 1")
+        val log = "Öffne http://max:geheim@line.anbieter-eins.tv:8080/live/maxuser/pw1234/1234.ts?token=abc nach 3 s"
+        assertEquals("Öffne http://Anbieter 1/… nach 3 s", Redaction.apply(log))
+        assertEquals("Failed to connect to Anbieter 1/IP", Redaction.apply("Failed to connect to line.anbieter-eins.tv/198.51.100.4:8080"))
+        assertEquals("Unable to resolve host \"Anbieter 1\": No address", Redaction.apply("Unable to resolve host \"Line.Anbieter-Eins.tv\": No address"))
+        assertEquals("Proxy 1 nicht erreichbar", Redaction.apply("203.0.113.77:1080 nicht erreichbar"))
+        // Nie angemeldete Server (Weiterleitung, Bilder) bekommen eine Nummer, immer dieselbe.
+        val a = Redaction.apply("→ https://cdn7.unbekannt.xyz/x und cdn7.unbekannt.xyz:8443")
+        assertTrue(a, Regex("""→ https://(Server \d+)/… und \1""").matches(a))
+        Redaction.saw("fremd.beispielserver.zz")
+        assertTrue(Redaction.apply("Ziel fremd.beispielserver.zz antwortet nicht").matches(Regex("""Ziel Server \d+ antwortet nicht""")))
+        for (ip in listOf("2001:db8:85a3::8a2e:370:7334", "2001:db8:0:0:1:0:0:1", "2a02::1")) assertEquals("über IP hinaus", Redaction.apply("über $ip hinaus"))
+        assertEquals("WLAN Kennung", Redaction.apply("WLAN a4:2b:b0:c1:d2:e3"))
+        assertEquals("Heimnetz und Gerät", Redaction.apply("192.168.178.40:8096 und 127.0.0.1"))
+        assertEquals("socks5://Proxy 1/…", Redaction.apply("socks5://name:wort@203.0.113.77:1080"))
+        assertEquals("Archiv /timeshift/…", Redaction.apply("Archiv /timeshift/wer/geheim/30/2026-10-29:07-36/102.ts"))
+    }
+
+    /** Beim Merken und im Bericht: Zweimal bearbeitet ist wie einmal. */
+    @Test
+    fun secondPassChangesNothing() {
+        Redaction.name("line.anbieter-eins.tv", "Anbieter 1 (Streams)")
+        Redaction.name("203.0.113.77", "Proxy 1")
+        for (line in listOf(
+            "Öffne http://max:geheim@line.anbieter-eins.tv:8080/live/maxuser/pw1234/1234.ts?token=abc nach 3 s, dann https://cdn9.fremd.xyz/a/b",
+            "socks5://name:wort@203.0.113.77:1080 und line.anbieter-eins.tv/198.51.100.4:8080",
+            "Mail an someone@irgendwo.de, password=geheim, WLAN a4:2b:b0:c1:d2:e3, http://192.168.178.40:8095/#471100",
+        )) Redaction.apply(line).let { once -> assertEquals(once, Redaction.apply(once)) }
+    }
+
+    @Test
+    fun credentialsDisappear() {
         assertEquals("player_api password=*** username=***", Redaction.apply("player_api password=geheim username=max"))
         assertEquals("Api-Key: ***", Redaction.apply("Api-Key: s3cr3tValue"))
-        assertEquals("Mail an ***@***", Redaction.apply("Mail an someone@example.com"))
-        val id = "Schlüssel " + "a1b2c3d4e5".repeat(4)
-        assertFalse(Redaction.apply(id).contains("a1b2c3"))
-        // Fehlermeldungen bleiben lesbar
-        val error = "E/AyuPlayer: Source error HttpDataSourceException: Response code: 403 at de.ayutv.player.PlayerActivity.onPlayerError"
-        assertEquals(error, Redaction.apply(error))
+        assertEquals("Mail an ***@***", Redaction.apply("Mail an someone@irgendwo.de"))
+        assertFalse(Redaction.apply("Schlüssel " + "a1b2c3d4e5".repeat(4)).contains("a1b2c3"))
+        assertFalse(Redaction.apply("Kennung " + "a1b2c3d4e5".repeat(4)).contains("a1b2c3"))
+    }
+
+    /** Ein Bericht muss brauchbar bleiben: Klassen, Dateien, Zeiten, Versionen und öffentliche Dienste stehen weiter da. */
+    @Test
+    fun usefulLinesStay() {
+        for (line in listOf(
+            "E/AyuPlayer: Source error HttpDataSourceException: Response code: 403 at de.ayutv.player.PlayerActivity.onPlayerError",
+            "at de.ayutv.player.PlayerActivity.onCreate(PlayerActivity.kt:591)",
+            "Caused by: java.net.SocketTimeoutException: Read timed out",
+            "25.12. 13:06:22 Bildrate 50,00 Hz, Version 0.74.9 (208), Ton +120 ms",
+            "vlc 3.0.21, libffmpeg.so 7.1-1.5.11, epg.xml.gz geladen",
+            "TV-Guide epgshare01.online 312 Sender, api.opensubtitles.com HTTP 429",
+            "Decoder OMX.MTK.VIDEO.DECODER.AVC, 1920x1080@50",
+            "de.ayutv.data.security.Vault, com.squareup.okhttp3, androidx.media3.common.PlaybackException",
+        )) assertEquals(line, Redaction.apply(line))
+        assertEquals("verschlüsselt (Cloudflare)", Redaction.apply("verschlüsselt (1.1.1.1)"))
     }
 
     @Test
     fun ownSecretsDisappearEverywhere() {
-        val log = "Archiv /timeshift/ayu/test/30/2026-10-29:07-36/102.ts, Selbsttest ok"
-        assertEquals("Archiv /timeshift/ayu/***/30/2026-10-29:07-36/102.ts, Selbst*** ok", Redaction.apply(log, listOf("test", "ayu")))
+        assertEquals("Selbst*** ok für ***", Redaction.apply("Selbsttest ok für maxuser", listOf("test", "maxuser")))
         // Kurze Werte (unter 4 Zeichen) würden zu viel unkenntlich machen
-        assertEquals(log, Redaction.apply(log, listOf("ayu", " ", "")))
+        assertEquals("Selbsttest ok", Redaction.apply("Selbsttest ok", listOf("ok", " ", "")))
+        Redaction.secrets = listOf("Sommer2026")
+        try {
+            assertEquals("Anmeldung *** abgelehnt", Redaction.apply("Anmeldung Sommer2026 abgelehnt"))
+        } finally {
+            Redaction.secrets = emptyList()
+        }
+    }
+
+    @Test
+    fun crashReportOfTheSystemHidesTheServer() {
+        Redaction.name("line.anbieter-eins.tv", "Anbieter 1")
+        val error = IllegalStateException("Laden", java.io.IOException("Failed to connect to line.anbieter-eins.tv/198.51.100.4:80"))
+        val clean = Redaction.clean(error)
+        assertEquals("java.lang.IllegalStateException: Laden", clean.message)
+        assertEquals("java.io.IOException: Failed to connect to Anbieter 1/IP", clean.cause!!.message)
+        assertEquals(error.stackTrace.first(), clean.stackTrace.first())
     }
 }

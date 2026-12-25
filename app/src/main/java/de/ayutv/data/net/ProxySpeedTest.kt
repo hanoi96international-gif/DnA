@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit
 /**
  * Speedtest für den Proxy: Antwortzeit und Geschwindigkeit direkt und über jeden Proxy-Weg, gegen einen neutralen
  * Messserver (nicht den TV-Anbieter: der erlaubt oft nur eine Verbindung und liefert Live-Sender nur in Echtzeit).
- * Gemessen wird der Reihe nach: direkt, Proxy 1 (bzw. Proxy 2 bei „nur Proxy 2“) und bei der Kette Proxy 1 → Proxy 2 –
+ * Gemessen wird der Reihe nach: direkt (nicht, solange alles über den Proxy läuft), Proxy 1 (bzw. Proxy 2 bei „nur Proxy 2“) und bei der Kette Proxy 1 → Proxy 2 –
  * so ist zu sehen, welches Glied bremst. Proxy 2 allein wird bei der Kette nie gemessen (er sähe sonst die eigene IP).
  * Jeder Weg mit einer einzigen Verbindung, wie ein Videostream sie nutzt. Nichts wird gespeichert außer dem letzten
  * Ergebnis im Speicher (für den Kurzbericht); keine Zugangsdaten verlassen das Gerät außer an die Proxys selbst.
@@ -85,11 +85,16 @@ object ProxySpeedTest {
     suspend fun run(http: OkHttpClient, config: ProxyConfig, onPhase: (String) -> Unit = {}): Result = withContext(Dispatchers.IO) {
         fun base() = http.newBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS)
         val plan = if (config.complete) ProxyCheck.plan(config) else emptyList()
-        val total = plan.size + 1
-        onPhase("1/$total: direkt …")
-        val routes = arrayListOf(route("Direkt", 0, base().proxy(Proxy.NO_PROXY).build(), ProxyCheck::explain))
-        plan.forEachIndexed { i, (label, hops) ->
-            onPhase("${i + 2}/$total: $label …")
+        // Läuft alles über den Proxy, sieht auch der Messserver die eigene Adresse nicht.
+        val direct = !AppProxy.hidesAddress
+        val total = plan.size + if (direct) 1 else 0
+        val routes = ArrayList<Route>()
+        if (direct) {
+            onPhase("1/$total: direkt …")
+            routes += route("Direkt", 0, base().proxy(Proxy.NO_PROXY).build(), ProxyCheck::explain)
+        }
+        plan.forEach { (label, hops) ->
+            onPhase("${routes.size + 1}/$total: $label …")
             routes += ProxyCheck.withProxiedClient(base(), hops) { client, why -> route(label, hops.size, client, why) }
         }
         Result(System.currentTimeMillis(), routes).also { last = it }

@@ -45,12 +45,17 @@
             <category android:name="android.intent.category.BROWSABLE" />
             <data android:scheme="https" />
         </intent>
+        <!-- Hinweis „VPN ist aus“: die VPN-App des Geräts öffnen. -->
+        <intent>
+            <action android:name="android.net.VpnService" />
+        </intent>
     </queries>
 
     <application
         android:name=".AyuApp"
         android:allowBackup="false"
         android:banner="@drawable/banner"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@drawable/ic_launcher"
         android:label="@string/app_name"
         android:largeHeap="true"
@@ -149,6 +154,11 @@
         <provider
             android:name="ai.onnxruntime.TelemetryInitializer"
             android:authorities="${applicationId}.onnxruntime_telemetry_initializer"
+            tools:node="remove" />
+        <!-- Keine Nutzungsdaten an Google: Der Baustein für Chromecast schickt sie sonst selbst, an Proxy und VPN-Sperre vorbei.
+             Ohne diesen Eintrag findet er keinen Weg dafür und verwirft sie. -->
+        <service
+            android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
             tools:node="remove" />
     </application>
 </manifest>

@@ -1,5 +1,6 @@
 package de.ayutv.data.translate
 
+import de.ayutv.data.security.securePrefs
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -56,7 +57,7 @@ object DeepLUsage {
 
     /** Beim Start der App: gemerkten Stand laden (Sperre gilt auch nach einem Neustart). */
     fun init(context: android.content.Context) {
-        val p = context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
+        val p = context.securePrefs(PREFS)
         synchronized(this) {
             prefs = p
             keyTag = p.getString("key", "").orEmpty()

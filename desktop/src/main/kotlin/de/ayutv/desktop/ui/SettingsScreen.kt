@@ -241,6 +241,18 @@ fun SettingsScreen(app: AppState) {
                         "nicht erreichbar, gilt automatisch die normale Namensauflösung. Der Abgleich mit dem Fire TV ist immer verschlüsselt.",
                     Type.small, maxLines = 3,
                 )
+                Toggle("Nur verschlüsselt", user.onlyEncrypted) {
+                    app.store.updateUser { u -> u.copy(onlyEncrypted = !u.onlyEncrypted) }
+                    app.applyProxy()
+                }
+                Label(
+                    "Zum Anbieter nimmt DnA-TV HTTPS, sobald er es kann. An: Kann er es nicht, wird gesperrt statt unverschlüsselt gesendet " +
+                        "(außer über einen Proxy der Art „HTTPS“). Für den ganzen Weg hilft ein VPN: Die kostenlose WireGuard-App für Windows " +
+                        "nimmt dieselbe Datei wie der VPN-Tunnel auf dem Fire TV.",
+                    Type.small, maxLines = 4,
+                )
+                val playlists by app.store.playlists.collectAsState()
+                for (p in playlists) Label("${p.name}: ${de.ayutv.data.net.ProviderTls.state(p.url).label}", Type.small)
             }
         }
 
@@ -277,11 +289,11 @@ fun SettingsScreen(app: AppState) {
                 Row {
                     Field("Adresse des Fire TV (z. B. http://192.168.178.40:8096)", user.syncAddress, { v -> app.store.updateUser { it.copy(syncAddress = v.trim()) } }, Modifier.weight(1f))
                     Spacer(Modifier.width(8.dp))
-                    Field("PIN", user.syncPin, { v -> app.store.updateUser { it.copy(syncPin = v.filter(Char::isLetterOrDigit).take(12)) } }, Modifier.width(120.dp))
+                    Field(if (user.syncDevice.isNotEmpty()) "PIN (gekoppelt ✓)" else "PIN", user.syncPin, { v -> app.store.updateUser { it.copy(syncPin = v.filter(Char::isLetterOrDigit).take(12)) } }, Modifier.width(170.dp))
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton("⇄ Jetzt abgleichen", {
-                        if (user.syncAddress.isBlank() || user.syncPin.isBlank()) return@TextButton app.toast("Bitte Adresse und PIN des Fire TV eintragen")
+                        if (!app.fireTv.ready) return@TextButton app.toast("Bitte Adresse und PIN des Fire TV eintragen")
                         app.scope.launch { app.syncDevices() }
                     }, primary = true)
                     Spacer(Modifier.width(12.dp))
@@ -382,7 +394,7 @@ fun SettingsScreen(app: AppState) {
         item {
             val address = app.remoteAddress
             Label(
-                if (address != null) "Auf dem Handy im Browser öffnen (gleiches WLAN): $address"
+                if (address != null) "Auf dem Handy im Browser öffnen (gleiches WLAN): $address  ·  PIN ${app.remote.pin()}"
                 else "Steuert DnA-TV vom Handy aus: Pfeile, OK, Zurück, Lautstärke, Sender suchen. Keine App nötig.",
                 if (address != null) Type.heading else Type.small, maxLines = 3,
             )
@@ -402,9 +414,17 @@ fun SettingsScreen(app: AppState) {
             Spacer(Modifier.height(8.dp))
             Label("Daten: ${app.store.dir.absolutePath}", Type.small)
             Spacer(Modifier.height(6.dp))
-            TextButton("Protokoll öffnen", {
-                val file = de.ayutv.desktop.Log.current
-                runCatching { java.awt.Desktop.getDesktop().open(file) }.onFailure { app.toast("Protokoll: ${file?.absolutePath}") }
+            Label("Alles darin ist verschlüsselt und nur mit deinem Windows-Konto auf diesem PC lesbar. Aufnahmen liegen als normale Videos im Ordner „Videos“.", Type.small, maxLines = 2)
+            Spacer(Modifier.height(6.dp))
+            Toggle("Spuren löschen beim Schließen", user.wipeOnClose) { app.store.updateUser { u -> u.copy(wipeOnClose = !u.wipeOnClose) } }
+            Label("Protokoll und Absturzberichte sind danach weg. Bei einem Fehler das Protokoll also kopieren, bevor du DnA-TV schließt.", Type.small, maxLines = 2)
+            Spacer(Modifier.height(6.dp))
+            // Auf der Platte ist das Protokoll verschlüsselt; hier kommt es lesbar (ohne Adressen und Zugangsdaten) in die Zwischenablage.
+            TextButton("Protokoll kopieren", {
+                val text = de.ayutv.desktop.Log.text()
+                runCatching { java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(java.awt.datatransfer.StringSelection(text), null) }
+                    .onSuccess { app.toast("Protokoll kopiert (${text.lines().size} Zeilen) – im Chat einfügen") }
+                    .onFailure { app.toast("Zwischenablage nicht erreichbar") }
             })
             Spacer(Modifier.height(40.dp))
         }
@@ -701,6 +721,7 @@ private fun PlaylistDialog(app: AppState, original: Playlist, onDismiss: () -> U
 @Composable
 private fun ImportDialog(app: AppState, onDismiss: () -> Unit) {
     var address by remember { mutableStateOf("") }
+    var pin by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
 
@@ -720,18 +741,19 @@ private fun ImportDialog(app: AppState, onDismiss: () -> Unit) {
             Spacer(Modifier.height(6.dp))
             Label(
                 "Auf dem Fire TV: Einstellungen → Playlists öffnen (und offen lassen). Im Kasten „Einrichtung per Handy“ steht die " +
-                    "Adresse mit Port 8095 und einer Zahl am Ende – die hier eintragen (nicht die der Handy-Fernbedienung). " +
+                    "Adresse mit Port 8095 und eine PIN – beides hier eintragen (nicht die der Handy-Fernbedienung). " +
                     "Passwörter von Playlists und Proxy kommen dabei immer mit (verschlüsselt übertragen).",
                 Type.small, maxLines = 4,
             )
-            Field("Adresse vom Fire TV (z. B. http://192.168.178.40:8095/123456)", address, { address = it })
+            Field("Adresse vom Fire TV (z. B. http://192.168.178.40:8095)", address, { address = it })
+            Field("PIN aus „Einrichtung per Handy“", pin, { v -> pin = v.filter(Char::isDigit).take(8) })
             Field("Passwort (nur für „Aus Datei“, wenn die Datei eines hat)", password, { password = it }, secret = true)
             Spacer(Modifier.height(12.dp))
             Row {
                 TextButton(if (busy) "Lädt …" else "Vom Fire TV laden", {
                     if (busy || address.isBlank()) return@TextButton
                     busy = true
-                    app.scope.launch { done(runCatching { app.backup.fromFireTv(app.sync.http, address, "") }) }
+                    app.scope.launch { done(runCatching { app.backup.fromFireTv(app.sync.http, address, pin) }) }
                 }, primary = true)
                 Spacer(Modifier.width(8.dp))
                 TextButton("Aus Datei …", {
@@ -780,12 +802,13 @@ private fun ProxySection(app: AppState, playlists: List<Playlist>) {
     var port2 by remember(saved) { mutableStateOf(if (saved.port2 > 0) saved.port2.toString() else "") }
     var user2 by remember(saved) { mutableStateOf(saved.user2) }
     var password2 by remember(saved) { mutableStateOf(saved.password2) }
+    var subtitles by remember(saved) { mutableStateOf(saved.subtitles) }
     var testing by remember { mutableStateOf<String?>(null) }
     var result by remember { mutableStateOf<String?>(null) }
 
     fun current() = ProxySettings(
         mode, type, host.trim(), port.trim().toIntOrNull() ?: 0, user.trim(), password, selected,
-        route, type2, host2.trim(), port2.trim().toIntOrNull() ?: 0, user2.trim(), password2,
+        route, type2, host2.trim(), port2.trim().toIntOrNull() ?: 0, user2.trim(), password2, subtitles,
     )
 
     Column(Modifier.width(560.dp)) {
@@ -826,7 +849,7 @@ private fun ProxySection(app: AppState, playlists: List<Playlist>) {
             if (route != "SECOND") {
                 Label("Proxy 1" + if (route == "CHAIN") " – erstes Glied (sieht deine IP)" else "", Type.heading, Modifier.padding(top = 8.dp))
                 Row {
-                    listOf("HTTP", "SOCKS5").forEach { value ->
+                    listOf("HTTP", "SOCKS5", "HTTPS").forEach { value ->
                         Selectable({ type = value }, selected = type == value) { Label(value) }
                         Spacer(Modifier.width(6.dp))
                     }
@@ -842,7 +865,7 @@ private fun ProxySection(app: AppState, playlists: List<Playlist>) {
             if (route != "FIRST") {
                 Label("Proxy 2" + if (route == "CHAIN") " – zweites Glied (Ausgang zum Anbieter)" else "", Type.heading, Modifier.padding(top = 8.dp))
                 Row {
-                    listOf("HTTP", "SOCKS5").forEach { value ->
+                    listOf("HTTP", "SOCKS5", "HTTPS").forEach { value ->
                         Selectable({ type2 = value }, selected = type2 == value) { Label(value) }
                         Spacer(Modifier.width(6.dp))
                     }
@@ -854,6 +877,10 @@ private fun ProxySection(app: AppState, playlists: List<Playlist>) {
                 }
                 Field("Benutzer Proxy 2 (optional)", user2, { user2 = it })
                 Field("Passwort Proxy 2 (optional)", password2, { password2 = it }, secret = true)
+            }
+            if (mode == "ALL") {
+                ListRow((if (subtitles) "☑ " else "☐ ") + "Untertitel und Übersetzung auch über den Proxy", { subtitles = !subtitles })
+                Label("Aus: OpenSubtitles und DeepL laden direkt (schneller bei langsamem Proxy), sehen dann aber deine eigene Adresse.", Type.small, maxLines = 2)
             }
             if (mode == "SELECTED") {
                 Label("Über den Proxy:", Type.small, Modifier.padding(top = 6.dp))
@@ -896,7 +923,7 @@ private fun ProxySection(app: AppState, playlists: List<Playlist>) {
             })
         }
         Label(
-            result ?: "Testen zeigt IP und Land direkt und über jeden Proxy (bei der Kette Proxy 1 allein und Proxy 1 → Proxy 2). " +
+            result ?: "Testen zeigt IP und Land über jeden Proxy (bei der Kette Proxy 1 allein und Proxy 1 → Proxy 2) und direkt, solange nicht schon alles über den Proxy läuft. " +
                 "Speedtest misst nacheinander direkt, Proxy 1 bzw. Proxy 2 und bei der Kette Proxy 1 → Proxy 2 (je Weg etwa 10 Sekunden, bis zu 150 MB).",
             Type.small, Modifier.padding(top = 6.dp), maxLines = 12,
         )

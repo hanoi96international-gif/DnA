@@ -1,7 +1,7 @@
 package de.ayutv.player.dna.engine
 
 import android.os.SystemClock
-import android.util.Log
+import de.ayutv.Log
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -56,6 +56,10 @@ class LiveTimeshift(
     private val file = File(dir, "dna-timeshift-${System.nanoTime()}.ts")
     private val writer = RandomAccessFile(file, "rw")
     private val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+    /** Verschlüsselt mit einem Schlüssel nur im Arbeitsspeicher: Der Mitschnitt auf dem Speicher ist für niemanden lesbar. */
+    private val seal = de.ayutv.data.security.StreamSeal()
+    /** Zufällig in jeder Adresse: Den Anschluss auf 127.0.0.1 erreicht jede App auf dem Gerät, das Bild bekommt nur diese. */
+    private val token = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
     private val lock = Object()
     /** Bisher insgesamt aufgezeichnete Bytes (Stelle im Strom, nicht in der Datei). */
     @Volatile private var written = 0L
@@ -85,10 +89,10 @@ class LiveTimeshift(
     }
 
     /** Adresse für die Engine ab Stelle [offset] im Strom. */
-    fun urlAt(offset: Long): String = "http://127.0.0.1:${server.localPort}/live.ts?from=$offset"
+    fun urlAt(offset: Long): String = "http://127.0.0.1:${server.localPort}/$token/live.ts?from=$offset"
 
     /** Adresse für die Engine ab dem Neuesten (Stelle wird erst beim Abruf bestimmt: auch für Neuverbinden). */
-    val liveUrl: String get() = "http://127.0.0.1:${server.localPort}/live.ts"
+    val liveUrl: String get() = "http://127.0.0.1:${server.localPort}/$token/live.ts"
 
     /** Älteste noch gespeicherte Stelle. */
     private val oldest: Long get() = (written - capacity + KEEP_FREE).coerceAtLeast(0L)
@@ -266,6 +270,7 @@ class LiveTimeshift(
             spaceCheckedAt = written
             if (freeBytes() < KEEP_DISK) shrink()
         }
+        seal.apply(data, 0, length, written)
         var off = 0
         while (off < length) {
             val at = written % capacity
@@ -304,6 +309,10 @@ class LiveTimeshift(
             val line = input.readLine() ?: break
             if (line.isEmpty()) break
         }
+        if (!requestLine.substringAfter(' ').startsWith("/$token/")) {
+            socket.getOutputStream().write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+            return
+        }
         val from = Regex("""[?&]from=(\d+)""").find(requestLine)?.groupValues?.get(1)?.toLongOrNull()
         val out = BufferedOutputStream(socket.getOutputStream(), 64 * 1024)
         out.write("HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n".toByteArray())
@@ -328,6 +337,7 @@ class LiveTimeshift(
                 reader.seek(at)
                 val n = reader.read(chunk, 0, available.toInt())
                 if (n <= 0) continue
+                seal.apply(chunk, 0, n, position)
                 out.write(chunk, 0, n)
                 out.flush()
                 position += n

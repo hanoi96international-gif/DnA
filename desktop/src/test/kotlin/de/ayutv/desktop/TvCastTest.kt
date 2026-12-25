@@ -2,46 +2,53 @@ package de.ayutv.desktop
 
 import de.ayutv.data.parse.Hid
 
-import de.ayutv.desktop.remote.CastTarget
+import de.ayutv.data.setup.LocalLink
+import de.ayutv.desktop.data.FireTvLink
+import de.ayutv.desktop.data.Store
 import de.ayutv.desktop.remote.TvCast
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.file.Files
 
 class TvCastTest {
     @Test
     fun fireTvAddressGetsPort() {
-        assertEquals("http://192.168.178.40:8096", TvCast.normalize("192.168.178.40"))
-        assertEquals("http://192.168.178.40:8096", TvCast.normalize("http://192.168.178.40:8096/"))
+        assertEquals("http://192.168.178.40:8096", FireTvLink.normalize("192.168.178.40"))
+        assertEquals("http://192.168.178.40:8096", FireTvLink.normalize("http://192.168.178.40:8096/"))
+        assertEquals("http://192.168.178.40:8096", FireTvLink.normalize("http://192.168.178.40:8096/#471100"))
     }
 
-    /** Nachgebauter Fire TV: entschlüsselt mit der PIN, prüft den Auftrag „/play“ und antwortet verschlüsselt. */
+    /** Mit der PIN einmal koppeln, danach mit dem eigenen Schlüssel – auch wenn der Fire TV inzwischen eine andere PIN hat. */
     @Test
-    fun playsOnFireTvWithPin() = kotlinx.coroutines.runBlocking {
-        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0)
+    fun playsOnFireTvPairedWithPin() = runBlocking {
         var received = ""
-        val channel = de.ayutv.data.setup.LocalChannel.Server { "1234" }
-        server.createContext("/s") { ex ->
-            val text = ex.requestBody.readBytes().toString(Charsets.UTF_8)
-            val request = runCatching { channel.open(text) }.getOrNull()
-            if (request == null) {
-                ex.sendResponseHeaders(403, -1); ex.close(); return@createContext
-            }
-            received = request.path + "\n" + request.body
-            val reply = channel.reply(request, "200\nok").toByteArray()
-            ex.sendResponseHeaders(200, reply.size.toLong()); ex.responseBody.use { it.write(reply) }
-        }
-        server.start()
-        try {
-            val tv = CastTarget.FireTv("Fire TV", "http://127.0.0.1:${server.address.port}", "1234")
-            val cast = TvCast(okhttp3.OkHttpClient())
-            assertNull(cast.playOnFireTv(tv, live = true, url = "http://p.tv/live/u/p/1.ts", title = Hid.s("FwU4DQcmeCi3"), key = "1:c:1", positionMs = 0, userAgent = "DnA-TV/Windows"))
-            assertTrue(received, received.startsWith("/play\n") && received.contains("\"url\":\"http://p.tv/live/u/p/1.ts\"") && received.contains("\"live\":true"))
-            val wrong = CastTarget.FireTv("Fire TV", tv.address, "9999")
-            assertTrue(cast.playOnFireTv(wrong, true, "http://x", "x", "", 0, null) != null)
-        } finally {
-            server.stop(0)
+        FakeFireTv { r -> received = r.path + "\n" + r.text; LocalLink.Answer(200, "ok") }.use { tv ->
+            val http = okhttp3.OkHttpClient()
+            val store = Store(Files.createTempDirectory("dna-cast").toFile())
+            val link = FireTvLink(store, http)
+            assertFalse(link.ready)
+            store.updateUser { it.copy(syncAddress = "http://127.0.0.1:${tv.port}", syncPin = tv.pin) }
+            assertTrue(link.ready)
+            val cast = TvCast(http, link)
+            val url = "http://p.tv/live/anna/geheim/1.ts"
+            assertNull(cast.playOnFireTv(live = true, url = url, title = Hid.s("FwU4DQcmeCi3"), key = "1:c:1", positionMs = 0, userAgent = "DnA-TV/Windows"))
+            assertTrue(received, received.startsWith("/play\n") && received.contains("\"url\":\"$url\"") && received.contains("\"live\":true"))
+            assertFalse("Zugangsdaten lesbar im Netz", listOf("geheim", "anna", "p.tv", tv.pin).any { it in tv.wire })
+            // Die PIN steht nirgends mehr, der eigene Schlüssel gilt weiter (auch nach einem Neustart).
+            assertEquals("", store.user.value.syncPin)
+            tv.pin = "999999"
+            assertNull(TvCast(http, FireTvLink(Store(store.dir), http)).playOnFireTv(true, url, "x", "", 0, null))
+            // Auf dem Fire TV getrennt: Der Schlüssel gilt nicht mehr, und der PC sagt es.
+            tv.devices.clear()
+            assertTrue(TvCast(http, FireTvLink(store, http)).playOnFireTv(true, url, "x", "", 0, null) != null)
+            // Falsche PIN: nicht immer wieder versuchen (der Fire TV wechselt sonst seine).
+            store.updateUser { it.copy(syncPin = "111111") }
+            assertTrue(TvCast(http, FireTvLink(store, http)).playOnFireTv(true, url, "x", "", 0, null)!!.contains("PIN"))
+            assertEquals("", store.user.value.syncPin)
         }
     }
 }

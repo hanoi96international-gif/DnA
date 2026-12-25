@@ -1,5 +1,6 @@
 package de.ayutv.player
 
+import de.ayutv.data.security.securePrefs
 import android.content.Context
 import de.ayutv.data.db.HistoryKind
 import java.io.File
@@ -57,8 +58,8 @@ object UhdSelfTest {
     }
 
     fun save(context: Context, text: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(RESULT, text).apply()
+        context.securePrefs(PREFS).edit().putString(RESULT, text).apply()
     }
 
-    fun lastResult(context: Context): String? = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(RESULT, null)
+    fun lastResult(context: Context): String? = context.securePrefs(PREFS).getString(RESULT, null)
 }

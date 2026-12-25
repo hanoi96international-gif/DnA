@@ -315,13 +315,13 @@ class ProxyChainTest {
         assertEquals(ProxyCheck.Seen("3.3.3.3", "Türkiye (TR)"), result.proxied)
         // Stream-Info: jedes Glied mit seinem Ausgang.
         assertEquals(
-            "Proxy 1 (HTTP · Niederlande (NL) · 2.2.2.2) → Proxy 2 (SOCKS5 · Türkiye (TR) · 3.3.3.3)",
+            "Proxy 1 (HTTP · Niederlande (NL)) → Proxy 2 (SOCKS5 · Türkiye (TR))",
             ProxyCheck.path(config, result),
         )
         assertNotNull(ProxyCheck.checkedAt(config, result))
         // Anderer Benutzer bei Proxy 2 (oft ein anderes Land): alte Prüfung passt nicht mehr.
         val changed = config.copy(second = config.second.copy(user = "u2-country-us"))
-        assertEquals("Proxy 1 (HTTP · Niederlande (NL) · 2.2.2.2) → Proxy 2 (SOCKS5)", ProxyCheck.path(changed, result))
+        assertEquals("Proxy 1 (HTTP · Niederlande (NL)) → Proxy 2 (SOCKS5)", ProxyCheck.path(changed, result))
         assertNull(ProxyCheck.checkedAt(changed, result))
 
         val same = result.copy(ways = listOf(result.ways[0], result.ways[1].copy(seen = ProxyCheck.Seen("2.2.2.2", "Niederlande (NL)")))).summary()
@@ -330,6 +330,8 @@ class ProxyChainTest {
         assertTrue(leak, leak.contains("gleiche IP wie direkt – der Proxy wirkt nicht"))
         val missing = ProxyCheck.Result(null, emptyList(), "Proxy 2: Adresse und Port fehlen").summary()
         assertEquals("Direkt: nicht ermittelt\nProxy 2: Adresse und Port fehlen", missing)
+        val hidden = result.copy(direct = null, directHidden = true).summary()
+        assertTrue(hidden, hidden.startsWith("Direkt: nicht gefragt (alles läuft über den Proxy)\nÜber Proxy 1:"))
     }
 
     @Test
@@ -357,6 +359,88 @@ class ProxyChainTest {
         // Nur Proxy 2, Proxy 2 nicht erreichbar.
         val down = ProxySpeedTest.Result(0, listOf(route("Direkt", 0, 15, 90_000), ProxySpeedTest.Route("Proxy 2", 1, null, null, null, "Proxy 2 nicht erreichbar"))).summary()
         assertTrue(down, down.endsWith("Proxy 2: Fehler (Proxy 2 nicht erreichbar)"))
+    }
+
+    /** Der Weg zum Proxy ist verschlüsselt: Auf der Leitung stehen weder Anmeldung noch Ziel noch Inhalt. */
+    @Test
+    fun httpsProxyHidesLoginAndTarget() {
+        val store = ProviderTlsTest.certificate("localhost")
+        trust(store)
+        val target = Target().closeLater()
+        val proxy = FakeProxy(ProxyType.HTTPS, "anna", "geheim", mapOf("provider.example" to target.port), tls = ProviderTlsTest.serving(store)).closeLater()
+        val line = Tap(proxy.port).closeLater()
+        AppProxy.configure(ProxyConfig(ProxyMode.ALL, ProxyType.HTTPS, "localhost", line.port, "anna", "geheim"), emptySet())
+        client().newCall(Request.Builder().url("http://provider.example/live/u/p/1.ts").build()).execute().use { assertEquals("stream", it.body.string()) }
+        assertEquals(listOf("provider.example:80"), proxy.targets)
+        val seen = line.text()
+        assertTrue("nichts mitgelesen", seen.length > 300)
+        for (secret in listOf("provider.example", "geheim", "CONNECT", "stream", okhttp3.Credentials.basic("anna", "geheim").removePrefix("Basic "))) {
+            assertFalse("„$secret“ ist auf der Leitung lesbar", secret in seen)
+        }
+        assertNull(AppProxy.recentFailure())
+    }
+
+    /** Wer sich nur als der Proxy ausgibt (anderer Name oder fremdes Zertifikat), bekommt die Anmeldung nicht zu sehen. */
+    @Test
+    fun httpsProxyNeedsItsOwnCertificate() {
+        val other = ProviderTlsTest.certificate("anderer.example")
+        trust(other)
+        val wrongName = FakeProxy(ProxyType.HTTPS, null, null, emptyMap(), tls = ProviderTlsTest.serving(other)).closeLater()
+        val stranger = FakeProxy(ProxyType.HTTPS, null, null, emptyMap(), tls = ProviderTlsTest.selfSigned("localhost")).closeLater()
+        for (proxy in listOf(wrongName, stranger)) {
+            val error = runCatching { ProxyChain.open(listOf(ProxyHop(ProxyType.HTTPS, "localhost", proxy.port, "anna", "geheim")), "provider.example", 80).close() }.exceptionOrNull()
+            assertTrue("$error", error is ProxyChain.ChainException && "Proxy 1: keine gesicherte Verbindung" in error.message.orEmpty())
+            assertEquals(emptyList<String>(), proxy.targets)
+        }
+        // Ein Proxy ohne HTTPS: klare Meldung, kein Rückfall auf unverschlüsselt. Es ist auch keine „Kette“.
+        val plain = FakeProxy(ProxyType.HTTP, null, null, emptyMap()).closeLater()
+        AppProxy.configure(ProxyConfig(ProxyMode.ALL, ProxyType.HTTPS, "localhost", plain.port, "anna", "geheim"), emptySet())
+        assertTrue(runCatching { client().newCall(Request.Builder().url("http://provider.example/1.ts").build()).execute().close() }.isFailure)
+        assertEquals(emptyList<String>(), plain.targets)
+        val message = AppProxy.recentFailure().orEmpty()
+        assertTrue(message, message.startsWith("Proxy 1") && "Kette" !in message)
+    }
+
+    private fun trust(store: java.security.KeyStore) {
+        val before = ProxyChain.tlsFactory
+        val managers = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm()).apply { init(store) }.trustManagers
+        ProxyChain.tlsFactory = javax.net.ssl.SSLContext.getInstance("TLS").apply { init(null, managers, null) }.socketFactory
+        closing += AutoCloseable { ProxyChain.tlsFactory = before }
+    }
+
+    /** Lauscht auf der Leitung und reicht alles an [to] weiter. */
+    private class Tap(private val to: Int) : AutoCloseable {
+        private val server = ServerSocket(0, 16, InetAddress.getLoopbackAddress())
+        val port: Int get() = server.localPort
+        private val bytes = java.io.ByteArrayOutputStream()
+
+        fun text() = synchronized(bytes) { bytes.toString("ISO-8859-1") }
+
+        init {
+            thread(isDaemon = true) {
+                while (!server.isClosed) {
+                    val a = runCatching { server.accept() }.getOrNull() ?: break
+                    val b = Socket(Proxy.NO_PROXY).apply { connect(InetSocketAddress(InetAddress.getLoopbackAddress(), to), 2_000) }
+                    fun copy(from: InputStream, out: OutputStream) = thread(isDaemon = true) {
+                        val buffer = ByteArray(8192)
+                        runCatching {
+                            while (true) {
+                                val n = from.read(buffer)
+                                if (n < 0) break
+                                synchronized(bytes) { bytes.write(buffer, 0, n) }
+                                out.write(buffer, 0, n)
+                            }
+                        }
+                        runCatching { a.close() }
+                        runCatching { b.close() }
+                    }
+                    copy(a.getInputStream(), b.getOutputStream())
+                    copy(b.getInputStream(), a.getOutputStream())
+                }
+            }
+        }
+
+        override fun close() = server.close()
     }
 
     private fun client() = OkHttpClient.Builder()
@@ -401,8 +485,9 @@ class ProxyChainTest {
         val password: String?,
         val names: Map<String, Int>,
         val deny: Set<String> = emptySet(),
+        tls: javax.net.ssl.SSLContext? = null,
     ) : AutoCloseable {
-        private val server = ServerSocket(0, 16, InetAddress.getLoopbackAddress())
+        private val server = tls?.serverSocketFactory?.createServerSocket(0, 16, InetAddress.getLoopbackAddress()) ?: ServerSocket(0, 16, InetAddress.getLoopbackAddress())
         val port: Int get() = server.localPort
         val targets: MutableList<String> = Collections.synchronizedList(ArrayList())
 
@@ -410,7 +495,7 @@ class ProxyChainTest {
             thread(isDaemon = true) {
                 while (!server.isClosed) {
                     val c = runCatching { server.accept() }.getOrNull() ?: break
-                    thread(isDaemon = true) { runCatching { if (type == ProxyType.HTTP) http(c) else socks(c) }; }
+                    thread(isDaemon = true) { runCatching { if (type == ProxyType.SOCKS5) socks(c) else http(c) }; }
                 }
             }
         }

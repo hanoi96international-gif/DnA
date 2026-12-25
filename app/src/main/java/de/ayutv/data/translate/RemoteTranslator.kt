@@ -16,6 +16,11 @@ import android.os.Messenger
 import android.os.RemoteException
 import de.ayutv.data.repo.Translator
 import de.ayutv.player.EmbeddedSubtitles
+import de.ayutv.data.net.ProxyConfig
+import de.ayutv.data.net.ProxyHop
+import de.ayutv.data.net.ProxyMode
+import de.ayutv.data.net.ProxyRoute
+import de.ayutv.data.net.ProxyType
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -131,6 +136,8 @@ class RemoteTranslator(private val context: Context) : Translator {
 
     private suspend fun call(what: Int, data: Bundle, timeoutMs: Long = COLD_TIMEOUT_MS): Bundle {
         val target = connect()
+        // Modelle lädt der Übersetzer selbst: über denselben Proxy wie alles andere.
+        data.putBundle(PROXY, bundleOf(de.ayutv.data.net.AppProxy.current).apply { putBoolean(TUNNEL, de.ayutv.data.net.NetGate.required) })
         val id = nextId.incrementAndGet()
         val answer = CompletableDeferred<Bundle>()
         pending[id] = answer
@@ -248,6 +255,23 @@ class RemoteTranslator(private val context: Context) : Translator {
     }
 
     internal companion object {
+        const val PROXY = "proxy"
+        const val TUNNEL = "tunnel"
+
+        fun bundleOf(c: ProxyConfig) = Bundle().apply {
+            putStringArray("kind", arrayOf(c.mode.name, c.route.name))
+            for ((name, hop) in listOf("first" to c.first, "second" to c.secondHop)) {
+                putStringArray(name, arrayOf(hop.type.name, hop.host, hop.port.toString(), hop.user, hop.password))
+            }
+        }
+
+        fun proxyOf(b: Bundle): ProxyConfig {
+            fun hop(name: String) = b.getStringArray(name)!!.let { (type, host, port, user, password) -> ProxyHop(ProxyType.valueOf(type), host, port.toInt(), user, password) }
+            val (mode, route) = b.getStringArray("kind")!!
+            val first = hop("first")
+            return ProxyConfig(ProxyMode.valueOf(mode), first.type, first.host, first.port, first.user, first.password, route = ProxyRoute.valueOf(route), second = hop("second"))
+        }
+
         /** Wie oft der Übersetzer-Prozess beendet wurde (Speicher, Absturz) – der Player beendet dann einen Vorlauf. */
         @Volatile var disconnects = 0
         /** Erster Aufruf: Modell laden (auf langsamen Geräten mit dem DnA-Rechenkern bis zu einigen Minuten). */

@@ -1,8 +1,8 @@
 package de.ayutv.player.cast
 
 import android.content.Context
-import android.net.Uri
-import android.util.Log
+import de.ayutv.Log
+import de.ayutv.data.net.DlnaRelay
 import android.view.ContextThemeWrapper
 import androidx.mediarouter.app.MediaRouteChooserDialog
 import androidx.mediarouter.media.MediaRouteSelector
@@ -18,7 +18,6 @@ import com.google.android.gms.cast.framework.SessionManagerListener
 import com.google.android.gms.cast.framework.SessionProvider
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
-import com.google.android.gms.common.images.WebImage
 import de.ayutv.ui.components.hasTouchscreen
 
 /** Einstellungen für Chromecast: der Standard-Empfänger von Google (spielt HLS und MP4). */
@@ -37,7 +36,21 @@ class CastOptionsProvider : OptionsProvider {
 object Cast {
     private const val TAG = "Cast"
 
-    data class Media(val url: String, val title: String, val subtitle: String?, val image: String?, val live: Boolean, val positionMs: Long)
+    data class Media(val url: String, val title: String, val subtitle: String?, val live: Boolean, val positionMs: Long)
+
+    /** Weiterleitung über das Handy für [media]; null, wenn der Chromecast es im WLAN nicht erreichen kann. */
+    fun relay(context: Context, http: okhttp3.OkHttpClient, media: Media, userAgent: String?): DlnaRelay? {
+        val host = castContext(context)?.sessionManager?.currentCastSession?.castDevice?.inetAddress?.hostAddress.orEmpty()
+        val local = de.ayutv.data.net.DlnaCast.localAddressFor(host) ?: return null
+        return runCatching { relay(http, media, userAgent, local) }.getOrNull()
+    }
+
+    /** Listen als Liste, durchgehender Live-Strom als eigene Liste (rohes MPEG-TS spielt ein Chromecast nicht), Filme als Datei. */
+    fun relay(http: okhttp3.OkHttpClient, media: Media, userAgent: String?, local: java.net.InetAddress): DlnaRelay {
+        val source = castUrl(media.url, media.live)
+        val list = source.substringBefore('?').lowercase().endsWith(".m3u8")
+        return DlnaRelay(http, source, userAgent, media.live, local, hlsToTv = list, liveTsWindow = media.live && !list)
+    }
 
     fun available(context: Context): Boolean = context.hasTouchscreen() && runCatching {
         GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context) == ConnectionResult.SUCCESS
@@ -87,17 +100,16 @@ object Cast {
         }.onFailure { Log.w(TAG, "Auswahl nicht möglich", it) }
     }
 
-    fun play(context: Context, media: Media): Boolean {
+    fun play(context: Context, media: Media, relay: DlnaRelay): Boolean {
         val session = castContext(context)?.sessionManager?.currentCastSession ?: return false
         val client = session.remoteMediaClient ?: return false
         val metadata = MediaMetadata(MediaMetadata.MEDIA_TYPE_MOVIE).apply {
             putString(MediaMetadata.KEY_TITLE, media.title)
             media.subtitle?.let { putString(MediaMetadata.KEY_SUBTITLE, it) }
-            media.image?.let { addImage(WebImage(Uri.parse(it))) }
         }
-        val info = MediaInfo.Builder(castUrl(media.url, media.live))
+        val info = MediaInfo.Builder(relay.url)
             .setStreamType(if (media.live) MediaInfo.STREAM_TYPE_LIVE else MediaInfo.STREAM_TYPE_BUFFERED)
-            .setContentType(contentType(castUrl(media.url, media.live)))
+            .setContentType(if (relay.url.endsWith(".m3u8")) relay.mime else contentType(media.url))
             .setMetadata(metadata)
             .build()
         client.load(MediaLoadRequestData.Builder().setMediaInfo(info).setAutoplay(true).setCurrentTime(if (media.live) 0 else media.positionMs).build())

@@ -95,17 +95,26 @@ class DlnaRelay(
     /** Gestartet mit einer HLS-Adresse des Anbieters (sonst TS): beim Umschalten dieselbe Art nehmen. */
     val isHlsSource: Boolean get() = hls
     private val wrap = wrapSeconds > 0 && !hls && remux == null
-    private val base = "http://${bind.hostAddress}:${server.localPort}"
+    /** Zufälliger Anfang jeder Adresse dieser Übertragung: Nur wer sie bekommen hat (der Fernseher), kann hier etwas abrufen. */
+    private val ticket = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    private val base = "http://${bind.hostAddress}:${server.localPort}/$ticket"
 
     /**
-     * Zufälliger Schlüssel dieser Übertragung: Jede Adresse, die über `/seg` geholt werden darf, trägt eine Prüfsumme
-     * daraus. Ohne sie konnte jedes Gerät im Heimnetz beliebige Adressen über das Handy (und seinen Proxy) abrufen lassen.
+     * Was der Fernseher über `/seg/…` abrufen darf: Kennung → Adresse beim Anbieter. In seinen Listen steht nur die Kennung. Die Adressen
+     * selbst (oft samt Zugangsdaten) gehen nicht durchs Heimnetz, und andere kann er sich nicht ausdenken.
      */
+    private val links = object : LinkedHashMap<String, String>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 20_000
+    }
     private val secret = javax.crypto.spec.SecretKeySpec(ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }, "HmacSHA256")
 
-    private fun signature(url: String): String {
+    /** Kennung für [url], immer dieselbe, mit seiner Endung (danach richten sich Fernseher). */
+    private fun link(url: String): String {
         val mac = javax.crypto.Mac.getInstance("HmacSHA256").apply { init(secret) }.doFinal(url.toByteArray(Charsets.UTF_8))
-        return (0 until 12).joinToString("") { "%02x".format(mac[it].toInt() and 0xFF) }
+        val ending = Regex("""\.[a-z0-9]{2,4}$""").find(url.substringBefore('?').substringBefore('#').substringAfterLast('/').lowercase())?.value.orEmpty()
+        val id = (0 until 12).joinToString("") { "%02x".format(mac[it].toInt() and 0xFF) } + ending
+        synchronized(links) { links[id] = url }
+        return id
     }
 
     /** Typ, den der Fernseher bekommt: HLS wird als TS weitergegeben (außer mit hlsToTv). */
@@ -224,13 +233,23 @@ class DlnaRelay(
                 }
                 val method = requestLine.substringBefore(' ').uppercase()
                 val out = BufferedOutputStream(socket.getOutputStream(), 64 * 1024)
+                val asked = requestLine.split(' ').getOrNull(1).orEmpty()
+                if (!asked.startsWith("/$ticket/")) {
+                    respond(out, "404 Not Found", mapOf("Content-Length" to "0", "Connection" to "close"))
+                    return
+                }
+                val path = asked.removePrefix("/$ticket")
+                // Ein Chromecast ist ein Browser: Er fragt erst, ob er Teile einer fremden Adresse abrufen darf.
+                if (method == "OPTIONS") {
+                    respond(out, "204 No Content", mapOf("Access-Control-Allow-Methods" to "GET, HEAD, OPTIONS", "Access-Control-Allow-Headers" to "*", "Content-Length" to "0", "Connection" to "close"))
+                    return
+                }
                 contacts.incrementAndGet()
                 if (remux != null) {
-                    serveRemux(remux, method, requestLine.split(' ').getOrNull(1).orEmpty(), out)
+                    serveRemux(remux, method, path, out)
                     return
                 }
                 if (wrap) {
-                    val path = requestLine.split(' ').getOrNull(1).orEmpty()
                     val head = method == "HEAD"
                     when {
                         path.startsWith("/stream.m3u8") -> {
@@ -254,7 +273,7 @@ class DlnaRelay(
                     // Sonst: die Datei selbst (Range erlaubt), unten wie bei DLNA.
                 }
                 if (passHls || tsWindow) {
-                    servePassHls(method, requestLine.split(' ').getOrNull(1).orEmpty(), out)
+                    servePassHls(method, path, out)
                     return
                 }
                 when (method) {
@@ -587,13 +606,11 @@ class DlnaRelay(
             respond(out, "404 Not Found", mapOf("Content-Length" to "0", "Connection" to "close"))
             return
         }
-        val shadow = path.startsWith("/full.m3u8") || path.startsWith("/seg?s=1&")
-        val target = if (path.startsWith("/seg")) {
-            path.substringAfter("u=", "").substringBefore('&').let { java.net.URLDecoder.decode(it, "UTF-8") }
-        } else source
-        // Nur Adressen, die diese Weiterleitung selbst herausgegeben hat (siehe [secret]).
-        val allowed = target == source || path.substringBefore("u=").substringAfter("k=", "").substringBefore('&') == signature(target)
-        if (!target.startsWith("http") || !allowed) {
+        val shadow = path.startsWith("/full.m3u8") || path.startsWith("/shadow/")
+        val part = path.startsWith("/seg/") || path.startsWith("/shadow/")
+        // Nur Adressen, die diese Weiterleitung selbst herausgegeben hat (siehe [links]).
+        val target = if (part) synchronized(links) { links[path.substringAfterLast('/').substringBefore('?')] } else source
+        if (target == null || !target.startsWith("http")) {
             respond(out, "404 Not Found", mapOf("Content-Length" to "0", "Connection" to "close"))
             return
         }
@@ -601,7 +618,7 @@ class DlnaRelay(
         val head = method == "HEAD"
         if (serveSubtitles(path, out, head)) return
         val playlist = target == source || target.substringBefore('?').lowercase().endsWith(".m3u8")
-        if (playlist) servePlaylist(target, out, head, top = !path.startsWith("/seg") && !shadow, shadow = shadow)
+        if (playlist) servePlaylist(target, out, head, top = !part && !shadow, shadow = shadow)
         else serveSegment(target, out, head = head, forTv = !shadow)
     }
 
@@ -1155,12 +1172,12 @@ class DlnaRelay(
         }
         fetched.addAndGet(loaded.first.length.toLong())
         val trimmed = if (startSeconds > 0 && !shadow) startAt(loaded.first, startSeconds)?.also { (_, skipped) -> skippedSeconds = skipped }?.first ?: loaded.first else loaded.first
-        val rewritten = rewritePlaylist(trimmed, loaded.second, base, shadow, ::signature)
+        val rewritten = rewritePlaylist(trimmed, loaded.second, base, shadow, ::link)
         // Erste Liste mit Untertiteln: Untertitelspur dazu (bei einer reinen Stückliste eine Hauptliste darum herum).
         // Erste Liste: immer als Hauptliste mit Auflösung (mindestens Full HD) – der Mediaplayer des LG zeigte reine
         // Stücklisten in 720p in Originalgröße, mit breiten Rändern; mit Angabe zieht er das Bild auf den Bildschirm.
         // Dazu, falls vorhanden, die Untertitelspur.
-        val text = if (top) masterFor(rewritten, base, source, subtitles, resolution, ::signature) else rewritten
+        val text = if (top) masterFor(rewritten, base, source, subtitles, resolution, ::link) else rewritten
         val body = text.toByteArray(Charsets.UTF_8)
         respond(
             out, "200 OK",
@@ -1242,6 +1259,8 @@ class DlnaRelay(
     private fun respond(out: OutputStream, status: String, headers: Map<String, String>) {
         val text = buildString {
             append("HTTP/1.1 ").append(status).append("\r\n")
+            // Ohne das spielt ein Chromecast keine Listen. Öffentlich wird dadurch nichts: Die Adresse kennt nur der Fernseher ([ticket]).
+            append("Access-Control-Allow-Origin: *\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range\r\n")
             headers.forEach { (k, v) -> append(k).append(": ").append(v).append("\r\n") }
             append("\r\n")
         }
@@ -1324,10 +1343,9 @@ class DlnaRelay(
             return withSequence.joinToString("\n") to skipped
         }
 
-        /** Adresse auf dem Handy, über die [target] geholt wird; die Prüfsumme steht vorn, damit die Endung (.ts) hinten bleibt. */
-        private fun segmentUrl(base: String, target: String, sign: ((String) -> String)?, shadow: Boolean = false): String =
-            "$base/seg?" + (if (shadow) "s=1&" else "") + (sign?.let { "k=${it(target)}&" } ?: "") +
-                "u=" + java.net.URLEncoder.encode(target, "UTF-8")
+        /** Adresse auf dem Handy, über die [target] geholt wird. */
+        private fun segmentUrl(base: String, target: String, link: (String) -> String, shadow: Boolean = false): String =
+            base + (if (shadow) "/shadow/" else "/seg/") + link(target)
 
         /** Untertitelspur für eine Hauptliste. */
         internal fun subtitleMedia(base: String, subs: HlsSubtitles): String {
@@ -1345,21 +1363,21 @@ class DlnaRelay(
          * Hauptliste für den Fernseher: Eine reine Stückliste bekommt eine Hauptliste mit Auflösung 1920×1080 darum; in
          * einer Hauptliste bekommt die Fassung ohne Auflösung diese Angabe. Mit [subs] auch die Untertitelspur.
          */
-        internal fun masterFor(playlist: String, base: String, source: String, subs: HlsSubtitles?, resolution: String = "1920x1080", sign: ((String) -> String)? = null): String {
+        internal fun masterFor(playlist: String, base: String, source: String, subs: HlsSubtitles?, resolution: String = "1920x1080", link: (String) -> String): String {
             if (!playlist.contains("#EXT-X-STREAM-INF")) {
                 val bandwidth = if (resolution.startsWith("3840")) 25_000_000 else 8_000_000
                 return "#EXTM3U\n#EXT-X-VERSION:3\n" + (subs?.let { subtitleMedia(base, it) + "\n" } ?: "") +
                     "#EXT-X-STREAM-INF:BANDWIDTH=$bandwidth,RESOLUTION=$resolution" + (if (subs != null) ",SUBTITLES=\"subs\"" else "") + "\n" +
-                    segmentUrl(base, source, sign) + "\n"
+                    segmentUrl(base, source, link) + "\n"
             }
             val withResolution = playlist.lines().joinToString("\n") { line ->
                 if (line.startsWith("#EXT-X-STREAM-INF") && !line.contains("RESOLUTION=")) "$line,RESOLUTION=$resolution" else line
             }
-            return if (subs != null) withSubtitles(withResolution, base, source, subs, sign) else withResolution
+            return if (subs != null) withSubtitles(withResolution, base, source, subs, link) else withResolution
         }
 
         /** Wiedergabeliste mit Untertitelspur: Hauptliste ergänzen oder eine Hauptliste um die Stückliste legen. */
-        internal fun withSubtitles(playlist: String, base: String, source: String, subs: HlsSubtitles, sign: ((String) -> String)? = null): String {
+        internal fun withSubtitles(playlist: String, base: String, source: String, subs: HlsSubtitles, link: (String) -> String): String {
             fun clean(v: String) = v.replace("\"", "'")
             val media = "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\",NAME=\"${clean(subs.name)}\",LANGUAGE=\"${clean(subs.language)}\"," +
                 "DEFAULT=YES,AUTOSELECT=YES,FORCED=NO,URI=\"$base/subs.m3u8\""
@@ -1374,7 +1392,7 @@ class DlnaRelay(
             } else {
                 // Stückliste: die Hauptliste zeigt auf sie (über das Handy) und auf die Untertitel.
                 "#EXTM3U\n#EXT-X-VERSION:3\n$media\n#EXT-X-STREAM-INF:BANDWIDTH=8000000,SUBTITLES=\"subs\"\n" +
-                    segmentUrl(base, source, sign) + "\n"
+                    segmentUrl(base, source, link) + "\n"
             }
         }
 
@@ -1458,14 +1476,14 @@ class DlnaRelay(
 
         /**
          * Wiedergabeliste für den Fernseher: Jede Adresse (Stücke, Unterlisten, Schlüssel, `URI="…"`) zeigt auf das Handy
-         * ([base]/seg?u=…), das sie über den Proxy der App beim Anbieter holt. Relative Adressen gelten zu [listUrl].
+         * ([base]/seg/…), das sie über den Proxy der App beim Anbieter holt. Relative Adressen gelten zu [listUrl].
          */
-        fun rewritePlaylist(text: String, listUrl: String, base: String, shadow: Boolean = false, sign: ((String) -> String)? = null): String {
+        fun rewritePlaylist(text: String, listUrl: String, base: String, shadow: Boolean = false, link: (String) -> String): String {
             val source = bestVariantOnly(text)
             val parent = runCatching { java.net.URI(listUrl) }.getOrNull()
             fun proxied(ref: String): String {
                 val absolute = runCatching { parent?.resolve(ref.trim())?.toString() }.getOrNull() ?: ref.trim()
-                return segmentUrl(base, absolute, sign, shadow)
+                return segmentUrl(base, absolute, link, shadow)
             }
             val uriAttr = Regex("URI=\"([^\"]+)\"")
             return source.lineSequence().joinToString("\n") { line ->

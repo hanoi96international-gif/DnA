@@ -1,23 +1,119 @@
 package de.ayutv.data
 
-/** Für Fehlerberichte: Zugangsdaten unkenntlich machen, Server und Fehlermeldungen bleiben lesbar. */
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Für alles, was die App aufschreibt oder zeigt, wenn etwas schiefgeht (Systemprotokoll, Fehlerberichte, Absturzmeldungen): Nichts
+ * darin führt zum Nutzer oder zu seinem Anbieter zurück. Aus Adressen werden Namen wie „Anbieter 1“, „Proxy 1“ oder „Server 3“,
+ * aus IP-Adressen „IP“, Zugangsdaten verschwinden ganz. Öffentliche Dienste, die jede DnA-TV benutzt, bleiben lesbar.
+ */
 object Redaction {
-    private val URL = Regex("""(?i)\b(https?|rtmp|rtsp|udp)://(?:[^\s/@"'<>]+@)?([^\s/:?"'<>]+)(:\d+)?[^\s"'<>]*""")
+    /** „http://Anbieter 1/…“ ist schon bearbeitet: Texte laufen oft zweimal hier durch (beim Merken und im Bericht). */
+    private val URL = Regex("""(?i)\b([a-z][a-z0-9+.\-]{1,9})://(?![^/\n]{1,40}/…)(?:[^\s/@"'<>]+@)?(\[[0-9a-f:.]+]|[^\s/:?#"'<>)\]]+)(:\d+)?[^\s"'<>]*""")
+    private val STREAM_PATH = Regex("""/(live|movie|series|timeshift)/[^/\s]+/[^/\s]+/\S*""")
     private val SECRET = Regex("""(?i)\b(password|passwort|pass|pwd|username|user|token|api[-_]?key|apikey|key|auth|authorization)(["']?\s*[=:]\s*["']?)[^\s&"',;]+""")
     private val LONG_ID = Regex("""\b[A-Za-z0-9_\-]{28,}\b""")
-    private const val MIN_SECRET = 4
     private val MAIL = Regex("""[\w.+-]+@[\w-]+\.[\w.-]+""")
+    private val MAC = Regex("""(?i)\b[0-9a-f]{2}([:-])[0-9a-f]{2}(?:\1[0-9a-f]{2}){4}\b""")
+    private val IPV4 = Regex("""(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?![\d]|\.\d)(:\d{1,5})?""")
+    /** Mindestens zwei Doppelpunkte, darunter „::“ oder sieben: Uhrzeiten („13:06:22“) sind keine Adressen. */
+    private val IPV6 = Regex("""(?i)(?<![\w:])(?=[0-9a-f:]*(?:::|(?::[0-9a-f]{1,4}){7}))[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}(?:%\w+)?(?![\w:])""")
+    private val HOST = Regex("""(?<![\w.@$-])((?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,})(?![\w-]|\.\w)(:\d{2,5}\b)?""")
+    private const val MIN_SECRET = 4
+    private const val MAX_NAMES = 400
 
-    /**
-     * Zugangsdaten unkenntlich machen: Adressen nur mit Server, keine Passwörter, Schlüssel oder E-Mail-Adressen.
-     * [secrets] (die eigenen Passwörter, Benutzernamen, Schlüssel) verschwinden zusätzlich überall wörtlich, auch
-     * wo sie ohne erkennbares Muster stehen (z. B. als Pfad „/live/name/passwort/1.ts“ ohne Adresse davor).
-     */
-    fun apply(text: String, secrets: Collection<String> = emptyList()): String = secrets
-        .map { it.trim() }.filter { it.length >= MIN_SECRET }.distinct().sortedByDescending { it.length }
-        .fold(text) { acc, secret -> acc.replace(secret, "***") }
-        .replace(URL) { m -> "${m.groupValues[1]}://${m.groupValues[2]}${m.groupValues[3]}/…" }
-        .replace(SECRET) { m -> "${m.groupValues[1]}${m.groupValues[2]}***" }
-        .replace(MAIL, "***@***")
-        .replace(LONG_ID, "***")
+    /** Dienste, die jede DnA-TV benutzt: Sie verraten nichts über den Nutzer, und ohne sie wäre ein Bericht nicht zu deuten. */
+    private val PUBLIC = setOf(
+        "opensubtitles.com", "opensubtitles.org", "deepl.com", "github.com", "githubusercontent.com", "huggingface.co", "hf.co",
+        "tmdb.org", "themoviedb.org", "openligadb.de", "epgshare01.online", "open-epg.com", "iptv-epg.org", "mjh.nz", "flagcdn.com",
+        "wikimedia.org", "wikipedia.org", "cloudflare.com", "ovh.net", "ipwho.is", "country.is", "espn.com", "espncdn.com", "google.com", "example.com",
+    )
+    private val TLDS = setOf(
+        "com", "net", "org", "tv", "me", "xyz", "cc", "io", "live", "top", "online", "site", "club", "pro", "info", "biz", "co", "de", "eu", "uk", "nl", "at",
+        "ch", "fr", "es", "it", "pl", "ro", "se", "no", "dk", "ru", "to", "ws", "vip", "shop", "store", "stream", "link", "dev", "host", "one", "world", "sbs",
+        "lol", "icu", "fun", "space", "website", "in", "su", "us", "ca", "cloud", "digital", "media", "network", "app", "pw", "is", "li", "lu", "be", "gg", "ink", "id",
+    )
+    private val PACKAGES = listOf("de.ayutv", "com.", "org.", "net.", "io.", "java.", "javax.", "android.", "androidx.", "kotlin.", "kotlinx.", "okhttp3.", "okio.", "coil3.", "dalvik.", "libcore.", "sun.", "jdk.")
+
+    /** Eigene Zugangsdaten (Passwörter, Benutzernamen, Schlüssel): verschwinden überall wörtlich. */
+    @Volatile var secrets: Collection<String> = emptyList()
+        set(value) { field = value.map { it.trim() }.filter { it.length >= MIN_SECRET }.distinct().sortedByDescending { it.length } }
+
+    /** Server → Name. Gilt nur bis zum Ende der App und steht nirgends geschrieben. */
+    private val names = ConcurrentHashMap<String, String>()
+    private val numbers = java.util.concurrent.atomic.AtomicInteger()
+
+    /** Diesen Server ab jetzt [name] nennen („Anbieter 1“, „Proxy 1“). */
+    fun name(host: String?, name: String) {
+        val h = host?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return
+        if (kept(h) == null || isIp(h)) names[h] = name
+    }
+
+    /** Mit diesem Server spricht die App: Sein Name kann jederzeit in einer Fehlermeldung stehen. */
+    fun saw(host: String?) {
+        label(host ?: return)
+    }
+
+    /** Wie [host] in Protokollen und Berichten heißt. */
+    fun label(host: String): String {
+        val h = host.trim().trim('[', ']').trimEnd('.').lowercase()
+        names[h]?.let { return it }
+        kept(h)?.let { return it }
+        if (isIp(h)) return "IP"
+        if (names.size >= MAX_NAMES) return "Server"
+        return names.getOrPut(h) { "Server ${numbers.incrementAndGet()}" }
+    }
+
+    /** Gerät selbst, Heimnetz und öffentliche Dienste: kein Name nötig. null = gehört verborgen. */
+    private fun kept(h: String): String? = when {
+        h == "localhost" || h.startsWith("127.") || h == "::1" -> "Gerät"
+        h == "1.1.1.1" || h == "1.0.0.1" -> "Cloudflare"
+        h == "8.8.8.8" || h == "8.8.4.4" -> "Google"
+        isLocal(h) -> "Heimnetz"
+        PUBLIC.any { h == it || h.endsWith(".$it") } -> h
+        else -> null
+    }
+
+    private fun isIp(h: String) = ':' in h || h.isNotEmpty() && h.all { it.isDigit() || it == '.' }
+
+    private fun isLocal(h: String): Boolean {
+        if (h.endsWith(".local") || h.endsWith(".lan") || h.endsWith(".home") || h.endsWith(".fritz.box")) return true
+        if (':' in h) return h.startsWith("fe80") || h.startsWith("fc") || h.startsWith("fd")
+        val p = h.split('.').map { it.toIntOrNull() ?: return false }
+        return p.size == 4 && (p[0] == 10 || p[0] == 0 || p[0] == 192 && p[1] == 168 || p[0] == 172 && p[1] in 16..31 || p[0] == 169 && p[1] == 254)
+    }
+
+    /** [text] ohne Zugangsdaten, Adressen und Kennungen; [own] zusätzlich zu [secrets]. */
+    fun apply(text: String, own: Collection<String> = emptyList()): String {
+        var t = text
+        val words = if (own.isEmpty()) secrets else (secrets + own.map { it.trim() }.filter { it.length >= MIN_SECRET }).distinct().sortedByDescending { it.length }
+        for (secret in words) if (secret in t) t = t.replace(secret, "***")
+        // Die meisten Zeilen enthalten nichts davon: gleich weiter.
+        if (t.none { it == '.' || it == ':' || it == '=' || it == '/' }) return if (t.length >= 28) t.replace(LONG_ID, "***") else t
+        return t
+            .replace(URL) { m -> "${m.groupValues[1]}://${label(m.groupValues[2])}/…" }
+            .replace(STREAM_PATH) { m -> "/${m.groupValues[1]}/…" }
+            .replace(SECRET) { m -> "${m.groupValues[1]}${m.groupValues[2]}***" }
+            .replace(MAIL, "***@***")
+            .replace(MAC, "Kennung")
+            .replace(IPV6) { m -> if (m.value.count { it == ':' } < 2 || m.value.none { it != ':' }) m.value else label(m.value.substringBefore('%')) }
+            .replace(IPV4) { m -> if (m.groupValues[1].split('.').any { it.toInt() > 255 }) m.value else label(m.groupValues[1]) }
+            .replace(HOST) { m -> if (hidden(m.groupValues[1])) label(m.groupValues[1]) else m.value }
+            .replace(LONG_ID, "***")
+    }
+
+    /** Ist das ein Servername, der verborgen gehört (und keine Klasse, Datei oder Versionsnummer)? */
+    private fun hidden(token: String): Boolean {
+        val t = token.lowercase()
+        if (names.containsKey(t)) return true
+        if (kept(t) != null || t.substringAfterLast('.') !in TLDS) return false
+        return token == t && PACKAGES.none { t.startsWith(it) }
+    }
+
+    /** Fehler mit denselben Stellen im Code, aber ohne Adressen in den Meldungen (für die Absturzmeldung des Systems). */
+    fun clean(error: Throwable, depth: Int = 0): Throwable =
+        RuntimeException(apply(error.toString())).also { copy ->
+            copy.stackTrace = error.stackTrace
+            if (depth < 5) error.cause?.takeIf { it !== error }?.let { copy.initCause(clean(it, depth + 1)) }
+        }
 }

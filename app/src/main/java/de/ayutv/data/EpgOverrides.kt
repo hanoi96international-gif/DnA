@@ -1,5 +1,6 @@
 package de.ayutv.data
 
+import de.ayutv.data.security.securePrefs
 import android.content.Context
 import de.ayutv.data.parse.EpgMatcher
 import de.ayutv.data.parse.GuidePlausibility
@@ -12,8 +13,8 @@ import de.ayutv.data.parse.StreamEvidence
  * Getrennt davon: was der Sender-Strom nahelegt ([StreamEvidence]) – das gilt nur, solange es sich bestätigt.
  */
 class EpgOverrides(context: Context) {
-    private val prefs = context.getSharedPreferences("epg_overrides", Context.MODE_PRIVATE)
-    private val learned = context.getSharedPreferences("epg_learned", Context.MODE_PRIVATE)
+    private val prefs = context.securePrefs("epg_overrides")
+    private val learned = context.securePrefs("epg_learned")
 
     fun get(channelKey: String): String? = prefs.getString(channelKey, null)
 

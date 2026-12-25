@@ -1,11 +1,13 @@
 package de.ayutv.data.repo
 
+import de.ayutv.data.security.readSealed
+import de.ayutv.data.security.securePrefs
 import de.ayutv.data.attempt
 import de.ayutv.data.parse.Hid
 
 import android.content.Context
 import android.os.SystemClock
-import android.util.Log
+import de.ayutv.Log
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -118,7 +120,7 @@ class PretranslateWorker(context: Context, params: WorkerParameters) : Coroutine
 class Pretranslation(private val context: Context, private val container: AppContainer) {
     data class Item(val key: String, val url: String, val title: String, val durationMs: Long, val language: String)
 
-    private val prefs = context.getSharedPreferences("pretranslate", Context.MODE_PRIVATE)
+    private val prefs = context.securePrefs("pretranslate")
 
     /** Was zuletzt vorbereitet wurde (für die Einstellungen). */
     val lastResult: String? get() = prefs.getString("last", null)
@@ -195,7 +197,7 @@ class Pretranslation(private val context: Context, private val container: AppCon
 
     /** Übersetzt die Datei Stück für Stück; null, wenn die Zeit vorher endet (der Stand bleibt gespeichert). */
     private suspend fun translate(item: Item, source: SubtitleRepository.Result, translator: Translator, timeLeft: () -> Long): Int? {
-        val cues = runCatching { Srt.parse(source.file.readText()) }.getOrDefault(emptyList())
+        val cues = runCatching { Srt.parse(source.file.readSealed()) }.getOrDefault(emptyList())
         if (cues.isEmpty()) return 0
         val partial = container.subtitles.lineTranslations(item.key, PARTIAL_TRACK, item.language).toMutableMap()
         fun startOf(cue: SrtCue) = millis(cue.start) ?: 0L

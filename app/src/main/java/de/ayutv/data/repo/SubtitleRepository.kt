@@ -1,6 +1,11 @@
 package de.ayutv.data.repo
 
-import android.util.Log
+import de.ayutv.data.security.SealedStore
+import de.ayutv.data.security.readSealedLines
+import de.ayutv.data.security.appendSealed
+import de.ayutv.data.security.readSealed
+import de.ayutv.data.security.writeSealed
+import de.ayutv.Log
 import de.ayutv.BuildConfig
 import de.ayutv.data.AppSettings
 import de.ayutv.data.Languages
@@ -140,10 +145,10 @@ class SubtitleRepository(
     }
 
     fun timing(key: String, language: String): SavedTiming? =
-        runCatching { timingFile(key, language).takeIf { it.isFile }?.readText() }.getOrNull()?.let(SavedTiming::decode)
+        runCatching { timingFile(key, language).takeIf { it.isFile }?.readSealed() }.getOrNull()?.let(SavedTiming::decode)
 
     fun saveTiming(key: String, language: String, timing: SavedTiming) {
-        runCatching { timingFile(key, language).writeText(timing.encode()) }
+        runCatching { timingFile(key, language).writeSealed(timing.encode()) }
     }
 
     /**
@@ -184,7 +189,7 @@ class SubtitleRepository(
     ): Result? = withContext(Dispatchers.IO) {
         cached(key, language)?.let { file ->
             // Aus früheren Fassungen kann hier eine Datei in der falschen Sprache liegen.
-            val other = otherLanguage(language, runCatching { file.readText() }.getOrDefault("")) ?: return@withContext Result(file, Source.CACHE)
+            val other = otherLanguage(language, runCatching { file.readSealed() }.getOrDefault("")) ?: return@withContext Result(file, Source.CACHE)
             noteOtherLanguage(language, other, "die gespeicherte Datei")
             markWrong(key, language)
         }
@@ -409,7 +414,7 @@ class SubtitleRepository(
             if (other != null && language != null) {
                 // Auch als letzte nicht nehmen: Lieber die Spur des Films übersetzen als eine fremde Sprache zeigen.
                 noteOtherLanguage(language, other, "„${best.release}“")
-                runCatching { badFile(key, language).appendText("${best.fileId}\n") }
+                runCatching { badFile(key, language).appendSealed("${best.fileId}\n") }
                 mislabelledNotes["$key|$language"] =
                     "OpenSubtitles: Die Dateien für ${Languages.label(language)} sind falsch eingetragen (in Wirklichkeit ${other.label})"
                 if (++mislabelled > 2) left--
@@ -423,13 +428,13 @@ class SubtitleRepository(
             if (fit == null && left > 0 && attempt < candidates.lastIndex) {
                 Log.i(TAG, "„${best.release}“ endet bei ${last?.div(60_000)} min, Film dauert ${film.durationMs / 60_000} min: nächste Datei")
                 SubtitleJournal.add("„${best.release}“ passt in der Länge nicht (${last?.div(60_000)} statt ${film.durationMs / 60_000} min) – nächste")
-                language?.let { lang -> runCatching { badFile(key, lang).appendText("${best.fileId}\n") } }
+                language?.let { lang -> runCatching { badFile(key, lang).appendSealed("${best.fileId}\n") } }
                 continue
             }
             mislabelledNotes.remove("$key|$actualLanguage")
             val target = cacheFile(key, actualLanguage)
             writeAtomically(target, text)
-            runCatching { sourceFile(key, actualLanguage).writeText(best.fileId.toString()) }
+            runCatching { sourceFile(key, actualLanguage).writeSealed(best.fileId.toString()) }
             // Neue Datei: eine für die alte gespeicherte Ausrichtung gilt nicht mehr. Passt die Länge nur mit
             // anderer Bildrate, gleich umrechnen; die Ausrichtung im Player sucht dann nur noch den Versatz.
             val ratio = fit?.ratio ?: 1.0
@@ -439,7 +444,7 @@ class SubtitleRepository(
             // er mit ihnen, statt eine Viertelstunde auf die falsche Datei zu warten.
             val rest = if (source == Source.HASH) emptyList() else candidates.drop(attempt + 1).take(maxOf(MAX_ALTERNATIVES, OpenSubtitlesQuota.candidatesPerFilm - 1))
             runCatching {
-                altFile(key, actualLanguage).writeText(rest.joinToString("") { "${it.fileId}\t${it.fps ?: ""}\t${it.release.replace('\t', ' ').replace('\n', ' ')}\n" })
+                altFile(key, actualLanguage).writeSealed(rest.joinToString("") { "${it.fileId}\t${it.fps ?: ""}\t${it.release.replace('\t', ' ').replace('\n', ' ')}\n" })
             }
             SubtitleJournal.add("Geladen: „${best.release}“ ($actualLanguage, $source), ${rest.size} weitere zum Vergleich gemerkt")
             return Result(target, source, language = actualLanguage)
@@ -514,7 +519,7 @@ class SubtitleRepository(
 
     /** Noch nicht geprüfte weitere Treffer für [key]/[language]. */
     fun hasAlternatives(key: String, language: String): Boolean =
-        runCatching { altFile(key, language).readLines().any { it.isNotBlank() } }.getOrDefault(false)
+        runCatching { altFile(key, language).readSealedLines().any { it.isNotBlank() } }.getOrDefault(false)
 
     /**
      * Lädt den nächsten gemerkten Treffer (ein Download), ohne die jetzige Datei zu ersetzen. Passt seine Länge
@@ -537,7 +542,7 @@ class SubtitleRepository(
             val fit = if (film.durationMs <= 0 || last == null) OpenSubtitlesParsing.LengthFit(1.0, 0)
                 else OpenSubtitlesParsing.lengthFit(last, film.durationMs, parts.getOrNull(1)?.toDoubleOrNull(), film.frameRate)
             if (fit == null || other != null) {
-                runCatching { badFile(key, language).appendText("$fileId\n") }
+                runCatching { badFile(key, language).appendSealed("$fileId\n") }
                 continue
             }
             // Je Datei eine eigene: Es werden mehrere zugleich verglichen.
@@ -553,9 +558,9 @@ class SubtitleRepository(
     /** Nächster noch nicht geprüfter Treffer aus der Liste (mehrere Downloads gleichzeitig greifen nie denselben). */
     private suspend fun popAlternative(key: String, language: String): List<String>? = alternativesLock.withLock {
         val list = altFile(key, language)
-        val lines = runCatching { list.readLines().filter { it.isNotBlank() } }.getOrDefault(emptyList())
+        val lines = runCatching { list.readSealedLines().filter { it.isNotBlank() } }.getOrDefault(emptyList())
         val next = lines.firstOrNull() ?: return@withLock null
-        runCatching { list.writeText(lines.drop(1).joinToString("") { "$it\n" }) }
+        runCatching { list.writeSealed(lines.drop(1).joinToString("") { "$it\n" }) }
         next.split('\t')
     }
 
@@ -574,9 +579,9 @@ class SubtitleRepository(
     fun adoptAlternative(key: String, language: String, alternative: Alternative): File {
         markWrong(key, language)
         val target = cacheFile(key, language)
-        writeAtomically(target, alternative.file.readText())
+        writeAtomically(target, alternative.file.readSealed())
         alternative.file.delete()
-        runCatching { sourceFile(key, language).writeText(alternative.fileId.toString()) }
+        runCatching { sourceFile(key, language).writeSealed(alternative.fileId.toString()) }
         saveTiming(key, language, SavedTiming(alternative.ratio, 0L, 0L))
         return target
     }
@@ -634,6 +639,7 @@ class SubtitleRepository(
      * anderen Film gehören. Alles verwerfen, neu suchen.
      */
     fun purgeLegacyCache() {
+        moved
         val dir = File(cacheDir, "subtitles")
         val marker = File(dir, ".cache_v3")
         if (marker.exists()) return
@@ -652,10 +658,10 @@ class SubtitleRepository(
         dir.listFiles()?.filter { it.name.endsWith(".srt") }?.forEach { file ->
             val base = file.name.removeSuffix(".srt")
             val language = base.substringAfterLast('.')
-            val other = runCatching { otherLanguage(language, file.readText()) }.getOrNull() ?: return@forEach
+            val other = runCatching { otherLanguage(language, file.readSealed()) }.getOrNull() ?: return@forEach
             noteOtherLanguage(language, other, "eine gespeicherte Datei")
             fun part(ending: String) = File(dir, "$base.$ending")
-            runCatching { part("src").takeIf { it.isFile }?.let { part("bad").appendText(it.readText().trim() + "\n") } }
+            runCatching { part("src").takeIf { it.isFile }?.let { part("bad").appendSealed(it.readSealed().trim() + "\n") } }
             listOf(file, part("src"), part("sync")).forEach { it.delete() }
         }
         runCatching { dir.mkdirs(); marker.createNewFile() }
@@ -666,14 +672,14 @@ class SubtitleRepository(
      * löschen und die Datei für diesen Film sperren, damit die nächste Suche einen anderen Treffer nimmt.
      */
     fun markWrong(key: String, language: String) {
-        sourceFile(key, language).takeIf { it.isFile }?.readText()?.trim()?.toLongOrNull()?.let { fileId ->
-            runCatching { badFile(key, language).appendText("$fileId\n") }
+        sourceFile(key, language).takeIf { it.isFile }?.readSealed()?.trim()?.toLongOrNull()?.let { fileId ->
+            runCatching { badFile(key, language).appendSealed("$fileId\n") }
         }
         listOf(cacheFile(key, language), sourceFile(key, language), timingFile(key, language)).forEach { it.delete() }
     }
 
     private fun badFileIds(key: String, language: String): Set<Long> =
-        badFile(key, language).takeIf { it.isFile }?.readLines()?.mapNotNull { it.trim().toLongOrNull() }?.toSet().orEmpty()
+        badFile(key, language).takeIf { it.isFile }?.readSealedLines()?.mapNotNull { it.trim().toLongOrNull() }?.toSet().orEmpty()
 
     /** TMDB-Kennung, Originaltitel und Jahr eines Xtream-Films (player_api get_vod_info). */
     private data class MovieInfo(val tmdbId: String?, val originalTitle: String?, val year: Int?)
@@ -794,7 +800,7 @@ class SubtitleRepository(
      * nächsten Schauen stehen sie sofort da, statt auf dem Gerät noch einmal gerechnet zu werden.
      */
     fun lineTranslations(key: String, track: String, language: String): Map<Long, String> = runCatching {
-        lineFile(key, track, language).readLines().mapNotNull { line ->
+        lineFile(key, track, language).readSealedLines().mapNotNull { line ->
             val tab = line.indexOf('\t')
             if (tab <= 0) null else line.substring(0, tab).toLongOrNull()?.let { it to line.substring(tab + 1).replace("\\n", "\n") }
         }.toMap()
@@ -830,9 +836,7 @@ class SubtitleRepository(
     }
 
     private fun writeAtomically(target: File, content: String) {
-        val temp = File(target.parentFile, target.name + ".part")
-        temp.writeText(content)
-        if (!temp.renameTo(target)) throw IOException("Untertitel konnten nicht gespeichert werden")
+        runCatching { target.writeSealed(content) }.onFailure { throw IOException("Untertitel konnten nicht gespeichert werden", it) }
     }
 
     /** Größe per Range-Anfrage ermitteln, dann Anfang und Ende laden. Ohne Range-Support kein Hash. */
@@ -1009,7 +1013,14 @@ class SubtitleRepository(
         .header("User-Agent", "DnATV v${BuildConfig.VERSION_NAME}")
         .header("Accept", "application/json")
 
-    private fun safeName(key: String) = key.replace(Regex("[^A-Za-z0-9_-]"), "_").takeLast(120)
+    /** Name im Ordner: ohne Rückschluss auf Film oder Anbieter (siehe [de.ayutv.data.security.SealedFiles.hiddenName]). */
+    private fun safeName(key: String): String {
+        moved
+        return SealedStore.files.hiddenName(key.replace(Regex("[^A-Za-z0-9_-]"), "_").takeLast(120))
+    }
+
+    /** Untertitel älterer Versionen (lesbar, mit der Adresse des Films im Namen) einmal umziehen, ehe jemand danach sucht. */
+    private val moved by lazy { for (name in listOf("subtitles", "subtitle-lines")) SealedStore.files.hideNames(File(cacheDir, name)) }
 
     private fun sourceFile(key: String, language: String): File = File(cacheFile(key, language).path.removeSuffix(".srt") + ".src")
 

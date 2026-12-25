@@ -1,5 +1,6 @@
 package de.ayutv.ui.components
 
+import android.view.inputmethod.EditorInfo
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -25,16 +26,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.InterceptPlatformTextInput
+import androidx.compose.ui.platform.PlatformTextInputInterceptor
+import androidx.compose.ui.platform.PlatformTextInputMethodRequest
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -48,8 +53,8 @@ import androidx.tv.material3.Border
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
 import coil3.compose.LocalPlatformContext
+import coil3.request.ImageRequest
 import de.ayutv.data.db.ChannelEntity
 import de.ayutv.data.db.ProgrammeEntity
 import de.ayutv.ui.theme.AyuColors
@@ -288,11 +293,21 @@ fun PosterCard(
     }
 }
 
+/** Die Tastatur soll sich nichts merken (Zugangsdaten, Gesuchtes): wie im privaten Fenster eines Browsers. */
+@OptIn(ExperimentalComposeUiApi::class)
+private val Forgetful = PlatformTextInputInterceptor { request, next ->
+    next.startInputMethod(object : PlatformTextInputMethodRequest {
+        override fun createInputConnection(outAttributes: EditorInfo) =
+            request.createInputConnection(outAttributes).also { outAttributes.imeOptions = outAttributes.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING }
+    })
+}
+
 /**
  * Textfeld für die Fernbedienung. Im Ruhezustand ist es ein normales Element, an dem man
  * vorbeinavigieren kann, ohne dass die Bildschirmtastatur aufgeht und die Tasten schluckt.
  * Erst OK öffnet die Eingabe; "Fertig" oder Zurück beendet sie.
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvTextField(
     value: String,
@@ -318,7 +333,7 @@ fun TvTextField(
     Column(modifier) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = AyuColors.TextSecondary)
         Spacer(Modifier.height(4.dp))
-        if (editing) {
+        if (editing) InterceptPlatformTextInput(Forgetful) {
             var hadFocus by remember { mutableStateOf(false) }
             BasicTextField(
                 value = value,

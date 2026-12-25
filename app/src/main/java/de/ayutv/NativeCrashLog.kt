@@ -1,5 +1,7 @@
 package de.ayutv
 
+import de.ayutv.data.security.readSealed
+import de.ayutv.data.security.writeSealed
 import java.io.File
 
 /**
@@ -9,7 +11,7 @@ import java.io.File
  */
 object NativeCrashLog {
     // Neuer Name ab 0.61.16: Die alte Datei konnte einen Absturz früherer Versionen enthalten (ohne Zeitpunkt).
-    private const val FILE = "native_crash2.txt"
+    internal const val FILE = "native_crash2.txt"
     private val KEEP = listOf("Fatal signal", "Abort message", "Cause:", "signal ", "fault addr", "libc++abi", "terminating", "Scudo", "CHECK", "#0", "#1")
 
     /**
@@ -29,19 +31,19 @@ object NativeCrashLog {
             .take(14)
         if (picked.isEmpty()) return null
         val text = picked.joinToString("\n")
-        runCatching { File(filesDir, FILE).writeText(text) }
+        runCatching { File(filesDir, FILE).writeSealed(text) }
         return text
     }
 
     /** Zuletzt gespeicherter Absturz (für den Selbsttest), oder null. */
-    fun last(filesDir: File): String? = runCatching { File(filesDir, FILE).takeIf { it.isFile }?.readText() }.getOrNull()
+    fun last(filesDir: File): String? = runCatching { File(filesDir, FILE).takeIf { it.isFile }?.readSealed() }.getOrNull()
 
     /** Wie [last], mit Zeitpunkt – nur, wenn er höchstens [maxAgeMs] zurückliegt (für den Kurzbericht). */
     fun lastRecent(filesDir: File, maxAgeMs: Long): String? = runCatching {
         val file = File(filesDir, FILE).takeIf { it.isFile } ?: return null
         if (System.currentTimeMillis() - file.lastModified() > maxAgeMs) return null
         val at = java.text.SimpleDateFormat("dd.MM. HH:mm", java.util.Locale.GERMAN).format(java.util.Date(file.lastModified()))
-        "$at\n" + file.readText()
+        "$at\n" + file.readSealed()
     }.getOrNull()
 
     /**

@@ -1,5 +1,7 @@
 package de.ayutv.data
 
+import de.ayutv.data.security.readSealed
+import de.ayutv.data.security.writeSealed
 import android.content.Context
 import android.os.SystemClock
 import java.io.File
@@ -15,7 +17,7 @@ import java.util.Locale
  * im Bericht, denn ein Neustart des ganzen Geräts hinterlässt keinen Eintrag bei den Beendigungen der App.
  */
 object PlaybackBeacon {
-    private const val FILE = "playback_beacon.txt"
+    internal const val FILE = "playback_beacon.txt"
     /** So weit darf die Startzeit des Geräts (Uhr minus Laufzeit) schwanken, ohne dass es ein Neustart war. */
     private const val SAME_BOOT_MS = 120_000L
 
@@ -41,9 +43,7 @@ object PlaybackBeacon {
         if (owner !== who) return
         val head = listOf(bootCount(context), bootWallMs(), System.currentTimeMillis(), android.os.Process.myPid()).joinToString(" ")
         runCatching {
-            val tmp = File(context.filesDir, "$FILE.tmp")
-            tmp.writeText(head + "\n" + title.replace('\n', ' ') + "\n" + lines.joinToString("\n") { it.replace('\n', ' ').take(220) })
-            tmp.renameTo(File(context.filesDir, FILE))
+            File(context.filesDir, FILE).writeSealed(head + "\n" + title.replace('\n', ' ') + "\n" + lines.joinToString("\n") { it.replace('\n', ' ').take(220) }, sync = false)
         }
     }
 
@@ -64,7 +64,7 @@ object PlaybackBeacon {
      */
     @Synchronized fun takePending(context: Context): String? {
         val file = File(context.filesDir, FILE).takeIf { it.isFile } ?: return null
-        val text = runCatching { file.readText() }.getOrNull() ?: return null
+        val text = runCatching { file.readSealed() }.getOrNull() ?: return null
         val all = text.lines()
         val head = all.firstOrNull()?.split(' ')?.mapNotNull { it.toLongOrNull() } ?: return null
         if (head.size < 4) {

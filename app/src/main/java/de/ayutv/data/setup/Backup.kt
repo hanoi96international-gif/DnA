@@ -30,18 +30,19 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 /**
- * Sicherung als JSON-Datei, auf Wunsch mit Passwort verschlüsselt: Playlists (mit Zugangsdaten), Favoriten, ausgeblendete Gruppen, Einstellungen
+ * Sicherung als JSON-Datei, mit Passwort verschlüsselt: Playlists (mit Zugangsdaten), Favoriten, ausgeblendete Gruppen, Einstellungen
  * (auch gefolgte Vereine) und gelernte Intros. Beim Einspielen bekommen Playlists neue Nummern; Favoriten
  * und Gruppen werden darauf umgeschrieben. Schon vorhandene Playlists werden nicht doppelt angelegt.
  */
 class Backup(private val container: AppContainer) {
 
-    /** Sicherung als Text; mit [password] verschlüsselt (sonst stehen die Zugangsdaten lesbar darin). */
-    suspend fun create(password: String? = null): String {
-        // Ohne Passwort stünde alles lesbar in der Datei: Passwörter und Schlüssel dann weglassen (Playlist-Adressen
-        // und Benutzernamen bleiben, die Passwörter trägt man nach dem Einspielen neu ein).
-        val plain = createPlain(includeSecrets = !password.isNullOrEmpty())
-        if (password.isNullOrEmpty()) return plain
+    /**
+     * Sicherung als Text, immer mit [password] verschlüsselt. Ohne ging es früher auch: Dann standen die Adressen der Playlists –
+     * bei M3U samt Benutzername und Passwort – und alle Favoriten lesbar in einer Datei, die man verschickt oder hochlädt.
+     */
+    suspend fun create(password: String): String {
+        require(password.length >= MIN_PASSWORD) { "Bitte ein Passwort mit mindestens $MIN_PASSWORD Zeichen vergeben: Die Sicherung enthält alle Zugangsdaten." }
+        val plain = createPlain()
         val sealed = withContext(Dispatchers.Default) { BackupCrypto.seal(plain, password) }
         return PRETTY.encodeToString(JsonObject.serializer(), buildJsonObject {
             put("format", FORMAT)
@@ -60,7 +61,7 @@ class Backup(private val container: AppContainer) {
     fun needsPassword(text: String): Boolean =
         runCatching { Json.parseToJsonElement(text).jsonObject["encrypted"] is JsonObject }.getOrDefault(false)
 
-    private suspend fun createPlain(includeSecrets: Boolean): String {
+    private suspend fun createPlain(): String {
         val db = container.db
         val json = buildJsonObject {
             put("format", FORMAT)
@@ -70,7 +71,7 @@ class Backup(private val container: AppContainer) {
             put("settings", buildJsonObject {
                 for ((type, values) in container.settings.export()) {
                     put(type, buildJsonObject {
-                        for ((key, value) in values) if (includeSecrets || key !in SECRET_SETTINGS) put(key, value.toJson())
+                        for ((key, value) in values) put(key, value.toJson())
                     })
                 }
             })
@@ -82,7 +83,7 @@ class Backup(private val container: AppContainer) {
                     put("url", p.url)
                     p.epgUrl?.let { put("epgUrl", it) }
                     p.username?.let { put("username", it) }
-                    if (includeSecrets) Credentials.reveal(p.password)?.let { put("password", it) }
+                    Credentials.reveal(p.password)?.let { put("password", it) }
                     put("enabled", p.enabled)
                     p.timezone?.let { put("timezone", it) }
                 })
@@ -234,8 +235,8 @@ class Backup(private val container: AppContainer) {
 
     companion object {
         const val FORMAT = "dna-tv-backup"
-        /** Einstellungen mit Passwörtern und Schlüsseln (nur in Sicherungen mit Passwort). */
-        private val SECRET_SETTINGS = setOf("opensubtitles_key", "opensubtitles_password", "proxy_password", "proxy2_password", "deepl_key")
+        /** Kürzere Passwörter ließen sich an der Datei in Ruhe durchprobieren. */
+        const val MIN_PASSWORD = 8
         private val PRETTY = Json { prettyPrint = true }
 
         /** Favoriten-Schlüssel beginnen mit der Playlist-Nummer („3:c:1234“): auf die neue Nummer umschreiben. */

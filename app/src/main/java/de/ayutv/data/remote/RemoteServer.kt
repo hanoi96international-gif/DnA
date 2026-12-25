@@ -1,5 +1,6 @@
 package de.ayutv.data.remote
 
+import de.ayutv.data.security.securePrefs
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
@@ -7,7 +8,7 @@ import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.os.SystemClock
-import android.util.Log
+import de.ayutv.Log
 import android.view.KeyEvent
 import de.ayutv.AppContainer
 import de.ayutv.BuildConfig
@@ -31,19 +32,21 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
+import de.ayutv.data.setup.LinkEndpoint
+import de.ayutv.data.setup.LocalLink
 import java.security.SecureRandom
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Handy als Fernbedienung: Der Fernseher nimmt im Heimnetz Tasten, Suchbegriffe und den Abgleich an.
- * Läuft, solange DnA-TV im Vordergrund ist. Jede Anfrage braucht die PIN aus den Einstellungen
- * (bleibt gleich, damit das Handy gekoppelt bleibt); viele Fehlversuche erzeugen eine neue.
+ * Läuft, solange DnA-TV im Vordergrund ist. Alles ist verschlüsselt ([LocalLink]); beim
+ * ersten Mal braucht ein Gerät die PIN aus den Einstellungen, danach hat es einen eigenen Schlüssel.
  * Im Heimnetz unter „_dnatv._tcp“ angekündigt, damit die App auf dem Handy den Fernseher findet.
  * Mit dem Browser geht es auch ohne App: Die Adresse zeigt eine Fernbedienung als Webseite.
  */
 class RemoteServer(private val context: Context, private val container: AppContainer) {
-    private val prefs = context.getSharedPreferences("remote", Context.MODE_PRIVATE)
+    private val prefs = context.securePrefs("remote")
     private var scope: CoroutineScope? = null
     private var socket: ServerSocket? = null
     private var registration: NsdManager.RegistrationListener? = null
@@ -54,9 +57,16 @@ class RemoteServer(private val context: Context, private val container: AppConta
         private set
 
     val pin: String
-        get() = prefs.getString("pin", null) ?: newPin()
+        get() = prefs.getString("pin", null) ?: freshPin()
 
-    fun newPin(): String = (100_000 + SecureRandom().nextInt(900_000)).toString().also {
+    /** Neue PIN auf Wunsch des Nutzers: Wer sie nicht neu eingibt, kommt nicht mehr hinein – auch kein gekoppeltes Gerät. */
+    fun newPin(): String {
+        devices.clear()
+        link.forget()
+        return freshPin()
+    }
+
+    private fun freshPin(): String = (100_000 + SecureRandom().nextInt(900_000)).toString().also {
         prefs.edit().putString("pin", it).apply()
         failures.set(0)
     }
@@ -168,62 +178,56 @@ class RemoteServer(private val context: Context, private val container: AppConta
                 length = header.substringAfter(':').trim().toIntOrNull()?.coerceIn(0, MAX_BODY) ?: 0
             }
         }
-        val route = path.substringBefore('?')
-        val query = parseQuery(path.substringAfter('?', ""))
-        // Verschlüsselter Kanal (Handy-App, Windows): Die PIN steht nicht in der Adresse, sie ist der Schlüssel.
-        if (route == "/s") {
-            if (method != "POST") return respond(client, 405, "text/plain", ByteArray(0))
-            val body = if (length > 0) ByteArray(length).also { readFully(input, it) } else ByteArray(0)
-            val request = runCatching { channel.open(body.toString(Charsets.UTF_8)) }.getOrNull()
-            if (request == null) {
-                delay(1_000)
-                if (failures.incrementAndGet() > MAX_FAILURES) newPin()
-                return respond(client, 403, "text/plain", "Falsche PIN".toByteArray())
-            }
-            failures.set(0)
-            val inner = request.path.substringBefore('?')
-            val reply = dispatch("POST", inner, parseQuery(request.path.substringAfter('?', "")), request.body.toByteArray(Charsets.UTF_8), encrypted = true)
-            val sealed = channel.reply(request, "${reply.code}\n" + reply.bytes.toString(Charsets.UTF_8))
-            return respond(client, 200, "text/plain", sealed.toByteArray())
-        }
-        // Das Symbol der Seite fragt jeder Browser von selbst ab: kein Versuch, die PIN zu erraten.
-        if (route == "/favicon.ico") return respond(client, 404, "text/plain", ByteArray(0))
-        val prefix = "/$pin"
-        if (route != prefix && !route.startsWith("$prefix/")) {
-            delay(1_000)
-            if (failures.incrementAndGet() > MAX_FAILURES) newPin()
-            respond(client, 403, "text/plain", "Falsche PIN".toByteArray())
-            return
-        }
-        failures.set(0)
+        // Das Symbol der Seite fragt jeder Browser von selbst ab.
+        if (path == "/favicon.ico") return send(client, LinkEndpoint.Reply(404, "text/plain", ByteArray(0)))
         val body = if (length > 0) ByteArray(length).also { readFully(input, it) } else ByteArray(0)
-        val reply = dispatch(method, route.removePrefix(prefix), query, body, encrypted = false)
-        respond(client, reply.code, reply.type, reply.bytes)
+        send(client, endpoint.answer(method, path, body) { delay(1_000) })
     }
 
-    private class Reply(val code: Int, val type: String, val bytes: ByteArray) {
-        constructor(code: Int, text: String) : this(code, "text/plain; charset=utf-8", text.toByteArray())
+    private fun send(client: Socket, reply: LinkEndpoint.Reply) {
+        runCatching {
+            client.getOutputStream().apply {
+                write(LinkEndpoint.head(reply))
+                write(reply.bytes)
+                flush()
+            }
+        }
     }
 
-    /** Schlüssel je Verbindung des verschlüsselten Kanals (aus der jeweils aktuellen PIN). */
-    private val channel = de.ayutv.data.setup.LocalChannel.Server { pin }
+    /** Gekoppelte Handys und Rechner, jedes mit eigenem Schlüssel. */
+    private val devices = LocalLink.Devices({ prefs.getString("devices", null).orEmpty() }, { prefs.edit().putString("devices", it).apply() })
+    val pairedDevices: List<String> get() = devices.names
 
-    /**
-     * Eine Anfrage beantworten. Über die Browser-Seite (PIN in der Adresse, unverschlüsselt) nur die Fernbedienung
-     * selbst; alles mit persönlichen Daten (Abgleich, Fehlerbericht, Abspielen, Übersetzer) nur [encrypted].
-     */
-    private suspend fun dispatch(method: String, route: String, query: Map<String, String>, body: ByteArray, encrypted: Boolean): Reply {
-        if (!encrypted && route !in setOf("", "/", "/info", "/key", "/search")) return Reply(404, "")
+    /** Verschlüsselte Verbindung: mit der PIN oder dem Schlüssel eines gekoppelten Geräts. */
+    private val link = LocalLink.Server(
+        secret = { name -> if (name == LocalLink.PIN) pin.toByteArray() else devices.secret(name) },
+        failed = { name ->
+            // Durchprobieren lohnt nicht: Nach wenigen falschen Versuchen gilt eine andere PIN. Gekoppelte Geräte bleiben gekoppelt.
+            if (name == LocalLink.PIN && failures.incrementAndGet() > MAX_FAILURES) freshPin()
+        },
+    )
+    private val endpoint = LinkEndpoint(link, RemotePage.html(), RemotePage.SCRIPT) { request ->
+        if (request.name == LocalLink.PIN) failures.set(0)
+        val reply = dispatch(request.path.substringBefore('?'), parseQuery(request.path.substringAfter('?', "")), request)
+        LocalLink.Answer(reply.code, reply.bytes)
+    }
+
+    private class Reply(val code: Int, val bytes: ByteArray) {
+        constructor(code: Int, text: String) : this(code, text.toByteArray())
+    }
+
+    /** Eine (entschlüsselte) Anfrage beantworten. Der Browser braucht nur Tasten und Suche, bekommt aber auch den Rest nur mit der PIN. */
+    private suspend fun dispatch(route: String, query: Map<String, String>, request: LocalLink.Server.Request): Reply {
+        val body = request.body
         return when (route) {
-            "", "/" -> Reply(200, "text/html; charset=utf-8", RemotePage.html(pin).toByteArray())
-            "/info" -> Reply(200, "application/json", """{"name":"${jsonEscape("DnA-TV ${Build.MODEL}")}","version":"${BuildConfig.VERSION_NAME}"}""".toByteArray())
+            "/info" -> Reply(200, """{"name":"${jsonEscape("DnA-TV ${Build.MODEL}")}","version":"${BuildConfig.VERSION_NAME}"}""")
+            // Das Gerät bekommt einen eigenen Schlüssel und braucht die PIN nie wieder.
+            "/pair" -> Reply(200, devices.add(body.toString(Charsets.UTF_8)))
             "/key" -> {
-                if (method != "POST") return Reply(405, "")
                 val ok = query["k"]?.let { press(it) } == true
                 Reply(if (ok) 200 else 400, if (ok) "ok" else "unbekannte Taste")
             }
             "/search" -> {
-                if (method != "POST") return Reply(405, "")
                 search(body.toString(Charsets.UTF_8).trim().take(200))
                 Reply(200, "ok")
             }
@@ -233,7 +237,7 @@ class RemoteServer(private val context: Context, private val container: AppConta
                 de.ayutv.data.translate.PhoneHelper.register(address, query["name"])
                 val s = container.settings.current()
                 val languages = listOf(s.subtitleLanguage, s.lastTranslationTarget).filter { it.isNotEmpty() }.distinct()
-                Reply(200, "application/json", """{"languages":[${languages.joinToString(",") { "\"${jsonEscape(it)}\"" }}]}""".toByteArray())
+                Reply(200, """{"languages":[${languages.joinToString(",") { "\"${jsonEscape(it)}\"" }}]}""".toByteArray())
             }
             "/play" -> {
                 // Vom Handy übergeben: Sender oder Film hier abspielen.
@@ -247,7 +251,7 @@ class RemoteServer(private val context: Context, private val container: AppConta
                 val sync = DeviceSync(container)
                 val result = runCatching { sync.import(body.toString(Charsets.UTF_8)) }
                 if (result.isFailure) Reply(400, result.exceptionOrNull()?.message ?: "Fehler")
-                else Reply(200, "application/json", sync.export().toByteArray())
+                else Reply(200, sync.export().toByteArray())
             }
             else -> Reply(404, "")
         }
@@ -310,21 +314,6 @@ class RemoteServer(private val context: Context, private val container: AppConta
         }
     }
 
-    private fun respond(client: Socket, code: Int, type: String, bytes: ByteArray) {
-        val status = when (code) { 200 -> "OK"; 400 -> "Bad Request"; 403 -> "Forbidden"; 405 -> "Method Not Allowed"; else -> "Not Found" }
-        runCatching {
-            client.getOutputStream().apply {
-                write(
-                    ("HTTP/1.1 $code $status\r\nContent-Type: $type\r\nContent-Length: ${bytes.size}\r\n" +
-                        "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n" +
-                        "Connection: close\r\n\r\n").toByteArray()
-                )
-                write(bytes)
-                flush()
-            }
-        }
-    }
-
     private fun readLine(input: InputStream): String? {
         val out = StringBuilder()
         while (true) {
@@ -364,9 +353,9 @@ class RemoteServer(private val context: Context, private val container: AppConta
         private const val TAG = "RemoteServer"
         const val PORT = 8096
         const val SERVICE_TYPE = "_dnatv._tcp."
-        private const val MAX_BODY = 2 * 1024 * 1024
+        private const val MAX_BODY = 4 * 1024 * 1024
         private const val MAX_CLIENTS = 6
-        private const val MAX_FAILURES = 20
+        private const val MAX_FAILURES = 5
 
         val KEYS = mapOf(
             "up" to KeyEvent.KEYCODE_DPAD_UP,

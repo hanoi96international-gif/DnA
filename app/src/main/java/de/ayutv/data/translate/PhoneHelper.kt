@@ -1,6 +1,7 @@
 package de.ayutv.data.translate
 
-import android.util.Log
+import de.ayutv.data.security.Seal
+import de.ayutv.Log
 import de.ayutv.data.attempt
 import de.ayutv.data.repo.Translator
 import kotlinx.coroutines.Dispatchers
@@ -40,7 +41,7 @@ object PhoneHelper {
         get() = address != null && System.currentTimeMillis() - lastSeen < SEEN_MS && System.currentTimeMillis() > downUntil
 
     fun register(address: String?, name: String?) {
-        this.address = address?.trim()?.trimEnd('/')?.takeIf { it.startsWith("http://") }
+        this.address = address?.trim()?.takeIf { it.startsWith("http://") && it.substringAfter("/#", "").length >= 32 }
         this.name = name?.take(60)
         lastSeen = System.currentTimeMillis()
         downUntil = 0L
@@ -94,16 +95,19 @@ class HelperAwareTranslator(private val local: RemoteTranslator, http: OkHttpCli
     }
 
     private fun ask(address: String, request: HelperRequest, cold: Boolean): List<String> {
+        // Der Schlüssel steht hinter „#“ in der Adresse, die das Handy über die verschlüsselte Verbindung gemeldet hat.
+        val seal = Seal(address.substringAfter("/#").toByteArray())
         val call = client.newCall(
-            Request.Builder().url("$address/translate")
-                .post(json.encodeToString(HelperRequest.serializer(), request).toRequestBody("application/json".toMediaType()))
+            Request.Builder().url(address.substringBefore("/#") + "/translate")
+                .post(seal.seal("ask", json.encodeToString(HelperRequest.serializer(), request).toByteArray()).toRequestBody("application/octet-stream".toMediaType()))
                 .build()
         )
         // Warm: gut eine halbe Sekunde je Zeile reicht auf jedem Handy; beim ersten Mal lädt es noch das Modell.
         call.timeout().timeout(if (cold) 40_000L else 3_000L + 600L * request.texts.size, TimeUnit.MILLISECONDS)
         call.execute().use { response ->
             if (!response.isSuccessful) throw IOException("Handy: HTTP ${response.code}")
-            val reply = json.decodeFromString(HelperReply.serializer(), response.body.string())
+            val plain = seal.open("reply", response.body.bytes()) ?: throw IOException("Handy: Antwort nicht lesbar")
+            val reply = json.decodeFromString(HelperReply.serializer(), plain.toString(Charsets.UTF_8))
             if (reply.texts.size != request.texts.size) throw IOException("Handy: ${reply.texts.size} statt ${request.texts.size} Zeilen")
             return reply.texts
         }

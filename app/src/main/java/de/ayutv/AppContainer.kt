@@ -15,6 +15,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import de.ayutv.data.net.AppProxy
+import de.ayutv.data.security.securePrefs
+import de.ayutv.data.net.ProviderTls.withProviderTls
 import de.ayutv.data.net.ProxyConfig
 import de.ayutv.data.net.ProxyMode
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -39,11 +41,14 @@ class AppContainer(val context: Context) {
         .followSslRedirects(true)
         // Proxy nur für DnA-TV (Einstellungen → Netz & Daten → Proxy); ohne Einstellung geht alles direkt.
         .proxySelector(AppProxy.selector)
+        .socketFactory(AppProxy.sockets)
         .proxyAuthenticator(AppProxy.authenticator)
         .addNetworkInterceptor(AppProxy.interceptor)
         // Verschlüsselt, wo es geht: Namensauflösung über HTTPS, bekannte Dienste nie per http://.
         .dns(de.ayutv.data.net.SecureDns)
         .addInterceptor(de.ayutv.data.net.HttpsUpgrade)
+        // HTTPS auch zum IPTV-Anbieter, wo er es kann.
+        .withProviderTls()
         .build()
 
     val epgOverrides = de.ayutv.data.EpgOverrides(context)
@@ -56,8 +61,9 @@ class AppContainer(val context: Context) {
             // Eigene Sendernummern wieder eintragen (der Import schreibt die Nummern der Playlist).
             scope.launch { runCatching { channelNumbers.apply(db) } }
             runCatching { de.ayutv.data.repo.ChannelCheckWorker.runQuick(context) }
-            // Neue Server der Playlist für den Proxy übernehmen.
+            // Neue Server der Playlist für den Proxy übernehmen (und im Protokoll nie beim Namen nennen).
             scope.launch { applyProxy() }
+            scope.launch { de.ayutv.data.Diagnostics.registerNames(this@AppContainer) }
         }
     }
     val content = ContentRepository(db, http)
@@ -92,7 +98,7 @@ class AppContainer(val context: Context) {
     /** Proxy-Einstellungen anwenden; bei „Nur ausgewählte Playlists“ deren Server ermitteln. */
     suspend fun applyProxy(config: ProxyConfig? = null) {
         val next = config ?: runCatching { settings.current().proxyConfig }.getOrElse { ProxyConfig() }
-        val hosts = if (next.active && next.mode == ProxyMode.SELECTED) {
+        val hosts = if (next.mode == ProxyMode.SELECTED) {
             withContext(Dispatchers.IO) { runCatching { proxyHosts(next.playlists) }.getOrDefault(emptySet()) }
         } else emptySet()
         AppProxy.configure(next, hosts)
@@ -136,22 +142,48 @@ class AppContainer(val context: Context) {
             val current = settings.current()
             if (current.followedTeams.isNotEmpty()) reminders.ensure(content.teamReminders(current.followedTeams))
             if (current.alertKeywords.isNotEmpty()) reminders.ensure(content.keywordReminders(current.alertKeywords))
-        }.onFailure { android.util.Log.w("AyuTeams", "Vereins-Erinnerungen", it) }
+        }.onFailure { de.ayutv.Log.w("AyuTeams", "Vereins-Erinnerungen", it) }
     }
 
     init {
         // SOCKS5 mit Anmeldung: Java holt die Zugangsdaten über den systemweiten Authenticator.
         java.net.Authenticator.setDefault(AppProxy.socksAuthenticator)
+        de.ayutv.data.net.SecureTunnel.install(context, scope) { http.connectionPool.evictAll() }
+        de.ayutv.data.net.DeviceVpn.install(context, scope) { long ->
+            http.connectionPool.evictAll()
+            // Was ohne VPN nicht ging (Senderliste, TV-Guide), jetzt nachholen.
+            if (long && de.ayutv.data.net.DeviceVpn.required) scope.launch { runCatching { syncWhenIdle(10_000) } }
+        }
+        val servers = context.securePrefs("secure_hosts")
+        scope.launch(Dispatchers.IO) {
+            de.ayutv.data.net.ProviderTls.start(http, object : de.ayutv.data.net.ProviderTls.Memory {
+                override fun all() = servers.all.mapValues { it.value.toString() }
+                override fun put(key: String, value: String?) = servers.edit().putString(key, value).apply()
+            })
+        }
         scope.launch {
-            runCatching { settings.settings.map { it.proxyConfig }.distinctUntilChanged().collect { applyProxy(it) } }
-                .onFailure { android.util.Log.w("AyuProxy", "Einstellungen", it) }
+            // Zuerst der Tunnel: Ist er eingeschaltet, gilt seine Sperre, bevor die erste Verbindung freigegeben wird.
+            runCatching {
+                settings.settings.map { NetSettings(it.proxyConfig, it.tunnelOn, it.tunnelConfig, it.vpnGuard, it.onlyEncrypted) }.distinctUntilChanged().collect { next ->
+                    next.applyGates()
+                    if (!AppProxy.configured || next.proxy != AppProxy.current) applyProxy(next.proxy)
+                }
+            }
+                .onFailure { de.ayutv.Log.w("AyuProxy", "Einstellungen", it) }
             // Einstellungen nicht lesbar: Was schon gilt, bleibt. Kam noch nichts, gilt die zweite Fassung – vorher ging dann alles
             // ohne Proxy hinaus. Nie hängen lassen: Gibt es auch die nicht, ist es „kein Proxy“.
-            if (!AppProxy.configured) applyProxy(runCatching { settings.fromBackup()?.proxyConfig }.getOrNull() ?: ProxyConfig())
+            if (!AppProxy.configured) {
+                val saved = runCatching { settings.fromBackup() }.getOrNull()
+                // Gibt es keine: „Automatisch“ sperrt weiter, wenn hier ein VPN bekannt ist.
+                val next = (saved ?: de.ayutv.data.AppSettings()).let { NetSettings(it.proxyConfig, it.tunnelOn, it.tunnelConfig, it.vpnGuard, it.onlyEncrypted) }
+                next.applyGates()
+                applyProxy(next.proxy)
+            }
         }
-        scope.launch { runCatching { db.keepObserved() }.onFailure { android.util.Log.w("AyuDatabase", "Beobachten", it) } }
+        scope.launch { de.ayutv.data.Diagnostics.registerNames(this@AppContainer) }
+        scope.launch { runCatching { db.keepObserved() }.onFailure { de.ayutv.Log.w("AyuDatabase", "Beobachten", it) } }
         scope.launch { db.keepSafeCopy() }
-        scope.launch { runCatching { settings.keepBackup() }.onFailure { android.util.Log.w("AyuSettings", "Zweite Fassung", it) } }
+        scope.launch { runCatching { settings.keepBackup() }.onFailure { de.ayutv.Log.w("AyuSettings", "Zweite Fassung", it) } }
         Translators.onDevice = OnDeviceTranslator(context.filesDir, http)
         Translators.http = http
         Translators.remote = de.ayutv.data.translate.RemoteTranslator(context.applicationContext)
@@ -172,5 +204,15 @@ class AppContainer(val context: Context) {
             runCatching { playlists.protectStoredPasswords() }
             runCatching { settings.protectStoredSecrets() }
         }
+    }
+}
+
+/** Was über den Weg ins Internet entscheidet. */
+private data class NetSettings(val proxy: ProxyConfig, val tunnelOn: Boolean, val tunnel: String, val guard: de.ayutv.data.net.VpnGuard, val onlyEncrypted: Boolean) {
+    /** Zuerst die Sperren: Sie gelten, bevor die erste Verbindung freigegeben wird. */
+    fun applyGates() {
+        de.ayutv.data.net.ProviderTls.onlyEncrypted = onlyEncrypted
+        de.ayutv.data.net.SecureTunnel.configure(tunnelOn, tunnel)
+        de.ayutv.data.net.DeviceVpn.configure(guard)
     }
 }

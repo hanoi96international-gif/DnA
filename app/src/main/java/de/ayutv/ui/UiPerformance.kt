@@ -1,5 +1,6 @@
 package de.ayutv.ui
 
+import de.ayutv.data.security.securePrefs
 import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
@@ -47,7 +48,7 @@ object UiPerformance {
         val lowRam = runCatching { context.getSystemService(ActivityManager::class.java).isLowRamDevice }.getOrDefault(false)
         automatic = lowRam || de.ayutv.data.DeviceInfo.isWeak(context)
         reduced = automatic || chosen
-        prefs = context.getSharedPreferences("ui_performance", Context.MODE_PRIVATE)
+        prefs = context.securePrefs("ui_performance")
         glides = prefs?.getInt(KEY_NO_GLIDE, 0) != de.ayutv.BuildConfig.VERSION_CODE
         app = context.applicationContext
         // Fiel die Entscheidung gegen das Gleiten kurz nach einem Update, als die App noch nicht übersetzt war (alles langsamer):

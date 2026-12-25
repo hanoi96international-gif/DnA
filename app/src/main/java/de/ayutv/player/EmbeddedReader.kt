@@ -3,7 +3,7 @@
 package de.ayutv.player
 
 import de.ayutv.data.attempt
-import android.util.Log
+import de.ayutv.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Format

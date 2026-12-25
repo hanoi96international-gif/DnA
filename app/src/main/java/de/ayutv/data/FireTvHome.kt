@@ -10,7 +10,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.os.Build
-import android.util.Log
+import de.ayutv.Log
 import de.ayutv.AppContainer
 import de.ayutv.R
 import de.ayutv.data.db.HistoryKind
@@ -55,7 +55,7 @@ object FireTvHome {
     suspend fun update(context: Context, container: AppContainer): Unit = updating.withLock {
         if (!supported(context)) return@withLock
         val manager = context.getSystemService(NotificationManager::class.java) ?: return@withLock
-        if (!container.settings.current().fireTvHome) {
+        if (!container.settings.current().homeRow) {
             clear(manager)
             posted = emptyList()
             return@withLock
@@ -79,7 +79,8 @@ object FireTvHome {
                 val extras = android.os.Bundle().apply {
                     putString("com.amazon.extra.DISPLAY_NAME", "DnA-TV")
                     putInt("com.amazon.extra.RANK", rank)
-                    putString("com.amazon.extra.CONTENT_ID", item.key)
+                    // Der eigene Schlüssel enthält bei Playlist-Links die ganze Adresse samt Zugangsdaten; dem System genügt ein Kennzeichen.
+                    putString("com.amazon.extra.CONTENT_ID", de.ayutv.data.security.SealedStore.files.hiddenName(item.key))
                     putString("com.amazon.extra.LONG_DESCRIPTION", item.text)
                 }
                 @Suppress("DEPRECATION")
@@ -101,6 +102,12 @@ object FireTvHome {
         }
         posted = shown
         postedAt = System.currentTimeMillis()
+    }
+
+    /** Alles von der Startseite des Geräts nehmen: Dort steht offen, was hier läuft. */
+    suspend fun remove(context: Context): Unit = updating.withLock {
+        context.getSystemService(NotificationManager::class.java)?.let(::clear)
+        posted = emptyList()
     }
 
     private fun clear(manager: NotificationManager) {
