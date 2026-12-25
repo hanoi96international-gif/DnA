@@ -23,7 +23,9 @@ class PrivateWindowTest {
     private var playlist = 0L
 
     private fun shell(command: String) = ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand(command)).bufferedReader().readText()
-    private fun seen() = shell("logcat -d -v raw -s TestFill")
+    /** Trennt die Versuche im Protokoll: Leeren lässt es sich nicht auf jedem Gerät. */
+    private var mark = ""
+    private fun seen() = shell("logcat -d -v raw -s TestFill").substringAfterLast(mark, "")
 
     /** Das Feld mit diesem Text (das Bedienbare darum, nicht der Text selbst). */
     private fun field(): AccessibilityNodeInfo? {
@@ -63,7 +65,8 @@ class PrivateWindowTest {
 
     /** Was der Passwort-Manager von der Suche sieht, wenn jemand das Feld antippt. */
     private fun look(open: Boolean): String {
-        shell("logcat -c")
+        mark = "Versuch ${System.nanoTime()}"
+        android.util.Log.i("TestFill", mark)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             if (open) scenario.onActivity { it.window.decorView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_AUTO }
             app.container.searchRequests.value = secret
