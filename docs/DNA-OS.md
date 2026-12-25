@@ -61,8 +61,11 @@ HDMI. 4K-Decoding war dort "noch nicht bestätigt" — das ist der erste Punkt, 
 └─────────────────────────────────────────────┘
 ```
 
-Leitlinie: **So wenig Android wie möglich, so viel wie 4K braucht.** Alles, was DnA nicht nutzt (Play Store,
-Setup-Assistent, Amazon-Dienste, Demo-Apps), kommt gar nicht erst mit hinein.
+Leitlinie: **So wenig Android wie möglich, so viel wie 4K und Fremd-Apps brauchen.** Alles, was niemand nutzt
+(Setup-Assistent, Amazon-Dienste, Demo-Apps), kommt gar nicht erst mit hinein. **Bewusst drin bleiben** dagegen:
+der Paket-Installer, die Android-VPN-Unterstützung (`VpnService`) und die System-Dialoge (VPN-Zustimmung,
+Berechtigungen) — damit Fremd-Apps wie VPNs laufen (siehe Abschnitt 4a). Volle Google-Play-Dienste sind
+**nicht** nötig.
 
 ---
 
@@ -77,11 +80,46 @@ Heute übernimmt Fire OS diese Dinge. In DNA OS muss DnA sie selbst können:
 - [ ] **Fernbedienung koppeln (Bluetooth)** — inkl. der bekannten Wiederverbind-Probleme nach Neustart.
 - [ ] **Bild/Ton-Setup** — Auflösung, Bildwiederholrate, HDMI-CEC (DnA hat FrameRateMatcher schon).
 - [ ] **Geräteeinstellungen** — Lautstärke-Overlay, Neustart/Ausschalten, Uhrzeit/Zeitzone, Sprache.
+- [ ] **App-Installation & -Verwaltung** — APKs installieren, aktualisieren, entfernen aus DnA heraus (für VPNs,
+      Mediatheken, Streaming-Apps). DnA hat `REQUEST_INSTALL_PACKAGES` und einen APK-Installer schon.
+- [ ] **VPN-Unterstützung** — Android-`VpnService` + Zustimmungsdialog erreichbar halten, optional Always-on /
+      Kill-Switch; `tun` im (stock-)Kernel vorhanden. Siehe Abschnitt 4a.
 - [ ] **System-Updates von DnA** — DnA aktualisiert sich (und optional die Basis) selbst, statt Amazon-OTA.
 - [ ] **Einfaller-Schutz** — keine Amazon-Reste, die DnA überlagern.
 
 Diese Fassung baut als `app-dnaos.apk` (Gradle-Build-Typ `dnaos`). Sie wird später ins ROM eingebacken.
 Fire-TV-Sideload (`release`) und Handy (`phone`) bleiben davon unberührt.
+
+---
+
+## 4a. VPN und andere Fremd-Apps (NordVPN, CyberGhost …) — Pflicht
+
+DNA OS ist **kein abgeschottetes Gerät**. Zusätzliche Apps, besonders **VPN-Dienste**, müssen installierbar und
+voll nutzbar bleiben.
+
+**Warum das problemlos geht:**
+
+- NordVPN und CyberGhost sind gewöhnliche Android-Apps und nutzen Androids `VpnService`. Diese API ist Teil der
+  Android-Basis und bleibt erhalten.
+- Beide bieten ihre **APK direkt** an (NordVPN über die eigene Website, CyberGhost sideloadbar) — **volle
+  Google-Play-Dienste sind nicht nötig.** Das hält das System schlank und erspart die Widevine-Zertifizierung.
+- Der **stock-Kernel** (den wir für 4K ohnehin behalten) enthält das `tun`-Modul, das VPN-Tunnel brauchen.
+
+**Was dafür im ROM drinbleiben muss:**
+
+1. **Paket-Installer** + „Installation aus unbekannten Quellen" (als System-App kann DnA sogar still installieren).
+2. **`VpnService` + der System-Zustimmungsdialog** (die kleine „VPN einrichten?"-Abfrage) + optional
+   Always-on-VPN / Kill-Switch aus den Android-Einstellungen.
+3. Erreichbare **System-Berechtigungs-Dialoge**, damit Fremd-Apps ihre Rechte anfragen können.
+
+**Installationswege (von einfach nach komfortabel):**
+
+- APK direkt über DnAs eigenen Installer aufspielen (NordVPN/CyberGhost von der Anbieter-Website).
+- Optional ein schlanker Store wie **Aurora Store** (Play-Store-Inhalte ohne Google-Konto) oder **F-Droid**.
+
+**Noch am Teststick zu prüfen:** Ob NordVPN/CyberGhost ohne Google-Play-Dienste rundum laufen (Tunnel ja;
+Push-Hinweise evtl. nicht). Falls Play-Dienste gebraucht werden, kommt **microG** als schlanker Ersatz infrage
+statt der vollen Google-Play-Dienste.
 
 ---
 
@@ -125,6 +163,8 @@ sideloaden und ausprobieren.
 - **Alexa/Sprachtaste:** fällt voraussichtlich weg.
 - **Amonet-Patch:** Amazon könnte den Unlock in einem Update schließen — dann vorher entsperren.
 - **Blob-Bindung:** Falls Treiber an eine bestimmte Android-Version gebunden sind, bestimmt das die Basis.
+- **VPN ohne Google:** Der VPN-Tunnel von NordVPN/CyberGhost läuft ohne Google-Play-Dienste; einzelne
+  Zusatzfunktionen (Push) evtl. nicht. Am Teststick prüfen, notfalls microG. Betrifft nur den Komfort, nicht den Schutz.
 
 ---
 
