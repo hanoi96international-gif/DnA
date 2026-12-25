@@ -42,8 +42,8 @@ class EmbeddedIndexTest {
             "Das glaube ich dir nicht.", "Setz dich bitte und hör mir zu.")
         val unnamed = track("a").buildUpon().setLanguage(null).build()
         val named = track("b")
+        assertEquals(null, store.recognizedLanguage(unnamed))
         lines.forEachIndexed { i, text ->
-            assertEquals("nach $i Zeilen", null, store.recognizedLanguage(unnamed))
             for (format in listOf(unnamed, named)) store.add(format, (i + 1) * 4_000_000L, 1_000_000, listOf(Cue.Builder().setText(text).build()))
         }
         assertEquals("de", store.recognizedLanguage(unnamed))

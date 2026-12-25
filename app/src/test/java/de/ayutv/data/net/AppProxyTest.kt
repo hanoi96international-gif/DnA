@@ -129,6 +129,13 @@ class AppProxyTest {
             val told = AppProxy.recentFailure()
             assertFalse("$told", told.orEmpty().contains("nicht erreichbar"))
             assertTrue("$told", told == null || "provider.example" in told)
+            // Beide Meldungen, die OkHttp dafür kennt (welche kommt, ist Zufall), und die eines wirklich stummen Proxys.
+            fun tell(message: String): String {
+                AppProxy.selector.connectFailed(java.net.URI("http://provider.example/"), java.net.InetSocketAddress("127.0.0.1", server.localPort), java.net.SocketTimeoutException(message))
+                return AppProxy.recentFailure().orEmpty()
+            }
+            for (message in listOf("timeout", "Read timed out")) assertFalse(message, "nicht erreichbar" in tell(message))
+            assertTrue("nicht erreichbar" in tell("Connect timed out"))
         }
         // Proxy wirklich weg: das wird weiter gesagt.
         val port = ServerSocket(0).use { it.localPort }

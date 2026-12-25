@@ -26,7 +26,9 @@ class LanguageGuessTest {
         val german = listOf("Wo ist mein Bruder?", "Er war gestern noch hier, das weiß ich genau.", "Wir müssen los, bevor es dunkel wird.",
             "Das glaube ich dir nicht.", "Setz dich bitte und hör mir zu.")
         assertEquals("de", Languages.recognize(german))
-        assertNull("zu wenig", Languages.recognize(german.take(4)))
+        assertNull("zu wenig", Languages.recognize(german.take(1)))
+        assertEquals("zwei eindeutige Zeilen", "de", Languages.recognize(german.takeLast(2)))
+        assertNull("nur Namen und Ausrufe", Languages.recognize(listOf("Danke für alles.", "Halt! Stopp! Komm her!", "Otto! Anna! Hier drüben, schnell!", "Polizei! Hände hoch!")))
         val english = listOf("Where is my brother?", "He was here yesterday, I know it.", "We have to go before it gets dark.",
             "I don't believe you.", "Please sit down and listen to me.")
         assertEquals("en", Languages.recognize(english))

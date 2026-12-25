@@ -196,7 +196,8 @@ class SubtitleSearchTest {
 
     @Test
     fun ownTrackWithoutALanguageIsRecognised() {
-        // Der Film bringt deutsche Untertitel mit, nennt aber keine Sprache: gleich diese zeigen und nichts aus dem Internet holen.
+        // Der Film bringt deutsche Untertitel mit, nennt aber keine Sprache: diese zeigen, sobald die ersten Zeilen gelesen sind (die erste
+        // steht erst bei 20 s). Bis dahin darf eine Datei aus dem Internet einspringen.
         offered = listOf("versatz")
         downloads = 0
         val request = VodRequest("test:vod:ohne-angabe", HistoryKind.VOD, "Testfilm (2020)", null, null, "$base/gesprochen_ohne_angabe.mkv")
@@ -205,7 +206,7 @@ class SubtitleSearchTest {
             val started = System.currentTimeMillis()
             scenario.onActivity { it.loadSubtitles("de") }
             fun shown() = scenario.read { player -> player.player?.currentTracks?.groups.orEmpty().any { it.type == C.TRACK_TYPE_TEXT && it.isSelected } }
-            val found = waitFor(10_000) { shown() && scenario.read { it.subtitleStatus } == "Untertitel: Deutsch" }
+            val found = waitFor(30_000) { shown() && scenario.read { it.subtitleStatus } == "Untertitel: Deutsch" }
             Log.i(TAG, "ohne-angabe: erkannt=$found nach ${System.currentTimeMillis() - started} ms, geladen $downloads, Verlauf ${scenario.read { it.statusHistory.toList() }.takeLast(6)}")
             assertTrue("Spur nicht erkannt", found)
             var right = 0
@@ -221,7 +222,7 @@ class SubtitleSearchTest {
             }
             Log.i(TAG, "ohne-angabe: im Bild richtig $right von $seen")
             assertTrue("Falsche Zeilen im Bild ($right von $seen richtig)", seen >= 5 && right * 10 >= seen * 9)
-            assertEquals("Dateien geladen", 0, downloads)
+            assertTrue("$downloads Dateien geladen", downloads <= 1)
         }
     }
 

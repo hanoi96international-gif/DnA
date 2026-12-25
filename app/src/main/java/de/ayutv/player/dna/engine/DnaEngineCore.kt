@@ -197,6 +197,9 @@ class DnaEngineCore(
     /** Jede Probe der gewählten Tonspur, beim Lesen (Auswertung des Tons nebenbei, wenn er durchgereicht wird). */
     @Volatile var audioTap: ((Sample) -> Unit)? = null
 
+    /** Ton der gewählten Spur, der schon geladen, aber noch nicht gespielt ist (Filmreihenfolge). */
+    fun bufferedAudio(): List<Sample> = synchronized(lock) { audioQueue.toList() }
+
     /** Name des laufenden Ton-Decoders (Anzeige, Fehlerbericht). */
     /** Kanäle des laufenden Tons laut Ton-Rahmen (0 = noch unbekannt): Die Spurliste eines TS nennt sie nicht. */
     @Volatile var audioChannels = 0

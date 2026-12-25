@@ -1246,7 +1246,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                 lastHeard = heard
                 val position = player.positionMs
                 val fit = withContext(Dispatchers.Default) {
-                    SpeechSync.estimateAt(player.speech.signal(position - WINDOW_MS, position + 5_000), cues, position).fit
+                    SpeechSync.trusted(SpeechSync.estimateAt(player.speech.signal(position - WINDOW_MS, position + 5_000), cues, position), cues)
                 }
                 if (fit == null) {
                     if (applied == null) subtitleSync = "${heard / 60} min Ton geprüft, noch kein eindeutiger Takt – prüft weiter"

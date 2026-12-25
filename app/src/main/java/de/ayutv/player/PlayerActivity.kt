@@ -2371,6 +2371,7 @@ class PlayerActivity : ComponentActivity() {
         dna?.extraReadAheadUs = if (forSubtitles && searching && format != null && !subtitleAutoSynced) SUBTITLE_READ_AHEAD_US else 0L
         if (wanted != audioAhead.active) {
             audioAhead.active = wanted
+            if (wanted) dna?.let { audioAhead.catchUp(it.bufferedAudio()) }
             Log.i(TAG, if (wanted) "Ton-Auswertung nebenbei an (${format?.sampleMimeType})" else "Ton-Auswertung nebenbei aus")
         }
     }
@@ -2497,11 +2498,15 @@ class PlayerActivity : ComponentActivity() {
         }
         val label = Languages.label(language)
         subtitleJob?.cancel()
+        unnamedJob?.cancel()
         subtitleJob = lifecycleScope.launch {
-            if (request != null && chosen != PlayerMemory.SOURCE_FILE && recognizeTextTrack(language)) {
-                selectTextLanguage(language)
-                subtitleStatus = "Untertitel: $label"
-                return@launch
+            if (request != null && chosen != PlayerMemory.SOURCE_FILE) {
+                if (recognizeTextTrack(language, RECOGNIZE_WAIT_MS)) {
+                    selectTextLanguage(language)
+                    subtitleStatus = "Untertitel: $label"
+                    return@launch
+                }
+                watchUnnamedTracks(request, language)
             }
             // 2. Eingebettete Untertitel einer anderen Sprache übersetzen (auch Bild-Untertitel per Texterkennung), wenn
             //    so gewählt oder für diesen Film schon entschieden, und bei Sendern. Englisch geht vor (direkte Modelle).
@@ -2696,17 +2701,37 @@ class PlayerActivity : ComponentActivity() {
      * Hinterlegte Untertitel ohne Sprachangabe („Spur 1“): an den ersten gelesenen Zeilen erkennen, ob sie in [language] sind. Früher
      * suchte die App im Internet nach etwas, das im Film schon steckt. Ohne solche Spur wird nicht gewartet.
      */
-    private suspend fun recognizeTextTrack(language: String): Boolean {
+    private suspend fun recognizeTextTrack(language: String, waitMs: Long): Boolean {
         val unknown = textTracks().map { (g, i) -> g.getTrackFormat(i) }
             .filter { Languages.normalize(it.language) == null && !it.isForcedSubtitle() && !it.isBitmapSubtitle() }
         if (unknown.isEmpty()) return false
         val started = SystemClock.elapsedRealtime()
         while (!hasTextTrack(language)) {
-            if (unknown.all { textLanguage(it) != null } || SystemClock.elapsedRealtime() - started > RECOGNIZE_WAIT_MS) return false
-            delay(100)
+            if (unknown.all { textLanguage(it) != null } || SystemClock.elapsedRealtime() - started > waitMs) return false
+            delay(if (waitMs <= RECOGNIZE_WAIT_MS) 100 else 500)
         }
         subLog("Spur ohne Angabe als ${Languages.label(language)} erkannt nach ${SystemClock.elapsedRealtime() - started} ms")
         return true
+    }
+
+    private var unnamedJob: Job? = null
+
+    /**
+     * Beginnt der Film ohne Gespräch, steht erst später fest, in welcher Sprache eine Spur ohne Angabe ist. Bis dahin gibt es die Datei
+     * aus dem Internet oder die Übersetzung; dann löst die Spur des Films sie ab, sie ist immer zeitgenau.
+     */
+    private fun watchUnnamedTracks(request: VodRequest, language: String) {
+        unnamedJob?.cancel()
+        unnamedJob = lifecycleScope.launch {
+            if (!recognizeTextTrack(language, RECOGNIZE_LATE_MS)) return@launch
+            // Inzwischen anderer Film, andere Sprache, ausgeschaltet oder von Hand ausgerichtet: so lassen.
+            val wanted = memoryKey()?.let { container.playerMemory.get(it) }
+            if (vod?.key != request.key || wanted == null || wanted.textOff || wanted.load != language || externalLanguage != null && manualSync) return@launch
+            subtitleJob?.cancel()
+            stopLiveTranslation()
+            selectTextLanguage(language)
+            subtitleStatus = "Untertitel: ${Languages.label(language)}"
+        }
     }
 
     private fun selectTextLanguage(language: String) {
@@ -4140,6 +4165,11 @@ class PlayerActivity : ComponentActivity() {
             var lastHeard = -1
             var playedMs = 0L
             var lastRoundPlayedMs = Long.MIN_VALUE / 2
+            val doubt = SpeechRecheck.Doubt()
+            // Gleich mit dem schon geladenen Ton anfangen. Einen Augenblick Vorsprung: An eigenen Untertiteln des Films steht die
+            // Lage meist schon, dann braucht es den Ton nicht.
+            delay(SPEECH_START_MS)
+            updateAudioAhead()
             while (isActive && externalLanguage != null) {
                 // Bis zum ersten Treffer alle 2 s prüfen (so früh wie möglich), danach alle 20 s nachprüfen – steht die Lage,
                 // seltener (siehe SpeechRecheck).
@@ -4281,6 +4311,23 @@ class PlayerActivity : ComponentActivity() {
                         subLog("Am Ton noch kein Takt: $window s Ton, ${cues.size} Zeilen, " + (e?.let {
                             "beste Lage ${formatShift(it.timing.offsetMs)} Güte ${"%.1f".format(it.z)} (nötig 6,0), zweitbeste ${"%.1f".format(it.runnerUpZ)}"
                         } ?: "zu wenig Gespräch im Ton oder zu wenige Zeilen") + ", ${speechNetDetail()}")
+                    }
+                }
+                // Eine früher gefundene Lage, die mit mehr Ton nicht mehr passt: verwerfen und wieder suchen, auch unter den anderen Dateien.
+                if (subtitleAutoSynced && elasticTiming == null && !manualSync && subtitleDelayMs == 0L && signal.voice && externalTexts == null) {
+                    val percent = if (fit != null) null else speechWork { SpeechSync.matchPercent(signal, cues, subtitleTiming) }
+                    if (doubt.judge(subtitleTiming, fit != null, percent, signal.seconds)) {
+                        subLog("Lage $subtitleTiming passt mit mehr Ton nicht mehr (nur $percent %) – suche neu")
+                        subtitleTiming = SubtitleTiming()
+                        subtitleDelayMs = 0L
+                        subtitleAutoSynced = false
+                        syncedBySpeech = false
+                        matchPercent = null
+                        compareRounds = 0
+                        lastComparePlayedMs = -COMPARE_ROUND_GAP_MS
+                        wrongFileChecked = false
+                        saveTiming()
+                        subtitleStatus = "Untertitel passen doch nicht zum Ton – suche die richtige Lage"
                     }
                 }
                 // 1,5 Minuten Gespräch und kein Takt: weitere Treffer der Suche laden und vergleichen; ist noch keine klar
@@ -4459,8 +4506,11 @@ class PlayerActivity : ComponentActivity() {
         val limit = (de.ayutv.data.repo.OpenSubtitlesQuota.candidatesPerFilm - 1).coerceAtLeast(1)
         // Bis hierhin schon verglichen: nur neue Werte ins Protokoll (sonst viermal dieselbe Zeile, Kurzbericht 22.12.).
         val comparedBefore = alternatives.size
+        fun files() = listOf(currentCues) + alternatives.map { (_, cues) -> cues.map { it.start to it.end } }
         // Noch keine klar vorn: alle fehlenden weiteren Treffer gleichzeitig laden und bewerten (früher nacheinander).
-        if (alternatives.size < limit && SpeechSync.pickBest(evaluations) == null && externalLanguage == language && !subtitleAutoSynced) {
+        if (alternatives.size < limit && speechWork { SpeechSync.pickBest(signal, files(), evaluations) } == null && externalLanguage == language &&
+            !subtitleAutoSynced
+        ) {
             val loaded = container.subtitles.downloadAlternatives(request.key, language, settings, filmInfo(), limit - alternatives.size)
             val parsed = withContext(Dispatchers.Default) {
                 loaded.map { alt ->
@@ -4475,7 +4525,7 @@ class PlayerActivity : ComponentActivity() {
                     " (geladene Datei ${current?.z?.let { "%.1f".format(Locale.ROOT, it) } ?: "–"})")
             }
         }
-        val clear = SpeechSync.pickBest(evaluations)
+        val clear = speechWork { SpeechSync.pickBest(signal, files(), evaluations) }
         // Keine vor allen anderen: Passt eine der weiteren für sich eindeutig, sie nehmen (zwei gleich gute Dateien desselben Films).
         val fitting = if (clear != null) null else {
             val files = alternatives.map { (_, cues) -> cues.map { it.start to it.end } }
@@ -8195,6 +8245,7 @@ class PlayerActivity : ComponentActivity() {
         private const val ONLINE_HOLD_MS = 1_500L
         /** So lange höchstens auf die ersten Zeilen einer Spur ohne Sprachangabe warten (der Player liest 30–60 s voraus). */
         private const val RECOGNIZE_WAIT_MS = 3_000L
+        private const val RECOGNIZE_LATE_MS = 10 * 60_000L
         /** DeepL: Ab so einem Sprung gibt es an der neuen Stelle einen kurzen Vorlauf. */
         private const val ONLINE_SEEK_JUMP_MS = 5_000L
         private const val DROP_WARN_COUNT = 3
@@ -8241,6 +8292,7 @@ class PlayerActivity : ComponentActivity() {
         private const val AV_SYNC_AUTO_KEY = "av_sync_auto_0_61_38"
         private const val NO_FIT_LOG_MS = 60_000L
         private const val SPEECH_FIRST_CHECK_MS = 2_000L
+        private const val SPEECH_START_MS = 600L
         /** So weit lädt der Player voraus, solange geladene Untertitel am Ton ausgerichtet werden (µs). */
         private const val SUBTITLE_READ_AHEAD_US = 240_000_000L
         /** Zeitvorlage mit weniger Zeilen (nur einzelne Stellen, kaputte Datei) taugt nicht als Taktgeber. */

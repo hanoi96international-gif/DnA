@@ -106,16 +106,18 @@ object Languages {
 
     /**
      * Wie [guess], aber nur, wenn es sicher ist: Danach wird eine Spur ohne Angabe gleich angezeigt. Verwandte Sprachen, die hier
-     * fehlen (Niederländisch, Dänisch, Portugiesisch), treffen nur einzelne der Wörter und bleiben unerkannt.
+     * fehlen (Niederländisch, Dänisch, Portugiesisch), treffen nur einzelne der Wörter und bleiben unerkannt. Ist fast jedes dritte
+     * Wort eins davon, genügen zwei Zeilen, sonst fünf.
      */
     fun recognize(texts: List<String>): String? {
-        if (texts.size < 5) return null
         val words = words(texts)
-        if (words.size < 20) return null
+        if (texts.size < 2 || words.size < 12) return null
         val scores = HINTS.mapValues { (_, hints) -> words.count { it in hints } }
         val best = scores.maxByOrNull { it.value } ?: return null
         val second = scores.values.sortedDescending()[1]
-        return best.key.takeIf { best.value * 100 >= words.size * 15 && best.value * 2 >= second * 3 }
+        val obvious = best.value * 100 >= words.size * 30 && best.value >= second * 3 && words.toSet().count { it in HINTS.getValue(best.key) } >= 4
+        val enough = texts.size >= 5 && words.size >= 20 && best.value * 100 >= words.size * 15 && best.value * 2 >= second * 3
+        return best.key.takeIf { obvious || enough }
     }
 
     private fun words(texts: List<String>): List<String> =

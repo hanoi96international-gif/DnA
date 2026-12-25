@@ -11,8 +11,6 @@ import androidx.media3.common.Format
 import androidx.media3.common.util.MediaFormatUtil
 import androidx.media3.common.util.UnstableApi
 import java.nio.ByteOrder
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 /**
@@ -29,7 +27,7 @@ class AudioAhead(val levels: SpeechActivity) {
     /** Nur Ton aus diesem Abschnitt des Films auswerten (ms). */
     @Volatile var untilMs = Long.MAX_VALUE
 
-    private val queue = LinkedBlockingQueue<Sample>(QUEUE)
+    private val queue = SoundQueue<Sample>(QUEUE, CATCH_UP_QUEUE) { it.timeUs }
     @Volatile private var trackId: String? = null
     @Volatile private var generation = 0
     @Volatile private var thread: Thread? = null
@@ -67,7 +65,24 @@ class AudioAhead(val levels: SpeechActivity) {
         if (trackId == null) trackId = key(format)
         // Kurz warten statt verwerfen: Beim weiten Vorausladen (Untertitel-Ausrichtung) kommt der Ton schneller, als er
         // ausgewertet wird; Lücken kosten dort Treffsicherheit. Der Lade-Thread ist ohnehin weit voraus.
-        if (!queue.offer(Sample(format, timeUs, data), OFFER_WAIT_MS, TimeUnit.MILLISECONDS)) return
+        if (!queue.offer(Sample(format, timeUs, data), OFFER_WAIT_MS)) return
+        ensureThread()
+    }
+
+    /** Ein Paket, das der Player schon geladen, aber noch nicht gespielt hat. */
+    class Loaded(val format: Format, val timeUs: Long, val data: ByteArray)
+
+    /**
+     * Beim Einschalten: den schon geladenen Ton zuerst auswerten. Früher zählte nur, was danach gelesen wurde – bei vollem Vorrat
+     * also ein Paket je gespieltem Paket: Die Lage der Untertitel stand erst nach einer Dreiviertelminute fest, obwohl
+     * anderthalb Minuten Ton längst im Speicher lagen. Schon ausgewerteter Ton am Anfang wird übersprungen.
+     */
+    fun catchUp(loaded: List<Loaded>) {
+        val id = trackId ?: loaded.firstOrNull()?.let { key(it.format) } ?: return
+        val fresh = loaded.filter { key(it.format) == id }.dropWhile { levels.heardAt(it.timeUs / 1000) }
+        if (fresh.isEmpty()) return
+        trackId = id
+        queue.catchUp(fresh.map { Sample(it.format, it.timeUs, it.data) })
         ensureThread()
     }
 
@@ -103,7 +118,7 @@ class AudioAhead(val levels: SpeechActivity) {
     private fun loop() {
         try {
             while (!Thread.currentThread().isInterrupted) {
-                val sample = queue.poll(30, TimeUnit.SECONDS) ?: break
+                val sample = queue.take(IDLE_MS) ?: break
                 // Inzwischen ersetzt (release, neuer Thread): nichts mehr anfassen.
                 if (thread !== Thread.currentThread()) break
                 synchronized(decodeLock) {
@@ -294,6 +309,9 @@ class AudioAhead(val levels: SpeechActivity) {
     private companion object {
         const val TAG = "DnAAudioAhead"
         const val QUEUE = 3_000
+        /** Rund vier Minuten AAC: So viel darf warten, während der geladene Vorrat nachgeholt wird. */
+        const val CATCH_UP_QUEUE = 12_000
+        const val IDLE_MS = 30_000L
         const val OFFER_WAIT_MS = 100L
         const val TIMEOUT_US = 20_000L
         const val INPUT_TRIES = 10

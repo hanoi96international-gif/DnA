@@ -107,16 +107,26 @@ class DnaEnginePlayer(
     private fun audioFormat(sample: Sample): Format {
         val key = sample.track to sample.audio
         lastAudioFormat?.let { if (lastAudioKey == key) return it }
-        val a = sample.track
-        val info = sample.audio
-        val csd = if (a.codec == Codec.AAC_ADTS || a.codec == Codec.AAC_LATM) listOfNotNull(info?.config) else a.csd.ifEmpty { listOfNotNull(info?.config) }
-        val format = Format.Builder().setId("$AUDIO_PREFIX${a.id}").setSampleMimeType(DnaEngineCore.mimeFor(a.codec, DnaEngineCore.mpegLayer(a.codec, sample.data)))
-            .setSampleRate(info?.sampleRate?.takeIf { it > 0 } ?: a.sampleRate.takeIf { it > 0 } ?: 48_000)
-            .setChannelCount(info?.channels?.takeIf { it > 0 } ?: a.channels.takeIf { it > 0 } ?: 2)
-            .setInitializationData(csd).setLanguage(a.language).build()
+        val format = buildAudioFormat(sample)
         lastAudioKey = key
         lastAudioFormat = format
         return format
+    }
+
+    /** Der schon geladene Ton, im selben Format wie über [audioSink]. Der Zwischenspeicher von [audioFormat] gehört dem Lade-Thread. */
+    fun bufferedAudio(): List<de.ayutv.player.AudioAhead.Loaded> {
+        val formats = HashMap<Any, Format>()
+        return core.bufferedAudio().map { s -> de.ayutv.player.AudioAhead.Loaded(formats.getOrPut(s.track to s.audio) { buildAudioFormat(s) }, s.timeUs, s.data) }
+    }
+
+    private fun buildAudioFormat(sample: Sample): Format {
+        val a = sample.track
+        val info = sample.audio
+        val csd = if (a.codec == Codec.AAC_ADTS || a.codec == Codec.AAC_LATM) listOfNotNull(info?.config) else a.csd.ifEmpty { listOfNotNull(info?.config) }
+        return Format.Builder().setId("$AUDIO_PREFIX${a.id}").setSampleMimeType(DnaEngineCore.mimeFor(a.codec, DnaEngineCore.mpegLayer(a.codec, sample.data)))
+            .setSampleRate(info?.sampleRate?.takeIf { it > 0 } ?: a.sampleRate.takeIf { it > 0 } ?: 48_000)
+            .setChannelCount(info?.channels?.takeIf { it > 0 } ?: a.channels.takeIf { it > 0 } ?: 2)
+            .setInitializationData(csd).setLanguage(a.language).build()
     }
 
     /** Name des laufenden Ton-Decoders. */
