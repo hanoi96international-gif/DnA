@@ -1494,20 +1494,36 @@ class DeviceTourTest {
             val list = runBlocking { container.content.zapList(null, false, merge = container.settings.current().mergeVariants) }
             val first = live.first { l -> "4K" !in l.name && "UHD" !in l.name && list.any { it.key == l.key } }
             val next = list[(list.indexOfFirst { it.key == first.key } + 1) % list.size]
+            // Sobald der Sender anläuft (vorher nimmt der Player keine Taste an): auf dem Hauptthread nachsehen, sonst ist die Liste schon da.
+            fun ActivityScenario<PlayerActivity>.asSoonAsStarted(press: (PlayerActivity) -> Unit): Boolean? {
+                var listMissing: Boolean? = null
+                onActivity { a ->
+                    val handler = android.os.Handler(android.os.Looper.getMainLooper())
+                    handler.post(object : Runnable {
+                        override fun run() {
+                            if (a.current == null && !a.isFinishing) { handler.postDelayed(this, 2); return }
+                            listMissing = a.channels.isEmpty()
+                            press(a)
+                        }
+                    })
+                }
+                waitFor(20_000) { listMissing != null }
+                return listMissing
+            }
             launchPlayer(PlayerActivity.liveIntent(app, first.key, null)).use { scenario ->
-                val early = scenario.read { a -> a.channels.isEmpty().also { a.remoteZap(+1) } }
+                val early = scenario.asSoonAsStarted { it.remoteZap(+1) }
                 val zapped = waitFor(20_000) { scenario.read { it.current?.key } == next.key }
                 log("early_keys zap: liste_lud_noch=$early umgeschaltet=$zapped now=${scenario.read { it.current?.name }} erwartet=${next.name} sender=${list.size}")
                 assertTrue("Tastendruck vor dem Laden der Senderliste verfallen", zapped)
             }
             val last = list.last()
             launchPlayer(PlayerActivity.liveIntent(app, last.key, null)).use { scenario ->
-                val early = scenario.read { a -> a.channels.isEmpty().also { a.openChannelList() } }
+                val early = scenario.asSoonAsStarted { it.openChannelList() }
                 waitFor(20_000) { scenario.read { it.channels.isNotEmpty() } }
                 var focused = ""
                 val marked = waitFor(6_000) { last.name in focusedText().also { focused = it } }
                 shot("33_early_channel_list")
-                log("early_keys liste: lud_noch=$early markiert=$marked fokus=$focused erwartet=${last.name}")
+                log("early_keys liste: lud_noch=$early markiert=$marked fokus=$focused erwartet=${last.name} offen=${scenario.read { it.overlay }}")
                 assertTrue("Laufender Sender in der Liste nicht markiert: $focused", marked)
             }
         }
