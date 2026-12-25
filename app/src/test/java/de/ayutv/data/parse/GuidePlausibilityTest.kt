@@ -57,4 +57,16 @@ class GuidePlausibilityTest {
         val mixed = listOf(item(Hid.s("CQE1QhMG"), 0, 4), item(Hid.s("EAsvQz0lLXqCXRROB0Q6N3sp"), 4, 8), item(Hid.s("AhuCsjY3ezb5KRQcJEA9M2V6j2wlCTRI"), 8, 12))
         assertEquals(GuideChoice.Content.REAL, GuidePlausibility.content(Hid.s("FwU4DQcmeCi3KXJOCWk="), mixed, 0, 12 * hour))
     }
+
+    @Test
+    fun fillersFromRealGuides() {
+        val fillers = listOf(
+            "Sendepause", "No Match Today", "Signing Off", "SIGN OFF", "Next Match: Riga vs. Turku on 2026-12-26", "Es folgt", "Es folgt: Live Fußball", "-",
+            "*** Keine Informationen vorhanden ***", "Liga A: Momentan kein Programm", "Kanal nicht mehr verfügbar", "Zurzeit keine Session",
+        )
+        for (title in fillers) assertEquals(title, true, GuidePlausibility.isPlaceholder(title))
+        for (title in listOf("The Next Step", "Sign Off: Der Film", "Es folgt ein Mord", "No Man's Land", "Live: Riga - Turku", "Off the Grid")) {
+            assertEquals(title, false, GuidePlausibility.isPlaceholder(title))
+        }
+    }
 }

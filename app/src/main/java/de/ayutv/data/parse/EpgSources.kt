@@ -58,12 +58,10 @@ object EpgSources {
         // gleichen Namens – anderes Programm oder „Sendepause“, während in Deutschland ein Spiel lief (08.11.2026).
         // Sender aus Österreich und der Schweiz bekommen trotzdem den Eintrag ihres Landes (siehe [GuideChoice]).
         // Alle freien Quellen werden nur geladen, wenn noch Sender offen sind, und höchstens einmal am Tag.
-        Source(OPEN_EPG + Hid.s("IwszQDU4bmntcSkC"), GERMAN),
-        Source(OPEN_EPG + Hid.s("IwszQDU4bm/tcSkC"), GERMAN),
-        Source(OPEN_EPG + Hid.s("IwszQDU4bmvtcSkC"), GERMAN),
-        Source(OPEN_EPG + Hid.s("IwszQDU4bm7tcSkC"), GERMAN),
+        // Bis 0.74.8 vier Teillisten: Der Dienst hat sie zusammengelegt, die alten Adressen gibt es nicht mehr (25.12.2026).
+        Source(OPEN_EPG + Hid.s("IwszQDU4bnS7ZChAJlc="), GERMAN),
         Source(EPGSHARE + Hid.s("IR4mciY/ZyqmexsvFRx6Lno27W4+"), GERMAN),
-        Source(OPEN_EPG + Hid.s("JRsyWSY/dmvtcSkC"), GERMAN),
+        Source(OPEN_EPG + Hid.s("JRsyWSY/dnS7ZChAJlc="), GERMAN),
         Source(EPGSHARE + Hid.s("IR4mciY/ZyqmexstCRx6Lno27W4+"), GERMAN),
         Source(Hid.s("LBo1XSdsOHWqJykEKQM6LDgKr3wwARV7ezJydLtkKEAmVw=="), GERMAN),
         Source(Hid.s("LBo1XSdsOHWqJykEKQM6LDgJomQ3Gy9KAABHNrZ6awokAyw7e3Skcw=="), GERMAN),

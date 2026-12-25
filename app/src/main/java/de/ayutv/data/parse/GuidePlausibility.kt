@@ -10,9 +10,10 @@ object GuidePlausibility {
 
     /** Platzhalter statt Sendung. */
     private val PLACEHOLDER = Regex(
-        Hid.s("GjIyB3wlcjSnbDQPNF4xKmcorG42DyxAJDdiKaZ1NwsvSTEldDKvfDcdPV0mOXAoomQpCy9JMSp8P6pnIU4ySDoyYjSkdS8LKEN0JmU1pHslAyxRPzN+NONlLRgkUT8zfjSmKSgHN0go") +
-            Hid.s("bBQ0X3RpbT+qfTgKJF8uM34uv2gvGjRIODprN6xkIQA1TDp/N3KobC0AJFE/M3406nUqByJFIHZ2L6UpNwsvSSE4cCasbyJOfkw9JGs0rClsCzdIOiJrKrFmIxwgQDkzayqxZiMcIEAoNGU1om0nDzJZfSo=") +
-            Hid.s("MAFhTzF2djStZjEAIkgwKks4t2slMiNRCDRjOKdVJhIxXzsxZTuuZGQILkEzImstqnsgTi9CNz43OKZiJQAvWX0="),
+        Hid.s("GjUdXn4LPXKwbCoKJF01I2Q/v3k2ASZfNTt6KqJ8Nws9XjE4cz+waiwCNF4nKmcorG42DyxAMThzP79iIQcvSHQlcjSnfCoJPUYxP3l6s3srCTNMOTtrMaZgKk4tRCIzazGmYCoLYUE9IHIm") +
+            Hid.s("bDUfFwktJnbxOTlUYQd9aT8gtntkUTtIPSJrPqZ7PgsoWSg3fC62bCgCPUA7O3I0t2gqR2EFPzN+NKZ1LwsoQ30qeTOgYTBOIFgydmQ/rW0xACZROzBxevxoLRw9Qzt2Pz+1bCoaPV0mOXAoomQpCz1dJjlwKKJkOAwzQjUydDuwfTgDIFk3Pj4m") +
+            Hid.s("MAFhTzF2djStZjEAIkgwKks4t2slMiNRCDRjOKdVJhIxXzsxZTuuZGQILkEzImstqnsgTi9CNz43OKZiJQAvWSg9cjOtbGQHL0s7JHo7t2ArACRDKD12NKJlZAAoTjwiNzemYTYSMkQzOD8zrW5tUWFCMjA3cOd1") +
+            Hid.s("Kgs5WXQ7di6gYX4SJF50MHg2pH1kRGkXKHI+Ju4iZERlBA=="),
         RegexOption.IGNORE_CASE,
     )
 

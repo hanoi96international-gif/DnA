@@ -894,6 +894,14 @@ class PlaylistRepository(
                 if (isPublic) fetchCached(url, PUBLIC_MAX_AGE) else fetch(url, "epg-${playlist.id}-$index.xml")
             } catch (e: IOException) {
                 Log.w(TAG, "EPG-Quelle ${index + 1} nicht erreichbar", e)
+                if (isPublic && (e as? Refused)?.gone == true) {
+                    // Die Datei gibt es nicht mehr: Darauf zu warten bringt nichts. Bis 0.74.8 galt der TV-Guide dann als unvollständig und
+                    // wurde bei jedem Abgleich ganz neu eingelesen, auch wenn sich nichts geändert hatte.
+                    counts += "${EpgSources.label(url)} (gibt es nicht mehr)" to 0
+                    memory?.set("pause:$url", SparseSync.pause(now, names))
+                    continue
+                }
+                counts += "${EpgSources.label(url)} (nicht erreichbar${(e as? Refused)?.let { ", HTTP ${it.code}" }.orEmpty()})" to 0
                 if (!isPublic) firstError = firstError ?: e
                 degraded = true
                 continue
@@ -1383,12 +1391,18 @@ class PlaylistRepository(
 
     private fun <T> ArrayList<T>.drain(): List<T> = toList().also { clear() }
 
+    /** Der Server antwortet, gibt die Datei aber nicht her. */
+    private class Refused(val code: Int, url: String) : IOException("HTTP $code beim Laden von ${url.substringBefore('?')}") {
+        val gone get() = code == 404 || code == 410
+    }
+
     /**
-     * Lädt eine Adresse vollständig in eine Datei (bis zu 3 Versuche mit Pause). So bricht ein kurzer
+     * Lädt eine Adresse vollständig in eine Datei (bis zu 3 Versuche mit Pause; ohne [insist] nicht noch einmal, wenn der Server
+     * ablehnt: Freie Dienste erlauben nur wenige Abrufe am Tag). So bricht ein kurzer
      * Netzaussetzer nicht den ganzen Import ab, und die Datenbank-Transaktion hält keine Verbindung offen.
      * Lokale Pfade werden direkt verwendet.
      */
-    private fun fetch(url: String, name: String, progress: String? = null, attempts: Int = 3, limitMinutes: Long = 0): File {
+    private fun fetch(url: String, name: String, progress: String? = null, attempts: Int = 3, limitMinutes: Long = 0, insist: Boolean = true): File {
         if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return File(url.removePrefix("file://"))
         importDir.mkdirs()
         val target = File(importDir, name)
@@ -1399,7 +1413,7 @@ class PlaylistRepository(
                 val call = importHttp.newCall(Request.Builder().url(url).build())
                 if (limitMinutes > 0) call.timeout().timeout(limitMinutes, TimeUnit.MINUTES)
                 call.execute().use { response ->
-                    if (!response.isSuccessful) throw IOException("HTTP ${response.code} beim Laden von ${url.substringBefore('?')}")
+                    if (!response.isSuccessful) throw Refused(response.code, url)
                     target.outputStream().use { out ->
                         val input = response.body.byteStream()
                         val buffer = ByteArray(64 * 1024)
@@ -1422,7 +1436,7 @@ class PlaylistRepository(
             } catch (e: IOException) {
                 if (importJob?.isActive == false || attempt == attempts - 1) target.delete()
                 stopIfCancelled()
-                if (attempt == attempts - 1) throw e
+                if (attempt == attempts - 1 || !insist && e is Refused && e.code in 400..499) throw e
                 Thread.sleep(wait)
                 wait *= 3
             }
@@ -1438,7 +1452,7 @@ class PlaylistRepository(
         val target = File(publicDir, de.ayutv.data.parse.EpgSources.cacheName(url))
         if (target.length() > 0 && System.currentTimeMillis() - target.lastModified() < maxAge) return target
         val downloaded = try {
-            fetch(url, "public-" + target.name)
+            fetch(url, "public-" + target.name, insist = false)
         } catch (e: IOException) {
             if (target.length() > 0) return target
             throw e
@@ -1487,7 +1501,7 @@ class PlaylistRepository(
         private const val IDLE_GUIDE = "im TV-Guide, gerade ohne Sendungen"
         private fun String.clean() = replace('\t', ' ').replace('\n', ' ')
         /** Erhöhen, wenn sich die Senderzuordnung verbessert: Dann wird nach dem Update neu zugeordnet. */
-        private const val EPG_MATCH_VERSION = "12"
+        private const val EPG_MATCH_VERSION = "13"
         /** Trennt die Adressen der zuletzt genutzten TV-Guide-Quellen im Gedächtnis des Abgleichs. */
         private const val USED_SEPARATOR = "\u001f"
     }

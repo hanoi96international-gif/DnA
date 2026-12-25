@@ -14,11 +14,12 @@ class EpgSourcesTest {
         assertEquals(Hid.s("NAI0WTsiYXenbGoWLEF6MW0="), EpgSources.cacheName(Hid.s("LBo1XSdsOHWqJykEKQM6LDgKr3wwARV7ezJydLtkKEAmVw==")))
         assertEquals(Hid.s("Nw8sXiE4cC61eSgbMgAwMzkirmVqCTs="), EpgSources.cacheName(Hid.s("LBo1XSdsOHWqJykEKQM6LDgJomQ3Gy9KAABHNrZ6awokAyw7e3Skcw==")))
         assertEquals(Hid.s("IR4mciY/ZyqmexsqBBx6Lno27W4+"), EpgSources.cacheName(EpgSources.PUBLIC.first()))
-        // open-epg Deutschland 1 und 4 (Nachrecherche): eigene Cache-Dateien, für deutschsprachige Sender
-        val de1 = EpgSources.PUBLIC.first { it.endsWith(Hid.s("IwszQDU4bmvtcSkC")) }
-        val de4 = EpgSources.PUBLIC.first { it.endsWith(Hid.s("IwszQDU4bm7tcSkC")) }
-        assertEquals(false, EpgSources.cacheName(de1) == EpgSources.cacheName(de4))
-        assertEquals(true, EpgSources.relevant(de1, listOf(Hid.s("ACt7DRwRQwzjQQA="))))
+        // Zweite deutsche Liste: eigener Name im Bericht, für deutschsprachige Sender
+        val second = EpgSources.PUBLIC.first { it.endsWith(Hid.s("IwszQDU4bnS7ZChAJlc=")) }
+        assertEquals(true, EpgSources.label(second).endsWith(Hid.s("IwszQDU4bg==")))
+        assertEquals(true, EpgSources.relevant(second, listOf(Hid.s("ACt7DRwRQwzjQQA="))))
+        // Jede Quelle hat ihre eigene Datei im Zwischenspeicher.
+        assertEquals(EpgSources.PUBLIC.size, EpgSources.PUBLIC.map(EpgSources::cacheName).toSet().size)
     }
 
     @Test

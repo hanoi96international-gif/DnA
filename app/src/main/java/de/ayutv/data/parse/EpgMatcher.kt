@@ -14,7 +14,7 @@ import java.text.Normalizer
  */
 class EpgMatcher(private val country: String = Hid.s("IAs=")) {
     /** [uhd]: eigener UHD-Sender des EPGs („Sendername“ zeigt nur ausgewählte Spiele). */
-    private class Guide(val id: String, val country: String?, val uhd: Boolean)
+    private class Guide(val id: String, val country: String?, val uhd: Boolean, val live: Boolean)
 
     private val exact = HashMap<String, String>()
     private val lower = HashMap<String, String>()
@@ -37,7 +37,7 @@ class EpgMatcher(private val country: String = Hid.s("IAs=")) {
         lower.putIfAbsent(id.lowercase(), id)
         val idKey = analyse(id, isId = true)
         val nameKeys = names.map { analyse(it, isId = false) }
-        val guide = Guide(id, idKey.country ?: nameKeys.firstNotNullOfOrNull { it.country }, idKey.uhd || nameKeys.any { it.uhd })
+        val guide = Guide(id, idKey.country ?: nameKeys.firstNotNullOfOrNull { it.country }, idKey.uhd || nameKeys.any { it.uhd }, idKey.live || nameKeys.any { it.live })
         guide.country?.let { countryOf[id] = it }
         val keys = keysOf.getOrPut(id) { HashSet() }
         for (k in listOf(idKey) + nameKeys) {
@@ -78,29 +78,30 @@ class EpgMatcher(private val country: String = Hid.s("IAs=")) {
         val byId = if (id.isNotEmpty()) analyse(id, isId = true) else null
         val wanted = byName.country ?: byId?.country ?: country
         val uhd = byName.uhd || byId?.uhd == true
-        byId?.let { k -> pick(strong[k.strong], wanted, uhd)?.let { return it } }
-        pick(strong[byName.strong], wanted, uhd)?.let { return it }
-        pick(weak[byName.weak], wanted, uhd)?.let { return it }
-        byId?.let { k -> pick(weak[k.weak], wanted, uhd)?.let { return it } }
+        val live = byName.live
+        byId?.let { k -> pick(strong[k.strong], wanted, uhd, live)?.let { return it } }
+        pick(strong[byName.strong], wanted, uhd, live)?.let { return it }
+        pick(weak[byName.weak], wanted, uhd, live)?.let { return it }
+        byId?.let { k -> pick(weak[k.weak], wanted, uhd, live)?.let { return it } }
         // Regionalfenster („Sendername“, „Sendername“): sonst das Hauptprogramm der Anstalt.
-        byName.region?.let { pick(strong[it], wanted, uhd)?.let { id -> return id } }
+        byName.region?.let { pick(strong[it], wanted, uhd, live)?.let { id -> return id } }
         // Eigene Vorsätze des Anbieters („Sendername“, „Sendername“, „Sendername“): ohne sie noch einmal.
         val bare = name.replace(ANY_PREFIX, "")
         if (bare != name && bare.isNotBlank()) {
             val k = key(bare)
-            pick(strong[k.strong], wanted, uhd)?.let { return it }
-            pick(weak[k.weak], wanted, uhd)?.let { return it }
-            k.region?.let { pick(strong[it], wanted, uhd)?.let { id -> return id } }
+            pick(strong[k.strong], wanted, uhd, live)?.let { return it }
+            pick(weak[k.weak], wanted, uhd, live)?.let { return it }
+            k.region?.let { pick(strong[it], wanted, uhd, live)?.let { id -> return id } }
         }
         // Landesfassung mit gleichem Programm, nur anderer Werbung („Sendername Land“): sonst der Sender selbst.
-        return sameProgramme(name)?.let { (key, land) -> pick(strong[key], land, uhd) }
+        return sameProgramme(name)?.let { (key, land) -> pick(strong[key], land, uhd, live) }
     }
 
     /** EPG-Sender mit genau dem Kern des Namens (mit und ohne Vorsatz des Anbieters), sonst null. */
     private fun byOwnName(name: String): String? {
         val key = key(name)
         val wanted = key.country ?: country
-        return pick(strong[key.strong], wanted, key.uhd) ?: pick(strong[core(name)], wanted, key.uhd)
+        return pick(strong[key.strong], wanted, key.uhd, key.live) ?: pick(strong[core(name)], wanted, key.uhd, key.live)
     }
 
     /** Gehört der EPG-Sender [guideId] zu einem anderen Land als der Sender [name]? Ohne Landesangabe im EPG: nein. */
@@ -159,9 +160,11 @@ class EpgMatcher(private val country: String = Hid.s("IAs=")) {
      * den eigenen UHD-Sender, „Sendername“ das normale Programm. Gibt es nur eine Fassung (bei „Sendername“
      * meist), gilt diese. Danach das gewünschte Land.
      */
-    private fun pick(candidates: List<Guide>?, wanted: String, uhd: Boolean = false): String? {
+    private fun pick(candidates: List<Guide>?, wanted: String, uhd: Boolean, live: Boolean): String? {
         if (candidates.isNullOrEmpty()) return null
-        val pool = candidates.filter { it.uhd == uhd }.ifEmpty { candidates }
+        val same = candidates.filter { it.uhd == uhd }.ifEmpty { candidates }
+        // Führt die Liste einen Sender doppelt, einmal mit „Live“ für seine Zusatzkanäle: jedem seinen eigenen Eintrag.
+        val pool = same.filter { it.live == live }.ifEmpty { same }
         return (pool.firstOrNull { it.country == wanted }
             ?: pool.firstOrNull { it.country == null }
             ?: pool.first()).id
@@ -171,7 +174,7 @@ class EpgMatcher(private val country: String = Hid.s("IAs=")) {
         if (none { it.id == guide.id }) add(guide)
     }
 
-    class Key(val strong: String, val weak: String, val country: String?, val region: String? = null, val uhd: Boolean = false)
+    class Key(val strong: String, val weak: String, val country: String?, val region: String? = null, val uhd: Boolean = false, val live: Boolean = false)
 
     companion object {
         /** Kern des Namens ohne Vorsatz des Anbieters („Sendername“, „DE | …“). */
@@ -207,6 +210,8 @@ class EpgMatcher(private val country: String = Hid.s("IAs=")) {
             a.isNotEmpty() && b.isNotEmpty() && familyOf(a).length >= 3 && familyOf(a) == familyOf(b) && numbersOf(a) != numbersOf(b)
 
         /** Länderkürzel, die als Vorsatz ("DE: ", "|AT| ", "[CH] ") oder Endung („Sendername“) vorkommen. */
+        private val LIVE = Hid.s("KAc3SA==")
+
         private val COUNTRIES = mapOf(
             Hid.s("IAs=") to Hid.s("IAs="), Hid.s("Iwsz") to Hid.s("IAs="), Hid.s("IAs0") to Hid.s("IAs="), Hid.s("IwszQDU4bg==") to Hid.s("IAs="), Hid.s("IAs0WSc1fzaiZyA=") to Hid.s("IAs="), "d" to Hid.s("IAs="),
             Hid.s("JRo=") to Hid.s("JRo="), Hid.s("JRs1") to Hid.s("JRo="), Hid.s("JwY=") to Hid.s("JwY="), Hid.s("Nxso") to Hid.s("JwY="), Hid.s("MQU=") to Hid.s("MQU="), Hid.s("Iww=") to Hid.s("MQU="), Hid.s("IQA=") to Hid.s("MQU="),
@@ -310,6 +315,8 @@ class EpgMatcher(private val country: String = Hid.s("IAs=")) {
 
         /** „24/7“ und „24-7“ (Dauersender) gehören nicht zum Namen. */
         private val ROUND_THE_CLOCK = Regex("""\b24\s*[/-]\s*7\b""")
+        /** Ein Wort: Das „Fi“ ist nicht Finnland. */
+        private val SCI_FI = Regex("""\bsci[\s._-]*fi\b""")
 
         private val TIME_SHIFT = Regex(Hid.s("GB1rcX8KZHDrVSAVcAFmKz5y/DMYHWsFa2x/JrB9IBIyWSE4cz+tNm0yIwRrfih7mFUgQBwE"), RegexOption.IGNORE_CASE)
 
@@ -348,7 +355,7 @@ class EpgMatcher(private val country: String = Hid.s("IAs=")) {
                 ID_COUNTRY.find(text)?.let { m -> COUNTRIES[m.groupValues[1]]?.let { country = it; text = text.substring(0, m.range.first) } }
                 text = text.replace(ID_FEED, "").replace('.', ' ').replace('_', ' ')
             }
-            text = text.replace(ROUND_THE_CLOCK, " ")
+            text = text.replace(ROUND_THE_CLOCK, " ").replace(SCI_FI, "scifi")
             text = text.replace(HD_PLUS, Hid.s("ZAYlXTgjZHo=")).replace(PLUS_SHIFT, Hid.s("ZB4tWCdyJno=")).replace(PLUS_NAME, Hid.s("ZB4tWCd2"))
             // Länder-Vorsatz, auch mehrfach („Sendername“)
             repeat(3) {
@@ -387,7 +394,7 @@ class EpgMatcher(private val country: String = Hid.s("IAs=")) {
             val first = tokens.firstOrNull()?.let { if (it == Hid.s("Kxwn") || it == Hid.s("Nxwn")) it + tokens.getOrNull(1).orEmpty() else it }
                 ?.let { if (STATE_SUFFIX.matches(it)) STATE_MAIN else it }
             val region = first?.takeIf { it in REGIONAL && canonical(it) != strong }
-            return Key(strong, weak, country, region, uhd)
+            return Key(strong, weak, country, region, uhd, LIVE in allTokens)
         }
 
         /** Umbenennungen bei Sender („Sendername“ heißt heute „Sendername“). */
