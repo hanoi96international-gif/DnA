@@ -23,7 +23,11 @@ Der 4K Plus ist laut Entsperr-Projekt eine Neuauflage des 4K (2. Gen), **dieselb
 **Vorhandene Geräte (Stand 25.12.2026):**
 
 - Ersatzstick — 4K Plus, **Fire OS 8.1.8.6 (RS8186/3977)**
-- Hauptstick — 4K Plus, **Version noch zu prüfen** (entscheidend, siehe unten).
+- Hauptstick — 4K Plus, **ebenfalls Fire OS 8.1.8.6** (bestätigt 25.12.2026).
+
+> **🔴 Beide Sticks auf 8.1.8.6 → Voll-OS-Weg auf vorhandener Hardware blockiert.** 8.1.8.6 patcht GhostLock;
+> ohne Entsperren kein eigenes System. Wiederbelebbar nur mit einem Stick auf ≤ 8.1.8.5 (Glückssache beim Kauf)
+> oder einem künftigen neuen Exploit (ungewiss).
 
 **⚠️ Entsperr-Fenster — kritisch:** Der Einstiegs-Exploit **GhostLock** (CVE-2026-43499), über den die
 amonet-Entsperrung bei `karat` läuft, funktioniert nach mehreren Quellen **nur bis Fire OS 8.1.8.5 (RS8185)**.
@@ -233,6 +237,8 @@ sideloaden und ausprobieren.
 - Build-Typ `dnaos` angelegt (`app/build.gradle.kts`).
 - `app/src/dnaos/AndroidManifest.xml` macht DnA zum Startbildschirm (nur in dieser Fassung).
 - Netzwerk-Entscheidung: eingebauter WireGuard-Tunnel gegen ISP-Einblick (Abschnitt 4b). Offen: der Server-Endpunkt.
-- Gerät bestätigt: 4K Plus (`karat`). Ersatz auf 8.1.8.6 = wahrscheinlich nicht mehr entsperrbar.
-- **OFFEN & KRITISCH:** Version des Hauptsticks prüfen. ≤ 8.1.8.5 = entsperrbar (dann sofort Updates sperren).
-- Nächster Schritt hängt davon ab: ist ein Stick ≤ 8.1.8.5 → Voll-OS-Weg offen; sonst neu bewerten.
+- Gerät bestätigt: 4K Plus (`karat`). **Beide Sticks auf 8.1.8.6 → aktuell nicht entsperrbar** (GhostLock gepatcht).
+- Voll-OS-Weg daher vorerst blockiert. Fundament (Stufe 0, Bauplan) bleibt bestehen für den Fall eines
+  entsperrbaren Sticks (≤ 8.1.8.5) oder eines neuen Exploits.
+- Praktikabel heute ohne Entsperren: ISP-Schutz über VPN-App + Always-on in Fire OS; DnA als normale App,
+  optional Home-Umleitung + leichtes ADB-Entrümpeln. Erreicht die eigentlichen Ziele (Privatsphäre, DnA-first).
