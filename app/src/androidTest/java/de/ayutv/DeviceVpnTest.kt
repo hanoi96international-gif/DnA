@@ -4,6 +4,8 @@ import android.os.ParcelFileDescriptor
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import de.ayutv.data.db.PlaylistEntity
+import de.ayutv.data.db.PlaylistType
 import de.ayutv.data.net.AppProxy
 import de.ayutv.data.net.DeviceVpn
 import de.ayutv.data.net.VpnGuard
@@ -24,18 +26,19 @@ class DeviceVpnTest {
     private val inst = InstrumentationRegistry.getInstrumentation()
     private val app = inst.targetContext.applicationContext as AyuApp
     private val container get() = app.container
+    private var playlist = 0L
     /** Adresse nur für Beispiele: Im Internet antwortet sie nie, wohl aber das Test-VPN. */
     private val outside = "http://203.0.113.50/"
 
     private fun shell(command: String) = ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand(command)).bufferedReader().readText()
-    private fun vpn(action: String) = shell("am start -W -n de.ayutv.test/de.ayutv.testvpn.SwitchActivity -a $action")
+    private fun vpn(action: String) = shell("am start -n de.ayutv.test/de.ayutv.testvpn.SwitchActivity -a $action")
     private fun change(block: (de.ayutv.data.AppSettings) -> de.ayutv.data.AppSettings) = runBlocking { container.settings.update(block) }
     private fun get(url: String = outside) = container.http.newCall(Request.Builder().url(url).build()).execute().use { it.body.string() }
 
     private fun waitFor(what: String, seconds: Int = 15, done: () -> Boolean) {
         val until = System.currentTimeMillis() + seconds * 1000
         while (!done()) {
-            assertTrue("$what (${DeviceVpn.describe()})", System.currentTimeMillis() < until)
+            if (System.currentTimeMillis() >= until) org.junit.Assert.fail("$what (${DeviceVpn.describe()}), zu sehen: ${screen()}")
             Thread.sleep(100)
         }
     }
@@ -55,14 +58,19 @@ class DeviceVpnTest {
     @Before
     fun fresh() {
         shell("appops set de.ayutv.test ACTIVATE_VPN allow")
+        // Ein Bericht über einen früheren Lauf läge sonst als Fenster über der Startseite.
+        CrashReport.takePending(app)
         change { it.copy(tunnelOn = false, proxyMode = de.ayutv.data.net.ProxyMode.OFF, vpnGuard = VpnGuard.OFF, countryChoiceDone = true) }
         Thread.sleep(500)
         change { it.copy(vpnGuard = VpnGuard.AUTO) }
         waitFor("Einstellung gilt") { AppProxy.configured && !DeviceVpn.required }
+        // Ohne Playlist käme statt der Startseite die Einrichtung.
+        playlist = runBlocking { container.playlists.add(PlaylistEntity(name = "Klein", type = PlaylistType.M3U, url = "http://203.0.113.50/liste.m3u", epgUrl = null)) }
     }
 
     @After
     fun tidy() {
+        runBlocking { container.playlists.delete(playlist) }
         vpn("AUS")
         change { it.copy(vpnGuard = VpnGuard.OFF) }
         Thread.sleep(500)
@@ -90,7 +98,7 @@ class DeviceVpnTest {
         assertTrue(runCatching { get() }.isFailure)
         assertTrue("wartet zu lange", System.currentTimeMillis() - again < 3_000)
         ActivityScenario.launch(MainActivity::class.java).use {
-            waitFor("Hinweis auf der Startseite: ${screen()}", 30) { screen().let { s -> "Dein VPN ist aus" in s && "Test-VPN öffnen" in s && "Ohne VPN weiter" in s } }
+            waitFor("Hinweis auf der Startseite", 30) { screen().let { s -> "Dein VPN ist aus" in s && "Test-VPN öffnen" in s && "Ohne VPN weiter" in s } }
             inst.uiAutomation.takeScreenshot()?.let { shot -> java.io.File(app.getExternalFilesDir(null), "vpn.png").outputStream().use { o -> shot.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, o) } }
         }
 

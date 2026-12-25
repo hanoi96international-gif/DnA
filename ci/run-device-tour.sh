@@ -50,6 +50,14 @@ set -x
 adb exec-out run-as de.ayutv tar c -C files ci | tar x -C ci-out --strip-components=1 || true
 adb logcat -d -v time AyuTour:I ActivityTaskManager:I ActivityManager:I PlayerActivity:I ExoPlayerImpl:W MediaCodec:W AndroidRuntime:E PlaylistRepository:W Subtitles:I '*:E' > ci-out/logcat.txt 2>&1 || true
 
+# Nach allem, was der Rundgang tat (Anmeldung beim Anbieter, Filme, Aufnahmen, Suche): Server und Zugangsdaten des Testanbieters stehen in
+# keiner Datei der App (files/ci schreibt der Test selbst) und nicht im Protokoll.
+TRACE='10\.0\.2\.2:80|/ayu/test/|username.{1,3}ayu'
+for look in "run-as de.ayutv grep -rlaE '$TRACE' ." "grep -rlaE '$TRACE' /sdcard/Android/data/de.ayutv"; do
+  adb shell "$look 2>/dev/null" | tr -d '\r' | grep -v "^\./files/ci/"
+done > ci-out/lesbar.txt
+gzip -dc ci-out/logcat_app.txt.gz | grep -v "AyuTour" | grep -E "$TRACE" | cut -c1-300 | head -40 > ci-out/lesbar_protokoll.txt
+
 # App startet sich selbst neu, wenn der Bild-Decoder hängt (RestartActivity im eigenen Prozess): Der alte Prozess muss enden und
 # derselbe Sender in einem neuen wieder ein Bild zeigen. Von außen, weil das Ende der App auch den Rundgang beendet.
 adb shell am force-stop de.ayutv
@@ -181,6 +189,8 @@ grep -q "Neustart im Hintergrund" ci-out/update_compiled.txt && [ -n "$NEW_CODE_
   { echo "::error::Nach dem Übersetzen gilt der schnelle Code nicht beim nächsten Öffnen (siehe update_compiled.txt)"; status=1; }
 grep -q "^OK (" ci-out/update_status.txt || { echo "::error::Kurzbericht erkennt die Übersetzung nicht (siehe update_status.txt)"; status=1; }
 grep -q "FATAL EXCEPTION" ci-out/release_crash.txt && { echo "::error::Release-APK abgestürzt"; status=1; }
+[ ! -s ci-out/lesbar.txt ] || { echo "::error::Zugangsdaten oder Server stehen lesbar in Dateien der App (siehe lesbar.txt)"; cat ci-out/lesbar.txt; status=1; }
+[ ! -s ci-out/lesbar_protokoll.txt ] || { echo "::error::Zugangsdaten oder Server stehen im Protokoll (siehe lesbar_protokoll.txt)"; head -10 ci-out/lesbar_protokoll.txt; status=1; }
 grep -qE "FATAL EXCEPTION|Fatal signal" ci-out/release_play.txt && { echo "::error::Release-APK beim Abspielen abgestürzt"; status=1; }
 grep -E "erstes Bild gezeigt|Ton läuft|Neuer Stream" ci-out/release_play.txt | head -5 || true
 exit $status

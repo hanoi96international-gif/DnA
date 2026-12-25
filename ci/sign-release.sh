@@ -17,7 +17,10 @@ bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
 apksigner="$bt/apksigner"
 old=(--ks signing/ayutv.keystore --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android)
 new=(--ks "$tmp/release.p12" --ks-key-alias dna --ks-pass env:RELEASE_KEY_PASSWORD --key-pass env:RELEASE_KEY_PASSWORD)
-"$apksigner" rotate --out "$tmp/lineage" --old-signer "${old[@]}" --new-signer "${new[@]}"
+# Der alte Schlüssel ist öffentlich: Er zählt nur noch dafür, dass bestehende Installationen samt ihrer Daten das Update annehmen.
+"$apksigner" rotate --out "$tmp/lineage" \
+  --old-signer "${old[@]}" --set-installed-data true --set-shared-uid false --set-permission false --set-rollback false --set-auth false \
+  --new-signer "${new[@]}"
 for apk in "$@"; do
   [ -f "$apk" ] || continue
   "$apksigner" sign "${old[@]}" --next-signer "${new[@]}" --lineage "$tmp/lineage" \

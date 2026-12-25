@@ -173,8 +173,7 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
             val installed = pm.getPackageInfo(context.packageName, flags).signingInfo ?: return@runCatching true
             val theirs = (if (archive.hasMultipleSigners()) archive.apkContentsSigners else archive.signingCertificateHistory).map { it.toCharsString() }
             val ours = (if (installed.hasMultipleSigners()) installed.apkContentsSigners else installed.signingCertificateHistory).map { it.toCharsString() }
-            // Gleicher Schlüssel oder ein Nachfolger in der Schlüssel-Historie (Schlüsselwechsel).
-            theirs.any { it in ours } || ours.any { it in theirs }
+            follows(theirs, ours)
         } else {
             val archive = pm.getPackageArchiveInfo(file.path, android.content.pm.PackageManager.GET_SIGNATURES)?.signatures ?: return@runCatching true
             val installed = pm.getPackageInfo(context.packageName, android.content.pm.PackageManager.GET_SIGNATURES).signatures ?: return@runCatching true
@@ -246,6 +245,12 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
     }
 
     companion object {
+        /**
+         * Schlüssel-Historien, der älteste zuerst: Der Schlüssel, der hier gerade gilt, muss auch in der neuen App stehen. Ein gemeinsamer
+         * früherer genügt nicht (der liegt offen im Quelltext).
+         */
+        internal fun follows(theirs: List<String>, ours: List<String>): Boolean = ours.lastOrNull() in theirs
+
         private const val TAG = "DnAUpdate"
         private const val HOUR = 3_600_000L
         private const val RETRY_MS = 5 * 60_000L

@@ -182,7 +182,7 @@ object AppProxy {
             return try {
                 ProxyChain.Relay({ current.takeIf { it.relayed }?.hops.orEmpty() }) { fail(it) }.also { relay = it }.proxy
             } catch (e: IOException) {
-                fail("Proxy-Kette startet nicht (${e.message ?: e.javaClass.simpleName})")
+                fail("${if (current.chained) "Proxy-Kette" else current.label} startet nicht (${e.message ?: e.javaClass.simpleName})")
                 NOWHERE
             }
         }
@@ -294,7 +294,7 @@ object AppProxy {
             // Kette: Der Eingang hat schon genau gemeldet, welcher Proxy scheiterte und warum.
             ProxyChain.relayAt(sa)?.let { r ->
                 if (System.currentTimeMillis() - r.lastErrorAt > 15_000) {
-                    fail("Proxy-Kette: keine Verbindung (${ioe?.message ?: "keine Antwort"})" + (target?.let { " · Ziel $it" } ?: ""))
+                    fail("${if (config?.chained == true) "Proxy-Kette" else name}: keine Verbindung (${ioe?.message ?: "keine Antwort"})" + (target?.let { " · Ziel $it" } ?: ""))
                 }
                 return
             }

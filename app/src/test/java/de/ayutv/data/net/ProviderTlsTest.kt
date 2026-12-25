@@ -25,7 +25,7 @@ import javax.net.ssl.SSLContext
 /** HTTPS zum Anbieter: von selbst, sobald er es kann, und nie so, dass deshalb etwas nicht mehr spielt. */
 class ProviderTlsTest {
     private val servers = ArrayList<Server>()
-    private val memory = HashMap<String, String>()
+    private val memory = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val http = OkHttpClient.Builder()
         .dns(object : Dns { override fun lookup(hostname: String) = listOf(InetAddress.getByAddress(hostname, byteArrayOf(127, 0, 0, 1))) })
         .proxy(java.net.Proxy.NO_PROXY).connectTimeout(2, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS)
@@ -195,7 +195,17 @@ class ProviderTlsTest {
         get(list(plain))
         val port = secure.port
         secure.close()
-        val socket = second.serverSocketFactory.createServerSocket(port, 20, InetAddress.getByName("127.0.0.1"))
+        // Der Port ist erst frei, wenn der wartende Server-Thread wirklich zu Ende ist.
+        val until = System.currentTimeMillis() + 5_000
+        var next: ServerSocket? = null
+        while (next == null) next = try {
+            second.serverSocketFactory.createServerSocket(port, 20, InetAddress.getByName("127.0.0.1"))
+        } catch (e: java.net.BindException) {
+            if (System.currentTimeMillis() > until) throw e
+            Thread.sleep(10)
+            null
+        }
+        val socket: ServerSocket = next
         kotlin.concurrent.thread(isDaemon = true) {
             while (!socket.isClosed) runCatching {
                 socket.accept().use { c ->
@@ -214,12 +224,46 @@ class ProviderTlsTest {
         socket.close()
     }
 
+    /** Der Anbieter nennt seinen Port, während die Suche auf den üblichen Ports schon läuft: Der Hinweis zählt trotzdem. */
+    @Test
+    fun aPortNamedDuringTheProbeStillCounts() {
+        val plain = Server(null, panel)
+        val secure = Server(first, panel)
+        val searching = java.util.concurrent.CountDownLatch(1)
+        val named = java.util.concurrent.CountDownLatch(1)
+        val slow = http.newBuilder().dns(object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                searching.countDown()
+                named.await(3, TimeUnit.SECONDS)
+                return listOf(InetAddress.getByAddress(hostname, byteArrayOf(127, 0, 0, 1)))
+            }
+        }).build()
+        ProviderTls.start(slow, object : ProviderTls.Memory {
+            override fun all() = emptyMap<String, String>()
+            override fun put(key: String, value: String?) = Unit
+        })
+        val probe = kotlin.concurrent.thread { ProviderTls.learn(list(plain)) }
+        assertTrue(searching.await(3, TimeUnit.SECONDS))
+        ProviderTls.hint(list(plain), secure.port)
+        named.countDown()
+        probe.join(10_000)
+        assertEquals(200 to "{\"user_info\":{}}", get(list(plain)))
+        assertEquals(1, secure.seen.size)
+        assertTrue(plain.seen.isEmpty())
+    }
+
     companion object {
         private lateinit var first: SSLContext
         private lateinit var second: SSLContext
 
         /** Selbst ausgestelltes Zertifikat, wie es viele Anbieter haben (hier jedes Mal frisch erzeugt). */
-        fun selfSigned(name: String): SSLContext {
+        fun selfSigned(name: String): SSLContext = serving(certificate(name))
+
+        fun serving(store: KeyStore): SSLContext = SSLContext.getInstance("TLS").apply {
+            init(KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(store, "nurfuertests".toCharArray()) }.keyManagers, null, null)
+        }
+
+        fun certificate(name: String): KeyStore {
             val file = File.createTempFile("tls", ".p12").also { it.delete() }
             val tool = File(System.getProperty("java.home"), "bin/keytool").path
             val done = ProcessBuilder(tool, "-genkeypair", "-alias", "a", "-keyalg", "EC", "-dname", "CN=$name", "-ext", "SAN=dns:$name", "-storetype", "PKCS12", "-keystore", file.path, "-storepass", "nurfuertests")
@@ -228,9 +272,7 @@ class ProviderTlsTest {
             check(done.waitFor() == 0) { output }
             val store = KeyStore.getInstance("PKCS12").apply { file.inputStream().use { load(it, "nurfuertests".toCharArray()) } }
             file.delete()
-            return SSLContext.getInstance("TLS").apply {
-                init(KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(store, "nurfuertests".toCharArray()) }.keyManagers, null, null)
-            }
+            return store
         }
 
         @BeforeClass @JvmStatic fun certificates() {

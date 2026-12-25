@@ -16,7 +16,7 @@ DnA-TV ist ein reiner Player. Sender, Filme und Serien kommen aus deinem eigenen
 | Suche nur nach Sendernamen | Eine Suche über Sender, laufende und kommende Sendungen, Filme und Serien |
 | Keine Empfehlungen | Die Startseite zeigt „Weiter schauen“, „Zuletzt gesehen“, Favoriten mit aktuellem Programm und „Mehr aus …“ für deine meistgeschauten Gruppen. Alles wird lokal berechnet, ohne Cloud |
 
-## Funktionen (Version 0.73)
+## Funktionen (Version 0.75)
 
 - **Quellen:** M3U/M3U8 (URL, gzip), XMLTV-EPG (auch `.xml.gz`), Xtream Codes API (Live, Filme, Serien, EPG)
 - **TV-Guide automatisch:** Ohne Eintrag kommt das EPG vom Anbieter (Xtream `xmltv.php`, bei einer M3U die Adressen aus `url-tvg`). Eigene EPG-Adressen (mehrere mit Komma) gehen vor; jede weitere Quelle füllt Sender, für die noch nichts da ist, und ersetzt ein Programm nur, wenn ihres nachweislich besser passt (richtiger Sender, eigenes Land, richtige Sportart). „Sendepause“ zwischen zwei Spieltagen bleibt also stehen. Was dann noch fehlt, ergänzt DnA-TV aus freien EPG-Quellen (abschaltbar unter *Einstellungen → Anzeige*, höchstens einmal am Tag geladen, nur für Länder, in denen noch Sender ohne Programm sind). Sendernamen werden auch mit Länder-Vorsatz und Formatzusatz (SD, HD, Full HD, 4K, UHD, RAW) erkannt, Zeitversatz-Sender zeigen das Programm des Hauptsenders passend verschoben. *Einstellungen → Playlists* zeigt je Quelle, wie viele Sender sie abdeckt, und welche ohne Programm sind.
@@ -35,7 +35,7 @@ DnA-TV ist ein reiner Player. Sender, Filme und Serien kommen aus deinem eigenen
   Alles Geladene und Übersetzte wird gespeichert; mehrere Sprachen hängen gleichzeitig am Film.
 - **Ton- und Untertitelmenü (☰-Taste):** Audiospuren mit Sprache und Format (Dolby Atmos, Dolby Digital Plus, DTS, 5.1), Untertitelspuren, Online-Suche. Bei Live TV zusätzlich Favorit setzen.
 - **Stabilität:** Ein Watchdog erkennt eingefrorene Streams (Dauer-Puffern, stehendes Bild) und verbindet automatisch neu. Stürzt der Decoder bei aktivem Tunneling ab, wird Tunneling für diesen Stream abgeschaltet und neu gestartet. Kurzer Lese-Timeout (12 s), damit tote Verbindungen schnell auffallen. Bei Fehlern gibt es bis zu drei Wiederholungen, HLS ohne Endung wird automatisch erkannt.
-- **Proxy nur für DnA-TV – Proxy 1, Proxy 2 oder beide:** *Einstellungen → Netz & Daten → Proxy* (oder per Handy): **Aus, Nur Proxy 1, Nur Proxy 2 oder Proxy 1 + Proxy 2**, je Proxy HTTP oder SOCKS5, für alle Verbindungen oder nur ausgewählte Playlists. Bei *Proxy 1 + Proxy 2* läuft jede Verbindung DnA-TV → Proxy 1 → Proxy 2 → Anbieter: Der Anbieter sieht nur die IP von Proxy 2, deine eigene IP kennt allein Proxy 1. Beide Proxys müssen Tunnel erlauben (SOCKS5 immer, HTTP-Proxys meist); die Strecke zwischen ihnen ist nicht zusätzlich verschlüsselt (bei http-Adressen können wie bei einem einzelnen Proxy beide mitlesen). Fällt ein Proxy aus, spielt nichts heimlich direkt weiter; die Meldung nennt, welcher Proxy scheiterte. Die **Stream-Info** zeigt den Weg Glied für Glied („über Proxy 1 (SOCKS5 · Land · IP) → Proxy 2 (HTTP · Land · IP) → Anbieter“). „Proxy testen“ zeigt die IP direkt, über Proxy 1 allein und über die ganze Kette (Proxy 2 allein nie – er soll deine IP nicht sehen); der **Proxy-Speedtest** misst nacheinander direkt, Proxy 1 und Proxy 1 → Proxy 2 und sagt, welcher Proxy bremst. Ebenso in der Windows-App.
+- **Proxy nur für DnA-TV – Proxy 1, Proxy 2 oder beide:** *Einstellungen → Netz & Daten → Proxy* (oder per Handy): **Aus, Nur Proxy 1, Nur Proxy 2 oder Proxy 1 + Proxy 2**, je Proxy HTTP, HTTPS oder SOCKS5, für alle Verbindungen oder nur ausgewählte Playlists. Bei *Proxy 1 + Proxy 2* läuft jede Verbindung DnA-TV → Proxy 1 → Proxy 2 → Anbieter: Der Anbieter sieht nur die IP von Proxy 2, deine eigene IP kennt allein Proxy 1. Beide Proxys müssen Tunnel erlauben (SOCKS5 immer, HTTP-Proxys meist). HTTP und SOCKS5 verschlüsseln nichts, bei http-Adressen kann jeder auf dem Weg mitlesen; die Art **HTTPS** verschlüsselt den Weg zum Proxy (muss der Proxy-Anbieter unterstützen). Fällt ein Proxy aus, spielt nichts heimlich direkt weiter; die Meldung nennt, welcher Proxy scheiterte. Die **Stream-Info** zeigt den Weg Glied für Glied („über Proxy 1 (SOCKS5 · Land · IP) → Proxy 2 (HTTP · Land · IP) → Anbieter“). „Proxy testen“ zeigt die IP direkt, über Proxy 1 allein und über die ganze Kette (Proxy 2 allein nie – er soll deine IP nicht sehen); der **Proxy-Speedtest** misst nacheinander direkt, Proxy 1 und Proxy 1 → Proxy 2 und sagt, welcher Proxy bremst. Ebenso in der Windows-App.
 - **Fernseher aus, Stream aus:** Meldet das Gerät „HDMI getrennt“ oder „Bildschirm aus“, hält Live TV an und läuft beim Einschalten weiter. Nach 4 Stunden Live TV ohne Tastendruck fragt DnA-TV nach („Schaust du noch?“) und beendet die Wiedergabe ohne Antwort nach 5 Minuten – so läuft kein Sender die Nacht durch und belegt die Verbindung beim Anbieter.
 - **Filme und Serien:** Kategorien, Poster-Raster, Staffeln und Episoden (Xtream), Fortsetzen an der letzten Position
 - **Automatische Aktualisierung:** Playlists alle 12 Stunden, EPG alle 8 Stunden
@@ -81,6 +81,25 @@ DnA-TV ist ein reiner Player. Sender, Filme und Serien kommen aus deinem eigenen
 - **Untertitel der nächsten Folge:** In den letzten 2,5 Minuten einer Folge sucht der Player schon die Untertitel der nächsten. Beim Start ist die Trefferliste dann fertig, nur der Datei-Hash wird noch geprüft.
 - **Mini-Vorschau:** In Live TV läuft der ausgewählte Sender nach kurzer Zeit stumm in der Detailspalte (abschaltbar unter *Einstellungen → Anzeige*)
 
+### Sicherheit und Privatsphäre
+
+**Auf dem Gerät**
+
+- Datenbank, Einstellungen, Zugangsdaten, Verlauf, Untertitel und Protokolle liegen mit AES-256 verschlüsselt im Speicher (Datenbank mit SQLCipher). Den Schlüssel hält der Android Keystore, auf Geräten mit Sicherheits-Chip dieser; er verlässt das Gerät nicht. Unter Windows schützt ihn das Benutzerkonto (DPAPI). Was frühere Versionen lesbar abgelegt haben, wird beim ersten Start übernommen und lesbar gelöscht.
+- **Spuren löschen beim Schließen** (*Einstellungen → Netz & Daten*, ab Werk an): Protokolle, Berichte, Suchverlauf, Zwischenspeicher und die Empfehlungen auf dem Startbildschirm des Fire TV verschwinden jedes Mal. „Weiter schauen“, Favoriten und Playlists bleiben, verschlüsselt. Einen Kurzbericht deshalb vor dem Schließen holen.
+- Berichte und Systemprotokoll enthalten keine IP-Adressen, Server, Namen oder Passwörter. In der Übersicht der letzten Apps ist kein Bild der App zu sehen.
+- Eine Sicherungsdatei gibt es nur mit Passwort.
+
+**Auf der Leitung**
+
+- **Notschalter für das VPN:** Lief auf dem Gerät einmal ein VPN (etwa NordVPN oder CyberGhost), sendet DnA-TV nur noch mit VPN. Fällt es aus, hält das Bild an, statt mit der eigenen Adresse weiterzulaufen. Ein VPN im Router erkennt die App nicht; dort den Notschalter des Routers nutzen.
+- **Anbieter verschlüsselt:** Bietet der Anbieter HTTPS an, nimmt DnA-TV es von selbst, auch wenn die Adresse mit `http://` eingetragen ist, und merkt sich sein Zertifikat. Bietet er es nicht, kann die App es nicht erzwingen; dann schützt nur ein VPN, und zwar bis zum VPN-Server. „Nur verschlüsselt“ sperrt solche Verbindungen ganz.
+- **Eigener VPN-Tunnel (WireGuard)** nur für DnA-TV, für Geräte ohne VPN-App, und verschlüsselte Namensauflösung.
+- **Im Heimnetz:** Abgleich, Fernbedienung und Berichte zwischen Fire TV, Handy und Windows sind verschlüsselt und nur mit dem Code vom Fernseher möglich (beide Geräte brauchen 0.75). Ein Fernseher oder Chromecast bekommt beim Übertragen nur eine zufällige Adresse des Handys, nie die des Anbieters oder Zugangsdaten. Handy oder PC müssen dabei an bleiben.
+- **Updates:** Nur Dateien mit passender Prüfsumme und dem aktuellen Schlüssel von DnA-TV.
+
+**Grenzen, die keine App aufheben kann:** Der Anbieter kennt das Konto und sieht, was darüber läuft. Der VPN-Betreiber kennt die eigene Adresse. Wer ein entsperrtes oder gerootetes Gerät in der Hand hat, sieht, was die App anzeigt. Aufnahmen unter Windows sind normale Videodateien.
+
 ### Eigene Wiedergabe-Engine (DNA Engine)
 
 - **Live-TV mit eigenem Player:** liest MPEG-TS selbst, startet schnell und erkennt Lücken im Datenstrom, ohne hängen zu bleiben.
@@ -120,8 +139,6 @@ Screenshots, Logs und Ruckler-Statistik liegen nach jedem Lauf im Branch `ci-res
 2. Die Datei `DnA-TV.apk` aus dem neuesten [Release](../../releases/latest) nehmen. Jede neue Version erscheint als eigenes Release.
 3. In Downloader die APK-URL eingeben und installieren. War vorher „NovaTV“ installiert, diese alte App deinstallieren (anderer Paketname, sie wird nicht ersetzt).
    Alternativ per ADB: `adb connect <IP-des-Sticks>` und danach `adb install DnA-TV.apk`.
-
-Für den Alltag die **Release-APK** nehmen, nicht die Debug-Variante: Compose ist im Debug-Build deutlich langsamer.
 
 ## DnA-TV für Windows
 
@@ -176,6 +193,7 @@ Voraussetzungen: JDK 17 und Android SDK (compileSdk 37). Unterstützt werden Fir
 
 Technikstand (Oktober 2026): Kotlin 2.4, AGP 9.4 (mit eingebautem Kotlin), Gradle 9.8, compileSdk 37, Media3 1.11.1 (nur gemeinsame Typen und Untertitel-Anzeige, die Wiedergabe macht die DNA Engine), Compose 1.12, Compose for TV Material 1.1, Room 2.8, Coil 3, OkHttp 5. Die GitHub-Action baut bei jedem Push automatisch beide APKs.
 Spracherkennung für die Untertitel: Gewichte von [Silero VAD](https://github.com/snakers4/silero-vad) (MIT-Lizenz, liegt der App bei), selbst gerechnet in `player/SpeechNet.kt`.
+Verschlüsselung: [SQLCipher](https://www.zetetic.net/sqlcipher/) (BSD-Lizenz, © Zetetic LLC) für die Datenbank, der VPN-Tunnel ist [WireGuard für Android](https://git.zx2c4.com/wireguard-android/) (Apache-Lizenz 2.0). „WireGuard“ ist eine eingetragene Marke von Jason A. Donenfeld.
 Ein Tag `v*` (z. B. `v0.1.0`) erstellt ein Release mit der APK.
 
 ### Aufbau

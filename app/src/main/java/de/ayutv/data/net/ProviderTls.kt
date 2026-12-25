@@ -260,7 +260,17 @@ object ProviderTls : Interceptor {
         val host = key.substringBeforeLast(':')
         val probe = http.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(3, TimeUnit.SECONDS).callTimeout(4, TimeUnit.SECONDS)
             .followRedirects(false).retryOnConnectionFailure(false).build()
-        for (port in listOfNotNull(hints[key], 443, 8443).distinct()) {
+        val tried = HashSet<Int>()
+        while (true) {
+            // Nennt der Anbieter seinen Port erst, während die Probe schon läuft, kommt er gleich mit dran. Sonst gälte „kann kein HTTPS“
+            // einen Tag lang, obwohl er es selbst gesagt hat.
+            val port = listOfNotNull(hints[key], 443, 8443).firstOrNull(tried::add)
+            if (port == null) {
+                noTls += key
+                if (hints[key].let { it == null || it in tried }) return
+                noTls -= key
+                continue
+            }
             Trust.learning[host] = ""
             val pin = try {
                 probe.newCall(Request.Builder().url(HttpUrl.Builder().scheme("https").host(host).port(port).build()).head().build()).execute().close()
@@ -275,7 +285,6 @@ object ProviderTls : Interceptor {
             memory?.put(key, "tls $port" + (tls.pin?.let { " $it" } ?: ""))
             return
         }
-        noTls += key
     }
 
     // ------------------------------------------------------------------ Zertifikate

@@ -5366,7 +5366,7 @@ class PlayerActivity : ComponentActivity() {
         if (!switching) {
             closeOverlay()
             message = "Starte auf ${renderer.name} …"
-            castMode = null
+            castRelayed = false
             clearRemoteState()
         }
         castStatus = if (switching) "Schalte um auf ${channel?.name ?: vod?.title} …" else "Starte auf ${renderer.name} …"
@@ -5375,7 +5375,7 @@ class PlayerActivity : ComponentActivity() {
             // LG (webOS), Live über HLS: im laufenden Strom den Sender wechseln, statt den Mediaplayer neu zu öffnen –
             // so bleiben seine Einstellungen (Vollbild) erhalten, und das Umschalten geht schneller.
             val running = CastService.relay
-            if (switching && vod == null && channel != null && running != null && running.liveWindow && castMode == CastMode.RELAY &&
+            if (switching && vod == null && channel != null && running != null && running.liveWindow && castRelayed &&
                 de.ayutv.data.net.LgWebOs.isLg(renderer.name)
             ) {
                 val target = attempt { container.content.bestForSport(channel) }.getOrDefault(channel)
@@ -5435,13 +5435,10 @@ class PlayerActivity : ComponentActivity() {
             val http = container.http
             var error: String? = null
             var started = false
-            // 1. Direkt – außer der Anbieter ist nur über den Proxy der App erreichbar (das kann der Fernseher nicht).
-            val host = runCatching { java.net.URI(source).host }.getOrNull()
-            // Der Fernseher darf nicht selbst zum Anbieter, wenn die App über einen Proxy läuft: Der Anbieter sähe sonst eine
-            // zweite IP-Adresse (die des Hauses statt die des Proxys) – bei Konten mit einer Verbindung oder IP-Bindung
-            // bleibt das Bild schwarz. Dann holt das Handy den Stream über den Proxy und gibt ihn im WLAN weiter.
-            val mustRelay = de.ayutv.data.net.AppProxy.proxies(host) || de.ayutv.data.net.AppProxy.current.active
-            // 0. LG: über die eigene webOS-Steuerung (wie die App „ThinQ“) – nimmt Befehle an, wo DLNA bei manchen LG
+            // Der Fernseher holt nie selbst beim Anbieter ab: Dafür bräuchte er dessen Adresse samt Zugangsdaten (sie ginge unverschlüsselt
+            // durchs Heimnetz), und er verbände sich an Proxy und VPN vorbei mit der eigenen IP. Das Handy holt den Stream und gibt ihn
+            // im WLAN weiter, unverändert.
+            // 1. LG: über die eigene webOS-Steuerung (wie die App „ThinQ“) – nimmt Befehle an, wo DLNA bei manchen LG
             // nicht antwortet. Beim ersten Mal fragt der Fernseher einmal „Zulassen?“.
             var webOsError: String? = null
             if (de.ayutv.data.net.LgWebOs.isLg(renderer.name)) {
@@ -5452,29 +5449,12 @@ class PlayerActivity : ComponentActivity() {
                     val problem = castRemuxed(renderer, source, agent, title, audioLanguages)
                     if (problem == null) {
                         started = true
-                        castMode = CastMode.RELAY
+                        castRelayed = true
                     } else statusHistory += "LG umverpackt: $problem"
                 }
-                // Live: erst direkt versuchen (volle Qualität, der Fernseher holt selbst). Klappt das nicht
-                // oder muss über Proxy, dann über das Handy weiterleiten.
-                val viaPhone = mustRelay || live
-                suspend fun openDirect() {
-                    // HLS-Fassung (gleicher Strom, der Mediaplayer des LG spielt sie zuverlässiger als endloses TS).
-                    val url = urls.firstOrNull { it.substringBefore('?').endsWith(".m3u8") } ?: source
-                    message = "Starte auf ${renderer.name} (webOS) …"
-                    webOsError = playOnWebOs(renderer, url, title, de.ayutv.data.net.DlnaCast.mimeOf(url, live))
-                    if (webOsError == null) {
-                        started = true
-                        castMode = CastMode.DIRECT
-                    }
-                }
-                // Live immer über die eigene Liste vom Handy (auch ohne Proxy): Das Handy sieht, ob der LG wirklich abholt
-                // (direkt geöffnet blieb er bei manchen Sendern schwarz, ohne dass die App es merkte – „geöffnet“ hieß nur,
-                // dass er den Befehl annahm), und der Senderwechsel läuft im offenen Mediaplayer in 1–3 s.
-                if (started) Unit
-                else if (!viaPhone) openDirect()
-                else {
-                    // Anbieter nur über den Proxy der App: das Handy holt den Stream und gibt ihn im WLAN weiter.
+                // Live über die eigene Liste vom Handy: Es sieht, ob der LG wirklich abholt („geöffnet“ heißt nur, dass er den Befehl
+                // annahm), und der Senderwechsel läuft im offenen Mediaplayer in 1–3 s.
+                if (!started) {
                     val local = withContext(kotlinx.coroutines.Dispatchers.IO) { de.ayutv.data.net.DlnaCast.localAddressFor(renderer.host) }
                     // Zuerst als HLS (das spielt der LG-Mediaplayer, wie ohne Proxy), sonst als durchgehender TS-Strom.
                     val hlsSource = urls.firstOrNull { it.substringBefore('?').endsWith(".m3u8") }
@@ -5559,7 +5539,7 @@ class PlayerActivity : ComponentActivity() {
                             }
                             if (relay.bytes.get() > 0) {
                                 started = true
-                                castMode = CastMode.RELAY
+                                castRelayed = true
                                 CastService.start(this@PlayerActivity, relay, renderer, "$title auf ${renderer.name}")
                                 offerStandby()
                             } else problems += attempt.label + ": geöffnet, nichts abgeholt (${relay.summary()})"
@@ -5567,35 +5547,10 @@ class PlayerActivity : ComponentActivity() {
                         if (!started) relay.close()
                     }
                     if (!started) webOsError = problems.joinToString(" · ").ifEmpty { "Handy ist nicht im selben WLAN" }
-                    // Ohne Proxy darf der LG notfalls selbst zum Anbieter.
-                    if (!started && !mustRelay) {
-                        statusHistory += "LG über das Handy: $webOsError"
-                        openDirect()
-                    }
                 }
                 if (webOsError != null) statusHistory += "LG webOS: $webOsError"
             }
-            // Hat beim letzten Sender nur die Weiterleitung geklappt, gleich so (Umschalten in 2–3 Sekunden statt 15).
-            if (!started && !mustRelay && castMode != CastMode.RELAY) {
-                for (url in urls) {
-                    error = de.ayutv.data.net.DlnaCast.play(http, renderer, url, title, live)
-                    if (error != null) continue
-                    message = "${renderer.name} lädt …"
-                    when (de.ayutv.data.net.DlnaCast.awaitPlaying(http, renderer, 12_000)) {
-                        de.ayutv.data.net.DlnaCast.Playback.PLAYING, de.ayutv.data.net.DlnaCast.Playback.UNKNOWN -> {
-                            started = true
-                            castMode = CastMode.DIRECT
-                            break
-                        }
-                        de.ayutv.data.net.DlnaCast.Playback.FAILED -> {
-                            // Nimmt die Adresse an, spielt sie aber nicht: gleich über das Handy (andere Endung hilft hier selten).
-                            error = "${renderer.name} kann den Stream nicht direkt abspielen"
-                            break
-                        }
-                    }
-                }
-            }
-            // 2. Über das Handy weiterleiten.
+            // 2. Andere Fernseher (und LG, wenn webOS nicht antwortet): über DLNA.
             if (!started) {
                 runCatching { de.ayutv.data.net.DlnaCast.stop(http, renderer) }
                 val local = withContext(kotlinx.coroutines.Dispatchers.IO) { de.ayutv.data.net.DlnaCast.localAddressFor(renderer.host) }
@@ -5611,7 +5566,7 @@ class PlayerActivity : ComponentActivity() {
                             (result == de.ayutv.data.net.DlnaCast.Playback.UNKNOWN && relay.bytes.get() > 0)
                         ) {
                             started = true
-                            castMode = CastMode.RELAY
+                            castRelayed = true
                             // Im Hintergrunddienst: läuft weiter, auch bei gesperrtem Bildschirm oder wenn der Player zu ist.
                             CastService.start(this@PlayerActivity, relay, renderer, "$title auf ${renderer.name}")
                         } else {
@@ -5647,7 +5602,7 @@ class PlayerActivity : ComponentActivity() {
             castingTo = renderer.name
             lastTv = tvId(renderer)
             CastService.onStopped = castStoppedCallback
-            castStatus = if (castRelay != null) "über das Handy weitergeleitet – läuft auch bei gesperrtem Handy" else "direkt, volle Qualität"
+            castStatus = "über das Handy weitergeleitet – läuft auch bei gesperrtem Handy"
             // Weiterleitung: laufend zeigen, ob der Fernseher wirklich abruft und der Anbieter liefert (Fehlersuche bei
             // schwarzem Bild: holt er nichts, ist es der Fernseher; liefert der Anbieter nichts, Konto/Proxy).
             castRelay?.let { relay ->
@@ -5662,7 +5617,7 @@ class PlayerActivity : ComponentActivity() {
                             saveProgress()
                             de.ayutv.data.Diagnostics.saveCast(
                                 this@PlayerActivity, "${renderer.name} · $title · läuft seit ${(lastSaved - started) / 1000} s",
-                                listOf("Art: ${castMode ?: "?"} · ${if (relay.remux != null) "Film umverpackt" else if (relay.liveWindow) "Live (eigene Liste)" else "Weiterleitung"}",
+                                listOf("Art: ${if (relay.remux != null) "Film umverpackt" else if (relay.liveWindow) "Live (eigene Liste)" else "Weiterleitung"}",
                                     "Stand: ${relay.summary()}", "Weg: ${routeText()}") + statusHistory.takeLast(10),
                             )
                         }
@@ -5688,7 +5643,7 @@ class PlayerActivity : ComponentActivity() {
                 castTarget = null
                 castingTo = null
                 castStatus = null
-                castMode = null
+                castRelayed = false
                 clearRemoteState()
                 message = "Fernseher beendet – läuft wieder hier"
                 handler.postDelayed({ if (message?.startsWith("Fernseher beendet") == true) message = null }, 4_000)
@@ -5697,11 +5652,10 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
-    /** Wie der Stream zum Fernseher kommt (gemerkt, damit das Umschalten schnell geht). */
-    private enum class CastMode { DIRECT, RELAY }
-    private var castMode: CastMode? = null
+    /** Der Fernseher spielt, was das Handy weiterleitet. */
+    private var castRelayed = false
     private var castJob: kotlinx.coroutines.Job? = null
-    /** Zeile in der Fernbedienung: was gerade passiert („Schalte um auf …“, „direkt, volle Qualität“). */
+    /** Zeile in der Fernbedienung: was gerade passiert („Schalte um auf …“). */
     var castStatus by mutableStateOf<String?>(null); private set
     /** Läuft gerade auf einem Fernseher (DLNA, DnA-TV oder Chromecast): Das Handy ist dann die Fernbedienung. */
     val castingRemote: Boolean get() = castTarget != null || castingTo != null
@@ -5735,7 +5689,7 @@ class PlayerActivity : ComponentActivity() {
     fun remotePlayPause() {
         castTarget?.let { tv ->
             // LG mit eigenem Mediaplayer (webOS): Befehl dorthin, DLNA erreicht ihn nicht.
-            if (de.ayutv.data.net.LgWebOs.isLg(tv.name) && castMode == CastMode.RELAY) {
+            if (de.ayutv.data.net.LgWebOs.isLg(tv.name) && castRelayed) {
                 val pause = !castPaused
                 lifecycleScope.launch {
                     val error = de.ayutv.data.net.LgWebOs.control(container.http, tv.host, lgKeys, if (pause) "ssap://media.controls/pause" else "ssap://media.controls/play")
@@ -5779,7 +5733,7 @@ class PlayerActivity : ComponentActivity() {
         castTarget = null
         castingTo = null
         castStatus = null
-        castMode = null
+        castRelayed = false
         castVolume = null
         clearRemoteState()
         releaseCastRelay()
@@ -6555,7 +6509,7 @@ class PlayerActivity : ComponentActivity() {
         castingToDnaTv = false
         dnaClient = null
         castStatus = null
-        castMode = null
+        castRelayed = false
         clearRemoteState()
     }
 
@@ -6637,7 +6591,7 @@ class PlayerActivity : ComponentActivity() {
             // Einträge mit Aktion; der zuletzt benutzte Fernseher steht ganz oben (ein Tipp, und es läuft dort).
             fun entry(label: String, isLast: Boolean, action: () -> Unit) = Triple(label, isLast, action)
             val entries = (tvs.map { tv -> entry("📺 ${tv.name}${mark("dna:${tv.address}" == last)}", "dna:${tv.address}" == last) { sendToTv(client, tv) } } +
-                dlna.map { r -> entry("📺 ${r.name} (direkt, volle Qualität)${mark(tvId(r) == last)}", tvId(r) == last) { castTo(r) } })
+                dlna.map { r -> entry("📺 ${r.name} (volle Qualität)${mark(tvId(r) == last)}", tvId(r) == last) { castTo(r) } })
                 .sortedByDescending { it.second } +
                 listOfNotNull(if (chromecast) entry("Chromecast / Google TV", false) { chooseChromecast() } else null) +
                 // Spiegeln (Smart View/Miracast): für Fernseher und Beamer ohne DLNA; das Video läuft dann im Vollbild.
@@ -6676,6 +6630,8 @@ class PlayerActivity : ComponentActivity() {
             this,
             onConnected = { name -> startCasting(name) },
             onEnded = {
+                castJob?.cancel()
+                releaseCastRelay()
                 castingTo = null
                 castStatus = null
                 message = "Chromecast beendet – läuft wieder hier"
@@ -6739,25 +6695,44 @@ class PlayerActivity : ComponentActivity() {
             .show()
     }
 
+    /**
+     * Chromecast: Er bekommt wie jeder Fernseher nur die Adresse des Handys (siehe [castTo]), auch keine Bilder von außen; sonst holte er
+     * sie selbst, an Proxy und VPN vorbei.
+     */
     private fun startCasting(name: String) {
         val p = player ?: return
         val media = if (isLive) {
             playing?.let { c ->
                 val title = nowNext.firstOrNull()?.headline()?.ifEmpty { null }
-                de.ayutv.player.cast.Cast.Media(c.url, c.name, title, c.logo, live = true, positionMs = 0)
+                de.ayutv.player.cast.Cast.Media(c.url, c.name, title, live = true, positionMs = 0)
             }
         } else {
-            vod?.let { de.ayutv.player.cast.Cast.Media(it.url, it.title, it.subtitle, it.image, live = false, positionMs = handOverMs()) }
+            vod?.let { de.ayutv.player.cast.Cast.Media(it.url, it.title, it.subtitle, live = false, positionMs = handOverMs()) }
         }
         if (media == null || media.url.startsWith("file:")) {
             showNotice("Aufnahmen und Downloads lassen sich nicht übertragen")
             return
         }
-        if (de.ayutv.player.cast.Cast.play(this, media)) {
+        val agent = playing?.takeIf { media.live }?.userAgent ?: settings.userAgent
+        castJob?.cancel()
+        castJob = lifecycleScope.launch {
+            val relay = withContext(kotlinx.coroutines.Dispatchers.IO) { de.ayutv.player.cast.Cast.relay(this@PlayerActivity, container.http, media, agent) }
+            if (relay == null) {
+                showNotice("Handy ist nicht im selben WLAN wie $name")
+                return@launch
+            }
+            // Erst hier aufhören: Viele Konten erlauben nur eine Verbindung, die braucht jetzt die Weiterleitung.
             if (!media.live) castStartPositionMs = media.positionMs
-            castingTo = name
-            p.pause()
-            showNotice("📺 Läuft auf $name (📺 nochmal: zurück aufs Handy)")
+            p.stop()
+            CastService.start(this@PlayerActivity, relay, null, "${media.title} auf $name")
+            if (de.ayutv.player.cast.Cast.play(this@PlayerActivity, media, relay)) {
+                castingTo = name
+                showNotice("📺 Läuft auf $name (📺 nochmal: zurück aufs Handy)")
+            } else {
+                releaseCastRelay()
+                showNotice("$name nimmt den Stream nicht an")
+                resumeHere()
+            }
         }
     }
 

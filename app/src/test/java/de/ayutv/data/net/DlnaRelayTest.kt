@@ -148,17 +148,47 @@ class DlnaRelayTest {
             fun links(url: String) = String(get(url).second).lines().filter { it.startsWith("http") }
             // Hauptliste → Stückliste → Stücke: alles, was die App selbst herausgibt, kommt an.
             var next = links(relay.url)
-            while (next.first().substringAfter("u=").contains(".m3u8")) next = links(next.first())
+            val handedOut = StringBuilder(String(get(relay.url).second))
+            while (next.first().endsWith(".m3u8")) { handedOut.append(String(get(next.first()).second)); next = links(next.first()) }
+            // Im Heimnetz liest jeder mit: In den Listen steht nichts vom Anbieter, nur die Endung bleibt.
+            assertTrue(handedOut.toString(), next.first().endsWith(".ts") && listOf("127.0.0.1:${provider.address.port}", "master", "high", "seg1").none { it in handedOut })
             val (code, body) = get(next.first())
             assertEquals(200, code)
             assertEquals(1, body[0].toInt())
             // Ohne oder mit falscher Prüfsumme: nichts.
             val root = relay.url.substringBefore("/stream")
             val foreign = java.net.URLEncoder.encode("$base/live/u/p/381.ts", "UTF-8")
-            assertEquals(404, get("$root/seg?u=$foreign").first)
-            assertEquals(404, get("$root/seg?k=000000000000000000000000&u=$foreign").first)
-            assertEquals(404, get("$root/seg?s=1&u=$foreign").first)
-            assertEquals(404, get(next.first().substringBefore("u=") + "u=$foreign").first)
+            for (path in listOf("seg/$foreign", "seg/", "shadow/$foreign", "seg/000000000000000000000000.ts", "seg/$base/live/u/p/381.ts")) {
+                assertEquals(path, 404, get("$root/$path").first)
+            }
+            // Wer nur Adresse und Port kennt, bekommt gar nichts: Jede Übertragung hat einen eigenen, zufälligen Anfang.
+            val open = "http://127.0.0.1:" + relay.url.substringAfterLast(":").substringBefore('/')
+            for (path in listOf("/", "/stream.m3u8", "/full.m3u8", "/falsch/stream.m3u8")) assertEquals(path, 404, get(open + path).first)
+        }
+    }
+
+    /** Chromecast: bekommt nur die Adresse des Handys, spielt Listen als Liste und darf sie als Browser auch lesen. */
+    @Test
+    fun chromecastNeverSeesTheProvider() {
+        val here = InetAddress.getLoopbackAddress()
+        fun media(path: String, live: Boolean) = de.ayutv.player.cast.Cast.Media("$base$path", "Titel", null, live, 0)
+        val film = de.ayutv.player.cast.Cast.relay(client, media("/movie/u/p/9.mp4", false), null, here)
+        val live = de.ayutv.player.cast.Cast.relay(client, media("/hls/master.m3u8", true), null, here)
+        val stream = de.ayutv.player.cast.Cast.relay(client, media("/live/u/p/381.ts", true), "DnA-Agent", here)
+        try {
+            assertTrue(film.url, film.url.endsWith("/stream.mp4") && live.url.endsWith("/stream.m3u8") && stream.url.endsWith("/stream.m3u8"))
+            assertTrue(listOf(film, live, stream).none { it.url.contains(":${provider.address.port}") || it.url.contains("/u/p/") })
+            client.newCall(Request.Builder().url(film.url).header("Range", "bytes=1000-").header("Origin", "https://www.gstatic.com").build()).execute().use { r ->
+                assertEquals(206, r.code)
+                assertEquals("*", r.header("Access-Control-Allow-Origin"))
+                assertEquals(movie[1000], r.body.bytes()[0])
+            }
+            client.newCall(Request.Builder().url(live.url).method("OPTIONS", null).build()).execute().use { r ->
+                assertEquals(204, r.code)
+                assertTrue(r.header("Access-Control-Allow-Methods").orEmpty().contains("GET"))
+            }
+        } finally {
+            listOf(film, live, stream).forEach { it.close() }
         }
     }
 

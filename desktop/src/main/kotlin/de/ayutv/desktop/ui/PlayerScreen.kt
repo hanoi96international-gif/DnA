@@ -605,7 +605,7 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
             MenuDialog(
                 app, "Auf Fernseher abspielen",
                 choices.map { tv ->
-                    MenuItem("📺  ${tv.name}" + if (tv is de.ayutv.desktop.remote.CastTarget.Dlna) "  (direkt, volle Qualität)" else "") { app.castTo(tv) }
+                    MenuItem("📺  ${tv.name}" + if (tv is de.ayutv.desktop.remote.CastTarget.Dlna) "  (volle Qualität)" else "") { app.castTo(tv) }
                 },
                 onDismiss = { app.castChoices = null },
             )

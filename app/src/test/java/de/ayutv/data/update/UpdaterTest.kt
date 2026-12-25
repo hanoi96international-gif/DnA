@@ -17,6 +17,16 @@ class UpdaterTest {
         assertFalse(Updater.isNewer("0.26.0-beta", "0.26.0"))
     }
 
+    /** Der frühere Schlüssel liegt offen im Quelltext: Nach dem Schlüsselwechsel zählt nur noch der neue. */
+    @Test
+    fun onlyTheCurrentKeyMayUpdate() {
+        assertTrue(Updater.follows(theirs = listOf("alt", "neu"), ours = listOf("alt", "neu")))
+        assertTrue("Schlüsselwechsel", Updater.follows(theirs = listOf("alt", "neu"), ours = listOf("alt")))
+        assertFalse("mit dem alten Schlüssel gefälscht", Updater.follows(theirs = listOf("alt"), ours = listOf("alt", "neu")))
+        assertFalse(Updater.follows(theirs = listOf("alt", "fremd"), ours = listOf("alt", "neu")))
+        assertFalse(Updater.follows(theirs = listOf("fremd"), ours = listOf("alt")))
+    }
+
     @Test
     fun releaseFromGitHub() {
         val body = """{"tag_name":"v0.27.0","body":"Neu: …","assets":[

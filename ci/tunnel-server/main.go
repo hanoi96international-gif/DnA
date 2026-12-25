@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
@@ -36,6 +37,34 @@ func note(format string, a ...any) {
 	seen = append(seen, fmt.Sprintf(format, a...))
 }
 
+// line ist die Leitung zum Server: Ist sie unterbrochen ([cut]), kommt nichts an und nichts zurück, wie bei einem Server, der weg ist.
+type line struct{ conn.Bind }
+
+var cut atomic.Bool
+
+func (l *line) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
+	fns, actual, err := l.Bind.Open(port)
+	for i, receive := range fns {
+		fns[i] = func(packets [][]byte, sizes []int, eps []conn.Endpoint) (int, error) {
+			n, err := receive(packets, sizes, eps)
+			if cut.Load() {
+				for j := range sizes[:n] {
+					sizes[j] = 0
+				}
+			}
+			return n, err
+		}
+	}
+	return fns, actual, err
+}
+
+func (l *line) Send(bufs [][]byte, ep conn.Endpoint) error {
+	if cut.Load() {
+		return nil
+	}
+	return l.Bind.Send(bufs, ep)
+}
+
 func must[T any](v T, err error) T {
 	if err != nil {
 		log.Fatal(err)
@@ -51,7 +80,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	dev := device.NewDevice(tun, conn.NewDefaultBind(), device.NewLogger(device.LogLevelError, "wg "))
+	dev := device.NewDevice(tun, &line{Bind: conn.NewDefaultBind()}, device.NewLogger(device.LogLevelError, "wg "))
 	if err := dev.IpcSet(fmt.Sprintf("private_key=%s\nlisten_port=51820\npublic_key=%s\nallowed_ip=10.2.0.2/32\n",
 		hex.EncodeToString(server.Bytes()), hex.EncodeToString(client.PublicKey().Bytes()))); err != nil {
 		log.Fatal(err)
@@ -88,8 +117,8 @@ func main() {
 		seen = nil
 	})
 	// Server weg und wieder da.
-	http.HandleFunc("/down", func(w http.ResponseWriter, r *http.Request) { dev.Down() })
-	http.HandleFunc("/up", func(w http.ResponseWriter, r *http.Request) { dev.Up() })
+	http.HandleFunc("/down", func(w http.ResponseWriter, r *http.Request) { cut.Store(true) })
+	http.HandleFunc("/up", func(w http.ResponseWriter, r *http.Request) { cut.Store(false) })
 	log.Println("bereit")
 	log.Fatal(http.ListenAndServe(":8090", nil))
 }

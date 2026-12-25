@@ -47,6 +47,7 @@ class TunnelTest {
     fun everythingUsesTheTunnelAndNothingGoesWithoutIt() {
         val file = runCatching { get("$control/client.conf") }.getOrNull()
         assumeTrue("Kein WireGuard-Server auf dem Rechner", file != null)
+        seen() // was vor diesem Test ankam
         try {
             // Eingeschaltet, aber noch nicht erlaubt: sperren statt offen senden.
             shell("appops set ${app.packageName} ACTIVATE_VPN ignore")
