@@ -823,6 +823,17 @@ class DeviceTourTest {
                 Thread.sleep(3_000)
                 val textGroups = scenario.read { a -> a.tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT } }
                 log("vod ${movie.name}: ready=$ready text_tracks=${textGroups.size} subtitles_off_by_default=${scenario.read { it.textDisabled }}")
+                // Die Leiste läuft genau in dem Augenblick ab, in dem man das Menü öffnet: Es bleibt offen.
+                val menuStays = scenario.read { a ->
+                    a.showOverlay(de.ayutv.player.Overlay.CONTROLS)
+                    val old = a.overlayToken
+                    a.openTracks()
+                    a.hideOverlay(de.ayutv.player.Overlay.CONTROLS, old)
+                    val stays = a.overlay == de.ayutv.player.Overlay.TRACKS
+                    a.hideOverlay(de.ayutv.player.Overlay.TRACKS, a.overlayToken)
+                    stays && a.overlay == de.ayutv.player.Overlay.NONE
+                }
+                assertTrue("Ablaufende Leiste schließt das eben geöffnete Menü", menuStays)
                 key(KeyEvent.KEYCODE_MENU); Thread.sleep(1_200)
                 shot("20_vod_menu")
                 // Zweistufiges Menü: OK auf „Untertitel“ öffnet die Unterseite, Zurück führt zur Übersicht, nochmal schließt.

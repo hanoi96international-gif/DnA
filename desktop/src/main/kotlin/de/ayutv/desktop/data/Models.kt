@@ -228,6 +228,8 @@ data class UserData(
     val secureDns: Boolean = true,
     /** Unverschlüsselte Verbindungen ganz verbieten (außer über einen HTTPS-Proxy). */
     val onlyEncrypted: Boolean = false,
+    /** Protokoll und Absturzberichte bei jedem Schließen löschen. */
+    val wipeOnClose: Boolean = true,
     /** Design (STANDARD, OLED) und Akzentfarbe (Palette.ACCENTS). */
     val uiTheme: String = "PRESTIGE",
     /** 1 = neues Standard-Design Prestige (0.47) einmal für alle eingeschaltet; danach gilt die eigene Wahl. */

@@ -109,6 +109,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * In der Übersicht der letzten Apps legt Android ein Bild der Menüs ab (Sender, Filme): ohne Inhalt. Bis Android 12 geht das nur, indem
+     * das Fenster beim Verlassen als vertraulich gilt. Der Fernseher zeigt keine solchen Bilder, dort bliebe nur die Arbeit.
+     */
+    private fun hideFromRecents(leaving: Boolean) {
+        if (android.os.Build.VERSION.SDK_INT >= 33) return setRecentsScreenshotEnabled(false)
+        if (!hasTouchscreen()) return
+        val secure = android.view.WindowManager.LayoutParams.FLAG_SECURE
+        if (leaving) window.addFlags(secure) else window.clearFlags(secure)
+    }
+
     /** Abmeldung der HDMI-Beobachtung der Menüs (siehe [onResume]). */
     private var stopHdmiWatch: (() -> Unit)? = null
 
@@ -121,6 +132,7 @@ class MainActivity : ComponentActivity() {
      */
     override fun onResume() {
         super.onResume()
+        hideFromRecents(false)
         de.ayutv.player.PlayerActivity.menusInFront()
         // Zurück aus dem Player: Ruhebildschirm aus, die Zeit läuft neu.
         idle.touch()
@@ -159,6 +171,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        hideFromRecents(true)
         prepareJob?.cancel()
         prepareJob = null
         stopHdmiWatch?.invoke()

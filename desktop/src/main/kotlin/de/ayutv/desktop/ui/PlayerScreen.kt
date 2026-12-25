@@ -204,8 +204,10 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
     // Info nach 5 Sekunden ohne Eingabe ausblenden (nicht bei Pause, Fehler oder offener Stream-Info).
     LaunchedEffect(lastInput, layer, player.playing, tech) {
         if (layer != Layer.INFO || tech) return@LaunchedEffect
+        val since = lastInput
         delay(5_000)
-        if (player.playing && player.error == null) layer = Layer.NONE
+        // Kam gerade jetzt eine Taste, bleibt stehen, was sie geöffnet hat (neu gestellt wird der Zeitgeber erst mit dem nächsten Bild).
+        if (player.playing && player.error == null && layer == Layer.INFO && lastInput == since) layer = Layer.NONE
     }
     // Stream-Info jede Sekunde neu lesen, solange sie offen ist.
     LaunchedEffect(tech, playback) {

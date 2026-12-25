@@ -7303,6 +7303,15 @@ class PlayerActivity : ComponentActivity() {
         seekBy((duration * fraction.coerceIn(0f, 1f)).toLong() - base)
     }
 
+    /**
+     * Die Zeit von [shown] ist abgelaufen. Kam in genau diesem Augenblick eine Taste, bleibt stehen, was sie geöffnet hat: Der Zeitgeber
+     * wird erst mit dem nächsten Bild neu gestellt, und bis dahin schloss er das eben geöffnete Menü wieder (Kontrolllauf 25.12.: OK
+     * hielt danach den Film an, und das zweite Zurück verließ den Player).
+     */
+    fun hideOverlay(shown: Overlay, token: Int) {
+        if (overlay == shown && overlayToken == token) closeOverlay()
+    }
+
     fun showOverlay(target: Overlay) {
         overlay = target
         overlayToken++

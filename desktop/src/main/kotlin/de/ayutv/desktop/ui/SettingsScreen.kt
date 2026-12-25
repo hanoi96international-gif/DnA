@@ -416,6 +416,9 @@ fun SettingsScreen(app: AppState) {
             Spacer(Modifier.height(6.dp))
             Label("Alles darin ist verschlüsselt und nur mit deinem Windows-Konto auf diesem PC lesbar. Aufnahmen liegen als normale Videos im Ordner „Videos“.", Type.small, maxLines = 2)
             Spacer(Modifier.height(6.dp))
+            Toggle("Spuren löschen beim Schließen", user.wipeOnClose) { app.store.updateUser { u -> u.copy(wipeOnClose = !u.wipeOnClose) } }
+            Label("Protokoll und Absturzberichte sind danach weg. Bei einem Fehler das Protokoll also kopieren, bevor du DnA-TV schließt.", Type.small, maxLines = 2)
+            Spacer(Modifier.height(6.dp))
             // Auf der Platte ist das Protokoll verschlüsselt; hier kommt es lesbar (ohne Adressen und Zugangsdaten) in die Zwischenablage.
             TextButton("Protokoll kopieren", {
                 val text = de.ayutv.desktop.Log.text()

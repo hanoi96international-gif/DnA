@@ -1,0 +1,99 @@
+package de.ayutv.testvpn;
+
+import android.content.Intent;
+import android.net.VpnService;
+import android.os.ParcelFileDescriptor;
+import android.util.Log;
+
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+
+/**
+ * Kleinstes VPN: Es leitet nichts weiter, sondern beantwortet jede HTTP-Anfrage selbst, mit der Adresse, von der sie kam. Kommt eine
+ * Antwort, lief die Verbindung also durch das VPN. Nur Java und nur Android: Im Prozess des Test-APKs gibt es kein Kotlin.
+ */
+public class TestVpn extends VpnService {
+    static final String ADDRESS = "10.9.0.2";
+    private static ParcelFileDescriptor tun;
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int id) {
+        String action = intent == null ? "" : String.valueOf(intent.getAction());
+        if (action.endsWith("AUS")) {
+            close();
+            stopSelf();
+        } else if (action.endsWith("AN")) {
+            close();
+            if (prepare(this) != null) Log.w("TestVpn", "nicht erlaubt");
+            Builder b = new Builder().setSession("Test-VPN").addAddress(ADDRESS, 32).addRoute("0.0.0.0", 0).setMtu(1400).setBlocking(true);
+            try {
+                b.addAllowedApplication(action.startsWith("OHNE_UNS") ? getPackageName() : "de.ayutv");
+                tun = b.establish();
+                final ParcelFileDescriptor mine = tun;
+                new Thread(() -> answer(mine)).start();
+                Log.i("TestVpn", "an " + (tun != null));
+            } catch (Exception e) {
+                Log.w("TestVpn", "geht nicht", e);
+            }
+        }
+        return START_NOT_STICKY;
+    }
+
+    @Override
+    public void onRevoke() {
+        close();
+        stopSelf();
+    }
+
+    private static void close() {
+        try {
+            if (tun != null) tun.close();
+        } catch (IOException ignored) {
+        }
+        tun = null;
+    }
+
+    private static void answer(ParcelFileDescriptor fd) {
+        byte[] packet = new byte[2048];
+        try (FileInputStream in = new FileInputStream(fd.getFileDescriptor()); FileOutputStream out = new FileOutputStream(fd.getFileDescriptor())) {
+            int size;
+            while ((size = in.read(packet)) >= 0) {
+                if (size < 40 || packet[0] >> 4 != 4 || packet[9] != 6) continue;
+                ByteBuffer p = ByteBuffer.wrap(packet, 0, size);
+                int ip = (packet[0] & 15) * 4, tcp = (packet[ip + 12] >> 4 & 15) * 4, data = size - ip - tcp;
+                int from = p.getInt(12), to = p.getInt(16), flags = packet[ip + 13] & 63;
+                int seq = p.getInt(ip + 4), ack = p.getInt(ip + 8);
+                short fromPort = p.getShort(ip), toPort = p.getShort(ip + 2);
+                if ((flags & 4) != 0) continue;
+                if ((flags & 2) != 0) out.write(reply(to, from, toPort, fromPort, 1000, seq + 1, 0x12, new byte[0]));
+                else if (data > 0) {
+                    Log.i("TestVpn", "Anfrage " + (packet[16] & 255) + "." + (packet[17] & 255) + "." + (packet[18] & 255) + "." + (packet[19] & 255));
+                    String who = (from >>> 24) + "." + (from >> 16 & 255) + "." + (from >> 8 & 255) + "." + (from & 255);
+                    String text = "HTTP/1.1 200 OK\r\nContent-Length: " + who.length() + "\r\nConnection: close\r\n\r\n" + who;
+                    out.write(reply(to, from, toPort, fromPort, ack, seq + data, 0x19, text.getBytes(StandardCharsets.US_ASCII)));
+                } else if ((flags & 1) != 0) out.write(reply(to, from, toPort, fromPort, ack, seq + 1, 0x10, new byte[0]));
+            }
+        } catch (IOException e) {
+            Log.i("TestVpn", "aus");
+        }
+    }
+
+    private static byte[] reply(int from, int to, short fromPort, short toPort, int seq, int ack, int flags, byte[] body) {
+        ByteBuffer b = ByteBuffer.allocate(40 + body.length);
+        b.put((byte) 0x45).put((byte) 0).putShort((short) b.capacity()).putInt(0).put((byte) 64).put((byte) 6).putShort((short) 0).putInt(from).putInt(to);
+        b.putShort(fromPort).putShort(toPort).putInt(seq).putInt(ack).put((byte) 0x50).put((byte) flags).putShort((short) 60000).putInt(0).put(body);
+        b.putShort(10, sum(b, 0, 20, 0));
+        long pseudo = (from >>> 16) + (from & 0xffffL) + (to >>> 16) + (to & 0xffffL) + 6 + 20 + body.length;
+        b.putShort(36, sum(b, 20, b.capacity(), pseudo));
+        return b.array();
+    }
+
+    private static short sum(ByteBuffer b, int start, int end, long sum) {
+        for (int i = start; i < end; i += 2) sum += (b.get(i) & 255) << 8 | (i + 1 < end ? b.get(i + 1) & 255 : 0);
+        while (sum >> 16 != 0) sum = (sum & 0xffff) + (sum >> 16);
+        return (short) ~sum;
+    }
+}

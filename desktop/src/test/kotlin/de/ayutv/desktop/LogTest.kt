@@ -51,4 +51,20 @@ class LogTest {
         Log.init(dir)
         assertTrue(Log.text().contains("alte Zeile"))
     }
+
+    /** Beim Schließen ist alles Mitgeschriebene weg, und was danach noch kommt, legt nichts Neues an. */
+    @Test
+    fun closingLeavesNoLog() {
+        val dir = Files.createTempDirectory("dna-log").toFile()
+        Log.init(dir)
+        Log.warn("etwas")
+        val logs = File(dir, "logs")
+        File(logs, "absturz-2026-12-01_10-00-00.log").writeText("x")
+        File(logs, "eigene-notiz.txt").writeText("bleibt")
+        assertTrue(File(logs, "dna-tv.log").exists())
+        Log.wipe()
+        Log.warn("danach")
+        assertEquals(listOf("eigene-notiz.txt"), logs.list().orEmpty().toList())
+        dir.deleteRecursively()
+    }
 }

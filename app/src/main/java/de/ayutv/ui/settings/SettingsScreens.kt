@@ -645,9 +645,11 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                     if (de.ayutv.data.FireTvHome.supported(context)) item {
                         SettingRow(
                             "Auf der Fire-TV-Startseite",
-                            onOff(settings.fireTvHome),
-                            "Weiterschauen und Lieblingssender in der Reihe „Empfohlen von deinen Apps“ – startet direkt, ohne DnA-TV erst zu öffnen.",
+                            onOff(settings.homeRow),
+                            if (settings.wipeOnClose) "Aus, solange „Spuren löschen“ an ist (Netz & Daten): Auf der Startseite des Fire TV stünde offen, was du schaust."
+                            else "Weiterschauen und Lieblingssender in der Reihe „Empfohlen von deinen Apps“ – startet direkt, ohne DnA-TV erst zu öffnen.",
                         ) {
+                            if (settings.wipeOnClose) return@SettingRow
                             update { it.copy(fireTvHome = !it.fireTvHome) }
                             container.scope.launch {
                                 delay(300)
@@ -1505,6 +1507,20 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                         item {
                             SettingRow("Sicherung einspielen", "", "Übernimmt eine gespeicherte Sicherung; nichts wird doppelt angelegt.") {
                                 runCatching { loadBackup.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }
+                            }
+                        }
+                    }
+                    item {
+                        SettingRow(
+                            "Spuren löschen beim Schließen",
+                            onOff(settings.wipeOnClose),
+                            "An: Sobald DnA-TV nicht mehr zu sehen ist, werden Protokolle, letzte Suchen und Reste gelöscht, und auf der Startseite des Fire TV " +
+                                "steht nichts davon. Einen Kurzbericht also vorher holen. Playlists, Favoriten, Aufnahmen und „Weiter schauen“ bleiben, verschlüsselt.",
+                        ) {
+                            update { it.copy(wipeOnClose = !it.wipeOnClose) }
+                            container.scope.launch {
+                                delay(300)
+                                de.ayutv.data.FireTvHome.update(context.applicationContext, container)
                             }
                         }
                     }

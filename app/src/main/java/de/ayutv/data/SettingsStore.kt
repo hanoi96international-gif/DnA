@@ -251,6 +251,8 @@ data class AppSettings(
     val loudnessLevel: Boolean = false,
     /** Weiterschauen und Lieblingssender auf der Fire-TV-Startseite. */
     val fireTvHome: Boolean = true,
+    /** Protokolle, Suchen und Reste bei jedem Schließen löschen (siehe [Traces]). */
+    val wipeOnClose: Boolean = true,
     /** Aussehen der Menüs. */
     val uiTheme: de.ayutv.ui.theme.UiTheme = de.ayutv.ui.theme.UiTheme.PRESTIGE,
     val accent: de.ayutv.ui.theme.AccentChoice = de.ayutv.ui.theme.AccentChoice.DESIGN,
@@ -289,6 +291,9 @@ data class AppSettings(
     /** Eigener DeepL-API-Schlüssel (Free endet auf „:fx“). */
     val deeplKey: String = "",
 ) {
+    /** Auf der Startseite des Fire TV stünde offen, was man schaut: nicht, solange Spuren gelöscht werden. */
+    val homeRow: Boolean get() = fireTvHome && !wipeOnClose
+
     val proxyConfig: ProxyConfig
         get() = ProxyConfig(
             proxyMode, proxyType, proxyHost.trim(), proxyPort, proxyUser.trim(), proxyPassword,
@@ -402,6 +407,7 @@ class SettingsStore(private val context: Context) {
         val ambient = booleanPreferencesKey("ambient_screen")
         val loudnessLevel = booleanPreferencesKey("loudness_level")
         val fireTvHome = booleanPreferencesKey("fire_tv_home")
+        val wipeOnClose = booleanPreferencesKey("wipe_on_close")
         val lastTranslationTarget = stringPreferencesKey("last_translation_target")
         val proxyMode = stringPreferencesKey("proxy_mode")
         val proxyType = stringPreferencesKey("proxy_type")
@@ -591,6 +597,7 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.ambient] = next.ambient
             prefs[Keys.loudnessLevel] = next.loudnessLevel
             prefs[Keys.fireTvHome] = next.fireTvHome
+            prefs[Keys.wipeOnClose] = next.wipeOnClose
             prefs[Keys.proxyMode] = next.proxyMode.name
             prefs[Keys.proxyType] = next.proxyType.name
             prefs[Keys.proxyHost] = next.proxyHost.trim()
@@ -686,6 +693,7 @@ class SettingsStore(private val context: Context) {
         ambient = this[Keys.ambient] ?: true,
         loudnessLevel = this[Keys.loudnessLevel] ?: false,
         fireTvHome = this[Keys.fireTvHome] ?: true,
+        wipeOnClose = this[Keys.wipeOnClose] ?: true,
         proxyMode = enumOrDefault(this[Keys.proxyMode], ProxyMode.OFF),
         proxyStreams = this[Keys.proxyStreams] ?: true,
         proxySubtitles = this[Keys.proxySubtitles] ?: true,

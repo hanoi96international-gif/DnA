@@ -55,7 +55,7 @@ object FireTvHome {
     suspend fun update(context: Context, container: AppContainer): Unit = updating.withLock {
         if (!supported(context)) return@withLock
         val manager = context.getSystemService(NotificationManager::class.java) ?: return@withLock
-        if (!container.settings.current().fireTvHome) {
+        if (!container.settings.current().homeRow) {
             clear(manager)
             posted = emptyList()
             return@withLock
@@ -101,6 +101,12 @@ object FireTvHome {
         }
         posted = shown
         postedAt = System.currentTimeMillis()
+    }
+
+    /** Alles von der Startseite des Geräts nehmen: Dort steht offen, was hier läuft. */
+    suspend fun remove(context: Context): Unit = updating.withLock {
+        context.getSystemService(NotificationManager::class.java)?.let(::clear)
+        posted = emptyList()
     }
 
     private fun clear(manager: NotificationManager) {

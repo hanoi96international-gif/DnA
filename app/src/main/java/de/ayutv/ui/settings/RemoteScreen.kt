@@ -115,7 +115,10 @@ fun RemoteScreen(onClose: () -> Unit) {
                         .putExtra(android.content.Intent.EXTRA_TEXT, text)
                     // Zusätzlich in die Zwischenablage: direkt in den Chat mit Claude einfügen.
                     context.getSystemService(android.content.ClipboardManager::class.java)
-                        ?.setPrimaryClip(android.content.ClipData.newPlainText("DnA-TV Kurzbericht", text))
+                        ?.setPrimaryClip(android.content.ClipData.newPlainText("DnA-TV Kurzbericht", text).apply {
+                            // Vertraulich: keine Vorschau, und Tastaturen merken es sich nicht (gilt ab Android 13).
+                            description.extras = android.os.PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+                        })
                     context.startActivity(android.content.Intent.createChooser(share, "Kurzbericht senden"))
                     status = "Kurzbericht kopiert – im Chat mit Claude einfügen oder oben eine App wählen."
                 }

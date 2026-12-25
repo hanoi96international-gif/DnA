@@ -17,7 +17,7 @@ import java.util.Locale
  * im Bericht, denn ein Neustart des ganzen Geräts hinterlässt keinen Eintrag bei den Beendigungen der App.
  */
 object PlaybackBeacon {
-    private const val FILE = "playback_beacon.txt"
+    internal const val FILE = "playback_beacon.txt"
     /** So weit darf die Startzeit des Geräts (Uhr minus Laufzeit) schwanken, ohne dass es ein Neustart war. */
     private const val SAME_BOOT_MS = 120_000L
 

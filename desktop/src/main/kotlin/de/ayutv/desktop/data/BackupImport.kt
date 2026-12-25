@@ -159,6 +159,7 @@ class BackupImport(private val store: Store) {
                 hiddenMovieGroups = u.hiddenMovieGroups + hiddenByKind["VOD"].orEmpty(),
                 hiddenSeriesGroups = u.hiddenSeriesGroups + hiddenByKind["SERIES"].orEmpty(),
                 onlyEncrypted = setting("only_encrypted")?.toBooleanStrictOrNull() ?: u.onlyEncrypted,
+                wipeOnClose = setting("wipe_on_close")?.toBooleanStrictOrNull() ?: u.wipeOnClose,
                 openSubtitlesKey = setting("opensubtitles_key") ?: u.openSubtitlesKey,
                 openSubtitlesUser = setting("opensubtitles_user") ?: u.openSubtitlesUser,
                 openSubtitlesPassword = setting("opensubtitles_password") ?: u.openSubtitlesPassword,

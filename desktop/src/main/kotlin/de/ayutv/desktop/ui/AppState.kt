@@ -1348,6 +1348,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         multiview?.tiles?.forEach { t -> t.player?.let { runCatching { it.release() } } }
         preview?.let { runCatching { it.release() } }
         player.release()
+        if (store.user.value.wipeOnClose) runCatching { de.ayutv.desktop.Log.wipe() }
     }
 }
 

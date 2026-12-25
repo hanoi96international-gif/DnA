@@ -44,10 +44,18 @@ internal object AppRestart {
     }
 
     /** Austauschbar für den Rundgang: Dort darf der Prozess nicht enden. */
-    @Volatile var open: (Activity, Intent) -> Unit = { activity, intent -> activity.startActivity(intent) }
+    @Volatile var open: (Activity, Intent) -> Unit = { activity, intent ->
+        // [RestartActivity] beendet diesen Prozess gleich von außen: Gesammelte Merkwerte vorher auf den Speicher.
+        runCatching { de.ayutv.data.security.Vault.flush() }
+        activity.startActivity(intent)
+    }
 
     /** Prozess beenden, damit Android einen hängenden Decoder abräumt (im Rundgang ausgetauscht, sonst endete er mit). */
-    @Volatile var end: () -> Unit = { android.os.Process.killProcess(android.os.Process.myPid()) }
+    @Volatile var end: () -> Unit = {
+        // Merkwerte werden kurz gesammelt, bevor sie verschlüsselt auf den Speicher kommen: Hier endet alles, also jetzt.
+        runCatching { de.ayutv.data.security.Vault.flush() }
+        android.os.Process.killProcess(android.os.Process.myPid())
+    }
 
     private fun prefs(context: Context) = context.securePrefs("app_restart")
     private const val LAST = "last"

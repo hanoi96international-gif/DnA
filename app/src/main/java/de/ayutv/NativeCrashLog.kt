@@ -11,7 +11,7 @@ import java.io.File
  */
 object NativeCrashLog {
     // Neuer Name ab 0.61.16: Die alte Datei konnte einen Absturz früherer Versionen enthalten (ohne Zeitpunkt).
-    private const val FILE = "native_crash2.txt"
+    internal const val FILE = "native_crash2.txt"
     private val KEEP = listOf("Fatal signal", "Abort message", "Cause:", "signal ", "fault addr", "libc++abi", "terminating", "Scudo", "CHECK", "#0", "#1")
 
     /**

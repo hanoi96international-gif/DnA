@@ -118,6 +118,14 @@ object Log {
         return redact(lines.takeLast(max).joinToString("\n") + crash)
     }
 
+    /** Beim Schließen: alles weg, was die App mitgeschrieben hat. Was danach noch käme (Threads, die gerade enden), schreibt nichts mehr. */
+    @Synchronized
+    fun wipe() {
+        val dir = file?.parentFile ?: return
+        file = null
+        dir.listFiles().orEmpty().filter { it.isFile && (it.name.startsWith("dna-tv") || it.name.startsWith("absturz-")) }.forEach { it.delete() }
+    }
+
     /** Ohne Adressen, Zugangsdaten und den Namen des Windows-Kontos (steht in jedem Pfad). */
     fun redact(text: String): String {
         val account = System.getProperty("user.name").orEmpty()

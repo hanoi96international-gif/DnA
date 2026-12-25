@@ -17,7 +17,7 @@ import java.util.Date
  * einmal angezeigt, damit man es fotografieren und melden kann.
  */
 object CrashReport {
-    private const val FILE = "last_crash.txt"
+    internal const val FILE = "last_crash.txt"
     private const val PREFS = "crash_report"
     private const val SEEN = "exit_seen"
 

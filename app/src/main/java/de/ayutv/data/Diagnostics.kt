@@ -26,6 +26,8 @@ import java.util.Locale
  * Server heißen „Anbieter 1“, Playlists „Playlist 1“, IP-Adressen, Zugangsdaten und lange Kennungen sind unkenntlich ([Redaction]).
  */
 object Diagnostics {
+    /** Alles, was für den Bericht mitgeschrieben wird ([Traces] löscht es beim Schließen). */
+    val FILES: List<String> get() = listOf(PLAYER_FILE, SELFTEST_FILE, CRASH_FILE, HANG_FILE, CAST_FILE, WATCH_FILE)
     private const val PLAYER_FILE = "player_session.txt"
     private const val SELFTEST_FILE = "last_selftest.txt"
     private const val CRASH_FILE = "last_crash_report.txt"
@@ -96,6 +98,8 @@ object Diagnostics {
         }
         // Nur der Abstand zur Weltzeit (für die Uhrzeiten im Bericht), nicht der Ort.
         out.append("Uhrzeit ${SimpleDateFormat("'UTC'XXX", Locale.GERMANY).format(Date())}\n")
+
+        out.append("Gespeicherte Daten: ${de.ayutv.data.security.Vault.describe()}\n")
 
         section("Netz")
         out.append("Namensauflösung: ${if (de.ayutv.data.net.SecureDns.enabled) "verschlüsselt (DNS über HTTPS)" else "normal"}, zuletzt ${de.ayutv.data.net.SecureDns.lastPath}\n")

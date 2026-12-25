@@ -28,6 +28,15 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
 
     /** Offene Player (auch im Hintergrund). */
     @Volatile private var openPlayers = 0
+    /** Kein Player mehr offen, auch nicht angehalten im Hintergrund. */
+    val playersClosed: Boolean get() = openPlayers == 0
+    /** Spuren löschen beim Schließen. */
+    val traces by lazy {
+        de.ayutv.data.Traces(this, container) {
+            visible || container.recordings.running || de.ayutv.player.CastService.relay != null ||
+                container.playlists.state.value is de.ayutv.data.repo.SyncState.Running
+        }
+    }
     private var selfCompile: de.ayutv.data.update.SelfCompile? = null
 
     /**
@@ -135,6 +144,8 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
             // wenn DnA-TV nicht zu sehen ist (Übergabe vom Handy startet den Player von selbst).
             if (event == Lifecycle.Event.ON_START) visible = true
             if (event == Lifecycle.Event.ON_STOP) visible = false
+            if (event == Lifecycle.Event.ON_START) traces.shown()
+            if (event == Lifecycle.Event.ON_STOP) traces.hidden()
             if (event == Lifecycle.Event.ON_START) selfCompile?.onVisible()
             if (event == Lifecycle.Event.ON_START) de.ayutv.data.update.UpdateTrace.opened(this)
             if (event == Lifecycle.Event.ON_STOP) selfCompile?.onHidden()
