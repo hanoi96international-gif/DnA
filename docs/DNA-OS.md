@@ -82,8 +82,10 @@ Heute übernimmt Fire OS diese Dinge. In DNA OS muss DnA sie selbst können:
 - [ ] **Geräteeinstellungen** — Lautstärke-Overlay, Neustart/Ausschalten, Uhrzeit/Zeitzone, Sprache.
 - [ ] **App-Installation & -Verwaltung** — APKs installieren, aktualisieren, entfernen aus DnA heraus (für VPNs,
       Mediatheken, Streaming-Apps). DnA hat `REQUEST_INSTALL_PACKAGES` und einen APK-Installer schon.
-- [ ] **VPN-Unterstützung** — Android-`VpnService` + Zustimmungsdialog erreichbar halten, optional Always-on /
-      Kill-Switch; `tun` im (stock-)Kernel vorhanden. Siehe Abschnitt 4a.
+- [ ] **VPN-Unterstützung** — Android-`VpnService` + Zustimmungsdialog erreichbar halten; `tun` im (stock-)Kernel
+      vorhanden. Siehe Abschnitt 4a.
+- [ ] **Eingebauter verschlüsselter Tunnel** — WireGuard systemweit, Always-on + Kill-Switch, ohne Fremd-App.
+      Siehe Abschnitt 4b. **(Gewählt: Schutz vor dem Internetanbieter.)**
 - [ ] **System-Updates von DnA** — DnA aktualisiert sich (und optional die Basis) selbst, statt Amazon-OTA.
 - [ ] **Einfaller-Schutz** — keine Amazon-Reste, die DnA überlagern.
 
@@ -120,6 +122,46 @@ voll nutzbar bleiben.
 **Noch am Teststick zu prüfen:** Ob NordVPN/CyberGhost ohne Google-Play-Dienste rundum laufen (Tunnel ja;
 Push-Hinweise evtl. nicht). Falls Play-Dienste gebraucht werden, kommt **microG** als schlanker Ersatz infrage
 statt der vollen Google-Play-Dienste.
+
+---
+
+## 4b. DNA OS verschlüsselt selbst — eingebauter Tunnel (entschieden)
+
+**Gewähltes Ziel:** Der **Internetanbieter (ISP)** soll nicht sehen, was gestreamt wird — der gesamte Verkehr
+soll verschlüsselt sein. Ein reiner Proxy genügt dafür nicht (siehe unten). Darum bekommt DNA OS einen
+**eingebauten, verschlüsselten Tunnel** — ohne separate VPN-App.
+
+**Technik:** **WireGuard**, systemweit, mit **Always-on** und **Kill-Switch** (kein Verkehr ohne Tunnel).
+
+- Der ISP sieht nur **eine verschlüsselte Verbindung zu einem Server**, nicht den Inhalt.
+- Der Tunnel gilt fürs **ganze Gerät**, nicht nur für DnA — also auch für nachinstallierte Apps.
+- Fällt der Tunnel aus, wird **alles blockiert**: nichts sickert ungeschützt zum Anbieter durch.
+
+**Warum nicht der Proxy allein?** DnAs Proxy (Abschnitt unten) versteckt nur die **IP** und verschlüsselt die
+Strecke **nicht** zusätzlich (nur das, was die Ziel-Adresse per https ohnehin mitbringt), und er deckt nur DnA
+ab. Für „vor dem ISP verbergen" braucht es echte Verschlüsselung des gesamten Verkehrs → Tunnel.
+
+**Der Haken, ehrlich:** Ein Tunnel braucht ein **Gegenüber (Server-Endpunkt)**. Die VPN-*App* fällt weg, aber
+der Verkehr muss irgendwo verschlüsselt herauskommen. Optionen:
+
+1. **Anbieter mit WireGuard** (Mullvad, Proton VPN, IVPN, NordVPN „NordLynx" …) → du bekommst eine
+   `.conf`-Datei, die wir einmal importieren.
+2. **Eigener Server** (günstiger VPS mit WireGuard) → volle Kontrolle, aber Rechenzentrums-IP (manche Dienste
+   mögen das nicht) und die IP ist über dein VPS-Konto dir zuzuordnen.
+
+**Zwei Bauwege (am Teststick entscheiden):**
+
+- **Weg 1 (robust, wenig eigener Code):** offizielles WireGuard-Backend als System-Baustein + Androids
+  eingebautes „Always-on-VPN / Verbindungen ohne VPN blockieren". DnA bekommt nur einen kleinen Bildschirm zum
+  `.conf`-Import und Ein/Aus. Erprobt, am wenigsten fehleranfällig.
+- **Weg 2 (am stärksten integriert):** WireGuard direkt in DnA als eigener `VpnService` — eine App macht alles.
+  Mehr eigener Code (Lizenzen der WireGuard-Bibliothek vorher prüfen); nur, wenn Weg 1 nicht sauber genug ist.
+
+**Kernel:** WireGuard ist ab Linux 5.6 eingebaut; der Fire-OS-Kernel ist älter (4.x). Dann nutzen wir die
+Userspace-Variante (`wireguard-go`) — langsamer als der Kernel-Pfad, für einen TV-Stick aber ausreichend.
+
+**4K-Hinweis:** Der ganze 4K-Verkehr läuft durch den Tunnel. WireGuard ist leicht, aber Tempo und Standort des
+Endpunkts bestimmen, ob 4K flüssig bleibt — am Teststick messen.
 
 ---
 
@@ -165,6 +207,9 @@ sideloaden und ausprobieren.
 - **Blob-Bindung:** Falls Treiber an eine bestimmte Android-Version gebunden sind, bestimmt das die Basis.
 - **VPN ohne Google:** Der VPN-Tunnel von NordVPN/CyberGhost läuft ohne Google-Play-Dienste; einzelne
   Zusatzfunktionen (Push) evtl. nicht. Am Teststick prüfen, notfalls microG. Betrifft nur den Komfort, nicht den Schutz.
+- **Tunnel-Endpunkt:** Der eingebaute WireGuard-Tunnel (Abschnitt 4b) braucht einen Server (Anbieter oder eigener
+  VPS). Ohne Endpunkt kein Schutz vor dem ISP. Entscheidung steht noch aus.
+- **4K durch den Tunnel:** Tempo/Standort des Endpunkts entscheiden, ob 4K flüssig bleibt — am Teststick messen.
 
 ---
 
@@ -172,4 +217,5 @@ sideloaden und ausprobieren.
 
 - Build-Typ `dnaos` angelegt (`app/build.gradle.kts`).
 - `app/src/dnaos/AndroidManifest.xml` macht DnA zum Startbildschirm (nur in dieser Fassung).
+- Netzwerk-Entscheidung: eingebauter WireGuard-Tunnel gegen ISP-Einblick (Abschnitt 4b). Offen: der Server-Endpunkt.
 - Nächster Schritt: Stufe 1 — Autostart nach Boot und die ersten Geräte-Einstellungsseiten in DnA.
