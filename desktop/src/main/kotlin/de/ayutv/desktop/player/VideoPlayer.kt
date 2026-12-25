@@ -379,6 +379,9 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
             engine?.equalizer = value?.toFloatArray()
         }
 
+    /** Einblendungen der Untertitelspuren des laufenden Films, siehe [DesktopEngine.textIndexes]. */
+    val textIndexes: List<de.ayutv.player.dna.engine.TextIndex> get() = engine?.textIndexes.orEmpty()
+
     /** Externe Untertitel-Datei (SRT) einblenden. */
     fun addSubtitleFile(file: File) {
         val cues = runCatching { de.ayutv.data.parse.Srt.parse(file.readText()) }.getOrDefault(emptyList())

@@ -6,6 +6,7 @@ import de.ayutv.player.dna.engine.Kind
 import de.ayutv.player.dna.engine.Sample
 import de.ayutv.player.dna.engine.SpareAudio
 import de.ayutv.player.dna.engine.SubtitleImage
+import de.ayutv.player.dna.engine.TextIndex
 import de.ayutv.player.dna.engine.Track
 import de.ayutv.player.dna.engine.trackStarved
 import org.bytedeco.ffmpeg.avcodec.AVCodecContext
@@ -110,6 +111,9 @@ class DesktopEngine(
     private var videoThread: Thread? = null
     private var audioThread: Thread? = null
 
+    /** Einblendungen der Untertitelspuren im ganzen Film laut Verzeichnis der Datei, gleich beim Öffnen. */
+    @Volatile var textIndexes: List<TextIndex> = emptyList(); private set
+
     /** Untertitel aller Spuren (beim Lesen, also mit Vorlauf). */
     val subtitles = DesktopSubtitles()
 
@@ -152,6 +156,9 @@ class DesktopEngine(
             output.onPrepared(if (durationUs > 0) durationUs / 1000 else 0, seekable, live)
         }
         override fun onTracks(tracks: List<Track>) = handleTracks(tracks)
+        override fun onTextIndex(texts: List<TextIndex>) {
+            textIndexes = texts
+        }
         override fun onSample(sample: Sample, gen: Int) = handleSample(sample, gen)
         override fun onEnded(gen: Int) = synchronized(lock) {
             // Unter der Sperre prüfen: Wurde inzwischen gespult, ist nicht der neue Abruf am Ende.
@@ -198,6 +205,7 @@ class DesktopEngine(
         videoTrack = null
         audioTracks = emptyList()
         textTracks = emptyList()
+        textIndexes = emptyList()
         subtitles.clear()
         badSubtitles = false
         renderedFrames = 0

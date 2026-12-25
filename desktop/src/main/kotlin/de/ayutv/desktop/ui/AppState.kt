@@ -22,6 +22,7 @@ import de.ayutv.desktop.input.RemoteInput
 import de.ayutv.desktop.player.BufferProfile
 import de.ayutv.desktop.player.SubtitleFiles
 import de.ayutv.desktop.player.Subtitles
+import de.ayutv.desktop.player.TrackAlign
 import de.ayutv.desktop.player.VideoPlayer
 import de.ayutv.desktop.remote.PhoneRemote
 import de.ayutv.player.SpeechSync
@@ -1039,26 +1040,41 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     }
 
     /**
-     * Untertitel in der eingestellten Sprache suchen (OpenSubtitles, sonst DeepL), einblenden und am Ton ausrichten:
-     * Wie auf dem Fire TV werden die Sprechpausen des Films mit den Einblendungen verglichen; nach rund einer Minute
-     * Gespräch sitzt der Versatz (auch bei anderer Bildrate). Die Ausrichtung wird je Film gemerkt.
+     * Untertitel in der eingestellten Sprache suchen (OpenSubtitles, sonst DeepL), einblenden und ausrichten. Hat der Film eigene
+     * Untertitel, gleich an ihnen ([showAlignedToFilm]), sonst am Ton: Wie auf dem Fire TV werden die Sprechpausen des Films mit den
+     * Einblendungen verglichen; nach rund einer Minute Gespräch sitzt der Versatz (auch bei anderer Bildrate). Die Ausrichtung wird
+     * je Film gemerkt. [wanted]: die wievielte Datei der Suche, null = die vom letzten Mal, sonst die beste.
      */
-    fun loadSubtitles(vod: Playback.Vod, language: String = store.user.value.subtitleLanguage.ifBlank { "de" }, variant: Int = 0) = scope.launch {
+    fun loadSubtitles(vod: Playback.Vod, language: String = store.user.value.subtitleLanguage.ifBlank { "de" }, wanted: Int? = null) = scope.launch {
         val user = store.user.value
+        val mark = user.subtitleTimings[vod.key]?.takeIf { it.language == null || it.language == language }
+        var variant = wanted ?: mark?.variant ?: 0
         subtitleBusy = "Untertitel ${de.ayutv.desktop.data.languageName(language)} werden gesucht …"
+        suspend fun find(number: Int, deeplKey: String) = subtitles.find(
+            vod.key, vod.title, vod.url, language,
+            de.ayutv.desktop.player.Subtitles.Account(user.openSubtitlesKey, user.openSubtitlesUser, user.openSubtitlesPassword),
+            deeplKey, number,
+        ) { subtitleBusy = it }
         runCatching {
-            subtitles.find(
-                vod.key, vod.title, vod.url, language,
-                de.ayutv.desktop.player.Subtitles.Account(user.openSubtitlesKey, user.openSubtitlesUser, user.openSubtitlesPassword),
-                user.deeplKey, variant,
-            ) { subtitleBusy = it }
+            try {
+                find(variant, user.deeplKey)
+            } catch (e: java.io.IOException) {
+                // Die Datei vom letzten Mal gibt es nicht mehr: wieder die beste.
+                if (wanted != null || variant == 0) throw e
+                variant = 0
+                find(0, user.deeplKey)
+            }
         }.onSuccess { found ->
             subtitleBusy = null
             if ((playing as? Playback.Vod)?.key != vod.key) return@onSuccess
+            alignJob?.cancel()
             subtitleVariant = variant
             val text = withContext(Dispatchers.IO) { found.file.readText() }
+            // Weitere Dateien nur fertige: Eine zweite Übersetzung kostete noch einmal so viele Zeichen bei DeepL.
+            if (showAlignedToFilm(vod, language, variant, found, text) { find(it, deeplKey = "") }) return@onSuccess
+            if ((playing as? Playback.Vod)?.key != vod.key) return@onSuccess
             val cues = SubtitleFiles.cues(text)
-            val known = user.subtitleTimings[vod.key]?.takeIf { variant == 0 }?.let { SubtitleTiming(it.ratio, it.offsetMs) }
+            val known = mark?.takeIf { it.variant == variant }?.let { SubtitleTiming(it.ratio, it.offsetMs) }
             if (known != null) {
                 showSubtitles(vod, language, found.file, text, known)
                 toast("Untertitel eingeblendet (${found.source}), wie beim letzten Mal ausgerichtet.")
@@ -1072,6 +1088,71 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             subtitleBusy = null
             toast(it.message ?: "Keine Untertitel")
         }
+    }
+
+    /**
+     * Hat der Film eigene Untertitel (in irgendeiner Sprache), steht sofort fest, ob die gefundene Datei zu ihm passt und wo jede Zeile
+     * hingehört. Passt sie nicht, werden die nächsten Treffer geprüft ([another]). false = am Ton ausrichten (nichts zum Vergleichen,
+     * oder keine Datei passt).
+     */
+    private suspend fun showAlignedToFilm(
+        vod: Playback.Vod, language: String, first: Int, found: de.ayutv.desktop.player.Subtitles.Found, text: String,
+        another: suspend (Int) -> de.ayutv.desktop.player.Subtitles.Found,
+    ): Boolean {
+        val texts = filmTexts(vod)
+        if (texts.isEmpty()) return false
+        // Ohne Konto gibt es nur 5 Dateien am Tag.
+        val tries = if (store.user.value.openSubtitlesUser.isBlank()) 2 else 3
+        class Candidate(val number: Int, val file: java.io.File, val source: String, val text: String, val fit: TrackAlign.Fit)
+        var best: Candidate? = null
+        var file = found
+        var content = text
+        for (number in first until first + tries) {
+            if (number > first) {
+                subtitleBusy = "Die Datei passt nicht zum Film, die nächste wird geprüft …"
+                file = try {
+                    another(number)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    break
+                } finally {
+                    subtitleBusy = null
+                }
+                content = withContext(Dispatchers.IO) { file.file.readText() }
+            }
+            val fit = withContext(Dispatchers.Default) { TrackAlign.fit(texts, SubtitleFiles.cues(content).map { it.first }) } ?: break
+            de.ayutv.desktop.Log.info("Untertitel $language, Datei ${number + 1}: passt zu ${fit.percent} % zur Spur des Films")
+            if (best == null || fit.percent > best.fit.percent) best = Candidate(number, file.file, file.source, content, fit)
+            if (fit.sure) break
+        }
+        if ((playing as? Playback.Vod)?.key != vod.key) return true
+        val chosen = best?.takeIf { it.fit.usable } ?: return false
+        val shown = java.io.File(chosen.file.parentFile, chosen.file.nameWithoutExtension + ".sync.srt")
+        val aligned = SubtitleFiles.aligned(chosen.text, chosen.fit.timing!!)
+        withContext(Dispatchers.IO) { shown.writeText(aligned) }
+        subtitleVariant = chosen.number
+        showFile(language, shown, aligned)
+        chosen.fit.global?.let { rememberTiming(vod, it, language) }
+        subtitleSync = "An den Untertiteln des Films ausgerichtet, passt zu ${chosen.fit.percent} %"
+        toast("Untertitel eingeblendet (${chosen.source}) und am Film ausgerichtet – passt zu ${chosen.fit.percent} %.")
+        return true
+    }
+
+    /** Zeiten der eigenen Untertitel des laufenden Films. Öffnet er gerade erst, kurz darauf warten. */
+    private suspend fun filmTexts(vod: Playback.Vod): List<de.ayutv.player.dna.engine.TextIndex> {
+        // Läuft der Film auf einem Fernseher, steht der Player hier noch beim vorigen.
+        if (playerKey != vod.key) return emptyList()
+        repeat(100) {
+            if (player.textIndexes.isNotEmpty() || player.hasFrame || player.error != null) return player.textIndexes
+            delay(100)
+        }
+        return player.textIndexes
+    }
+
+    private fun rememberTiming(vod: Playback.Vod, timing: SubtitleTiming, language: String) {
+        val mark = TimingMark(timing.ratio, timing.offsetMs, language, subtitleVariant)
+        store.updateUser { it.copy(subtitleTimings = it.subtitleTimings + (vod.key to mark)) }
     }
 
     /** Untertitel-Suche läuft (Text für die Anzeige im Player). */
@@ -1177,7 +1258,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                 if (now != null && kotlin.math.abs(timing.toVideo(position) - now.toVideo(position)) < 400) continue
                 showSubtitles(vod, language, file, text, timing)
                 applied = timing
-                store.updateUser { it.copy(subtitleTimings = it.subtitleTimings + (vod.key to TimingMark(timing.ratio, timing.offsetMs))) }
+                rememberTiming(vod, timing, language)
                 val shift = "%+.1f s".format(java.util.Locale.GERMAN, timing.offsetMs / 1000.0) + if (timing.ratio != 1.0) ", Bildrate angepasst" else ""
                 subtitleSync = "Am Ton ausgerichtet ($shift)"
                 toast("Untertitel am Ton ausgerichtet ($shift)")

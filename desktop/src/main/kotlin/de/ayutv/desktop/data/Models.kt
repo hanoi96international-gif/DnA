@@ -103,8 +103,9 @@ data class ProxySettings(
     val password2: String = "",
 )
 
+/** Ausrichtung der Untertitel eines Films: gilt für die Datei Nr. [variant] in [language] (null = vor 0.74.8 gemerkt, unbekannt). */
 @Serializable
-data class TimingMark(val ratio: Double, val offsetMs: Long)
+data class TimingMark(val ratio: Double, val offsetMs: Long, val language: String? = null, val variant: Int = 0)
 
 @Serializable
 data class IntroMark(val startMs: Long, val lengthMs: Long)

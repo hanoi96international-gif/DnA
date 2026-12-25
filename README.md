@@ -132,7 +132,7 @@ Im selben [Release](../../releases/latest) liegt die Windows-App (Windows 10/11,
 
 Einrichten: *Einstellungen → Sicherung übernehmen …* holt Playlists, Favoriten, eigene Gruppen und Reihenfolgen direkt vom Fire TV (Adresse aus „Einrichtung per Handy“). Alternativ eine Playlist von Hand anlegen.
 
-Untertitel (Taste L oder „💬 DE laden“ im Player) kommen von OpenSubtitles oder per DeepL übersetzt und richten sich wie auf dem Fire TV nach rund 1,5 Minuten Gespräch selbst am Ton aus (auch bei anderer Bildrate); die Ausrichtung wird je Film gemerkt.
+Untertitel (Taste L oder „💬 DE laden“ im Player) kommen von OpenSubtitles oder per DeepL übersetzt. Hat der Film eigene Untertitel, richten sie sich wie auf dem Fire TV sofort an ihnen aus, und eine Datei zu einem anderen Film wird gleich gegen die nächste getauscht; sonst geht es nach rund 1,5 Minuten Gespräch am Ton (auch bei anderer Bildrate). Die Ausrichtung wird je Film gemerkt.
 
 **Fire-TV-Fernbedienung am PC:** In Windows unter *Einstellungen → Bluetooth und Geräte → Gerät hinzufügen* koppeln (auf der Fernbedienung Home 10 Sekunden halten). DnA-TV erkennt sie selbst und belegt sie wie auf dem Fire TV: Steuerkreuz und OK (lange = Menü), Zurück, Home (Startseite), ☰ Menü, ⏯, ⏪/⏩ (gehalten schneller). Im Live-TV schaltet ▲/▼ um, OK öffnet die Senderliste, ◀ springt zum letzten Sender, ▶ zeigt Programm- und Stream-Info, ☰ Ton, Untertitel und Favorit. Solange DnA-TV vorn ist, öffnen Home und Zurück nicht den Browser und ⏯ pausiert keine andere Musik-App. *Einstellungen → Fernbedienung* zeigt, welche Taste ankommt.
 

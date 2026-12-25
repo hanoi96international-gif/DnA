@@ -124,6 +124,7 @@ sourceSets {
             "de/ayutv/player/dna/engine/DvbDecoder.kt",
             "de/ayutv/player/dna/engine/PgsImages.kt",
             "de/ayutv/player/SubtitleSync.kt",
+            "de/ayutv/player/SubtitleAlign.kt",
             "de/ayutv/data/setup/BackupCrypto.kt",
             "de/ayutv/ui/live/BlockMove.kt",
         )
