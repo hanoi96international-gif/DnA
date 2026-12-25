@@ -71,7 +71,8 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
                 Log.i(TAG, "Update-Prüfung fehlgeschlagen", it)
                 // Kurz nach dem Einschalten ist das WLAN oft noch nicht da: nicht erst in sechs Stunden wieder fragen.
                 lastCheck = now - minIntervalMs + RETRY_MS
-                _state.value = State.Failed("Keine Verbindung zu GitHub" + if (viaProxy && !direct) " über den Proxy" else "")
+                // Von selbst nachgefragt: kein Hinweis auf der Startseite, der Nutzer kann daran nichts tun.
+                _state.value = if (force) State.Failed("Keine Verbindung zu GitHub" + if (viaProxy && !direct) " über den Proxy" else "") else State.Idle
             }
         (state.value as? State.Available)?.release
     }

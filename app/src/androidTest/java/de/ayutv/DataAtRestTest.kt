@@ -41,7 +41,7 @@ class DataAtRestTest {
             check()
         } finally {
             runBlocking {
-                container.settings.update { it.copy(openSubtitlesUser = "", followedTeams = emptySet(), proxyHost = "") }
+                container.settings.update { it.copy(openSubtitlesUser = "", followedTeams = emptySet(), proxyHost = "", wipeOnClose = true) }
                 container.db.playlists().byId(PLAYLIST)?.let { container.db.playlists().delete(it.id) }
                 container.db.favorites().remove("$PLAYLIST:c:1")
             }
@@ -50,6 +50,8 @@ class DataAtRestTest {
 
     /** Alles so, wie es 0.74.9 hinterließ; dazu Werte über die App selbst. */
     private fun plant() {
+        // Sonst räumt „Spuren löschen“ (offen aus einem früheren Test) mitten in diesem hier auf. In 0.74.9 gab es das noch nicht.
+        if (runCatching { AppSettings::class.java.getDeclaredField("wipeOnClose") }.isSuccess) runBlocking { container.settings.update { it.with("wipeOnClose" to false) } }
         for (name in FILES) File(app.filesDir, name).apply { parentFile?.mkdirs() }.writeText("$WORD aus $name\n")
         File(app.cacheDir, "epg-status").mkdirs()
         File(app.cacheDir, "epg-status/$PLAYLIST.txt").writeText("$WORD Sender")

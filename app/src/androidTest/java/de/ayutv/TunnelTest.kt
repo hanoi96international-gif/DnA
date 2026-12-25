@@ -31,6 +31,7 @@ class TunnelTest {
     private fun shell(command: String) =
         ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command)).bufferedReader().readText()
 
+    private fun vpn(action: String) = shell("am start -n de.ayutv.test/de.ayutv.testvpn.SwitchActivity -a $action")
     private fun get(url: String, http: OkHttpClient = container.http) = http.newCall(Request.Builder().url(url).build()).execute().use { it.body.string() }
     private fun seen() = get("$control/seen")
     private fun change(block: (de.ayutv.data.AppSettings) -> de.ayutv.data.AppSettings) = runBlocking { container.settings.update(block) }
@@ -93,22 +94,26 @@ class TunnelTest {
             get("$control/up")
             waitFor("Server wieder da", 40) { runCatching { get("http://203.0.113.50/wieder", quick) }.getOrNull() == "10.2.0.2" }
 
-            // Das System trennt die Verbindung (eine andere VPN-App übernimmt): sperren, und danach von selbst wieder da.
-            shell("appops set ${app.packageName} ACTIVATE_VPN ignore")
-            app.stopService(android.content.Intent(app, com.wireguard.android.backend.GoBackend.VpnService::class.java))
-            waitFor("getrennt") { SecureTunnel.state.value != SecureTunnel.State.UP }
-            if (SecureTunnel.permission(app) != null) assertTrue(runCatching { get("http://203.0.113.50/getrennt", quick) }.isFailure)
-            shell("appops set ${app.packageName} ACTIVATE_VPN allow")
-            SecureTunnel.retry()
-            waitFor("wieder verbunden") { SecureTunnel.state.value == SecureTunnel.State.UP }
+            // Eine andere VPN-App übernimmt: Ihr VPN gilt, der Tunnel verdrängt es nicht wieder. Ist es aus, kommt er von selbst zurück.
+            shell("appops set de.ayutv.test ACTIVATE_VPN allow")
+            vpn("AN")
+            waitFor("anderes VPN gilt") { SecureTunnel.state.value == SecureTunnel.State.OTHER }
+            repeat(3) {
+                assertEquals("nicht durch das andere VPN", "10.9.0.2", get("http://203.0.113.50/anderes", quick))
+                SecureTunnel.retry()
+                Thread.sleep(1_500)
+            }
+            vpn("AUS")
+            waitFor("wieder verbunden", 30) { SecureTunnel.state.value == SecureTunnel.State.UP }
             assertEquals("10.2.0.2", get("http://203.0.113.50/zurueck"))
-            assertFalse("getrennt" in seen())
+            assertFalse("anderes" in seen())
 
             // Bericht: Stand ja, Schlüssel und Server nein.
             val report = runBlocking { de.ayutv.data.Diagnostics.registerNames(container); de.ayutv.data.Diagnostics.build(app, container, short = true) }
             assertTrue("VPN-Tunnel: An" in report)
             assertTrue(file!!.lines().filter { "=" in it }.map { it.substringAfter("= ") }.filter { it.length > 20 }.none { it in report })
         } finally {
+            vpn("AUS")
             change { it.copy(tunnelOn = false, tunnelConfig = "", proxyMode = ProxyMode.OFF, proxyHost = "", proxyPort = 0) }
             waitFor("aus") { SecureTunnel.state.value == SecureTunnel.State.OFF }
             assertNull(app.getSystemService(android.net.ConnectivityManager::class.java).run { getNetworkCapabilities(activeNetwork) }

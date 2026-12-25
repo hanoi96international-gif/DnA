@@ -49,6 +49,8 @@ object SecureTunnel : AppProxy.Gate, Tunnel {
         PERMISSION("Erlaubnis fehlt"),
         SILENT("VPN-Server antwortet nicht"),
         FAILED("Fehler"),
+        /** Android lässt nur ein VPN zu. Läuft schon eines (oder schaltet der Nutzer eines ein), gilt das, statt es zu verdrängen. */
+        OTHER("Anderes VPN läuft"),
     }
 
     val state = MutableStateFlow(State.OFF)
@@ -79,10 +81,11 @@ object SecureTunnel : AppProxy.Gate, Tunnel {
         if (newState != Tunnel.State.DOWN) return
         up = false
         if (required && state.value == State.UP) {
-            // Eine andere VPN-App hat übernommen, oder jemand hat die Verbindung in den Einstellungen des Geräts getrennt.
-            state.value = if (permission(context) != null) State.PERMISSION else State.CONNECTING
+            // Eine andere VPN-App hat übernommen, oder jemand hat die Verbindung in den Einstellungen des Geräts getrennt. Erst abwarten,
+            // welches von beiden: Schon die Frage nach der Erlaubnis nähme dem anderen VPN die Verbindung wieder weg.
+            state.value = State.CONNECTING
             Log.w(TAG, "Tunnel vom System beendet")
-            if (state.value == State.CONNECTING) scope.launch { delay(1_000); start() }
+            scope.launch { delay(3_000); start() }
         }
     }
 
@@ -112,9 +115,13 @@ object SecureTunnel : AppProxy.Gate, Tunnel {
     /** Frage des Systems, ob die App ein VPN aufbauen darf (einmalig); null = schon erlaubt. */
     fun permission(context: Context): Intent? = runCatching { GoBackend.VpnService.prepare(context) }.getOrNull()
 
+    /** Läuft ein VPN, das nicht unseres ist? Es verschlüsselt DnA-TV genauso. */
+    private fun otherVpn(): Boolean = !up && DeviceVpn.active.value && addresses.none(DeviceVpn::covers)
+
     override fun awaitUp(timeoutMs: Long): Boolean {
-        if (up) return true
+        if (up || state.value == State.OTHER && DeviceVpn.active.value) return true
         if (state.value != State.CONNECTING) retry()
+        if (state.value == State.OTHER) state.value = State.CONNECTING // es ist gerade ausgefallen, der eigene Tunnel kommt
         return runBlocking { withTimeoutOrNull(timeoutMs) { state.first { it != State.CONNECTING } } } != null && up
     }
 
@@ -126,7 +133,8 @@ object SecureTunnel : AppProxy.Gate, Tunnel {
         }
     }.getOrDefault(false)
 
-    override fun covers(local: InetAddress?): Boolean = up && local != null && local in addresses
+    override fun covers(local: InetAddress?): Boolean =
+        if (state.value == State.OTHER) DeviceVpn.covers(local) else up && local != null && local in addresses
 
     override val problem: String
         get() = "VPN-Tunnel: ${if (state.value == State.UP) "gerade unterbrochen" else state.value.label}. Ohne ihn geht nichts hinaus (Einstellungen → Netz & Daten)"
@@ -145,6 +153,14 @@ object SecureTunnel : AppProxy.Gate, Tunnel {
                     detail = ""
                     state.value = State.OFF
                     changed()
+                    return@withLock
+                }
+                if (otherVpn()) {
+                    if (state.value != State.OTHER) {
+                        Log.i(TAG, "Ein anderes VPN läuft, das gilt")
+                        state.value = State.OTHER
+                        changed()
+                    }
                     return@withLock
                 }
                 if (permission(context) != null) {
@@ -167,6 +183,9 @@ object SecureTunnel : AppProxy.Gate, Tunnel {
                     if (System.currentTimeMillis() > until) throw java.io.IOException("Android leitet die Verbindung nicht um")
                     delay(20)
                 }
+                // Gleich danach beendet Android alle Verbindungen der App, auch ganz neue. Erst wenn es das neue Netz meldet, ist das vorbei.
+                val settled = System.currentTimeMillis() + 3_000
+                while (addresses.none(DeviceVpn::covers) && System.currentTimeMillis() < settled) delay(20)
                 up = true
                 running = text
                 detail = ""
@@ -212,6 +231,7 @@ object SecureTunnel : AppProxy.Gate, Tunnel {
         !required -> "Aus"
         detail.isNotEmpty() -> "${state.value.label}: $detail"
         state.value == State.UP -> "An, alles läuft verschlüsselt durch den Tunnel"
+        state.value == State.OTHER -> "Ein anderes VPN läuft und verschlüsselt auch DnA-TV. Der Tunnel übernimmt, sobald es aus ist"
         else -> "${state.value.label}, bis dahin ist die Verbindung gesperrt"
     }
 

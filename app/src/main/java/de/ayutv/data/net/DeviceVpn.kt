@@ -118,7 +118,7 @@ object DeviceVpn : AppProxy.Gate {
 
     val active: MutableStateFlow<Boolean> get() = watch.active
     /** Läuft ein fremdes VPN (nicht der eigene Tunnel)? */
-    val foreign: Boolean get() = watch.active.value && SecureTunnel.state.value == SecureTunnel.State.OFF
+    val foreign: Boolean get() = watch.active.value && SecureTunnel.state.value.let { it == SecureTunnel.State.OFF || it == SecureTunnel.State.OTHER }
     /** Sperre greift gerade: für den Hinweis auf der Startseite. */
     val blocking = MutableStateFlow(false)
 
@@ -162,6 +162,8 @@ object DeviceVpn : AppProxy.Gate {
             back(goneMs > 15_000)
         } else {
             interruptions++
+            // Der eigene Tunnel hatte dem anderen VPN den Vortritt gelassen: jetzt ist er dran.
+            if (SecureTunnel.state.value == SecureTunnel.State.OTHER) SecureTunnel.retry()
             Log.w("AyuVpn", if (required) "VPN weg, Verbindungen gesperrt" else "VPN weg")
         }
         show()
