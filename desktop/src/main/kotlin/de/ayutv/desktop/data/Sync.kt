@@ -1,6 +1,8 @@
 package de.ayutv.desktop.data
 
 import de.ayutv.data.parse.EpgMatcher
+import de.ayutv.data.parse.GuideChoice
+import de.ayutv.data.parse.GuidePlausibility
 import de.ayutv.data.parse.EventNames
 import de.ayutv.data.parse.EpgSources
 import de.ayutv.data.parse.M3uParser
@@ -212,16 +214,31 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
                         PlaylistType.M3U -> EpgSources.forM3u(p.epgUrl, p.url)
                     }
                 }.distinct() + if (store.user.value.publicEpg) EpgSources.PUBLIC else emptyList()
+                // Sender, deren TV-Guide eine spätere freie Quelle noch verbessern darf – wie auf dem Fire TV (siehe [GuideChoice]).
+                val grades = HashMap<String, GuideChoice.Grade>()
                 for (url in sources) {
-                    val missing = channels.filter { it.key !in guide }
-                    if (missing.isEmpty()) break
+                    val lands = EpgSources.countries(url)
+                    val missing = channels.filter {
+                        (it.key !in guide || lands != null && it.key in grades) &&
+                            (lands == null || EpgMatcher.analyse(it.name, isId = false).country in lands)
+                    }
+                    if (missing.isEmpty()) continue
                     if (!EpgSources.relevant(url, missing.map { it.name })) continue
                     _status.value = "TV-Guide: ${EpgSources.label(url)} …"
                     val part = HashMap<String, MutableList<Programme>>()
-                    runCatching { readGuide(url, missing, from, until, part) }
-                        .onSuccess {
+                    runCatching { readGuide(url, missing, from, until, part, nameFirst = lands != null) }
+                        .onSuccess { links ->
                             loaded++
-                            guide += part
+                            for (c in missing) {
+                                val shows = part[c.key] ?: continue
+                                val grade = GuideChoice.grade(
+                                    c.name, links[c.key]?.fits != false, links[c.key]?.home != false,
+                                    shows.map { GuidePlausibility.Item(it.title, it.subtitle, it.category, it.start, it.stop) }, now,
+                                )
+                                if (grades[c.key]?.let { old -> !GuideChoice.better(grade, old) } == true) continue
+                                guide[c.key] = shows
+                                if (grade.settled) grades -= c.key else grades[c.key] = grade
+                            }
                         }
                         .onFailure {
                             de.ayutv.desktop.Log.warn("TV-Guide: ${EpgSources.label(url)} nicht geladen (${it.javaClass.simpleName}: ${it.message})")
@@ -269,7 +286,14 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
         }
     }
 
-    private fun readGuide(url: String, channels: List<Channel>, from: Long, until: Long, guide: MutableMap<String, MutableList<Programme>>) {
+    /** Passt der EPG-Sender zum Namen ([fits]) und zum Land ([home]) des Senders? */
+    private class Link(val fits: Boolean, val home: Boolean)
+
+    /** Quelle [url] einlesen; Programme landen in [guide]. [nameFirst]: Der Name zählt vor der Kennung (siehe [EpgMatcher.match]). */
+    private fun readGuide(
+        url: String, channels: List<Channel>, from: Long, until: Long, guide: MutableMap<String, MutableList<Programme>>, nameFirst: Boolean = false,
+    ): Map<String, Link> {
+        val links = HashMap<String, Link>()
         val stream = open(url)
         stream.use { raw ->
             val input = if (url.endsWith(".gz")) GZIPInputStream(raw) else raw
@@ -284,7 +308,10 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
                     parser.channels.forEach { (gid, names) -> matcher.addGuideChannel(gid, names) }
                     val shifts = ArrayList<Pair<String, Pair<String, Long>>>()
                     channels.mapNotNull { c ->
-                        matcher.match(c.epgId, c.name)?.let { it to c.key } ?: run {
+                        matcher.match(c.epgId, c.name, nameFirst)?.let {
+                            links[c.key] = Link(c.epgId.isNullOrBlank() || matcher.fitsName(it, c.name), !matcher.foreign(it, c.name))
+                            it to c.key
+                        } ?: run {
                             EpgMatcher.timeShift(c.name)?.let { (hours, base) ->
                                 matcher.match(null, base)?.let { shifts += it to (c.key to hours * 3_600_000L) }
                             }
@@ -306,6 +333,7 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
                 }
             }
         }
+        return links
     }
 
     private fun open(url: String): InputStream {

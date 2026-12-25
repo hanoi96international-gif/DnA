@@ -3116,15 +3116,7 @@ class DnaEngineCore(
          * mehreren Schlüsselbildern, folgte Sprung auf Sprung; lag das nächste weit voraus, stand das Bild bis dahin.
          */
         private fun keyframeTarget(nowUs: Long): Long = synchronized(lock) {
-            val limit = nowUs + SKIP_AHEAD_US
-            var target = Long.MIN_VALUE
-            for (s in videoQueue) {
-                if (!s.keyframe) continue
-                if (target != Long.MIN_VALUE && s.timeUs > limit) break
-                target = s.timeUs
-                if (s.timeUs > limit) break
-            }
-            target
+            KeyTarget.pick(videoQueue.asSequence().filter { it.keyframe }.map { it.timeUs }, nowUs, SKIP_AHEAD_US, CATCH_UP_US)
         }
 
         fun release() {

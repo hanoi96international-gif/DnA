@@ -116,7 +116,12 @@ class Mp4Demuxer(
         }
         val shown = table.timesUs.indices.filter { table.sizes[it] > empty }
         if (!fragmented && TextIndex.signsOnly(shown.size, durationUs)) table.track = table.track.asForced()
-        return TextIndex.of(table.track, LongArray(shown.size) { table.timesUs[shown[it]] }, LongArray(shown.size), durationUs)
+        // Jede Probe steht bis zur nächsten (oder bis zur Pause dahinter).
+        val times = table.timesUs
+        return TextIndex.of(
+            table.track, LongArray(shown.size) { times[shown[it]] },
+            LongArray(shown.size) { i -> times.getOrNull(shown[i] + 1)?.let { it - times[shown[i]] } ?: 0L }, durationUs,
+        )
     }
 
     /**

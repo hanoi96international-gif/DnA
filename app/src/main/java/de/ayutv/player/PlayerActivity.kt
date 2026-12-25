@@ -127,6 +127,11 @@ class PlayerActivity : ComponentActivity() {
     private var pendingShift: Long? = null
     private var shiftJob: Job? = null
     private var lastShiftAt = 0L
+    /** Eine Taste zum Spulen oder Umschalten wird gerade gehalten (sie wiederholt sich), zuletzt gesehen um [heldSeenAt]. */
+    private var keyHeld = false
+    private var heldSeenAt = 0L
+    /** Kam das Loslassen nicht an (Fenster gewechselt), gilt sie nach einer Weile ohne Wiederholung als losgelassen. */
+    private val holding: Boolean get() = keyHeld && SystemClock.elapsedRealtime() - heldSeenAt < HOLD_LOST_MS
 
     /** Kennung des gerade gewählten Streams (Film/Folge oder Sender). */
     private fun streamKey(): String? = vod?.key ?: playing?.key
@@ -311,6 +316,9 @@ class PlayerActivity : ComponentActivity() {
     /** Wie gut die geladene Datei zur Spur des Films passt, in Prozent (null = noch nicht gemessen). */
     var matchPercent by mutableStateOf<Int?>(null); private set
     private var elasticJob: Job? = null
+    private var sparseJob: Job? = null
+    /** Lage aus den wenigen Einblendungen für fremdsprachige Stellen ([SparseAlign]), null = (noch) keine. Je Datei nur einmal. */
+    private var sparseTiming: SubtitleTiming? = null
     /** Sprachen, für die schon weitere Dateien verglichen wurden (je Film einmal, das kostet Downloads). */
     private val comparedLanguages = HashSet<String>()
     private var pcmForSpeechTried = false
@@ -635,7 +643,7 @@ class PlayerActivity : ComponentActivity() {
             processors = processors,
         )
         dna.textSink = { format, timeUs, durationUs, cues -> store.add(format, timeUs, durationUs, cues) }
-        dna.textIndexSink = { format, startsUs, sure -> store.setIndex(format, startsUs, sure) }
+        dna.textIndexSink = { format, text -> store.setIndex(format, text.startsUs, text.shownUs, text.sure) }
         dna.onDrop = { reason -> liveDrops.add(reason) }
         dna.onStreamService = ::onStreamService
         dna.onReplay = { text ->
@@ -779,7 +787,7 @@ class PlayerActivity : ComponentActivity() {
         val oldest = now - ts.rewindableMs
         if (wanted < oldest) showNotice("Weiter zurück geht nicht – Anfang des Zwischenspeichers", 3_000)
         val target = wanted.coerceAtLeast(oldest + 1_000).coerceAtMost(now)
-        val burst = now - lastShiftAt < ZAP_BURST_MS
+        val burst = holding || now - lastShiftAt < ZAP_BURST_MS
         lastShiftAt = now
         if (!burst && shiftJob == null) {
             dnaJumpTo(p, target)
@@ -791,10 +799,20 @@ class PlayerActivity : ComponentActivity() {
         updateTimeshiftState(p)
         shiftJob?.cancel()
         shiftJob = lifecycleScope.launch {
-            delay(SHIFT_COMMIT_MS)
+            awaitRelease(SHIFT_COMMIT_MS)
             // Inzwischen umgeschaltet: Das Ziel gehörte zum vorigen Sender.
             if (dnaTimeshift === ts) commitShift() else dropShift()
         }
+    }
+
+    /**
+     * Springen und umschalten erst [settleMs] nach dem letzten Druck, und solange die Taste gehalten wird, gar nicht: Auf einem
+     * beschäftigten Gerät kommen ihre Wiederholungen weiter auseinander, und jede öffnete den Stream neu – mit neuem Decoder und beim
+     * Umschalten neuer Verbindung (gebremster Test 25.12.: neunmal in 1,5 s).
+     */
+    private suspend fun awaitRelease(settleMs: Long) {
+        delay(settleMs)
+        while (holding) delay(50)
     }
 
     /** Gesammelte Sprünge im Zwischenspeicher jetzt ausführen. */
@@ -2128,7 +2146,7 @@ class PlayerActivity : ComponentActivity() {
         val index = list.indexOfFirst { it.key == from.key }.coerceAtLeast(0)
         val target = list[Math.floorMod(index + step, list.size)]
         val now = SystemClock.elapsedRealtime()
-        val burst = now - lastZapAt < ZAP_BURST_MS
+        val burst = holding || now - lastZapAt < ZAP_BURST_MS
         lastZapAt = now
         if (!burst && zapJob == null) {
             playChannel(target)
@@ -2138,7 +2156,7 @@ class PlayerActivity : ComponentActivity() {
         previewChannel(target)
         zapJob?.cancel()
         zapJob = lifecycleScope.launch {
-            delay(ZAP_COMMIT_MS)
+            awaitRelease(ZAP_COMMIT_MS)
             zapJob = null
             zapTarget = null
             playChannel(target)
@@ -2492,13 +2510,10 @@ class PlayerActivity : ComponentActivity() {
 
     /**
      * Untertitel in [language] einschalten, ohne dass etwas eingerichtet sein muss. Reihenfolge:
-     * 1. eingebettete Spur in der Sprache, 2. eine vollständige eingebettete Spur übersetzen (auch
-     * Bild-Untertitel, per Texterkennung; immer zeitgenau, auf jedem Gerät), nur ohne solche Spur:
-     * 3. gespeicherte Datei oder OpenSubtitles (automatisch ausgerichtet), 4. erzwungene eingebettete
-     * Untertitel übersetzen, 5. eine Online-Vorlage vorausschauend übersetzen, 6. ehrlich sagen, woran es fehlt.
-     */
-    /**
-     * Untertitel in [language]. [via]: von Hand gewählte Quelle ([PlayerMemory.SOURCE_FILE] = OpenSubtitles,
+     * 1. eingebettete Spur in der Sprache, 2. gespeicherte Datei oder OpenSubtitles (automatisch ausgerichtet),
+     * 3. nur wenn es dort nichts Passendes gibt, eine vollständige eingebettete Spur übersetzen (DeepL bzw. Gerät; auch
+     * Bild-Untertitel, per Texterkennung), 4. erzwungene eingebettete Untertitel übersetzen, 5. eine Online-Vorlage
+     * vorausschauend übersetzen, 6. ehrlich sagen, woran es fehlt. [via]: von Hand gewählte Quelle ([PlayerMemory.SOURCE_FILE] = OpenSubtitles,
      * [PlayerMemory.SOURCE_TRANSLATE] = Spur des Films übersetzen), wird je Film bzw. Serie gemerkt.
      */
     fun loadSubtitles(language: String, via: String? = null) {
@@ -2507,7 +2522,6 @@ class PlayerActivity : ComponentActivity() {
         if (request != null && via != null) memoryKey()?.let { container.playerMemory.setSubtitleSource(it, via) }
         // Von Hand geholt, bevor die Automatik an der Reihe war: Sie finge sonst mitten in der Suche noch einmal von vorn an.
         if (request != null) autoSubtitleTried = true
-        backgroundCheck = null
         val chosen = via ?: memoryKey()?.let { container.playerMemory.subtitleSource(it) }
         val decided = request?.let { container.playerMemory.subtitleSource(PlayerMemory.autoKey(it.key)) }
         languagePicker = false
@@ -2566,30 +2580,15 @@ class PlayerActivity : ComponentActivity() {
                 }.getOrNull()
                 // Für den Kurzbericht: Wie lange Suche und Download gedauert haben.
                 subLog("Suche ${if (found != null) "fertig (${found.source})" else "ohne Treffer"} nach ${SystemClock.elapsedRealtime() - subtitleSearchStartedAt} ms")
-                // Der Film hat eine eigene vollständige Spur und die gefundene Datei passt nicht nachweislich genau zu dieser
-                // Filmdatei (nur nach Titel gefunden): gleich die Spur übersetzen – sie ist immer zeitgenau, die Untertitel
-                // sind in Sekunden da. Früher wurde erst die Datei bis zu zwei Minuten lang am Film geprüft und erst dann
-                // gewechselt (bei Sprachen wie Indonesisch passt sie meist nicht). Die Datei bleibt im Menü wählbar.
-                if (found != null && embeddedSource != null && chosen == null && decided != PlayerMemory.SOURCE_FILE &&
-                    found.source == SubtitleRepository.Source.TITLE
-                ) {
+                // Der Film hat eine eigene Spur, die sich übersetzen ließe, und die Datei wurde nur nach dem Titel gefunden: Kennt die App
+                // schon die Zeiten der Spur, steht sofort fest, ob sie passt – dann gleich Zeile für Zeile ausgerichtet zeigen. Sonst zeigt
+                // sie der Player trotzdem zuerst (Wunsch vom 25.12.: OpenSubtitles immer vor DeepL) und wechselt erst zur Übersetzung,
+                // wenn weder diese noch ein anderer Treffer zur Spur passt ([decideSource]). Bis 0.74.8 lief zuerst die Übersetzung.
+                if (found != null && embeddedSource != null && chosen == null && found.source == SubtitleRepository.Source.TITLE) {
                     subtitleFiles[language] = found.file
                     loadedLanguages = subtitleFiles.keys.toList()
                     val cues = withContext(Dispatchers.IO) { parseCues(found.file) }
-                    // Kennt die App schon die Zeiten der Spur im ganzen Film (Verzeichnis der Datei), steht sofort fest, ob die
-                    // gefundene Datei passt: Dann gleich diese (menschlich übersetzt) zeigen, Zeile für Zeile ausgerichtet.
                     if (cues.isNotEmpty() && adoptIfFitting(language, cues)) return@launch
-                    if (isSideTrack(embedded?.referenceStarts().orEmpty().size, cues.size)) {
-                        subLog("Die Spur des Films zeigt nur Schilder oder Lieder – nehme die Datei von OpenSubtitles")
-                        attachLoaded(language, found)
-                        return@launch
-                    }
-                    subLog("OpenSubtitles nur nach Titel gefunden – übersetze sofort die Spur des Films (zeitgenau)")
-                    startLiveTranslation(language, embeddedSource, preroll = true)
-                    // Die Datei im Hintergrund an der Spur prüfen: Passt sie doch noch, wird gewechselt.
-                    if (cues.isNotEmpty()) startBackgroundCheck(BackgroundCheck(language, cues))
-                    subtitleStatus = "Übersetze die Untertitel des Films (zeitgenau) – Datei von OpenSubtitles im Menü wählbar"
-                    return@launch
                 }
                 if (found != null) {
                     autoSwitchNext = embeddedSource != null && chosen != PlayerMemory.SOURCE_FILE
@@ -2864,8 +2863,8 @@ class PlayerActivity : ComponentActivity() {
     /**
      * TV-Guide gegen die Sendung im Strom prüfen (kurz nach dem Umschalten, einmal je Sendung). Passt er nicht, zeigt aber
      * genau ein anderer Eintrag derselben Senderfamilie diese Sendung ([de.ayutv.data.parse.StreamGuideCheck]): dorthin
-     * umziehen – sofort für diesen Sender und seine Fassungen mit demselben falschen Programm, und als Zuordnung für die
-     * nächsten Ladevorgänge. Von Hand zugeordnete Sender bleiben, wie sie sind.
+     * umziehen – sofort für diesen Sender und seine Fassungen mit demselben falschen Programm, und für die nächsten Ladevorgänge,
+     * wenn es sich bestätigt ([de.ayutv.data.parse.StreamEvidence]). Von Hand zugeordnete Sender bleiben, wie sie sind.
      */
     private fun scheduleGuideCheck() {
         val channel = playing ?: return
@@ -2913,6 +2912,7 @@ class PlayerActivity : ComponentActivity() {
             when (result) {
                 de.ayutv.data.parse.StreamGuideCheck.Fits -> {
                     guideCheckNote = "TV-Guide passt"
+                    container.epgOverrides.confirm(channel.key, ownStorage)
                     de.ayutv.player.dna.engine.DnaLog.i(TAG, "$log – passt")
                     null
                 }
@@ -2933,8 +2933,9 @@ class PlayerActivity : ComponentActivity() {
                         it.id == channel.id || (variant != null && it.epgId == channel.epgId && de.ayutv.data.parse.ChannelVariants.key(it.name) == variant)
                     }
                     db.runInTransaction(Runnable { targets.forEach { db.channels().setEpgId(it.id, result.storage) } })
-                    // Für die nächsten Ladevorgänge merken – nur eine Kennung des TV-Guides selbst taugt als Zuordnung.
-                    if (guide.any { it.id == result.storage }) container.epgOverrides.set(channel.key, result.storage)
+                    // Vormerken; für die nächsten Ladevorgänge gilt es, wenn eine zweite Sendung dasselbe zeigt. Nur eine Kennung des
+                    // TV-Guides selbst taugt als Zuordnung.
+                    if (guide.any { it.id == result.storage }) container.epgOverrides.learn(channel.key, result.storage, event.title)
                     guideCheckNote = "TV-Guide angepasst"
                     de.ayutv.player.dna.engine.DnaLog.i(TAG, "$log – umgezogen auf ${result.storage} (${targets.size} Fassung(en))")
                     container.content.channel(channel.key)
@@ -3483,6 +3484,8 @@ class PlayerActivity : ComponentActivity() {
         externalJob = null
         elasticJob?.cancel()
         elasticJob = null
+        sparseJob?.cancel()
+        sparseJob = null
         elasticTiming = null
         elasticFromSpeech = false
         matchPercent = null
@@ -3588,6 +3591,7 @@ class PlayerActivity : ComponentActivity() {
         selectSyncReference()
         startSpeechSync()
         startElasticSync(language, cues)
+        startSparseSync(language, cues)
         if (!externalExact) loadHashReference(language)
         if (!subtitleAutoSynced && !externalExact) adoptTimingFromOtherLanguage(language, cues)
         externalJob?.cancel()
@@ -3658,6 +3662,58 @@ class PlayerActivity : ComponentActivity() {
             subLog("Ausrichtung von ${Languages.label(other)} übernommen: ${found.timing}")
             applyFit(found.timing, bySpeech = false, toleranceMs = 0)
             speechSyncInfo = "Von den schon ausgerichteten Untertiteln (${Languages.label(other)}) übernommen, wird am Ton nachgeprüft"
+        }
+    }
+
+    /**
+     * Der Film hat nur Einblendungen für fremdsprachige Stellen, Schilder oder Lieder: An den wenigen lässt sich nicht Zeile für Zeile
+     * ausrichten, für den Versatz genügen aber oft schon drei ([SparseAlign]). Reichen sie allein nicht, zählt der bis dahin gehörte Ton
+     * dazu – zusammen steht die Lage viel früher fest als am Ton allein. [startSpeechSync] prüft sie danach weiter nach.
+     */
+    private fun startSparseSync(language: String, cues: List<TimedCue>) {
+        sparseJob?.cancel()
+        sparseTiming = null
+        if (vod == null) return
+        val lines = cues.map { it.start to it.end }
+        sparseJob = lifecycleScope.launch {
+            var shown = emptyList<SparseAlign.Shown>()
+            var align: SparseAlign? = null
+            var lastHeard = 0
+            // Erst den Aufrufer fertig werden lassen (siehe [startElasticSync]).
+            yield()
+            while (isActive && externalLanguage == language) {
+                val store = embedded
+                val open = !subtitleAutoSynced && !externalExact && !manualSync && !syncedByReference && sparseTiming == null
+                if (open && store != null && timingReferences().size < SubtitleSync.MIN_REFERENCES) {
+                    val position = player?.currentPosition ?: 0L
+                    val heard = if (heat.hot) 0 else speechSeconds()
+                    val fit = speechWork {
+                        val now = store.sparseReferences()
+                        val more = now != shown
+                        if (more) {
+                            shown = now
+                            align = SparseAlign(now, lines).takeIf { it.usable }
+                        }
+                        val few = align
+                        if (few == null || !more && heard < lastHeard + SPARSE_MORE_SECONDS) null else {
+                            val voice = if (heard < SPARSE_MIN_SECONDS) null else {
+                                lastHeard = heard
+                                SpeechSync.voiceScores(speechSignal(position - SPEECH_WINDOW_MS, position + SPEECH_AHEAD_MS), lines, SPARSE_MIN_SECONDS)
+                            }
+                            few.fit(position, voice)
+                        }
+                    }
+                    if (externalLanguage != language) break
+                    if (fit != null && !subtitleAutoSynced && !manualSync && !syncedByReference) {
+                        sparseTiming = fit.timing
+                        subLog("An den wenigen Einblendungen des Films ausgerichtet: ${fit.timing}, ${fit.matched} von ${fit.references} haben eine Zeile" +
+                            if (lastHeard > 0) ", dazu $lastHeard s Ton" else "")
+                        applyFit(fit.timing, bySpeech = false, toleranceMs = 0)
+                        speechSyncInfo = "An den wenigen Einblendungen des Films ausgerichtet, wird am Ton nachgeprüft"
+                    }
+                }
+                delay(SPARSE_CHECK_MS)
+            }
         }
     }
 
@@ -3776,7 +3832,7 @@ class PlayerActivity : ComponentActivity() {
     /**
      * Passt die geladene Datei? Klar daneben (unter [EARLY_MISS_PERCENT] bei den ersten Einblendungen) oder nach
      * [DECIDE_REFERENCES] Einblendungen unter [FIT_PERCENT]: erst weitere Dateien vergleichen, dann auf die Übersetzung
-     * der Spur des Films wechseln (nur mit DeepL: auf dem Gerät wäre sie zu langsam). true = Datei gewechselt.
+     * der Spur des Films wechseln (auf dem Gerät, langsamer, nur bei einer klar falschen Datei). true = Datei gewechselt.
      */
     private suspend fun decideSource(language: String, references: List<Long>, verdict: Boolean): Boolean {
         val percent = matchPercent ?: 0
@@ -3803,11 +3859,11 @@ class PlayerActivity : ComponentActivity() {
         }
         if (externalLanguage != language) return true
         sourceDecided = true
-        if (!onlineTranslation(language) || bestTranslationSource(allowForced = false) == null) {
-            subLog("OpenSubtitles passt nur $percent %, keine schnelle Übersetzung – bleibt")
+        val best = matchPercent ?: percent
+        if (bestTranslationSource(allowForced = false) == null || !onlineTranslation(language) && best >= EARLY_MISS_PERCENT) {
+            subLog("OpenSubtitles passt nur $best %, keine schnelle Übersetzung – bleibt")
             return false
         }
-        val best = matchPercent ?: percent
         subLog("OpenSubtitles passt nur $best % (${references.size} Einblendungen) – wechsle zur Übersetzung der Spur")
         lifecycleScope.launch { switchToTranslation(language, best) }
         return true
@@ -3870,15 +3926,14 @@ class PlayerActivity : ComponentActivity() {
     }
 
     /**
-     * Bis zu zwei weitere Dateien derselben Suche laden und an der Spur messen; true, wenn eine übernommen wurde. [background]: Bis
-     * dahin läuft die Übersetzung der Spur. Nur eine klar passende Datei löst sie ab.
+     * Bis zu zwei weitere Dateien derselben Suche laden und an der Spur messen; true, wenn eine übernommen wurde.
      */
-    private suspend fun compareCandidates(language: String, references: List<Long>, current: Int, background: BackgroundCheck? = null): Boolean {
+    private suspend fun compareCandidates(language: String, references: List<Long>, current: Int): Boolean {
         val request = vod ?: return false
         val wanted = de.ayutv.data.repo.OpenSubtitlesQuota.candidatesPerFilm - 1
-        fun stillAsked() = if (background == null) externalLanguage == language else backgroundCheck === background && liveTranslateTarget == language
+        fun stillAsked() = externalLanguage == language
         if (wanted <= 0 || !stillAsked() || !container.subtitles.hasAlternatives(request.key, language)) return false
-        if (background == null) speechSyncInfo = "Vergleiche weitere Untertitel-Dateien ${if (hasHashReference) "mit einer zeitgenauen Datei" else "mit der Spur des Films"} …"
+        speechSyncInfo = "Vergleiche weitere Untertitel-Dateien ${if (hasHashReference) "mit einer zeitgenauen Datei" else "mit der Spur des Films"} …"
         // Alle weiteren Treffer gleichzeitig laden und gleichzeitig vergleichen (früher eine nach der anderen).
         val alternatives = container.subtitles.downloadAlternatives(request.key, language, settings, filmInfo(), wanted)
         if (alternatives.isEmpty()) return false
@@ -3894,7 +3949,7 @@ class PlayerActivity : ComponentActivity() {
             }
         }
         scored.forEach { subLog("Weitere Datei „${it.alternative.release}“ passt zu ${it.percent} % (bisher $current %)") }
-        val needed = if (background == null) maxOf(ELASTIC_MIN_PERCENT, current + 10) else fitPercent(references.size)
+        val needed = maxOf(ELASTIC_MIN_PERCENT, current + 10)
         val best = scored.filter { it.result != null && it.percent >= needed }.maxByOrNull { it.percent }
         scored.filter { it !== best }.forEach { container.subtitles.dropAlternative(it.alternative) }
         if (best == null || !stillAsked()) {
@@ -3903,12 +3958,6 @@ class PlayerActivity : ComponentActivity() {
         }
         val file = container.subtitles.adoptAlternative(request.key, language, best.alternative)
         subtitleFiles[language] = file
-        if (background != null) {
-            backgroundCheck = null
-            stopLiveTranslation()
-            adoptAligned(language, best.cues, best.global, best.result!!, best.percent)
-            return true
-        }
         beginExternal(language, best.cues, null)
         elasticTiming = best.result!!.timing
         best.global?.let { subtitleTiming = it }
@@ -3947,6 +3996,7 @@ class PlayerActivity : ComponentActivity() {
             syncedByReference -> "✓ Untertitel $referenceName ausgerichtet"
             externalExact -> "✓ Untertitel passen genau zu dieser Datei"
             subtitleAutoSynced && syncedBySpeech -> "✓ Untertitel am Ton ausgerichtet ($subtitleShiftLabel)"
+            subtitleAutoSynced && sparseTiming == subtitleTiming -> "✓ Untertitel an den wenigen Einblendungen des Films ausgerichtet ($subtitleShiftLabel)"
             subtitleAutoSynced -> "✓ Untertitel: gespeicherte Ausrichtung ($subtitleShiftLabel)"
             else -> "◌ Untertitel noch nicht geprüft" + (info?.let { " – $it" } ?: "") + ". Passt es nicht: ☰ → Untertitel-Zeit einstellen"
         }
@@ -4103,6 +4153,11 @@ class PlayerActivity : ComponentActivity() {
         referenceShowing = showing
         val p = player ?: return
         if (!begins || SystemClock.elapsedRealtime() < ignoreReferenceUntil) return
+        // Nur fremdsprachige Stellen, Schilder oder Lieder: kein Takt, an dem eine Datei als falsch gelten könnte. Früher wurde nach 60
+        // solchen Einblendungen die richtige verworfen. Sie zählen in [startSparseSync].
+        if (textTracks().any { (g, i) -> g.isTrackSelected(i) && g.getTrackFormat(i).isForcedSubtitle() } ||
+            isSideTrack(embedded?.referenceStarts().orEmpty().size, externalCues.size)
+        ) return
         val position = p.currentPosition
         val time = (cueGroup.presentationTimeUs / 1000).takeIf { cueGroup.presentationTimeUs != C.TIME_UNSET && abs(it - position) < 3_000 } ?: position
         if (referenceStarts.isNotEmpty() && abs(referenceStarts.last() - time) < 300) return
@@ -4554,7 +4609,17 @@ class PlayerActivity : ComponentActivity() {
             val others = evaluations.drop(1)
             if (files.size == others.size) speechWork { SpeechSync.pickFitting(signal, files, others) } else null
         }
-        val best = clear ?: fitting?.let { it.first + 1 }
+        // Auch am Ton allein keine: Passt eine zu den wenigen Einblendungen des Films (fremdsprachige Stellen) und dem Ton zusammen?
+        val sparse = if (clear != null || fitting != null || timingReferences().size >= SubtitleSync.MIN_REFERENCES) null else embedded?.let { store ->
+            val files = alternatives.map { (_, cues) -> cues.map { it.start to it.end } }
+            speechWork {
+                val shown = store.sparseReferences()
+                if (shown.size < SparseAlign.MIN_REFERENCES) null else files.mapIndexedNotNull { i, cues ->
+                    SparseAlign(shown, cues).fit(position, SpeechSync.voiceScores(signal, cues, SPARSE_MIN_SECONDS))?.let { i to it }
+                }.maxByOrNull { it.second.matched }
+            }
+        }
+        val best = clear ?: (fitting?.first ?: sparse?.first)?.let { it + 1 }
         val compared = alternatives.size
         // Während des Vergleichs eine andere Datei gewählt (Liste geleert): nichts übernehmen.
         if (alternatives.size != evaluations.size - 1) return false
@@ -4584,10 +4649,11 @@ class PlayerActivity : ComponentActivity() {
             return false
         }
         val (alternative, cues) = alternatives.removeAt(best - 1)
-        val timing = fitting?.second?.timing ?: evaluations[best]!!.timing
-        val quality = fitting?.let { it.second.votes / 10.0 } ?: evaluations[best]!!.z
+        val timing = fitting?.second?.timing ?: sparse?.second?.timing ?: evaluations[best]!!.timing
+        val quality = fitting?.let { it.second.votes / 10.0 } ?: evaluations[best]?.z
         dropComparedAlternatives()
-        subLog("Weitere Datei „${alternative.release}“ passt zum Ton: $timing (Güte ${"%.1f".format(Locale.ROOT, quality)})")
+        subLog("Weitere Datei „${alternative.release}“ passt zum Ton: $timing (Güte ${quality?.let { "%.1f".format(Locale.ROOT, it) } ?: "–"}" +
+            (sparse?.let { (_, fit) -> ", ${fit.matched} von ${fit.references} Einblendungen des Films" } ?: "") + ")")
         val file = container.subtitles.adoptAlternative(request.key, language, alternative)
         subtitleFiles[language] = file
         beginExternal(language, cues, null)
@@ -4680,107 +4746,6 @@ class PlayerActivity : ComponentActivity() {
 
 
     /**
-     * Gefundene OpenSubtitles-Datei, die neben der laufenden Übersetzung der Spur im Hintergrund geprüft wird
-     * (Einblendungen der Spur als Taktgeber, wie beim Abgleich geladener Dateien).
-     */
-    private class BackgroundCheck(val language: String, val cues: List<TimedCue>) {
-        val references = ArrayList<Long>()
-        var showing = false
-        var checking = false
-        /** Bei so vielen Einblendungen zuletzt geprüft. */
-        var lastChecked = 0
-        var startedAt = 0L
-    }
-    private var backgroundCheck: BackgroundCheck? = null
-
-    private var backgroundJob: Job? = null
-
-    /**
-     * Datei im Hintergrund prüfen: an den Einblendungen der Spur, die der Player schon vorausgelesen hat (bis 2,5 Minuten
-     * voraus), nicht erst an denen, die im Bild erscheinen. Früher stand die Entscheidung erst nach 20–60 gezeigten
-     * Einblendungen fest (1–3 Minuten Film), jetzt meist nach wenigen Sekunden.
-     */
-    private fun startBackgroundCheck(check: BackgroundCheck) {
-        backgroundCheck = check
-        check.startedAt = SystemClock.elapsedRealtime()
-        backgroundJob?.cancel()
-        backgroundJob = lifecycleScope.launch {
-            while (isActive && backgroundCheck === check) {
-                // Weit vorauslesen, solange geprüft wird: Dann liegen die Einblendungen der nächsten Minuten schon vor.
-                dna?.extraReadAheadUs = SUBTITLE_READ_AHEAD_US
-                maybeCheckBackground(check)
-                delay(1_000)
-            }
-            if (externalLanguage == null) dna?.extraReadAheadUs = 0L
-        }
-    }
-
-    private fun recordBackgroundReference(cueGroup: CueGroup) {
-        val check = backgroundCheck ?: return
-        val showing = cueGroup.cues.isNotEmpty()
-        val begins = showing && !check.showing
-        check.showing = showing
-        if (!begins) return
-        val p = player ?: return
-        val position = p.currentPosition
-        val time = (cueGroup.presentationTimeUs / 1000).takeIf { cueGroup.presentationTimeUs != C.TIME_UNSET && abs(it - position) < 3_000 } ?: position
-        if (check.references.isNotEmpty() && abs(check.references.last() - time) < 300) return
-        check.references += time
-        maybeCheckBackground(check)
-    }
-
-    private fun maybeCheckBackground(check: BackgroundCheck) {
-        if (check.checking || backgroundCheck !== check) return
-        // Vorausgelesene Einblendungen der Spur, sonst die gezeigten.
-        val ahead = embedded?.referenceStarts().orEmpty()
-        val references = if (ahead.size >= check.references.size) ahead else check.references.toList()
-        val n = references.size
-        if (n < DECIDE_REFERENCES || n < check.lastChecked + BACKGROUND_STEP) return
-        check.lastChecked = n
-        check.checking = true
-        val starts = check.cues.map { it.start }
-        lifecycleScope.launch {
-            val (global, result) = withContext(Dispatchers.Default) { alignTo(references, starts) }
-            check.checking = false
-            if (backgroundCheck !== check || liveTranslateTarget != check.language) return@launch
-            val percent = result?.percent ?: 0
-            // Nur erschlossene Zeiten verwerfen keine Datei (siehe [startElasticSync]).
-            val needed = fitPercent(n)
-            if (percent < needed && embedded?.dropUnsureIndex() == true) {
-                check.lastChecked = 0
-                return@launch
-            }
-            val seconds = (SystemClock.elapsedRealtime() - check.startedAt) / 1000
-            subLog("OpenSubtitles-Datei im Hintergrund: passt $percent % nach $n Einblendungen ($seconds s)")
-            if (result == null || percent < needed) {
-                // Nach 60 Einblendungen ohne klares Passen aufgeben (die Übersetzung bleibt).
-                if (n >= BACKGROUND_GIVE_UP) {
-                    // Vorher die anderen Treffer der Suche messen: Oft ist nur der beliebteste zu einer anderen Fassung. Bei 5 Downloads am
-                    // Tag nicht, die Übersetzung ist ja da.
-                    if (check.language !in comparedLanguages && de.ayutv.data.repo.OpenSubtitlesQuota.daily > 10) {
-                        comparedLanguages += check.language
-                        check.checking = true
-                        val replaced = try {
-                            compareCandidates(check.language, references, percent, check)
-                        } finally {
-                            check.checking = false
-                        }
-                        if (replaced || backgroundCheck !== check || liveTranslateTarget != check.language) return@launch
-                    }
-                    subLog("OpenSubtitles-Datei passt nach $n Einblendungen nicht klar – Übersetzung bleibt")
-                    backgroundCheck = null
-                    // Für diesen Film entschieden: beim nächsten Mal gleich die Übersetzung (auch wenn die Datei gespeichert ist).
-                    vod?.let { container.playerMemory.setSubtitleSource(PlayerMemory.autoKey(it.key), PlayerMemory.SOURCE_TRANSLATE) }
-                }
-                return@launch
-            }
-            backgroundCheck = null
-            stopLiveTranslation()
-            adoptAligned(check.language, check.cues, global, result, percent)
-        }
-    }
-
-    /**
      * Passt die gefundene Datei zur Spur des Films, soweit deren Einblendungen schon bekannt sind (mit dem Verzeichnis der Datei:
      * alle)? Dann zeigen, gleich Zeile für Zeile ausgerichtet. false = zu wenige bekannt oder sie passt nicht klar.
      */
@@ -4824,7 +4789,6 @@ class PlayerActivity : ComponentActivity() {
             recordReference(cueGroup)
             return
         }
-        recordBackgroundReference(cueGroup)
         val target = liveTranslateTarget ?: return
         // Mitgelesene Spur: Anzeige und Übersetzung laufen mit Vorlauf (startAhead).
         if (aheadFormat?.let { embedded?.hasEntries(it) } == true) return
@@ -5192,8 +5156,8 @@ class PlayerActivity : ComponentActivity() {
     }
 
     /**
-     * Spulen sammelt schnelle Tastendrücke und springt erst 300 ms nach dem letzten: Gedrückt halten
-     * würde sonst 20 Sprünge pro Sekunde und je eine neue Server-Anfrage auslösen. Nie bis ganz ans
+     * Spulen sammelt schnelle Tastendrücke und springt erst 300 ms nach dem letzten bzw. nach dem Loslassen ([awaitRelease]): Gedrückt
+     * halten würde sonst 20 Sprünge pro Sekunde und je eine neue Server-Anfrage auslösen. Nie bis ganz ans
      * Ende, sonst wäre der Film sofort aus.
      */
     private fun seekBy(deltaMs: Long) {
@@ -5210,7 +5174,7 @@ class PlayerActivity : ComponentActivity() {
         showOverlay(Overlay.CONTROLS)
         seekJob?.cancel()
         seekJob = lifecycleScope.launch {
-            delay(300)
+            awaitRelease(SHIFT_COMMIT_MS)
             player?.seekTo(pendingSeekMs)
             pendingSeekMs = C.TIME_UNSET
         }
@@ -7702,6 +7666,10 @@ class PlayerActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
+        if (code in HOLD_KEYS) {
+            keyHeld = event.action == KeyEvent.ACTION_DOWN && event.repeatCount > 0
+            heldSeenAt = SystemClock.elapsedRealtime()
+        }
         // Schon verlassen, wartet nur noch auf die Menüs dahinter.
         if (handover.leaving) return true
         if (notePresence(event)) return true
@@ -8205,6 +8173,12 @@ class PlayerActivity : ComponentActivity() {
         private val PLACEHOLDER_SERVICE = Regex("""(?i)(service\s*0*\d+|ffmpeg|mpeg ?ts|unknown|no ?name|-+)""")
         private const val ZAP_COMMIT_MS = 400L
         private const val SHIFT_COMMIT_MS = 300L
+        private const val HOLD_LOST_MS = 3_000L
+        private val HOLD_KEYS = setOf(
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_CHANNEL_DOWN,
+            KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_PAGE_DOWN,
+        )
         private const val TAG = "AyuPlayer"
         private const val REMINDER_VISIBLE_MS = 40_000L
         private val SRT_TIME = Regex("""(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})""")
@@ -8276,6 +8250,11 @@ class PlayerActivity : ComponentActivity() {
         private const val FIRST_CONNECT_STALL_SECONDS = 15
         /** So viele eingebettete Einblendungen (gut 4 Minuten Dialog) ohne gemeinsamen Takt: falsche Datei. */
         private const val WRONG_FILE_REFERENCES = 60
+        /** Ausrichten an wenigen Einblendungen ([startSparseSync]): so oft nachsehen … */
+        private const val SPARSE_CHECK_MS = 1_000L
+        /** … mit mindestens so viel Ton dazu und neu, wenn so viel mehr da ist (Sekunden). */
+        private const val SPARSE_MIN_SECONDS = 15
+        private const val SPARSE_MORE_SECONDS = 10
         /** OpenSubtitles bleibt ab so viel Prozent Übereinstimmung, darunter wird zur Übersetzung der Spur gewechselt. */
         private const val FIT_PERCENT = 90
         /** Darunter hat die Datei keinen gemeinsamen Takt mit dem Film. */
@@ -8284,10 +8263,6 @@ class PlayerActivity : ComponentActivity() {
         private const val WHOLE_FILM_MIN = 100
         private const val MANY_REFERENCES = 200
         private const val WHOLE_FILM_FIT_PERCENT = 75
-        /** Hintergrundprüfung einer OpenSubtitles-Datei neben der Übersetzung: nach so vielen Einblendungen aufgeben. */
-        private const val BACKGROUND_GIVE_UP = 60
-        /** Im Hintergrund nach je so vielen neuen Einblendungen wieder prüfen. */
-        private const val BACKGROUND_STEP = 5
         /** So viele Einblendungen, bevor endgültig entschieden wird (meist die ersten 20–30 s Dialog, vorausgelesen). */
         private const val DECIDE_REFERENCES = 20
         /** Spätestens so lange nach der Suche sollen geladene Untertitel zeitgenau stehen (sonst Grund ins Protokoll). */

@@ -35,7 +35,7 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
      * bliebe er liegen und nähme anderen Apps und der Oberfläche des Fire TV das Bild. Läuft eine Aufnahme oder Übertragung, bleibt sie.
      */
     private fun endIfDecoderHangs() {
-        if (visible || !de.ayutv.player.dna.engine.DnaEngineCore.decoderHangs) return
+        if (visible || de.ayutv.data.update.SelfCompile.installing || !de.ayutv.player.dna.engine.DnaEngineCore.decoderHangs) return
         if (container.recordings.running || de.ayutv.player.CastService.relay != null) return
         de.ayutv.player.dna.engine.DnaLog.w("AyuApp", "Bild-Decoder hängt, App nicht zu sehen: Prozess endet, damit Android ihn abräumt")
         runCatching { de.ayutv.data.Diagnostics.saveDecoderHang(this, de.ayutv.player.dna.engine.DnaEngineCore.journal().takeLast(120)) }
@@ -132,6 +132,7 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
             if (event == Lifecycle.Event.ON_START) visible = true
             if (event == Lifecycle.Event.ON_STOP) visible = false
             if (event == Lifecycle.Event.ON_START) selfCompile?.onVisible()
+            if (event == Lifecycle.Event.ON_START) de.ayutv.data.update.UpdateTrace.opened(this)
             if (event == Lifecycle.Event.ON_STOP) selfCompile?.onHidden()
             if (event == Lifecycle.Event.ON_STOP) listOf(6_000L, 15_000L).forEach { ms ->
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(::endIfDecoderHangs, ms)
@@ -147,7 +148,7 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
         selfCompile = de.ayutv.data.update.SelfCompile(
             this, container.scope,
             quiet = {
-                !visible && !container.recordings.running && de.ayutv.player.CastService.relay == null &&
+                !visible && !opening() && !container.recordings.running && de.ayutv.player.CastService.relay == null &&
                     container.playlists.state.value !is de.ayutv.data.repo.SyncState.Running
             },
             // Ein angehaltener Film im Hintergrund bliebe sonst nicht an seiner Stelle stehen.
@@ -205,12 +206,18 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
         container.scope.launch {
             container.reminders.rescheduleAll()
             container.recordings.rescheduleAll()
+            container.updates.dropOldSessions()
         }
     }
 
-    /** Diese Fassung wurde eben installiert (meldet Android, meist noch während der Installer „Öffnen“ zeigt). */
-    fun onUpdated() {
-        selfCompile?.onUpdated()
+    /**
+     * Öffnet jemand die App gerade? Android weiß das ein paar Sekunden, bevor sie selbst etwas davon merkt (auf dem Stick dauert der
+     * erste Start). Endete der Prozess genau dann, fiele der Nutzer zurück in den Startbildschirm.
+     */
+    private fun opening(): Boolean {
+        val state = android.app.ActivityManager.RunningAppProcessInfo()
+        runCatching { android.app.ActivityManager.getMyMemoryState(state) }.onFailure { return false }
+        return state.importance == android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
     }
 
     private fun processName(): String =

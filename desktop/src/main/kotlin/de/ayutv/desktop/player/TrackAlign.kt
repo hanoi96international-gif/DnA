@@ -1,6 +1,7 @@
 package de.ayutv.desktop.player
 
 import de.ayutv.player.ElasticTiming
+import de.ayutv.player.SparseAlign
 import de.ayutv.player.SubtitleAlign
 import de.ayutv.player.SubtitleSync
 import de.ayutv.player.SubtitleTiming
@@ -33,6 +34,15 @@ object TrackAlign {
         val global = SubtitleSync.estimate(references, starts)?.timing
         val result = SubtitleAlign.align(references, starts, global?.ratio ?: 1.0, global?.offsetMs ?: 0L)
         return Fit(result?.percent ?: 0, result?.timing, global, references.size)
+    }
+
+    /**
+     * Der Film hat nur Einblendungen für fremdsprachige Stellen, Schilder oder Lieder ([fit] ist null): Schon wenige genügen für den Versatz
+     * der ganzen Datei, notfalls zusammen mit etwas Ton. null: auch dafür zu wenige.
+     */
+    fun sparse(texts: List<TextIndex>, cues: List<Pair<Long, Long>>): SparseAlign? {
+        val shown = SparseAlign.merge(texts.map { text -> text.startsUs.indices.map { SparseAlign.Shown(text.startsUs[it] / 1000, text.shownUs[it] / 1000) } })
+        return SparseAlign(shown, cues).takeIf { it.usable }
     }
 
     /** Spur für Hörgeschädigte: Sie blendet auch Geräusche ein, zu denen die geladene Datei keine Zeile hat. */

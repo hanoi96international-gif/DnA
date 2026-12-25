@@ -132,20 +132,43 @@ class RandomKeysTest {
         }
     }.apply { isDaemon = true }.start()
 
+    private fun shell(command: String): List<String> =
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand(command)).bufferedReader().readLines()
+
     /**
-     * Steht die Bildausgabe („dequeueBuffer failed“, 24. und 25.12. je einmal beim Seitenwechsel)? Während des Stillstands nachsehen: Antwortet
-     * die Bildausgabe des Systems noch, und welches Fenster hält seine Bilder fest?
+     * Steht die Bildausgabe („dequeueBuffer failed“, am 24. und 25.12. mehrmals beim Verlassen des Players)? Währenddessen nachsehen, warum das
+     * System kein Bild des Fensters abnimmt: Wartet es auf den Grafikchip („!fenceHasSignaled“) oder auf eine Änderung der Bildfläche
+     * („allTransactionsSignaled“)? Die Aufzeichnung (atrace) startet das Skript.
      */
     private fun lookAtDisplay() {
-        for ((command, keep) in listOf(
-            "dumpsys SurfaceFlinger" to Regex("de\\.ayutv|queued-frames|refresh-rate|Transaction|Hwc|timed out"),
-            "dumpsys activity activities" to Regex("de\\.ayutv.*(state=|t\\d+)|mResumedActivity|mFocusedApp"),
-        )) runCatching {
-            val started = System.nanoTime()
-            val out = android.os.ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand(command)).bufferedReader().readLines()
-            log("$command: ${out.size} Zeilen nach ${(System.nanoTime() - started) / 1_000_000} ms")
-            out.filter { keep.containsMatchIn(it) }.take(60).forEach { log("  " + it.trim().take(200)) }
-        }.onFailure { log("$command: $it") }
+        runCatching {
+            val lines = shell("atrace --async_dump -b 4096 gfx view")
+            val time = Regex("\\s(\\d+\\.\\d+): tracing_mark_write: (.*)")
+            val marks = lines.mapNotNull { line -> time.find(line)?.let { Triple(line.trim().substringBefore('-'), it.groupValues[1].toDouble(), it.groupValues[2]) } }
+            val end = marks.maxOfOrNull { it.second } ?: 0.0
+            log("Aufzeichnung: ${lines.size} Zeilen, ${marks.size} Marken")
+            for (thread in listOf("surfaceflinger", "RenderThread")) {
+                val recent = marks.filter { it.first == thread && it.second > end - 1.5 && it.third.startsWith("B|") }.map { it.third.substringAfterLast("|").take(70) }
+                log("  $thread, letzte 1,5 s: " + recent.groupingBy { it.replace(Regex("\\d+"), "N") }.eachCount().entries.sortedByDescending { it.value }.take(45).joinToString { "${it.key}×${it.value}" })
+            }
+            marks.filter { it.first == "surfaceflinger" && it.third.startsWith("C|") && "ayutv" in it.third }.takeLast(12).forEach { log("  ${it.second} ${it.third.take(150)}") }
+        }.onFailure { log("Aufzeichnung: $it") }
+        runCatching {
+            var layer = ""
+            val out = shell("dumpsys SurfaceFlinger")
+            log("SurfaceFlinger: ${out.size} Zeilen")
+            // Nur die Fenster der App: Welche Bilder sind in Arbeit, welche warten auf die Anzeige?
+            for (line in out) {
+                if (line.startsWith("+ ")) layer = line
+                if ("ayutv" in layer && Regex("queued-frames=[1-9]|mRefreshPending=1|FIFO|state=|parent=|zOrder|^\\+ .*BufferQueue").containsMatchIn(line)) log("  " + line.trim().take(260))
+            }
+        }.onFailure { log("SurfaceFlinger: $it") }
+        runCatching {
+            // Woran genau steht der Zeichen-Faden? Geht nur mit Root (Testgerät).
+            val stack = shell("debuggerd -b ${android.os.Process.myPid()}")
+            val at = stack.indexOfFirst { "\"RenderThread\"" in it }
+            log("RenderThread: " + if (at < 0) stack.take(3).toString() else stack.drop(at).drop(1).takeWhile { it.isNotBlank() }.take(24).joinToString(" < ") { it.trim().substringAfterLast("/").take(110) })
+        }.onFailure { log("RenderThread: $it") }
     }
 
     /** Wächst hier etwas ohne Ende, wird irgendwo nicht aufgeräumt. */

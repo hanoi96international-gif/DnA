@@ -34,33 +34,27 @@ object GuidePlausibility {
         expectedKind(channelName) != SportKinds.Kind.OTHER || Regex(Hid.s("bFEoBCcmeCi3dSAPO0MoJXwj4zYjAQ==")).containsMatchIn(channelName)
 
     /**
-     * Grund, warum das Programm von [channelName] im Zeitraum [from, to) nicht glaubwürdig ist, sonst null:
-     * - mehr als die Hälfte der Zeit nur Platzhalter („Sendepause“) oder gar nichts,
-     * - Sendungen einer anderen Sportart, als der Name verspricht (MotoGP auf einem Bundesliga-Kanal).
+     * Was das Programm von [channelName] im Zeitraum [from, to) taugt:
+     * - [GuideChoice.Content.WRONG]: Sendungen einer anderen Sportart, als der Name verspricht (Motorsport auf einem Fußball-Kanal),
+     * - [GuideChoice.Content.EMPTY]: nur Platzhalter („Sendepause“) oder gar nichts,
+     * - [GuideChoice.Content.REAL]: echte Sendungen. Eine einzige genügt: Zwischen den Spieltagen haben die nummerierten Sender
+     *   wirklich Sendepause, und wer ein Spiel nennt, wird gepflegt.
      */
-    fun problem(channelName: String, items: List<Item>, from: Long, to: Long): String? {
-        val span = (to - from).coerceAtLeast(1)
-        var real = 0L
-        var realCount = 0
+    fun content(channelName: String, items: List<Item>, from: Long, to: Long): GuideChoice.Content {
+        var real = 0
         var wrong = 0
-        var wrongExample: String? = null
         val expected = expectedKind(channelName)
         for (item in items) {
-            val overlap = minOf(item.stop, to) - maxOf(item.start, from)
-            if (overlap <= 0) continue
-            if (isPlaceholder(item.title, channelName)) continue
-            real += overlap
-            realCount++
-            if (expected != SportKinds.Kind.OTHER) {
-                val kind = SportKinds.kind(item.title, item.subtitle, item.category, null)
-                if (kind != expected && kind != SportKinds.Kind.OTHER) {
-                    wrong++
-                    if (wrongExample == null) wrongExample = item.title
-                }
-            }
+            if (minOf(item.stop, to) <= maxOf(item.start, from) || isPlaceholder(item.title, channelName)) continue
+            real++
+            if (expected == SportKinds.Kind.OTHER) continue
+            val kind = SportKinds.kind(item.title, item.subtitle, item.category, null)
+            if (kind != expected && kind != SportKinds.Kind.OTHER) wrong++
         }
-        if (wrong > 0 && wrong * 3 >= realCount) return "${Hid.s("JQAlSCYzNwmzZjYaIF8gdj8=")}${wrongExample?.take(40)}${Hid.s("bU4gWDJ2cjOtbClO")}${expected.label}${Hid.s("aSUgQzU6")}"
-        if (real * 2 < span) return Hid.s("KQsoXiB2eS+xKabu334xOHM/s2gxHSTP1Mo3NadsNk4tSDEk")
-        return null
+        return when {
+            wrong > 0 && wrong * 3 >= real -> GuideChoice.Content.WRONG
+            real == 0 -> GuideChoice.Content.EMPTY
+            else -> GuideChoice.Content.REAL
+        }
     }
 }

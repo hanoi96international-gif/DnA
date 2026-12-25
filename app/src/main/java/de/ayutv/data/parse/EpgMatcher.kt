@@ -22,6 +22,13 @@ class EpgMatcher(private val country: String = Hid.s("IAs=")) {
     private val weak = HashMap<String, MutableList<Guide>>()
     /** Namenskerne je EPG-Sender (aus Kennung und Anzeigenamen), um eine Zuordnung zu prüfen. */
     private val keysOf = HashMap<String, MutableSet<String>>()
+    private val countryOf = HashMap<String, String>()
+    /** Kerne der Sendernamen: Jeder wird je Quelle mehrmals gebraucht, und das Zerlegen ist auf dem Stick teuer. */
+    private val named = HashMap<String, Key>()
+    private val cores = HashMap<String, String>()
+
+    private fun key(name: String): Key = named.getOrPut(name) { analyse(name, isId = false) }
+    private fun core(name: String): String = cores.getOrPut(name) { coreOf(name) }
 
     /** Ein Sender des EPGs mit seinen Anzeigenamen. */
     fun addGuideChannel(id: String, names: Collection<String>) {
@@ -31,6 +38,7 @@ class EpgMatcher(private val country: String = Hid.s("IAs=")) {
         val idKey = analyse(id, isId = true)
         val nameKeys = names.map { analyse(it, isId = false) }
         val guide = Guide(id, idKey.country ?: nameKeys.firstNotNullOfOrNull { it.country }, idKey.uhd || nameKeys.any { it.uhd })
+        guide.country?.let { countryOf[id] = it }
         val keys = keysOf.getOrPut(id) { HashSet() }
         for (k in listOf(idKey) + nameKeys) {
             if (k.strong.isNotEmpty()) keys += k.strong
@@ -48,17 +56,25 @@ class EpgMatcher(private val country: String = Hid.s("IAs=")) {
         return exact[key] ?: lower[key.lowercase()]
     }
 
-    /** Kennung des EPG-Senders für einen Sender der Playlist, oder null. */
-    fun match(epgId: String?, name: String): String? {
+    /**
+     * Kennung des EPG-Senders für einen Sender der Playlist, oder null. [nameFirst]: Der Name zählt vor der Kennung – für die freien
+     * Quellen, mit denen der Anbieter seine Kennungen nie abgeglichen hat. Trägt ein Sender die eines anderen, bekäme er sonst dessen
+     * Programm, obwohl die Quelle ihn unter seinem Namen kennt.
+     */
+    fun match(epgId: String?, name: String, nameFirst: Boolean = false): String? {
         var id = epgId?.trim().orEmpty()
+        if (nameFirst && id.isNotEmpty()) byOwnName(name)?.let { own ->
+            val hit = known(id)
+            if (hit == null || hit != own && (!fitsName(hit, name) || foreign(hit, name) && !foreign(own, name))) return own
+        }
         if (id.isNotEmpty()) {
             val hit = exact[id] ?: lower[id.lowercase()]
             // Kennung des Anbieters, aber mit anderer Sendernummer als im Namen („… 3“ mit der Kennung von
             // „… 2“ – bei manchen Anbietern vertauscht): Der Name zählt, die Kennung nicht.
             if (hit != null && !conflicts(hit, name)) return hit
-            if (hit != null || numberConflict(analyse(id, isId = true).strong, coreOf(name))) id = ""
+            if (hit != null || numberConflict(analyse(id, isId = true).strong, core(name))) id = ""
         }
-        val byName = analyse(name, isId = false)
+        val byName = key(name)
         val byId = if (id.isNotEmpty()) analyse(id, isId = true) else null
         val wanted = byName.country ?: byId?.country ?: country
         val uhd = byName.uhd || byId?.uhd == true
@@ -71,13 +87,26 @@ class EpgMatcher(private val country: String = Hid.s("IAs=")) {
         // Eigene Vorsätze des Anbieters („Sendername“, „Sendername“, „Sendername“): ohne sie noch einmal.
         val bare = name.replace(ANY_PREFIX, "")
         if (bare != name && bare.isNotBlank()) {
-            val k = analyse(bare, isId = false)
+            val k = key(bare)
             pick(strong[k.strong], wanted, uhd)?.let { return it }
             pick(weak[k.weak], wanted, uhd)?.let { return it }
             k.region?.let { pick(strong[it], wanted, uhd)?.let { id -> return id } }
         }
         // Landesfassung mit gleichem Programm, nur anderer Werbung („Sendername Land“): sonst der Sender selbst.
         return sameProgramme(name)?.let { (key, land) -> pick(strong[key], land, uhd) }
+    }
+
+    /** EPG-Sender mit genau dem Kern des Namens (mit und ohne Vorsatz des Anbieters), sonst null. */
+    private fun byOwnName(name: String): String? {
+        val key = key(name)
+        val wanted = key.country ?: country
+        return pick(strong[key.strong], wanted, key.uhd) ?: pick(strong[core(name)], wanted, key.uhd)
+    }
+
+    /** Gehört der EPG-Sender [guideId] zu einem anderen Land als der Sender [name]? Ohne Landesangabe im EPG: nein. */
+    fun foreign(guideId: String, name: String): Boolean {
+        val land = countryOf[guideId] ?: return false
+        return land != (key(name).country ?: country)
     }
 
     /**
@@ -87,7 +116,7 @@ class EpgMatcher(private val country: String = Hid.s("IAs=")) {
      */
     fun conflicts(guideId: String, name: String): Boolean {
         val keys = keysOf[guideId] ?: return false
-        val core = coreOf(name)
+        val core = core(name)
         if (core.isEmpty()) return false
         val family = keys.filter { familyOf(it) == familyOf(core) }
         return family.isNotEmpty() && family.none { numbersOf(it) == numbersOf(core) }
@@ -107,7 +136,7 @@ class EpgMatcher(private val country: String = Hid.s("IAs=")) {
     fun idNumberDiffers(epgId: String?, name: String): Boolean {
         val id = epgId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
         if (exact[id] != null || lower[id.lowercase()] != null) return false
-        return numberConflict(analyse(id, isId = true).strong, coreOf(name))
+        return numberConflict(analyse(id, isId = true).strong, core(name))
     }
 
     /**
@@ -117,9 +146,9 @@ class EpgMatcher(private val country: String = Hid.s("IAs=")) {
      */
     fun fitsName(guideId: String, name: String): Boolean {
         val keys = keysOf[guideId] ?: return true
-        val k = analyse(name, isId = false)
+        val k = key(name)
         if (k.strong.length < 3 || k.strong in keys || k.region in keys) return true
-        val bare = analyse(name.replace(ANY_PREFIX, ""), isId = false)
+        val bare = key(name.replace(ANY_PREFIX, ""))
         if (bare.strong in keys || bare.region in keys) return true
         // Nur Füllwörter verschieden („Sendername“ / „Bibel“) oder Landesfassung mit demselben Programm: passt.
         return k.weak in keys || bare.weak in keys || sameProgramme(name)?.first in keys

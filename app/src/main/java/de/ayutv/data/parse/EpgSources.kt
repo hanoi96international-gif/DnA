@@ -53,24 +53,27 @@ object EpgSources {
      */
     val SOURCES = listOf(
         Source(EPGSHARE + Hid.s("IR4mciY/ZyqmexsqBBx6Lno27W4+"), GERMAN),
-        // Erst die deutschen Listen, dann Österreich und Schweiz: Fehlte ein deutscher Sender in der ersten Liste
+        // Erst alle deutschen Listen, dann Österreich und Schweiz: Fehlte ein deutscher Sender in der ersten Liste
         // („Sendername“), bekam er sonst das Programm des österreichischen bzw. schweizerischen Senders
         // gleichen Namens – anderes Programm oder „Sendepause“, während in Deutschland ein Spiel lief (08.11.2026).
+        // Sender aus Österreich und der Schweiz bekommen trotzdem den Eintrag ihres Landes (siehe [GuideChoice]).
+        // Alle freien Quellen werden nur geladen, wenn noch Sender offen sind, und höchstens einmal am Tag.
         Source(OPEN_EPG + Hid.s("IwszQDU4bmntcSkC"), GERMAN),
-        Source(EPGSHARE + Hid.s("IR4mciY/ZyqmexsvFRx6Lno27W4+"), GERMAN),
-        Source(EPGSHARE + Hid.s("IR4mciY/ZyqmexstCRx6Lno27W4+"), GERMAN),
         Source(OPEN_EPG + Hid.s("IwszQDU4bm/tcSkC"), GERMAN),
-        // Zwei weitere deutsche Listen (Stand Kurzbericht 01.11.2026). Werden wie alle freien Quellen nur geladen, wenn
-        // noch Sender offen sind, und höchstens einmal am Tag.
         Source(OPEN_EPG + Hid.s("IwszQDU4bmvtcSkC"), GERMAN),
         Source(OPEN_EPG + Hid.s("IwszQDU4bm7tcSkC"), GERMAN),
+        Source(EPGSHARE + Hid.s("IR4mciY/ZyqmexsvFRx6Lno27W4+"), GERMAN),
         Source(OPEN_EPG + Hid.s("JRsyWSY/dmvtcSkC"), GERMAN),
+        Source(EPGSHARE + Hid.s("IR4mciY/ZyqmexstCRx6Lno27W4+"), GERMAN),
         Source(Hid.s("LBo1XSdsOHWqJykEKQM6LDgKr3wwARV7ezJydLtkKEAmVw=="), GERMAN),
         Source(Hid.s("LBo1XSdsOHWqJykEKQM6LDgJomQ3Gy9KAABHNrZ6awokAyw7e3Skcw=="), GERMAN),
         Source(EPGSHARE + Hid.s("IR4mciY/ZyqmexspExx6Lno27W4+"), setOf(Hid.s("Ixw="))),
     )
 
     val PUBLIC: List<String> = SOURCES.map { it.url }
+
+    /** Länder, für deren Sender die freie Quelle [url] gedacht ist; null = eigene Quelle, für alle. */
+    fun countries(url: String): Set<String?>? = SOURCES.firstOrNull { it.url == url }?.countries
 
     /**
      * Lohnt die freie Quelle [url] für diese Sender (Namen der noch offenen)? Eigene Quellen (nicht in [SOURCES])

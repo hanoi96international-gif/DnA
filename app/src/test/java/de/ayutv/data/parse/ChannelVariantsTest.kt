@@ -28,6 +28,16 @@ class ChannelVariantsTest {
     }
 
     @Test
+    fun otherLanguagesStaySeparate() {
+        assertEquals(
+            listOf("DE: KANAL ALPHA FHD", "TR: KANAL ALPHA HD", "NL: KANAL ALPHA"),
+            merge("DE: KANAL ALPHA", "TR: KANAL ALPHA 4K", "TR: KANAL ALPHA HD", "AT: KANAL ALPHA 4K", "NL: KANAL ALPHA", "KANAL ALPHA RAW", "DE: KANAL ALPHA FHD"),
+        )
+        assertEquals("DE: KANAL ALPHA 4K", SpokenQuery.channel("Kanal alpha", listOf("TR: KANAL ALPHA HD", "DE: KANAL ALPHA 4K")) { it })
+        assertEquals("TR: KANAL ALPHA HD", SpokenQuery.channel("Kanal alpha", listOf("TR: KANAL ALPHA HD", "DE: KANAL BETA")) { it })
+    }
+
+    @Test
     fun alternativesBestFirst() {
         val all = listOf(Ch(Hid.s("ACt7DQYCW3r3Qg==")), Ch(Hid.s("ACt7DQYCW3qLTQ==")), Ch(Hid.s("ACt7DQYCW3qQTQ==")), Ch(Hid.s("ACt7DQIZT3qLTQ==")), Ch(Hid.s("FjoNDXwUdjmofDRH")))
         val alt = ChannelVariants.alternatives(all[1], all, { it.name }, { it.playlist }, { a, b -> a == b }).map { it.name }

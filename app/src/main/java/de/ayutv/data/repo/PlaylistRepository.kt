@@ -20,6 +20,7 @@ import de.ayutv.data.parse.EpgMatcher
 import de.ayutv.data.parse.KeyRescue
 import de.ayutv.data.parse.ListDiff
 import de.ayutv.data.parse.EpgSources
+import de.ayutv.data.parse.GuideChoice
 import de.ayutv.data.parse.SparseSync
 import de.ayutv.data.parse.M3uParser
 import de.ayutv.data.parse.XmltvParser
@@ -712,10 +713,24 @@ class PlaylistRepository(
             val extra = if (current.ownGuideOnly || current.internetGuide) EpgSources.PUBLIC.filter { it !in own } else emptyList()
             if (own.isEmpty() && extra.isEmpty()) return
             val memory = memory(playlist.id)
-            // Von Hand zugeordnete Sender: Ihre Kennung gilt, egal was der Anbieter liefert.
-            val chosen = overrides?.all().orEmpty()
+            // Von Hand zugeordnete Sender: Ihre Kennung gilt, egal was der Anbieter liefert. Dahinter, was der Strom gezeigt hat.
+            val byHand = overrides?.let { o ->
+                withContext(Dispatchers.IO) { o.dropOldAutomatic(playlist.id, db.channels().refs(playlist.id).associate { it.key to it.name }) }
+                    .let { if (it > 0) Log.i(TAG, "$it alte automatische TV-Guide-Zuordnungen aufgehoben") }
+                o.all()
+            }.orEmpty()
+            // Gelerntes nur, solange eine Quelle den Eintrag noch kennt – sonst stünde der Sender ganz ohne Programm da.
+            val learned = overrides?.learned().orEmpty().takeIf { it.isNotEmpty() }?.let { all ->
+                val known = withContext(Dispatchers.IO) { guideChannels(playlist.id).mapTo(HashSet()) { it.id } }
+                if (known.isEmpty()) all else all.filterValues { it in known }
+            }.orEmpty()
+            val chosen = learned + byHand
             val forced = HashMap<Long, String>()
-            if (chosen.isNotEmpty()) for (k in db.channels().keysFor(playlist.id)) chosen[k.key]?.let { forced[k.id] = it }
+            val manual = HashSet<Long>()
+            if (chosen.isNotEmpty()) for (k in db.channels().keysFor(playlist.id)) chosen[k.key]?.let {
+                forced[k.id] = it
+                if (k.key in byHand) manual += k.id
+            }
             val channels = db.channels().forEpg(playlist.id).map { c -> forced[c.id]?.let { c.copy(epgId = it) } ?: c }
             val preferExtra = current.ownGuideOnly || current.internetGuide && current.preferInternetGuide
             val settingsKey = listOf(EPG_MATCH_VERSION, current.epgShiftHours, preferExtra, own, extra).joinToString("|")
@@ -737,7 +752,7 @@ class PlaylistRepository(
                 val shift = current.epgShiftHours * HOUR
                 val run = withContext(importDispatcher) {
                     for ((id, guideId) in forced) db.channels().setEpgId(id, guideId)
-                    importEpg(playlist, own, extra, channels, visible, shift, preferExtra, forced.keys, memory, ignorePauses = rematch)
+                    importEpg(playlist, own, extra, channels, visible, shift, preferExtra, forced.keys, manual, memory, ignorePauses = rematch)
                 }
                 memory["epg_used"] = run.used.joinToString(USED_SEPARATOR)
                 memory["epg_at"] = System.currentTimeMillis().toString()
@@ -827,6 +842,8 @@ class PlaylistRepository(
         shift: Long,
         preferExtra: Boolean = false,
         forced: Set<Long> = emptySet(),
+        /** Davon wirklich von Hand: Diese Wahl gilt auch für die anderen Fassungen des Senders. */
+        manual: Set<Long> = emptySet(),
         memory: SparseSync.Memory? = null,
         ignorePauses: Boolean = false,
     ): GuideRun {
@@ -841,8 +858,12 @@ class PlaylistRepository(
         // Alle EPG-Sender aller Quellen, für die Auswahl „Programm zuordnen“.
         val guideIndex = ArrayList<String>()
         val taken = HashSet<String>()
-        // Sender, deren Kennung beim Anbieter nicht zum Namen passt: Das freie EPG darf sie neu zuordnen.
-        val suspects = HashSet<Long>()
+        val landOf = if (extra.isEmpty()) emptyMap() else channels.associate { it.id to EpgMatcher.analyse(it.name, isId = false).country }
+        // Sender, deren TV-Guide eine spätere freie Quelle noch verbessern darf: falsche Kennung des Anbieters, Eintrag aus einem
+        // anderen Land, falsche Sportart, tagelang nur „Sendepause“ (siehe [GuideChoice]).
+        val grades = HashMap<Long, GuideChoice.Grade>()
+        // Aus welcher Quelle das Programm unter einer Kennung kommt (frühere sind verlässlicher, siehe [unifyVariants]).
+        val origin = HashMap<String, Int>()
         val counts = ArrayList<Pair<String, Int>>()
         // Einem TV-Guide-Sender zugeordnet, der im Zeitraum keine Sendungen hat (für den Bericht, siehe [writeStatus]).
         val idle = HashSet<Long>()
@@ -857,10 +878,13 @@ class PlaylistRepository(
         for ((index, entry) in sources.withIndex()) {
             stopIfCancelled()
             val (url, isPublic) = entry
-            val open = channels.filter { it.id !in covered } +
+            val lands = if (isPublic) EpgSources.countries(url) else null
+            val open = (channels.filter { it.id !in covered } +
                 // Ohne die fragliche Kennung: Ein Treffer im freien EPG bekommt dessen Kennung (setEpgId).
-                if (isPublic) channels.filter { it.id in suspects }.map { it.copy(epgId = null) } else emptyList()
-            if (open.isEmpty()) break
+                if (isPublic) channels.filter { it.id in grades }.map { it.copy(epgId = null) } else emptyList())
+                // Sender aus anderen Ländern: Die Quelle kennt höchstens einen gleichnamigen mit anderem Programm.
+                .filter { lands == null || it.id in forced || landOf[it.id] in lands }
+            if (open.isEmpty()) continue
             if (isPublic && !EpgSources.relevant(url, open.asSequence().filter { it.id in visible }.map { it.name }.asIterable())) continue
             if (isPublic && memory != null && !ignorePauses && !degraded && SparseSync.paused(memory["pause:$url"], names, now)) {
                 counts += "${EpgSources.label(url)} (pausiert, zuletzt ohne Treffer)" to 0
@@ -881,7 +905,20 @@ class PlaylistRepository(
                 // merkte nicht, dass die Dateien veraltet waren.
                 val storages = HashSet<String>()
                 val links = GuideLinks()
-                importEpgSource(playlist, source, open, shift, taken, found, storages, links, if (isPublic) null else suspects, forced, guideIndex, EpgSources.label(url), idle = idle)
+                importEpgSource(
+                    playlist, source, open, shift, taken, found, storages, links, forced, guideIndex, EpgSources.label(url), idle = idle,
+                    // Nur freie Quellen (Standard): Jeder Sender hängt an der Kennung der Quelle, nie an einer übrig gebliebenen.
+                    nameFirst = isPublic, guideIds = isPublic && own.isEmpty(), number = index,
+                )
+                val hits = found.isNotEmpty()
+                val judged = judge(playlist.id, open, links, found, forced)
+                val worse = found.filter { id -> grades[id]?.let { old -> judged[id]?.let { !GuideChoice.better(it, old) } } == true }
+                if (worse.isNotEmpty()) {
+                    found -= worse.toSet()
+                    val kept = found.mapNotNullTo(HashSet()) { links.storages[it] }
+                    storages.retainAll(kept)
+                    Log.i(TAG, "EPG-Quelle ${index + 1}: für ${worse.size} Sender nicht besser als das bisherige Programm")
+                }
                 // Lesbar, aber ohne eine einzige Sendung (Anbieter liefert gerade einen leeren TV-Guide): Der bisherige bleibt.
                 if (!cleared && found.isEmpty()) throw NothingInGuide()
                 val read = android.os.SystemClock.elapsedRealtime()
@@ -889,17 +926,15 @@ class PlaylistRepository(
                 cleared = true
                 covered += found
                 taken += storages
-                if (isPublic) suspects -= found
-                // Programm der Sport-Sender aus dieser Quelle prüfen (Anbieter wie freie Quellen): nur „Sendepause“ oder eine
-                // andere Sportart (MotoGP auf einem Bundesliga-Kanal) – dann darf die nächste freie Quelle (z. B. die
-                // Dienst) den Sender neu zuordnen. Ohne weitere Quelle bleibt es, wie es ist.
-                if (index < sources.lastIndex) {
-                    runCatching { suspects += implausibleGuides(playlist.id, found, forced) }
-                        .onFailure { Log.w(TAG, "TV-Guide prüfen", it) }
+                for (storage in storages) origin.putIfAbsent(storage, index)
+                // Was nicht rundum passt, darf die nächste freie Quelle verbessern. Hat sie nichts Besseres, bleibt es, wie es ist.
+                for (id in found) {
+                    val grade = judged[id]?.takeIf { !it.settled }
+                    if (grade == null) grades -= id else grades[id] = grade
                 }
                 counts += EpgSources.label(url) to found.count { it in visible }
                 Log.i(TAG, "EPG-Quelle ${index + 1} (${EpgSources.label(url)}): ${found.size} von ${open.size} Sendern, gelesen in ${(read - began) / 1000} s, übernommen in ${(android.os.SystemClock.elapsedRealtime() - read) / 1000} s")
-                if (isPublic && found.isEmpty() && memory != null) {
+                if (isPublic && !hits && memory != null) {
                     memory["pause:$url"] = SparseSync.pause(now, names)
                     // Datei nicht aufheben: Sie würde nur Platz belegen, bis die Pause vorbei ist.
                     runCatching { File(publicDir, EpgSources.cacheName(url)).delete() }
@@ -947,7 +982,7 @@ class PlaylistRepository(
             counts += "Events aus dem Sendernamen" to events.count { it in visible }
         }
         // Angeglichene Fassungen haben jetzt ein Programm: nicht mehr als „ohne TV-Guide“ melden.
-        runCatching { covered += unifyVariants(playlist.id, forced) }.onFailure { Log.w(TAG, "TV-Guide der Fassungen angleichen", it) }
+        runCatching { covered += unifyVariants(playlist.id, forced, manual, grades, origin) }.onFailure { Log.w(TAG, "TV-Guide der Fassungen angleichen", it) }
         writeStatus(playlist.id, channels, visible, covered, counts, idle - covered)
         runCatching { File(statusDir, "epg-guide-${playlist.id}.tsv").writeText(guideIndex.joinToString("\n")) }
         return GuideRun(used, complete = !degraded)
@@ -957,6 +992,11 @@ class PlaylistRepository(
     private class GuideLinks {
         val epgIds = ArrayList<Pair<Long, String>>()
         val logos = ArrayList<Pair<Long, String>>()
+        /** Unter welcher Kennung die Sendungen eines Senders liegen. */
+        val storages = HashMap<Long, String>()
+        /** Zugeordnet, aber der Name passt nicht zum EPG-Sender (nur die Kennung) bzw. er gehört in ein anderes Land. */
+        val misfits = HashSet<Long>()
+        val foreign = HashSet<Long>()
     }
 
     /**
@@ -987,24 +1027,20 @@ class PlaylistRepository(
     /** Ergebnis eines Einlesens: genutzte Quellen; [complete] = keine Quelle fiel aus (sonst beim nächsten Mal sicher neu). */
     private class GuideRun(val used: List<String>, val complete: Boolean)
 
-    /** Sport-Sender aus [found], deren Programm (nächste 12 Stunden) nicht glaubwürdig ist (siehe [GuidePlausibility]). */
-    private fun implausibleGuides(playlistId: Long, found: Set<Long>, forced: Set<Long>): Set<Long> {
+    /**
+     * Noten für die gerade eingelesenen, noch nicht übernommenen Zuordnungen (siehe [GuideChoice]). Von Hand zugeordnete Sender
+     * bekommen keine: Bei ihnen gibt es nichts zu verbessern.
+     */
+    private fun judge(playlistId: Long, open: List<EpgChannel>, links: GuideLinks, found: Set<Long>, forced: Set<Long>): Map<Long, GuideChoice.Grade> {
         val now = System.currentTimeMillis()
-        val until = now + 12 * HOUR
-        val candidates = db.channels().forEpgNow(playlistId)
-            .filter { it.id in found && it.id !in forced && !it.epgId.isNullOrBlank() && de.ayutv.data.parse.GuidePlausibility.isSportChannel(it.name) }
-        if (candidates.isEmpty()) return emptySet()
-        val heads = candidates.mapNotNull { it.epgId }.distinct().chunked(500)
-            .flatMap { db.programmes().headsFor(playlistId, it, now, until) }
-            .groupBy { it.channelEpgId }
-        val weak = HashSet<Long>()
-        for (channel in candidates) {
-            val items = heads[channel.epgId].orEmpty().map { de.ayutv.data.parse.GuidePlausibility.Item(it.title, it.subtitle, it.category, it.start, it.stop) }
-            val problem = de.ayutv.data.parse.GuidePlausibility.problem(channel.name, items, now, until) ?: continue
-            Log.i(TAG, "TV-Guide von „${channel.name}“ (${channel.epgId}) unglaubwürdig: $problem – freier TV-Guide darf neu zuordnen")
-            weak += channel.id
+        val candidates = open.filter { it.id in found && it.id !in forced }
+        val sport = candidates.filter { de.ayutv.data.parse.GuidePlausibility.isSportChannel(it.name) }
+        val heads = sport.mapNotNull { links.storages[it.id] }.distinct().chunked(500)
+            .flatMap { db.programmes().headsFor(-playlistId, it, now, now + GuideChoice.WINDOW_MS) }
+            .groupBy({ it.channelEpgId }) { de.ayutv.data.parse.GuidePlausibility.Item(it.title, it.subtitle, it.category, it.start, it.stop) }
+        return candidates.associate { c ->
+            c.id to GuideChoice.grade(c.name, c.id !in links.misfits, c.id !in links.foreign, heads[links.storages[c.id]].orEmpty(), now)
         }
-        return weak
     }
 
     private val UHD_GUIDE = Regex("""(?i)(^|[^a-z])(uhd|4k)([^a-z]|$)""")
@@ -1017,27 +1053,46 @@ class PlaylistRepository(
      * „Sendername“) bekamen ihr Programm teils aus verschiedenen Quellen (die mit Kennung vom Anbieter, die ohne aus dem
      * freien TV-Guide) – mit anderen Titeln und Zeiten. Jetzt bekommen alle Fassungen das Programm der Fassung mit dem
      * vollständigsten TV-Guide (meisten Sendungen in den nächsten 24 Stunden). Von Hand zugeordnete bleiben, wie sie sind.
+     *
+     * Bei Sport-Sendern zählt nicht die Menge, sondern die Herkunft ([grades], dann die frühere Quelle [origin]): Steht heute richtig
+     * „Sendepause“, gewänne sonst jede Fassung mit einem fremden, vollen Programm.
      */
-    private fun unifyVariants(playlistId: Long, forced: Set<Long>): Set<Long> {
+    private fun unifyVariants(
+        playlistId: Long, forced: Set<Long>, manual: Set<Long>, grades: Map<Long, GuideChoice.Grade>, origin: Map<String, Int>,
+    ): Set<Long> {
         val now = System.currentTimeMillis()
         // Gezählt ohne Platzhalter: Eine Fassung mit lauter „Sendepause“ soll nicht das Programm für alle liefern.
         val counts = db.programmes().realCountsByChannel(playlistId, now, now + 24 * HOUR).associate { it.name to it.count }
         if (counts.isEmpty()) return emptySet()
         val groups = db.channels().forEpgNow(playlistId)
-            .groupBy { de.ayutv.data.parse.ChannelVariants.key(it.name) }
+            .groupBy { c ->
+                // Sport-Sender sind im deutschsprachigen Raum dieselben. Andere gleichnamige zeigen in jedem Land etwas Eigenes.
+                de.ayutv.data.parse.ChannelVariants.key(c.name)?.let { key ->
+                    key to if (de.ayutv.data.parse.GuidePlausibility.isSportChannel(c.name)) null else EpgMatcher.analyse(c.name, isId = false).country ?: "de"
+                }
+            }
         val changed = HashMap<Long, String>()
-        for ((key, members) in groups) {
-            if (key == null || members.size < 2) continue
+        for ((group, members) in groups) {
+            if (group == null || members.size < 2) continue
+            val key = de.ayutv.data.parse.ChannelVariants.core(group.first)
             // Eigene UHD-Sender im TV-Guide („Sendername“ zeigt nur ausgewählte Spiele) behalten ihr Programm.
             // Nur ohne Nummer im Namen; „… 2 4K“ ist dasselbe Programm wie „… 2 HD“.
             fun ownUhd(m: de.ayutv.data.db.EpgChannel) = m.epgId != null && UHD_GUIDE.containsMatchIn(m.epgId!!) &&
-                (counts[m.epgId] ?: 0) > 0 && !NUMBERED.containsMatchIn(m.name.replace(TECH_NUMBERS, " "))
+                ((counts[m.epgId] ?: 0) > 0 || m.epgId in origin && m.id !in grades) && !NUMBERED.containsMatchIn(m.name.replace(TECH_NUMBERS, " "))
             // Nur Kennungen mit derselben Sendernummer wie die Gruppe („… 3“ bekommt nie das Programm von „… 2“).
             val ids = members.filterNot { ownUhd(it) }.mapNotNull { it.epgId?.takeIf { id -> id.isNotBlank() } }.distinct()
                 .filterNot { id -> de.ayutv.data.parse.EpgMatcher.numberConflict(de.ayutv.data.parse.EpgMatcher.analyse(id, isId = true).strong, key) }
             // Von Hand zugeordnet (eine Fassung): Diese Wahl gilt für alle Fassungen des Senders.
-            val chosen = members.filter { it.id in forced }.mapNotNull { it.epgId?.takeIf { id -> (counts[id] ?: 0) > 0 } }.distinct().singleOrNull()
-            val lead = chosen ?: ids.maxByOrNull { counts[it] ?: 0 }?.takeIf { (counts[it] ?: 0) > 0 } ?: continue
+            val chosen = members.filter { it.id in manual }.mapNotNull { it.epgId?.takeIf { id -> (counts[id] ?: 0) > 0 } }.distinct().singleOrNull()
+            val sport = members.any { de.ayutv.data.parse.GuidePlausibility.isSportChannel(it.name) }
+            val lead = chosen
+                ?: (if (sport) GuideChoice.lead(ids.mapNotNull { id ->
+                    // Nur Fassungen, die ihr Programm selbst gefunden haben; was der Strom gezeigt hat, gilt für genau einen Sender.
+                    val holders = members.filter { it.epgId == id && it.id !in forced }
+                    if (id !in origin || holders.isEmpty()) return@mapNotNull null
+                    GuideChoice.Candidate(id, holders.firstNotNullOfOrNull { grades[it.id] }, origin.getValue(id), counts[id] ?: 0)
+                }) else null)
+                ?: ids.maxByOrNull { counts[it] ?: 0 }?.takeIf { (counts[it] ?: 0) > 0 } ?: continue
             for (m in members) {
                 if (m.id in forced || m.epgId == lead || ownUhd(m)) continue
                 changed[m.id] = lead
@@ -1140,8 +1195,6 @@ class PlaylistRepository(
         found: MutableSet<Long>,
         used: MutableSet<String>,
         links: GuideLinks,
-        /** Hier eintragen, wessen Kennung nicht zum Sendernamen passt (null = nicht prüfen). */
-        suspects: MutableSet<Long>? = null,
         /** Von Hand zugeordnete Sender: nur über genau ihre Kennung, nie über den Namen. */
         forced: Set<Long> = emptySet(),
         guideIndex: MutableList<String>? = null,
@@ -1150,6 +1203,14 @@ class PlaylistRepository(
         onlyGuides: Set<String>? = null,
         /** Hier eintragen, wer einem EPG-Sender ohne Sendungen im Zeitraum zugeordnet blieb (null = nicht sammeln). */
         idle: MutableSet<Long>? = null,
+        /** Der Name zählt vor der Kennung (siehe [EpgMatcher.match]). */
+        nameFirst: Boolean = false,
+        /** Sendungen unter der Kennung der Quelle ablegen statt unter der des Senders (die danach die der Quelle bekommt). */
+        guideIds: Boolean = false,
+        /** Die wievielte Quelle das ist. */
+        number: Int = 0,
+        /** Zweiter Durchgang: Kennungen, deren Sendungen der erste schon abgelegt hat. */
+        stored: Set<String> = emptySet(),
     ) {
         val now = System.currentTimeMillis()
         // Mit Archiv (Catch-up) auch vergangene Tage behalten, sonst nur die letzten 2 Stunden.
@@ -1164,22 +1225,32 @@ class PlaylistRepository(
         val owner = HashMap<String, String>()
         val channelsOf = HashMap<String, MutableList<Long>>()
         val assign = ArrayList<Pair<Long, String>>()
+        fun ownId(channel: EpgChannel) = channel.epgId?.takeIf { it.isNotBlank() && (!guideIds || channel.id in forced) }
         fun link(guideId: String, channel: EpgChannel) {
             // Genau die gespeicherte Kennung des Senders: Unter ihr sucht die Oberfläche die Sendungen.
-            val own = channel.epgId?.takeIf { it.isNotBlank() }
+            val own = ownId(channel)
             // Teilen sich Sender verschiedener EPG-Sender eine Kennung des Anbieters (Kurzbericht 12.12.: „Sendername“ 1–10
             // mit derselben): Wer nicht zu ihrem ersten EPG-Sender gehört, bekommt die Kennung seines eigenen – sonst
             // zeigten alle das Programm des ersten.
             val shared = own != null && owner[own].let { it != null && it != guideId }
-            val storage = if (shared) guideId else own ?: guideId
-            if (storage in taken) return
+            val plain = if (shared) guideId else own ?: guideId
+            // Dieselbe Kennung führte schon eine frühere Quelle (andere Sendungen): daneben ablegen.
+            val storage = if (guideIds && plain in taken && channel.id !in forced) "$guideId@$number" else plain
+            if (guideIds && storage in stored) {
+                assign += channel.id to storage
+                links.storages[channel.id] = storage
+                found += channel.id
+                return
+            }
+            if (storage in taken || storage in stored) return
             // Eine Kennung gehört genau einem EPG-Sender, sonst mischten sich zwei Programme.
             val current = owner.getOrPut(storage) { guideId.also { targets.getOrPut(it) { ArrayList(1) } += storage } }
             if (own == null || shared) {
                 if (current != guideId) return
-                assign += channel.id to guideId
+                assign += channel.id to storage
             }
             channelsOf.getOrPut(storage) { ArrayList(1) } += channel.id
+            links.storages[channel.id] = storage
         }
         // <channel> steht in XMLTV vor den Programmen: Beim ersten Programm sind alle Namen bekannt.
         var prepared = false
@@ -1189,6 +1260,8 @@ class PlaylistRepository(
         // Zeitversatz-Sender ohne eigenes Programm („Sendername“, „Sendername“): das Programm des Hauptsenders,
         // verschoben. EPG-Sender → (Kennung, unter der gespeichert wird; Versatz in ms).
         val shiftedTargets = HashMap<String, MutableList<Pair<String, Long>>>()
+        // Nur für Sendungen eines EPG-Senders ohne eigenen Eintrag: Alle anderen sind oben schon zugeordnet, auch die, bei denen der
+        // Name mehr zählte als die Kennung.
         val byLowerId = open.filter { !it.epgId.isNullOrBlank() }.groupBy { it.epgId!!.trim().lowercase() }
         val unknown = HashSet<String>()
         fun storageFor(id: String): List<String>? {
@@ -1210,25 +1283,30 @@ class PlaylistRepository(
                     // Von Hand zugeordnet: genau dieser EPG-Sender, auch mit anderer Nummer als im Namen (Abgleich mit dem
                     // Strom: „… 3“ zeigt laut Sender das Programm von „… 5“). Nach dem Namen fände er nur „… 3“ und bliebe leer.
                     val pinned = if (channel.id in forced) matcher.known(channel.epgId) else null
-                    val guideId = pinned ?: matcher.match(channel.epgId, channel.name)
+                    val guideId = pinned ?: matcher.match(channel.epgId, channel.name, nameFirst)
                     if (guideId == null) {
                         val (hours, base) = EpgMatcher.timeShift(channel.name) ?: continue
                         if (channel.id in forced) continue
                         val baseId = matcher.match(null, base) ?: continue
-                        val storage = channel.epgId?.takeIf { it.isNotBlank() } ?: "$baseId+${hours}h"
-                        if (storage in taken || storage in owner) continue
+                        val storage = ownId(channel) ?: "$baseId+${hours}h"
+                        if (storage in taken || storage in stored || storage in owner) continue
                         shiftedTargets.getOrPut(baseId) { ArrayList(1) } += storage to hours * HOUR
                         channelsOf.getOrPut(storage) { ArrayList(1) } += channel.id
-                        if (channel.epgId.isNullOrBlank()) assign += channel.id to storage
+                        if (ownId(channel) == null) assign += channel.id to storage
+                        links.storages[channel.id] = storage
                         matchedGuide[channel.id] = baseId
                         continue
                     }
                     if (channel.id in forced && guideId != pinned) continue
                     matchedGuide[channel.id] = guideId
                     link(guideId, channel)
-                    if (suspects != null && channel.id !in forced && !channel.epgId.isNullOrBlank() && !matcher.fitsName(guideId, channel.name)) {
+                    links.misfits -= channel.id
+                    links.foreign -= channel.id
+                    if (channel.id in forced) continue
+                    if (matcher.foreign(guideId, channel.name)) links.foreign += channel.id
+                    if (!channel.epgId.isNullOrBlank() && !matcher.fitsName(guideId, channel.name)) {
                         Log.i(TAG, "Kennung „${channel.epgId}“ passt nicht zu „${channel.name}“ (EPG-Sender $guideId)")
-                        suspects += channel.id
+                        links.misfits += channel.id
                     }
                 }
             }
@@ -1236,7 +1314,7 @@ class PlaylistRepository(
             if (id in unknown) return null
             if (onlyGuides != null) return null.also { unknown += id }
             // Programme eines Senders ohne <channel>-Eintrag: nur über die Kennung.
-            byLowerId[id.lowercase()]?.forEach { link(id, it) }
+            if (id !in parser.channels) byLowerId[id.lowercase()]?.forEach { if (it.id !in matchedGuide) link(id, it) }
             return targets[id] ?: null.also { unknown += id }
         }
 
@@ -1294,8 +1372,8 @@ class PlaylistRepository(
             val retry = open.filter { it.id !in found && it.id !in forced && matchedGuide[it.id]?.let { g -> g !in withProgrammes } == true }
             if (retry.isNotEmpty() && withProgrammes.isNotEmpty()) {
                 importEpgSource(
-                    playlist, source, retry, shift, taken + used, found, used, links, null, forced, null, sourceLabel,
-                    onlyGuides = withProgrammes.toHashSet(),
+                    playlist, source, retry, shift, taken, found, used, links, forced, null, sourceLabel,
+                    onlyGuides = withProgrammes.toHashSet(), nameFirst = nameFirst, guideIds = guideIds, number = number, stored = used.toHashSet(),
                 )
             }
         }
@@ -1409,7 +1487,7 @@ class PlaylistRepository(
         private const val IDLE_GUIDE = "im TV-Guide, gerade ohne Sendungen"
         private fun String.clean() = replace('\t', ' ').replace('\n', ' ')
         /** Erhöhen, wenn sich die Senderzuordnung verbessert: Dann wird nach dem Update neu zugeordnet. */
-        private const val EPG_MATCH_VERSION = "11"
+        private const val EPG_MATCH_VERSION = "12"
         /** Trennt die Adressen der zuletzt genutzten TV-Guide-Quellen im Gedächtnis des Abgleichs. */
         private const val USED_SEPARATOR = "\u001f"
     }

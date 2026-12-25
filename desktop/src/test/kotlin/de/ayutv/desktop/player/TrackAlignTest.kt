@@ -64,4 +64,22 @@ class TrackAlignTest {
         // Neben der vollständigen Spur stören sie nicht.
         assertEquals(true, TrackAlign.fit(listOf(signs, index(lines)), lines)?.sure)
     }
+
+    @Test
+    fun foreignPartsAreEnough() {
+        val random = Random(5)
+        val lines = talk(1).map { it to it + random.nextLong(900, 1_300) }
+        val parts = lines.filterIndexed { i, _ -> i in 200..204 || i in 610..613 }
+        val texts = listOf(TextIndex.of(
+            Track(4, Codec.SRT, "de", null, forced = true),
+            LongArray(parts.size) { parts[it].first * 1000 }, LongArray(parts.size) { (parts[it].second - parts[it].first) * 1000 }, film * 1000,
+        )!!)
+        val file = lines.map { (a, b) -> a - 7_400 to b - 7_400 }
+        assertNull(TrackAlign.fit(texts, file.map { it.first }))
+        val fit = TrackAlign.sparse(texts, file)?.fit(0L)
+        assertNotNull(fit)
+        assertEquals(7_400.0, fit!!.timing.offsetMs.toDouble(), 60.0)
+        assertNull(TrackAlign.sparse(texts, talk(2).map { it to it + 1_100 })?.fit(0L))
+        assertNull(TrackAlign.sparse(emptyList(), file))
+    }
 }

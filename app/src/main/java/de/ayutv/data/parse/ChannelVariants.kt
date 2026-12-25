@@ -14,16 +14,28 @@ object ChannelVariants {
     private val keys = ConcurrentHashMap<String, String>()
     private const val NONE = "\u0000"
 
-    /** Namenskern oder null, wenn der Name zu wenig hergibt, um sicher zusammenzufassen. */
+    /** Deutschsprachige Länder und Sender ohne Landesangabe gehören zusammen, alle anderen Länder bleiben für sich. */
+    private val GERMAN = setOf(null, "de", "at", "ch")
+    private const val LAND = '#'
+
+    /**
+     * Namenskern oder null, wenn der Name zu wenig hergibt, um sicher zusammenzufassen. Sender aus anderen Sprachräumen tragen ihr Land
+     * dahinter: Gleichnamige Sender senden dort in einer anderen Sprache – bis 0.74.8 erschienen sie als ein Sender, mal mit dem
+     * einen, mal mit dem anderen Bild, und teilten sich ein Programm.
+     */
     fun key(name: String): String? {
         val cached = keys[name]
         if (cached != null) return cached.takeIf { it != NONE }
         val bare = name.replace(ANY_PREFIX, "").ifBlank { name }
         val strong = EpgMatcher.analyse(bare, isId = false).strong
-        val key = if (strong.length >= 2 && strong.any { it.isLetter() }) strong else null
+        val land = EpgMatcher.analyse(name, isId = false).country
+        val key = if (strong.length >= 2 && strong.any { it.isLetter() }) strong + (if (land in GERMAN) "" else "$LAND$land") else null
         if (keys.size < 200_000) keys[name] = key ?: NONE
         return key
     }
+
+    /** Der reine Namenskern aus [key], ohne Land. */
+    fun core(key: String): String = key.substringBefore(LAND)
 
     /** Reihenfolge der Fassungen: Full-HD/HD, unbearbeitet (RAW), 4K, ohne Angabe, SD, Ersatz. */
     fun rank(name: String): Int {

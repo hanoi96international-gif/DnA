@@ -363,4 +363,36 @@ class EpgMatcherTest {
         assertFalse(real.idNumberDiffers(Hid.s("FwU4AwcmeCi3JwYbL0kxJXszpGhqCiQ="), Hid.s("ACt7DQcdTnqBXAoqBH4YH1Ab4zhkJgU=")))
         assertFalse(real.idNumberDiffers(null, Hid.s("ACt7DQcdTnqBXAoqBH4YH1Ab4zhkJgU=")))
     }
+
+    /** Freie Quellen: Eine falsche Kennung des Anbieters darf den Sender nicht zu einem anderen Programm führen. */
+    @Test
+    fun nameCountsBeforeTheProvidersId() {
+        val m = EpgMatcher().apply {
+            for (n in 1..3) addGuideChannel("Fussball.Kanal.$n.de", listOf("Fussball Kanal $n"))
+            addGuideChannel("Fussball.Kanal.1.at", listOf("Fussball Kanal 1"))
+            addGuideChannel("Nachrichten.de", listOf("Nachrichten"))
+        }
+        assertEquals("Nachrichten.de", m.match("Nachrichten.de", "DE: FUSSBALL KANAL 1 HD"))
+        assertEquals("Fussball.Kanal.1.de", m.match("Nachrichten.de", "DE: FUSSBALL KANAL 1 HD", nameFirst = true))
+        assertEquals("Fussball.Kanal.1.de", m.match("Fussball.Kanal.1.at", "DE: FUSSBALL KANAL 1 HD", nameFirst = true))
+        assertEquals("Fussball.Kanal.1.at", m.match("Fussball.Kanal.1.de", "AT: FUSSBALL KANAL 1 HD", nameFirst = true))
+        assertEquals("Fussball.Kanal.2.de", m.match("Fussball.Kanal.2.de", "DE: FUSSBALL KANAL 2 4K", nameFirst = true))
+        assertEquals("Fussball.Kanal.3.de", m.match("abc", "SAT | FUSSBALL KANAL 3", nameFirst = true))
+        // Der Name sagt der Quelle nichts: weiter über die Kennung.
+        assertEquals("Nachrichten.de", m.match("nachrichten.de", "DE: AKTUELL HD", nameFirst = true))
+    }
+
+    @Test
+    fun foreignEntries() {
+        val m = EpgMatcher().apply {
+            addGuideChannel("Kanal.de", listOf("Kanal"))
+            addGuideChannel("Kanal.at", listOf("Kanal"))
+            addGuideChannel("1234", listOf("Kanal"))
+        }
+        assertFalse(m.foreign("Kanal.de", "KANAL HD"))
+        assertFalse(m.foreign("Kanal.de", "DE: KANAL HD"))
+        assertTrue(m.foreign("Kanal.at", "DE: KANAL HD"))
+        assertTrue(m.foreign("Kanal.de", "AT: KANAL HD"))
+        assertFalse(m.foreign("1234", "AT: KANAL HD"))
+    }
 }

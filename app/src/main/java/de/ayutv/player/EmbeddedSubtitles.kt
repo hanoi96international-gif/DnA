@@ -52,6 +52,8 @@ class EmbeddedSubtitles(
         val entries = TreeMap<Long, Entry>()
         /** Startzeiten aller Einblendungen im Film laut Verzeichnis der Datei (leer = keins), siehe [setIndex]. */
         var indexed = LongArray(0)
+        /** So lange stehen sie (0 = unbekannt), gleich lang wie [indexed]. */
+        var indexedLength = LongArray(0)
         var indexSure = true
         /** Zusammengeführt aus beidem, bei so vielen gelesenen Einblendungen. */
         var merged: List<Long> = emptyList()
@@ -75,6 +77,18 @@ class EmbeddedSubtitles(
                 mergedAt = entries.size
             }
             return merged
+        }
+
+        /** Alle bekannten Einblendungen mit ihrer Dauer. */
+        fun shown(): List<SparseAlign.Shown> {
+            val out = TreeMap<Long, Long>()
+            for (i in indexed.indices) out[indexed[i]] = indexedLength[i]
+            for (entry in entries.values) {
+                val length = (entry.endMs - entry.startMs).coerceAtLeast(0)
+                val known = out.floorKey(entry.startMs + SAME_MS)?.takeIf { it > entry.startMs - SAME_MS }
+                if (known == null) out[entry.startMs] = length else if (out[known] == 0L) out[known] = length
+            }
+            return out.map { SparseAlign.Shown(it.key, it.value) }
         }
     }
 
@@ -116,12 +130,14 @@ class EmbeddedSubtitles(
 
     /**
      * Startzeiten aller Einblendungen der Spur im ganzen Film, aus dem Verzeichnis der Datei: gleich beim Öffnen da, ohne dass etwas
-     * gelesen wurde. [sure] = false: bei Bild-Untertiteln nur erschlossen (siehe [dropUnsureIndex]).
+     * gelesen wurde. [shownUs]: So lange steht jede (0 = unbekannt). [sure] = false: bei Bild-Untertiteln nur erschlossen (siehe
+     * [dropUnsureIndex]).
      */
-    fun setIndex(format: Format, startsUs: LongArray, sure: Boolean) {
+    fun setIndex(format: Format, startsUs: LongArray, shownUs: LongArray, sure: Boolean) {
         val track = tracks.getOrPut(key(format)) { Track(format) }
         synchronized(track) {
             track.indexed = LongArray(startsUs.size) { startsUs[it] / 1000 }
+            track.indexedLength = LongArray(startsUs.size) { shownUs[it] / 1000 }
             track.indexSure = sure
             track.mergedAt = -1
         }
@@ -148,6 +164,12 @@ class EmbeddedSubtitles(
         val track = referenceTrack() ?: return emptyList()
         synchronized(track) { return track.starts() }
     }
+
+    /**
+     * Einblendungen aller Spuren, auch der für fremdsprachige Stellen, Schilder und Lieder: Hat der Film keine vollständige Spur, lässt
+     * sich eine geladene Datei auch an diesen wenigen ausrichten ([SparseAlign]).
+     */
+    fun sparseReferences(): List<SparseAlign.Shown> = SparseAlign.merge(tracks.values.map { track -> synchronized(track) { track.shown() } })
 
     /** Nennt [referenceStarts] sicher alle Einblendungen des ganzen Films, nicht nur die schon gelesenen? */
     fun knowsWholeFilm(): Boolean = referenceTrack()?.let { synchronized(it) { it.indexed.isNotEmpty() && it.indexSure } } == true

@@ -4,6 +4,7 @@ unregelmäßigen Abständen, dazu leises Raumrauschen. Legt im aktuellen Ordner 
   gesprochen.mkv          ohne eigene Untertitel
   gesprochen_spur.mkv     mit eingebetteter englischer Spur, deren Zeiten genau stimmen
   gesprochen_ohne_angabe.mkv  mit eingebetteter deutscher Spur ohne Namen und Sprachkürzel
+  gesprochen_fremd.mkv    nur mit einer Spur für fremdsprachige Stellen: sechs Zeilen in zwei Szenen, von Hand getippt (leicht daneben)
   untertitel/genau.srt    die Zeiten im Film
   untertitel/versatz.srt  4,3 s zu spät (andere Fassung)
   untertitel/schnitt.srt  2 s zu spät, nach einer fehlenden Szene 6 s zu früh
@@ -81,5 +82,11 @@ subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", "gesprochen.mkv", "-
                 "-c:s", "srt", "-metadata:s:s:0", "language=eng", "gesprochen_spur.mkv"], check=True)
 subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", "gesprochen.mkv", "-i", "untertitel/genau.srt", "-map", "0", "-map", "1", "-c", "copy",
                 "-c:s", "srt", "gesprochen_ohne_angabe.mkv"], check=True)
+third, late = len(lines) // 3, len(lines) * 3 // 4
+foreign = [lines[i] for i in (third, third + 1, third + 2, late, late + 1, late + 2)]
+srt("fremd.srt", [(a + d, b + d + e, t) for (a, b, t), d, e in zip(foreign, (.06, -.08, .02, .1, -.04, .05), (.2, -.1, .15, .1, -.15, .2))])
+subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", "gesprochen.mkv", "-i", "fremd.srt", "-map", "0", "-map", "1", "-c", "copy",
+                "-c:s", "srt", "-metadata:s:s:0", "language=ger", "-disposition:s:0", "forced", "gesprochen_fremd.mkv"], check=True)
+os.remove("fremd.srt")
 os.remove("gesprochen.wav")
 print(f"Gesprochener Film: {TOTAL} s, {len(lines)} Zeilen")

@@ -370,7 +370,7 @@ object SpeechSync {
     // es nur gelegentlich schon ein Ergebnis, ab ~90 s meist – aber nie ein falsches; falsche Treffer verhindern MIN_Z
     // und CLEAR. Danach wird laufend mit mehr Ton verfeinert.
     const val MIN_SECONDS = 45
-    private val RATIOS = listOf(1.0, 25.0 / 23.976, 23.976 / 25.0, 24.0 / 23.976, 23.976 / 24.0, 25.0 / 24.0, 24.0 / 25.0)
+    internal val RATIOS = listOf(1.0, 25.0 / 23.976, 23.976 / 25.0, 24.0 / 23.976, 23.976 / 24.0, 25.0 / 24.0, 24.0 / 25.0)
 
     /** Ab so weit verschoben gilt ein Treffer als fraglich (siehe [suspect]). */
     const val SUSPECT_SHIFT_MS = 60_000L
@@ -500,8 +500,50 @@ object SpeechSync {
      * ist die Rechnung kürzer als die alte über die ganze Datei, obwohl sie feiner aufgelöst ist.
      */
     private fun evaluateVoice(voice: FloatArray, cues: List<Pair<Long, Long>>, nearMs: Long, minSeconds: Int): Evaluation? {
+        var first = 0L
+        var last = 0L
+        var seconds = 0
+        val found = ArrayList<Found>()
+        scan(voice, cues, minSeconds) { scan ->
+            first = scan.from * BIN_MS
+            last = scan.to * BIN_MS
+            seconds = scan.seconds
+            val half = scan.half
+            val near = (nearMs / BIN_MS / VOICE_BLOCK).toInt().coerceAtMost(half)
+            val top = (half - near..half + near).maxBy(scan::score)
+            val runner = (half - near..half + near).filter { abs(it - top) * VOICE_BLOCK > 20 }.maxOfOrNull(scan::score) ?: scan.mean
+            // Fein: dieselbe Bewertung in 100-ms-Schritten rund um den Treffer.
+            val coarse = (top - half) * VOICE_BLOCK
+            found += Found(scan.ratio, (coarse - 6..coarse + 6).maxBy(scan::fine) * BIN_MS, scan.z(scan.score(top)), scan.z(runner))
+        }
+        return decide(found, first, last, seconds)
+    }
+
+    /**
+     * Wie weit jede Lage über dem Rauschen liegt, je Bildrate: Stelle k steht für den Versatz (k − Mitte) × [STEP_MS]. Für die
+     * gemeinsame Auswertung mit anderen Hinweisen ([SparseAlign]). null: noch zu wenig Gespräch.
+     */
+    fun voiceScores(signal: SpeechSignal, cues: List<Pair<Long, Long>>, minSeconds: Int): Map<Double, FloatArray>? {
+        if (!signal.voice) return null
+        val out = HashMap<Double, FloatArray>()
+        scan(signal.values, cues, minSeconds) { scan -> out[scan.ratio] = FloatArray(2 * scan.half + 1) { scan.z(scan.score(it)).toFloat() } }
+        return out.takeIf { it.isNotEmpty() }
+    }
+
+    /** Bewertung aller Verschiebungen für eine Bildrate. */
+    private abstract class Scan(val ratio: Double, val half: Int, val from: Int, val to: Int, val seconds: Int) {
+        var mean = 0.0
+        var sd = 0.0
+        /** Bewertung der Verschiebung (k − [half]) × 200 ms. */
+        abstract fun score(k: Int): Double
+        /** Bewertung der Verschiebung [d] × 100 ms, einzeln gerechnet. */
+        abstract fun fine(d: Int): Double
+        fun z(score: Double) = (score - mean) / sd
+    }
+
+    private fun scan(voice: FloatArray, cues: List<Pair<Long, Long>>, minSeconds: Int, use: (Scan) -> Unit) {
         val heard = heardIndices(voice)
-        if (heard.size < minSeconds * 10 || cues.size < 20) return null
+        if (heard.size < minSeconds * 10 || cues.size < 20) return
         val from = heard.first()
         val to = heard.last()
         var sum = 0.0
@@ -509,7 +551,7 @@ object SpeechSync {
         val mean = (sum / heard.size).toFloat()
         val begins = speechStarts(voice, VOICE_THRESHOLD, silentBins = 3, speechBins = 1)
         // Zu wenig Gespräch in diesem Stück: Jede Lage wäre Zufall.
-        if (begins.size < MIN_VOICE_STARTS) return null
+        if (begins.size < MIN_VOICE_STARTS) return
         // Beide Folgen mittelwertfrei: a = Sprache, b = Satzanfänge (gewichtet).
         val a = FloatArray(to - from + 1)
         val b = FloatArray(to - from + 1)
@@ -534,7 +576,7 @@ object SpeechSync {
         fft(sound.re, sound.im, inverse = false)
 
         val shifts = 2 * maxShift / VOICE_BLOCK + 1
-        val found = RATIOS.mapNotNull { ratio ->
+        for (ratio in RATIOS) {
             val lines = FloatArray(length)
             val starts = FloatArray(length)
             for ((s, e) in cues) {
@@ -567,31 +609,25 @@ object SpeechSync {
                 outIm[k] = (aRe * sIm - aIm * sRe + bRe * tIm - bIm * tRe) / 4
             }
             fft(outRe, outIm, inverse = true)
-            // Verschiebung (in Blöcken) d = k − shifts/2 liegt bei Stelle (maxShift − d·Block) / Block.
-            val half = shifts / 2
-            fun score(k: Int) = outRe[maxShift / VOICE_BLOCK - (k - half)]
-            var m = 0.0
-            for (k in 0 until shifts) m += score(k)
-            m /= shifts
-            var squares = 0.0
-            for (k in 0 until shifts) squares += (score(k) - m) * (score(k) - m)
-            val sd = sqrt(squares / shifts).takeIf { it > 1e-9 } ?: return@mapNotNull null
-            val near = (nearMs / BIN_MS / VOICE_BLOCK).toInt().coerceAtMost(half)
-            val top = (half - near..half + near).maxBy(::score)
-            val runner = (half - near..half + near).filter { abs(it - top) * VOICE_BLOCK > 20 }.maxOfOrNull(::score) ?: m
-            // Fein: dieselbe Bewertung in 100-ms-Schritten rund um den Treffer.
-            val coarse = (top - half) * VOICE_BLOCK
-            val best = (coarse - 6..coarse + 6).maxBy { d ->
-                var s = 0.0
-                for (i in a.indices) {
-                    val j = i + maxShift - d
-                    if (j in 0 until length) s += a[i] * lines[j] + b[i] * starts[j]
+            val scan = object : Scan(ratio, shifts / 2, from, to, heard.size / 10) {
+                // Verschiebung (in Blöcken) d = k − half liegt bei Stelle (maxShift − d·Block) / Block.
+                override fun score(k: Int) = outRe[maxShift / VOICE_BLOCK - (k - half)]
+                override fun fine(d: Int): Double {
+                    var s = 0.0
+                    for (i in a.indices) {
+                        val j = i + maxShift - d
+                        if (j in 0 until length) s += a[i] * lines[j] + b[i] * starts[j]
+                    }
+                    return s
                 }
-                s
             }
-            Found(ratio, best * BIN_MS, (score(top) - m) / sd, (runner - m) / sd)
+            for (k in 0 until shifts) scan.mean += scan.score(k)
+            scan.mean /= shifts
+            var squares = 0.0
+            for (k in 0 until shifts) squares += (scan.score(k) - scan.mean) * (scan.score(k) - scan.mean)
+            scan.sd = sqrt(squares / shifts).takeIf { it > 1e-9 } ?: continue
+            use(scan)
         }
-        return decide(found, from * BIN_MS, to * BIN_MS, heard.size / 10)
     }
 
     /**
@@ -867,6 +903,7 @@ object SpeechSync {
     private const val VOICE_THRESHOLD = 0.5f
     /** Auflösung der Suche: 200 ms. */
     private const val VOICE_BLOCK = 2
+    const val STEP_MS = VOICE_BLOCK * BIN_MS
     /** Gewicht eines Satzanfangs gegenüber 100 ms Sprache (0–8 probiert; ab 6 rutschten fremde Dateien durch). */
     private const val START_WEIGHT = 4f
     /** Zeilen beginnen selten auf die Zehntelsekunde mit dem Satz: volle Punkte bis 0,2 s daneben, bis 0,4 s weniger. */
