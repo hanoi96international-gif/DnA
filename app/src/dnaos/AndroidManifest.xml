@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  DNA OS: DnA-TV als einziger Startbildschirm des Geräts.
+
+  Dieser Overlay-Manifest gilt nur für den Build-Typ "dnaos" (app-dnaos.apk) und wird mit dem Haupt-Manifest
+  zusammengeführt. Er ergänzt MainActivity um den Startbildschirm-Eintrag (category.HOME + DEFAULT). Auf Fire OS
+  greift das nicht (Amazon pinnt seinen eigenen Launcher); in einem eigenen Android ohne Amazon-Launcher wird
+  DnA-TV dadurch zum Standard-Startbildschirm: Strom an -> direkt DnA, Home-Taste -> DnA.
+
+  Die Fire-TV-Sideload-Fassung (release) und die Handy-Fassung (phone) enthalten diesen Eintrag NICHT.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <activity android:name=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <!-- Startbildschirm des Geräts (nur DNA OS). -->
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

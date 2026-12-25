@@ -57,6 +57,14 @@ android {
             initWith(getByName("release"))
             matchingFallbacks += listOf("release")
         }
+        // DNA-OS-Fassung (app-dnaos.apk): wie release, aber mit Startbildschirm-Eintrag (category.HOME, siehe
+        // src/dnaos/AndroidManifest.xml). Gedacht, um als einziger Startbildschirm in ein eigenes Android
+        // (DNA OS, auf dem Fire TV Stick 4K Plus / karat) eingebacken zu werden – Amazons Oberfläche entfällt dann ganz.
+        // Fire-TV-Sideload (release) und Handy (phone) bleiben unverändert; die CI baut diese Fassung nicht mit.
+        create("dnaos") {
+            initWith(getByName("release"))
+            matchingFallbacks += listOf("release")
+        }
     }
 
     // Native Bibliotheken komprimiert ablegen: hält die APK klein (ONNX Runtime, FFmpeg).
