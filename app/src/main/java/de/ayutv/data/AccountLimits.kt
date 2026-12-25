@@ -1,5 +1,6 @@
 package de.ayutv.data
 
+import de.ayutv.data.security.securePrefs
 import android.content.Context
 
 /**
@@ -7,7 +8,7 @@ import android.content.Context
  * je Playlist beim Laden gemerkt. Damit warnt DnA-TV, bevor eine Aufnahme das Schauen blockiert.
  */
 class AccountLimits(context: Context) {
-    private val prefs = context.getSharedPreferences("account_limits", Context.MODE_PRIVATE)
+    private val prefs = context.securePrefs("account_limits")
 
     fun maxConnections(playlistId: Long): Int? = prefs.getInt(playlistId.toString(), 0).takeIf { it > 0 }
 

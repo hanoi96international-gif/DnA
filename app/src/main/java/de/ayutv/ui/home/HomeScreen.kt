@@ -228,6 +228,7 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
                         style = MaterialTheme.typography.bodyMedium, color = AyuColors.TextSecondary,
                     )
                     SyncBanner(sync)
+                    de.ayutv.ui.components.VpnBanner(Modifier.padding(top = 8.dp))
                     de.ayutv.ui.components.UpdateBanner(Modifier.padding(top = 8.dp))
                 }
                 ProfileChip(Modifier.focusRequester(profileFocus)) { pickingProfile = true }

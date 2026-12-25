@@ -29,7 +29,7 @@ object BackgroundErrors {
     private val lines = ArrayDeque<String>()
 
     fun record(error: Throwable) {
-        android.util.Log.e(TAG, "Aufgabe im Hintergrund fehlgeschlagen", error)
+        de.ayutv.Log.e(TAG, "Aufgabe im Hintergrund fehlgeschlagen", error)
         val time = SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY).format(Date())
         synchronized(lines) {
             lines.addLast("$time ${describe(error)}")

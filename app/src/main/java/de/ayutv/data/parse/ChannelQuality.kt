@@ -1,5 +1,7 @@
 package de.ayutv.data.parse
 
+import de.ayutv.data.security.readSealedLines
+import de.ayutv.data.security.writeSealed
 import java.io.File
 import java.text.Normalizer
 import java.util.concurrent.ConcurrentHashMap
@@ -173,7 +175,7 @@ object ChannelQuality {
 
     fun load(file: File) {
         runCatching {
-            file.takeIf { it.isFile }?.forEachLine { line ->
+            file.takeIf { it.isFile }?.readSealedLines()?.forEach { line ->
                 val p = line.split('\t')
                 if (p.size >= 5) known[p[0]] = Info(
                     p[1].toIntOrNull() ?: 0, p[2].toLongOrNull() ?: 0, p[3].toIntOrNull() ?: 0, p[4].toLongOrNull() ?: 0,
@@ -187,14 +189,13 @@ object ChannelQuality {
         if (!dirty) return
         dirty = false
         runCatching {
-            val tmp = File(file.path + ".tmp")
-            tmp.bufferedWriter().use { out ->
+            file.writeSealed(buildString {
+                val out = this
                 for ((key, i) in known) out.append(key.replace('\t', ' ')).append('\t').append(i.height.toString()).append('\t')
                     .append(i.startupMs.toString()).append('\t').append(i.failures.toString()).append('\t').append(i.checkedAt.toString())
                     .append('\t').append(i.watchedMs.toString()).append('\t').append(i.drops.toString())
                     .append('\t').append(i.kbps.toString()).append('\n')
-            }
-            tmp.renameTo(file)
+            })
         }
     }
 

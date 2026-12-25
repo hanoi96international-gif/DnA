@@ -18,6 +18,8 @@ object StorageCleaner {
 
     /** Markierung „zuletzt benutzt“ in einem Modellordner (der Ordner selbst ändert sich beim Lesen nicht). */
     const val USED_MARK = ".used"
+    /** Logos und Poster, verschlüsselt (siehe [de.ayutv.data.security.SealedImages]); „images“ hieß der lesbare Ordner bis 0.74. */
+    const val IMAGES = "pictures"
 
     /** Belegung nach Bereichen, größter zuerst. */
     fun usage(context: Context): List<Part> {
@@ -27,7 +29,7 @@ object StorageCleaner {
             Part("Übersetzungsmodelle", size(File(files, "mt"))),
             Part("Texterkennung", size(File(files, "ocr"))),
             Part("Untertitel", size(File(files, "subtitles")) + size(File(files, "subtitle-lines")) + size(File(files, "embedded-lines"))),
-            Part("Logos und Poster", size(File(cache, "images"))),
+            Part("Logos und Poster", size(File(cache, IMAGES))),
             Part("Zeitversatz", size(File(cache, "timeshift"))),
             Part("Updates", size(File(cache, "update"))),
             Part("Aufnahmen", size(File(context.getExternalFilesDir(null) ?: files, "recordings"))),
@@ -96,13 +98,13 @@ object StorageCleaner {
         var compacted = 0L
         if (manual) {
             // Logos und Poster: laden bei Bedarf neu.
-            val before = size(File(context.cacheDir, "images"))
+            val before = size(File(context.cacheDir, IMAGES))
             runCatching {
                 val loader = coil3.SingletonImageLoader.get(context)
                 loader.memoryCache?.clear()
                 loader.diskCache?.clear()
             }
-            images = (before - size(File(context.cacheDir, "images"))).coerceAtLeast(0)
+            images = (before - size(File(context.cacheDir, IMAGES))).coerceAtLeast(0)
             freed += images
             // Datenbank verdichten: Nach jedem TV-Guide-Laden werden alte Sendungen gelöscht, die Datei schrumpft aber nicht.
             if (database != null) {

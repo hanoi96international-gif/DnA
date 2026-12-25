@@ -24,7 +24,7 @@ class XtreamClient(
 ) {
     val base: String = normalizeServer(server)
 
-    fun account(): XtreamAccount? = get(apiUrl(null), XtreamParsing::account)
+    fun account(): XtreamAccount? = get(apiUrl(null), XtreamParsing::account)?.also { de.ayutv.data.net.ProviderTls.hint(base, it.httpsPort) }
     fun liveCategories(): Map<String, String> = get(apiUrl("get_live_categories"), XtreamParsing::categories)
     fun vodCategories(): Map<String, String> = get(apiUrl("get_vod_categories"), XtreamParsing::categories)
     fun seriesCategories(): Map<String, String> = get(apiUrl("get_series_categories"), XtreamParsing::categories)

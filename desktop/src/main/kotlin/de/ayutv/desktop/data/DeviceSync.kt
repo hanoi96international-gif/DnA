@@ -13,21 +13,16 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
-import java.util.concurrent.TimeUnit
 
 /**
  * Abgleich mit dem Fire TV (und darüber mit dem Handy), wie zwischen Handy und Fernseher in der Fire-TV-App:
  * Favoriten, Verlauf („Weiter schauen“, zuletzt gesehene Sender), eigene Gruppen und ausgeblendete Gruppen. Beide
  * Seiten tauschen ihren Stand aus und übernehmen, was beim anderen neuer ist oder fehlt; entfernt wird nichts. So hat
  * jedes Gerät eine Kopie der eigenen Gruppen (Regeln in SyncMerge, gleich wie auf dem Fire TV).
- * Weg: POST `http://<Fire TV>:8096/s`, Inhalt mit der PIN verschlüsselt (LocalChannel; Adresse und PIN unter Fire TV → Einstellungen → Netz & Daten → Handy als Fernbedienung).
+ * Weg: die verschlüsselte Verbindung [FireTvLink] (Adresse und PIN: Fire TV → Einstellungen → Netz & Daten → Handy als Fernbedienung).
  */
-class DeviceSync(private val store: Store, http: OkHttpClient) {
+class DeviceSync(private val store: Store) {
     data class Result(val favorites: Int, val history: Int, val groups: Int = 0, val hidden: Int = 0) {
         val text: String get() = if (favorites == 0 && history == 0 && groups == 0 && hidden == 0) "Schon auf demselben Stand." else
             "Übernommen: " + listOfNotNull(
@@ -38,27 +33,11 @@ class DeviceSync(private val store: Store, http: OkHttpClient) {
             ).joinToString(", ") + "."
     }
 
-    private val http = http.newBuilder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
-
-    /** Mit dem Fire TV unter [address] (z. B. http://192.168.178.40:8096) und [pin] abgleichen. */
-    suspend fun withFireTv(address: String, pin: String): Result = withContext(Dispatchers.IO) {
-        val base = address.trim().trimEnd('/').let { if ("://" in it) it else "http://$it" }
-            .let { if (Regex(""":\d+$""").containsMatchIn(it.substringAfter("://"))) it else "$it:8096" }
-        // Verschlüsselt (AES-256-GCM, Schlüssel aus der PIN): Die PIN steht nicht mehr in der Adresse, und Favoriten,
-        // Verlauf und Gruppen gehen nicht lesbar durchs WLAN.
-        val secure = de.ayutv.data.setup.LocalChannel(pin.trim())
-        val request = Request.Builder().url("$base/s")
-            .post(secure.request("/sync", export()).toRequestBody("text/plain; charset=utf-8".toMediaType())).build()
-        val reply = http.newCall(request).execute().use { response ->
-            if (response.code == 403) throw IOException("Falsche PIN – oder DnA-TV auf dem Fire TV ist älter als 0.45.4 (bitte aktualisieren)")
-            if (response.code == 404) throw IOException("Falsche Adresse (HTTP 404)")
-            if (!response.isSuccessful) throw IOException("Fire TV antwortet mit HTTP ${response.code}")
-            runCatching { secure.reply(response.body.string()) }.getOrElse { throw IOException("Antwort des Fire TV nicht lesbar (falsche PIN?)") }
-        }
-        val code = reply.substringBefore('\n').toIntOrNull() ?: 500
-        val answer = reply.substringAfter('\n', "")
-        if (code !in 200..299) throw IOException("Fire TV antwortet mit $code: ${answer.take(120)}")
-        import(answer)
+    /** Mit dem Fire TV aus den Einstellungen abgleichen (verschlüsselt, siehe [FireTvLink]). */
+    suspend fun withFireTv(link: FireTvLink): Result = withContext(Dispatchers.IO) {
+        val answer = link.call("/sync", export())
+        if (answer.code !in 200..299) throw IOException("Fire TV antwortet mit ${answer.code}: ${answer.text.take(120)}")
+        import(answer.text)
     }
 
     /** Eigener Stand im Format der Fire-TV-App. */

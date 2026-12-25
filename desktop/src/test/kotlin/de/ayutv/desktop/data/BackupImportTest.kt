@@ -100,11 +100,13 @@ class BackupImportTest {
 
     @Test
     fun explainsWrongFireTvAddress() {
-        assertEquals("http://192.168.1.110:8095/402970", BackupImport.setupAddress("192.168.1.110:8095/402970/"))
+        assertEquals("http://192.168.1.110:8095" to "402970", BackupImport.setupAddress("192.168.1.110:8095", " 402970 "))
+        // So steht es im QR-Code.
+        assertEquals("http://192.168.1.110:8095" to "402970", BackupImport.setupAddress("http://192.168.1.110:8095/#402970"))
         val remote = runCatching { BackupImport.setupAddress("http://192.168.1.110:8096") }.exceptionOrNull()?.message.orEmpty()
         assertTrue(remote, remote.contains("Handy-Fernbedienung") && remote.contains("8095"))
         val noPin = runCatching { BackupImport.setupAddress("http://192.168.1.110:8095") }.exceptionOrNull()?.message.orEmpty()
-        assertTrue(noPin, noPin.contains("Zahl am Ende"))
+        assertTrue(noPin, noPin.contains("fehlt die PIN"))
     }
 
     @Test

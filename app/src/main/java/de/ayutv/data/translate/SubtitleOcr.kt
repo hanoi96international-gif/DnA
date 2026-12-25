@@ -4,7 +4,7 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.os.Process
-import android.util.Log
+import de.ayutv.Log
 import de.ayutv.data.translate.kern.Session
 import de.ayutv.data.translate.kern.Tensor
 import de.ayutv.player.EmbeddedSubtitles

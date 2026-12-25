@@ -1,5 +1,7 @@
 package de.ayutv.desktop.ui
 
+import de.ayutv.data.security.writeSealed
+import de.ayutv.data.security.readSealed
 import de.ayutv.desktop.data.display
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -103,7 +105,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     }
     var remoteAddress by mutableStateOf<String?>(null); private set
     val updater = de.ayutv.desktop.update.Updater(sync.http)
-    val deviceSync = de.ayutv.desktop.data.DeviceSync(store, sync.http)
+    val fireTv = de.ayutv.desktop.data.FireTvLink(store, sync.http)
+    val deviceSync = de.ayutv.desktop.data.DeviceSync(store)
     val recorder = de.ayutv.desktop.player.Recorder()
     val channelCheck = de.ayutv.desktop.player.ChannelCheck(store)
     /** Zuletzt etwas abgespielt (der Sender-Check wartet danach 5 Minuten). */
@@ -210,7 +213,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             delay(30_000)
             while (true) {
                 val u = store.user.value
-                if (u.autoSync && u.syncAddress.isNotBlank() && u.syncPin.isNotBlank()) syncDevices(quiet = true)
+                if (u.autoSync && fireTv.ready) syncDevices(quiet = true)
                 delay(30 * 60_000L)
             }
         }
@@ -381,7 +384,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
 
     // ---------------------------------------------------------------- Auf Fernseher abspielen (LG/DLNA, Fire TV)
 
-    val tvCast = de.ayutv.desktop.remote.TvCast(sync.http)
+    val tvCast = de.ayutv.desktop.remote.TvCast(sync.http, fireTv)
     /** Fernseher, auf dem gerade gespielt wird; Windows ist dann die Fernbedienung. */
     var castTarget by mutableStateOf<de.ayutv.desktop.remote.CastTarget?>(null); private set
     /** Gefundene Fernseher (Auswahl offen); null = keine Auswahl. */
@@ -409,7 +412,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         toast("Suche Fernseher im Netz …")
         scope.launch {
             val user = store.user.value
-            val found = tvCast.discover(user.syncAddress, user.syncPin)
+            val found = tvCast.discover()
             val last = found.firstOrNull { tvId(it) == user.lastCastTv }
             if (!choose && last != null) {
                 castTo(last)
@@ -455,7 +458,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             }
             val error = when (target) {
                 is de.ayutv.desktop.remote.CastTarget.FireTv -> tvCast.playOnFireTv(
-                    target, live, url, playback.title, keyOf(playback), position, Sync.USER_AGENT,
+                    live, url, playback.title, keyOf(playback), position, Sync.USER_AGENT,
                 )
                 is de.ayutv.desktop.remote.CastTarget.Dlna -> castDlna(target.renderer, url, playback.title, live)
             }
@@ -809,9 +812,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
 
     /** Mit dem Fire TV abgleichen (Favoriten, Verlauf). */
     suspend fun syncDevices(quiet: Boolean = false) {
-        val u = store.user.value
         deviceSyncStatus = "Gleiche ab …"
-        runCatching { deviceSync.withFireTv(u.syncAddress, u.syncPin) }
+        runCatching { deviceSync.withFireTv(fireTv) }
             .onSuccess { r ->
                 deviceSyncStatus = "${clock(System.currentTimeMillis())}: ${r.text}"
                 if (!quiet || r.favorites + r.history > 0) toast("Abgleich mit dem Fire TV: ${r.text}")
@@ -1069,7 +1071,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             if ((playing as? Playback.Vod)?.key != vod.key) return@onSuccess
             alignJob?.cancel()
             subtitleVariant = variant
-            val text = withContext(Dispatchers.IO) { found.file.readText() }
+            val text = withContext(Dispatchers.IO) { found.file.readSealed() }
             // Weitere Dateien nur fertige: Eine zweite Übersetzung kostete noch einmal so viele Zeichen bei DeepL.
             if (showAlignedToFilm(vod, language, variant, found, text) { find(it, deeplKey = "") }) return@onSuccess
             if ((playing as? Playback.Vod)?.key != vod.key) return@onSuccess
@@ -1132,7 +1134,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                 } finally {
                     subtitleBusy = null
                 }
-                content = withContext(Dispatchers.IO) { file.file.readText() }
+                content = withContext(Dispatchers.IO) { file.file.readSealed() }
             }
             val fit = withContext(Dispatchers.Default) { TrackAlign.fit(texts, SubtitleFiles.cues(content).map { it.first }) } ?: break
             de.ayutv.desktop.Log.info("Untertitel $language, Datei ${number + 1}: passt zu ${fit.percent} % zur Spur des Films")
@@ -1143,7 +1145,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         val chosen = best?.takeIf { it.fit.usable } ?: return false
         val shown = java.io.File(chosen.file.parentFile, chosen.file.nameWithoutExtension + ".sync.srt")
         val aligned = SubtitleFiles.aligned(chosen.text, chosen.fit.timing!!)
-        withContext(Dispatchers.IO) { shown.writeText(aligned) }
+        withContext(Dispatchers.IO) { shown.writeSealed(aligned) }
         subtitleVariant = chosen.number
         showFile(language, shown, aligned)
         chosen.fit.global?.let { rememberTiming(vod, it, language) }
@@ -1186,8 +1188,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     }
 
     private suspend fun showFile(language: String, file: java.io.File, text: String? = null) {
-        val content = text ?: withContext(Dispatchers.IO) { file.readText() }
-        player.addSubtitleFile(file)
+        val content = text ?: withContext(Dispatchers.IO) { file.readSealed() }
+        player.addSubtitles(content)
         player.subtitleDelay(subtitleDelayMs)
         loadedSubtitles[language] = file
         shownSubtitle = language
@@ -1225,7 +1227,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     private suspend fun showSubtitles(vod: Playback.Vod, language: String, file: java.io.File, text: String, timing: SubtitleTiming) {
         val aligned = java.io.File(file.parentFile, file.nameWithoutExtension + ".sync.srt")
         val shifted = SubtitleFiles.shifted(text, timing)
-        withContext(Dispatchers.IO) { aligned.writeText(shifted) }
+        withContext(Dispatchers.IO) { aligned.writeSealed(shifted) }
         if ((playing as? Playback.Vod)?.key == vod.key) showFile(language, aligned, shifted)
     }
 

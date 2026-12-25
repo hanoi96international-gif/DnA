@@ -10,7 +10,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.os.Build
-import android.util.Log
+import de.ayutv.Log
 import de.ayutv.AppContainer
 import de.ayutv.R
 import de.ayutv.data.db.HistoryKind

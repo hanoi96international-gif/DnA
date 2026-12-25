@@ -1,5 +1,6 @@
 package de.ayutv.player.dna.engine
 
+import de.ayutv.data.security.securePrefs
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTimestamp
@@ -12,7 +13,7 @@ import android.media.PlaybackParams
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
-import android.util.Log
+import de.ayutv.Log
 import android.view.Surface
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -4495,7 +4496,7 @@ class DnaEngineCore(
                 @Suppress("DEPRECATION")
                 if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
             }.getOrDefault(0L)
-            ctx.getSharedPreferences("dna_decoders_$version", android.content.Context.MODE_PRIVATE)
+            ctx.securePrefs("dna_decoders_$version")
         }
 
         /** Rechnet ein Decoder Halbbilder selbst um (siehe [InterlaceFlow])? Je Decoder und Art, für diese App-Sitzung. */

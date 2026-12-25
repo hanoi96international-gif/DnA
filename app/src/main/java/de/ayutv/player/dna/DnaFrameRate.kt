@@ -1,7 +1,7 @@
 package de.ayutv.player.dna
 
 import android.os.Build
-import android.util.Log
+import de.ayutv.Log
 import android.view.Surface
 import android.view.SurfaceView
 

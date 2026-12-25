@@ -219,7 +219,7 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
     LaunchedEffect(tech) {
         val config = de.ayutv.data.net.AppProxy.current
         if (tech && config.active && de.ayutv.data.net.ProxyCheck.stale(config)) {
-            runCatching { de.ayutv.data.net.ProxyCheck.run(de.ayutv.desktop.data.Network.http, config) }
+            runCatching { de.ayutv.data.net.ProxyCheck.run(de.ayutv.desktop.data.Network.http, config, askDirect = false) }
         }
     }
     // Beim Umschalten kurz die Info zeigen.

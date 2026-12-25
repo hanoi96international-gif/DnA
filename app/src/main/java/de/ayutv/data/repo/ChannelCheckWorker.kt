@@ -1,8 +1,9 @@
 package de.ayutv.data.repo
 
+import de.ayutv.data.security.securePrefs
 import android.content.Context
 import android.os.SystemClock
-import android.util.Log
+import de.ayutv.Log
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -93,7 +94,7 @@ internal object ContentPicks {
 
 /** Die eigentliche Prüfung (auch direkt aufrufbar, z. B. im Gerätetest). */
 class ChannelCheck(private val context: Context, private val container: AppContainer) {
-    private val prefs = context.getSharedPreferences("channel_check", Context.MODE_PRIVATE)
+    private val prefs = context.securePrefs("channel_check")
 
     /** Ergebnis des letzten Laufs (für die Einstellungen). */
     val lastResult: String? get() = prefs.getString("last", null)

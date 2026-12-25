@@ -13,7 +13,6 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -269,6 +268,8 @@ data class AppSettings(
      * direkt. Viele Proxys liefern nur 10–20 Mbit/s, zu wenig für 4K.
      */
     val proxyStreams: Boolean = true,
+    /** Auch OpenSubtitles und DeepL über den Proxy (Standard, bei „Alle Verbindungen“). Aus: diese beiden direkt. */
+    val proxySubtitles: Boolean = true,
     /** Welche Proxys: nur Proxy 1, nur Proxy 2 oder beide als Kette (DnA-TV → Proxy 1 → Proxy 2 → Anbieter). */
     val proxyRoute: ProxyRoute = ProxyRoute.FIRST,
     /** „Gilt für“: alle Verbindungen oder nur ausgewählte Playlists (bleibt gemerkt, solange der Proxy aus ist). */
@@ -278,6 +279,13 @@ data class AppSettings(
     val proxy2Port: Int = 0,
     val proxy2User: String = "",
     val proxy2Password: String = "",
+    /** VPN-Tunnel (WireGuard) für alles, was DnA-TV ins Internet schickt; [tunnelConfig] = Datei des VPN-Anbieters. */
+    val tunnelOn: Boolean = false,
+    val tunnelConfig: String = "",
+    /** Läuft auf dem Gerät ein VPN (NordVPN, CyberGhost …): ohne es nichts senden. */
+    val vpnGuard: de.ayutv.data.net.VpnGuard = de.ayutv.data.net.VpnGuard.AUTO,
+    /** Unverschlüsselte Verbindungen ganz verbieten (außer durch den Tunnel). */
+    val onlyEncrypted: Boolean = false,
     /** Eigener DeepL-API-Schlüssel (Free endet auf „:fx“). */
     val deeplKey: String = "",
 ) {
@@ -287,6 +295,7 @@ data class AppSettings(
             proxyPlaylists.mapNotNull { it.toLongOrNull() }.toSet(),
             route = proxyRoute,
             second = de.ayutv.data.net.ProxyHop(proxy2Type, proxy2Host.trim(), proxy2Port, proxy2User.trim(), proxy2Password),
+            subtitles = proxySubtitles,
         )
 
     /** Einstellung „Proxy“: „Aus“, „Nur Proxy 1“, „Nur Proxy 2“ oder „Proxy 1 + Proxy 2“. */
@@ -317,16 +326,8 @@ data class AppSettings(
     }
 }
 
-/**
- * Eine einzige DataStore-Instanz für die Datei "settings" (zwei Instanzen derselben Datei sind nicht erlaubt).
- * Datei beschädigt: weiter mit der zweiten Fassung ([SettingsBackup]). Ohne das warf jedes Lesen einen Fehler, und die App
- * ließ sich gar nicht mehr öffnen.
- */
-val Context.settingsDataStore by preferencesDataStore(
-    name = "settings",
-    corruptionHandler = SettingsBackup.onCorruption,
-    produceMigrations = { context -> listOf(SettingsBackup.restore(SettingsBackup.file(context))) },
-)
+/** Die Einstellungen der App (verschlüsselt, siehe [SealedSettings]). */
+val Context.settingsDataStore: androidx.datastore.core.DataStore<Preferences> get() = SealedSettings.of(this)
 
 private const val SEARCH_HISTORY_SIZE = 12
 
@@ -410,6 +411,7 @@ class SettingsStore(private val context: Context) {
         val proxyPassword = stringPreferencesKey("proxy_password")
         val proxyPlaylists = stringSetPreferencesKey("proxy_playlists")
         val proxyStreams = booleanPreferencesKey("proxy_streams")
+        val proxySubtitles = booleanPreferencesKey("proxy_subtitles")
         /** Nur noch zum Lesen älterer Stände (Kette ein/aus), ersetzt durch [proxyRoute]. */
         val proxyChain = booleanPreferencesKey("proxy_chain")
         val proxyRoute = stringPreferencesKey("proxy_route")
@@ -420,9 +422,13 @@ class SettingsStore(private val context: Context) {
         val proxy2User = stringPreferencesKey("proxy2_user")
         val proxy2Password = stringPreferencesKey("proxy2_password")
         val deeplKey = stringPreferencesKey("deepl_key")
+        val tunnelOn = booleanPreferencesKey("tunnel_on")
+        val tunnelConfig = stringPreferencesKey("tunnel_config")
+        val vpnGuard = stringPreferencesKey("vpn_guard")
+        val onlyEncrypted = booleanPreferencesKey("only_encrypted")
 
         /** Verschlüsselt gespeicherte Werte (in Sicherungen im Klartext, der Schlüssel gilt nur auf diesem Gerät). */
-        val secrets = setOf(osPassword, proxyPassword, proxy2Password, deeplKey)
+        val secrets = setOf(osPassword, proxyPassword, proxy2Password, deeplKey, tunnelConfig)
     }
 
     // Nicht im Hauptthread: Passwörter entschlüsselt der Keystore des Geräts, und der antwortet langsam, wenn das Gerät zu tun hat
@@ -457,7 +463,7 @@ class SettingsStore(private val context: Context) {
         // Mehrere Änderungen hintereinander nur einmal schreiben.
         delay(2_000)
         attempt { withContext(Dispatchers.IO) { SettingsBackup.save(prefs, SettingsBackup.file(context)) } }
-            .onFailure { android.util.Log.w("AyuSettings", "Zweite Fassung", it) }
+            .onFailure { de.ayutv.Log.w("AyuSettings", "Zweite Fassung", it) }
     }
 
     /** Die Einstellungen aus der zweiten Fassung (falls sich die eigentlichen gar nicht lesen lassen). */
@@ -593,6 +599,7 @@ class SettingsStore(private val context: Context) {
             secret(Keys.proxyPassword, before.proxyPassword, next.proxyPassword)
             prefs[Keys.proxyPlaylists] = next.proxyPlaylists
             prefs[Keys.proxyStreams] = next.proxyStreams
+            prefs[Keys.proxySubtitles] = next.proxySubtitles
             prefs[Keys.proxyRoute] = next.proxyRoute.name
             // Bei eingeschaltetem Proxy ist „Gilt für“ der Modus selbst (auch wenn er von woanders kam, z. B. Handy-Einrichtung).
             prefs[Keys.proxyScope] = (if (next.proxyMode != ProxyMode.OFF) next.proxyMode else next.proxyScope).name
@@ -602,6 +609,10 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.proxy2Port] = next.proxy2Port
             prefs[Keys.proxy2User] = next.proxy2User.trim()
             secret(Keys.proxy2Password, before.proxy2Password, next.proxy2Password)
+            prefs[Keys.tunnelOn] = next.tunnelOn
+            secret(Keys.tunnelConfig, before.tunnelConfig, next.tunnelConfig)
+            prefs[Keys.vpnGuard] = next.vpnGuard.name
+            prefs[Keys.onlyEncrypted] = next.onlyEncrypted
             secret(Keys.deeplKey, before.deeplKey, next.deeplKey.trim())
         }
     }
@@ -677,6 +688,7 @@ class SettingsStore(private val context: Context) {
         fireTvHome = this[Keys.fireTvHome] ?: true,
         proxyMode = enumOrDefault(this[Keys.proxyMode], ProxyMode.OFF),
         proxyStreams = this[Keys.proxyStreams] ?: true,
+        proxySubtitles = this[Keys.proxySubtitles] ?: true,
         proxyType = enumOrDefault(this[Keys.proxyType], ProxyType.HTTP),
         proxyHost = this[Keys.proxyHost].orEmpty(),
         proxyPort = this[Keys.proxyPort] ?: 0,
@@ -692,6 +704,10 @@ class SettingsStore(private val context: Context) {
         proxy2Port = this[Keys.proxy2Port] ?: 0,
         proxy2User = this[Keys.proxy2User].orEmpty(),
         proxy2Password = Credentials.reveal(this[Keys.proxy2Password]).orEmpty(),
+        tunnelOn = this[Keys.tunnelOn] ?: false,
+        tunnelConfig = Credentials.reveal(this[Keys.tunnelConfig]).orEmpty(),
+        vpnGuard = enumOrDefault(this[Keys.vpnGuard], de.ayutv.data.net.VpnGuard.AUTO),
+        onlyEncrypted = this[Keys.onlyEncrypted] ?: false,
         deeplKey = Credentials.reveal(this[Keys.deeplKey]).orEmpty(),
     )
 

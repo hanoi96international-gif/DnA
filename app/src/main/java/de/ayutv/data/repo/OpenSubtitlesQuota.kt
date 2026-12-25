@@ -1,5 +1,6 @@
 package de.ayutv.data.repo
 
+import de.ayutv.data.security.securePrefs
 import android.content.Context
 
 /**
@@ -11,7 +12,7 @@ object OpenSubtitlesQuota {
     private var prefs: android.content.SharedPreferences? = null
 
     fun init(context: Context) {
-        prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs = context.securePrefs(PREFS)
     }
 
     /** Downloads pro Tag (0 = unbekannt, z. B. ohne Konto). */

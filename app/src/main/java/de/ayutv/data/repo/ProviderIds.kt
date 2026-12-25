@@ -1,5 +1,6 @@
 package de.ayutv.data.repo
 
+import de.ayutv.data.security.SealedStore
 import de.ayutv.data.parse.ListDiff
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -17,7 +18,7 @@ class ProviderIds(private val file: File) {
 
     init {
         runCatching {
-            if (file.isFile) DataInputStream(file.inputStream().buffered()).use { input ->
+            SealedStore.files.read(file)?.let { DataInputStream(it.inputStream()) }?.use { input ->
                 repeat(input.readInt()) { before[input.readLong()] = input.readLong() }
             }
         }.onFailure { before.clear() }
@@ -34,13 +35,12 @@ class ProviderIds(private val file: File) {
 
     fun save() {
         runCatching {
-            file.parentFile?.mkdirs()
-            val fresh = File(file.path + ".neu")
-            DataOutputStream(fresh.outputStream().buffered()).use { out ->
+            val bytes = java.io.ByteArrayOutputStream(4 + now.size * 16)
+            DataOutputStream(bytes).use { out ->
                 out.writeInt(now.size)
                 for ((sender, id) in now) { out.writeLong(sender); out.writeLong(id) }
             }
-            if (!fresh.renameTo(file)) { fresh.copyTo(file, overwrite = true); fresh.delete() }
+            SealedStore.files.write(file, bytes.toByteArray())
         }
     }
 }

@@ -232,7 +232,7 @@ class DnaEnginePlayer(
     }, config).also { it.pcmProcessors.addAll(processors) }
 
     init {
-        DnaLog.sink = { tag, text -> android.util.Log.i(tag, text) }
+        DnaLog.sink = { tag, text -> de.ayutv.Log.i(tag, text) }
     }
 
     private var audioOnlyNoted = false

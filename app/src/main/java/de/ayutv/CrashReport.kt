@@ -1,5 +1,8 @@
 package de.ayutv
 
+import de.ayutv.data.security.readSealed
+import de.ayutv.data.security.writeSealed
+import de.ayutv.data.security.securePrefs
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.Context
@@ -22,9 +25,10 @@ object CrashReport {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             runCatching {
-                File(context.filesDir, FILE).writeText("$process · ${thread.name}\n${error.stackTraceToString().take(8_000)}")
+                File(context.filesDir, FILE).writeSealed("$process · ${thread.name}\n${error.stackTraceToString().take(8_000)}")
             }
-            previous?.uncaughtException(thread, error)
+            // Android schreibt die Meldung ins Systemprotokoll und hebt sie auf: dort ohne Server und Zugangsdaten.
+            previous?.uncaughtException(thread, runCatching { de.ayutv.data.Redaction.clean(error) }.getOrDefault(error))
         }
     }
 
@@ -34,10 +38,10 @@ object CrashReport {
      */
     fun takePending(context: Context): String? {
         val file = File(context.filesDir, FILE)
-        val trace = file.takeIf { it.isFile }?.let { f -> runCatching { f.readText() }.getOrNull().also { f.delete() } }
+        val trace = file.takeIf { it.isFile }?.let { f -> runCatching { f.readSealed() }.getOrNull().also { f.delete() } }
         // Endete die letzte Wiedergabe nicht geordnet (Gerät neu gestartet, App beendet): was lief und was die Engine zuletzt sah.
         val beacon = de.ayutv.data.PlaybackBeacon.takePending(context)
-        return listOfNotNull(exitReason(context), trace?.let(::summarize), beacon).joinToString("\n\n").ifEmpty { null }
+        return listOfNotNull(exitReason(context), trace?.let(::summarize), beacon).joinToString("\n\n").ifEmpty { null }?.let { de.ayutv.data.Redaction.apply(it) }
     }
 
     /** Erste Zeile und die eigenen Stellen im Code: genug, um den Fehler zu finden. */
@@ -50,7 +54,7 @@ object CrashReport {
 
     private fun exitReason(context: Context): String? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = context.securePrefs(PREFS)
         val seen = prefs.getLong(SEEN, -1L)
         val exits = runCatching {
             context.getSystemService(ActivityManager::class.java)?.getHistoricalProcessExitReasons(context.packageName, 0, 10)

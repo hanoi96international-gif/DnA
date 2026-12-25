@@ -3,7 +3,7 @@ package de.ayutv.data.security
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import android.util.Log
+import de.ayutv.Log
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -63,6 +63,14 @@ object Credentials {
             null
         }
     }
+
+    /** Liegt der Schlüssel in der Hardware (TrustZone, StrongBox), aus der ihn auch das System nicht herausgeben kann? */
+    fun inHardware(): Boolean = runCatching {
+        val key = key()
+        val info = javax.crypto.SecretKeyFactory.getInstance(key.algorithm, "AndroidKeyStore")
+            .getKeySpec(key, android.security.keystore.KeyInfo::class.java) as android.security.keystore.KeyInfo
+        @Suppress("DEPRECATION") info.isInsideSecureHardware
+    }.getOrDefault(false)
 
     @Synchronized
     private fun key(): SecretKey {

@@ -1,5 +1,6 @@
 package de.ayutv.data.repo
 
+import de.ayutv.data.security.readSealed
 import de.ayutv.data.AppSettings
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
@@ -85,7 +86,7 @@ class SubtitleDownloadTest {
         val repo = repository()
         val found = repo.find("k", film, "Film (2020)", "de", account, info)
         assertNotNull(found)
-        assertTrue(found!!.file.readText().contains("Datei 2 Zeile 1"))
+        assertTrue(found!!.file.readSealed().contains("Datei 2 Zeile 1"))
         assertEquals(listOf(1, 2), loaded.map { it.first })
         // Beim nächsten Mal aus dem Speicher, ohne Suche.
         val before = searches
@@ -93,7 +94,7 @@ class SubtitleDownloadTest {
         assertEquals(before, searches)
         // „Falsche Untertitel“: weder die falsche noch die zu kurze kommt wieder.
         repo.markWrong("k", "de")
-        assertTrue(repo.find("k", film, "Film (2020)", "de", account, info)!!.file.readText().contains("Datei 3 Zeile 1"))
+        assertTrue(repo.find("k", film, "Film (2020)", "de", account, info)!!.file.readSealed().contains("Datei 3 Zeile 1"))
         repo.markWrong("k", "de")
         assertNull(repo.find("k", film, "Film (2020)", "de", account, info))
     }
@@ -112,7 +113,7 @@ class SubtitleDownloadTest {
         // Solange verglichen wird, gilt nur die bisherige als geladen.
         assertEquals(setOf("de"), repo.cachedAll("k").keys)
         val adopted = repo.adoptAlternative("k", "de", others.single())
-        assertTrue(adopted.readText().contains("Datei 3 Zeile 1"))
+        assertTrue(adopted.readSealed().contains("Datei 3 Zeile 1"))
         assertEquals(adopted, repo.cached("k", "de"))
         assertFalse(others.single().file.exists())
         // Die ausgetauschte kommt auch bei einer neuen Suche nicht wieder.
@@ -183,7 +184,7 @@ class SubtitleDownloadTest {
         files = linkedMapOf(1 to 60, 2 to 60, 3 to 60)
         english = setOf(1, 2)
         val repo = repository()
-        assertTrue(repo.find("k", film, "Film (2020)", "de", account, info)!!.file.readText().contains("Datei 3 Zeile 1"))
+        assertTrue(repo.find("k", film, "Film (2020)", "de", account, info)!!.file.readSealed().contains("Datei 3 Zeile 1"))
         assertEquals(listOf(1, 2, 3), loaded.map { it.first })
         assertNull(repo.mislabelledNote("k", "de"))
         // Auch die einzige oder letzte nicht: Lieber übersetzt die App die Spur des Films.
@@ -214,7 +215,7 @@ class SubtitleDownloadTest {
         // So lag sie seit 0.74.8 auf dem Gerät: englischer Text unter „Deutsch“.
         english = setOf(1)
         repo.cached("k", "de")!!.writeText(subtitles(1, 60))
-        assertTrue(repo.find("k", film, "Film (2020)", "de", account, info)!!.file.readText().contains("Datei 2 Zeile 1"))
+        assertTrue(repo.find("k", film, "Film (2020)", "de", account, info)!!.file.readSealed().contains("Datei 2 Zeile 1"))
         // Nach dem Update einmal alles durchsehen: Sonst böte das Menü sie weiter an.
         repo.cached("k", "de")!!.writeText(subtitles(1, 60))
         repo.purgeOtherLanguages()

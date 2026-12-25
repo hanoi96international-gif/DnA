@@ -35,6 +35,9 @@ object SecureDns : Dns {
     private data class Entry(val addresses: List<InetAddress>, val until: Long)
     private val cache = ConcurrentHashMap<String, Entry>()
 
+    /** Name des VPN-Servers. */
+    @Volatile internal var allowed: String? = null
+
     /** Zuletzt benutzter Weg, für Stream-Info und Fehlerbericht. */
     @Volatile var lastPath: String = "–"
         private set
@@ -52,6 +55,10 @@ object SecureDns : Dns {
             .connectTimeout(2, TimeUnit.SECONDS)
             .readTimeout(2, TimeUnit.SECONDS)
             .callTimeout(3, TimeUnit.SECONDS)
+            .addNetworkInterceptor { chain ->
+                chain.request().tag(String::class.java)?.let { AppProxy.checkGate(it, chain.connection()?.socket()) }
+                chain.proceed(chain.request())
+            }
             .build()
     }
 
@@ -63,6 +70,8 @@ object SecureDns : Dns {
     }
 
     override fun lookup(hostname: String): List<InetAddress> {
+        // Ohne den Tunnel erfährt niemand, wonach die App sucht (nur der VPN-Server selbst darf vorher gesucht werden).
+        if (hostname != allowed && !isLocal(hostname)) AppProxy.requireGate(hostname)
         if (!enabled || isLocal(hostname)) return Dns.SYSTEM.lookup(hostname)
         val now = System.currentTimeMillis()
         val cached = cache[hostname]
@@ -108,7 +117,7 @@ object SecureDns : Dns {
 
     private fun query(resolver: String, hostname: String, type: String): Pair<List<String>, Int>? {
         val url = "$resolver?name=${java.net.URLEncoder.encode(hostname, "UTF-8")}&type=$type"
-        val request = Request.Builder().url(url).header("Accept", "application/dns-json").build()
+        val request = Request.Builder().url(url).header("Accept", "application/dns-json").apply { if (hostname != allowed) tag(String::class.java, hostname) }.build()
         return client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) null else parseAnswer(response.body.string())
         }

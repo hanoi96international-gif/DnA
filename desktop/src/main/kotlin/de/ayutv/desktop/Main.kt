@@ -90,8 +90,10 @@ import java.awt.event.WindowFocusListener
 fun main(args: Array<String>) {
     if (args.firstOrNull() == "--selftest") return SelfTest.run(args.getOrNull(1))
     if (args.firstOrNull() == "--tour") return Tour.run(args.getOrNull(1))
+    // Schlüssel zuerst: Alles, was die App liest und schreibt, ist verschlüsselt.
+    de.ayutv.desktop.data.WindowsVault.install(Store.defaultDir())
+    Log.init(Store.defaultDir())
     val store = Store(Store.defaultDir())
-    Log.init(store.dir)
     de.ayutv.DispatcherNudge.start { 2_000 }
     // Proxy vor der ersten Verbindung festlegen (sonst wartet jede Verbindung kurz auf die Einstellungen).
     Network.apply(store)

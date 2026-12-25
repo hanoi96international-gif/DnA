@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -119,20 +120,20 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
     val context = LocalContext.current
     // DNA Player: Engine-Wahl nur auf Handys (Fernseher/Fire TV spielen immer mit der Exo-Engine).
     var backupInfo by remember { mutableStateOf<String?>(null) }
-    // Optionales Passwort für Sicherungen (verschlüsselt die Datei; ohne steht alles lesbar darin).
+    // Passwort für Sicherungen: neue gibt es nur verschlüsselt, alte ohne Passwort lassen sich noch einspielen.
     var backupPassword by remember { mutableStateOf("") }
     val saveBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             backupInfo = runCatching {
-                val text = Backup(container).create(backupPassword.ifBlank { null })
+                val text = Backup(container).create(backupPassword)
                 withContext(Dispatchers.IO) {
                     // „wt“: Eine ältere, längere Datei gleichen Namens ganz ersetzen (sonst bliebe ihr Ende stehen).
                     val out = runCatching { context.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
                         ?: context.contentResolver.openOutputStream(uri) ?: error("Datei nicht beschreibbar")
                     out.use { it.write(text.toByteArray()) }
                 }
-                if (backupPassword.isBlank()) "Sicherung gespeichert (ohne Passwort)." else "Sicherung mit Passwort gespeichert."
+                "Sicherung verschlüsselt gespeichert. Ohne das Passwort kann sie niemand öffnen – gut merken."
             }.getOrElse { "Speichern fehlgeschlagen: ${it.message}" }
         }
     }
@@ -905,6 +906,62 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                     }
                 }
                 SettingsPage.DATA -> {
+                    item(key = "group-tunnel") {
+                        val tunnel by de.ayutv.data.net.SecureTunnel.state.collectAsStateWithLifecycle()
+                        val vpn by de.ayutv.data.net.DeviceVpn.active.collectAsStateWithLifecycle()
+                        SettingRow(
+                            if (openGroup == "tunnel") "VPN-Tunnel & Verschlüsselung  ▾" else "VPN-Tunnel & Verschlüsselung  ›",
+                            if (vpn && tunnel == de.ayutv.data.net.SecureTunnel.State.OFF) "VPN läuft" else tunnel.label,
+                            "Läuft ein VPN, was passiert, wenn es ausfällt, und ob dein Anbieter verschlüsselt sendet.",
+                        ) { openGroup = if (openGroup == "tunnel") null else "tunnel" }
+                    }
+                    if (openGroup == "tunnel") {
+                        item {
+                            val vpn by de.ayutv.data.net.DeviceVpn.active.collectAsStateWithLifecycle()
+                            val running = vpn && de.ayutv.data.net.DeviceVpn.foreign
+                            SettingRow(
+                                "Nur mit VPN senden",
+                                settings.vpnGuard.label,
+                                (if (running) "Auf diesem Gerät läuft gerade ein VPN. " else "Auf diesem Gerät läuft gerade kein VPN (eines im Router erkennt die App nicht). ") +
+                                    when (settings.vpnGuard) {
+                                        de.ayutv.data.net.VpnGuard.AUTO -> "Automatisch: Lief hier einmal ein VPN, etwa NordVPN oder CyberGhost, sendet DnA-TV nur noch mit VPN. Fällt es aus, wartet die App, statt offen mit deiner eigenen Adresse weiterzumachen."
+                                        de.ayutv.data.net.VpnGuard.ON -> "Immer: Ohne VPN auf diesem Gerät sendet DnA-TV nichts."
+                                        de.ayutv.data.net.VpnGuard.OFF -> "Aus: Fällt dein VPN aus, macht DnA-TV offen mit deiner eigenen Adresse weiter."
+                                    },
+                            ) { update { it.copy(vpnGuard = it.vpnGuard.cycle()) } }
+                        }
+                        item { TunnelRow(settings, touch) { change -> update(change) } }
+                        items(playlists, key = { "tls-${it.id}" }) { playlist ->
+                            var checking by remember { mutableStateOf(false) }
+                            var state by remember { mutableStateOf<de.ayutv.data.net.ProviderTls.State?>(null) }
+                            LaunchedEffect(playlist.url) { state = withContext(Dispatchers.IO) { de.ayutv.data.net.ProviderTls.state(playlist.url) } }
+                            SettingRow(
+                                "Verbindung zu ${playlist.name}",
+                                if (checking) "prüft …" else state?.label.orEmpty(),
+                                "Kann der Server HTTPS, nimmt die App es von selbst: Zugangsdaten und Sender sind dann auf dem ganzen Weg bis zum Anbieter " +
+                                    "nicht lesbar. Kann er es nicht, schützt nur der VPN-Tunnel, und zwar bis zum VPN-Server. OK prüft neu.",
+                            ) {
+                                if (checking) return@SettingRow
+                                checking = true
+                                scope.launch {
+                                    state = withContext(Dispatchers.IO) {
+                                        de.ayutv.data.net.ProviderTls.forget()
+                                        de.ayutv.data.net.ProviderTls.learn(playlist.url)
+                                        de.ayutv.data.net.ProviderTls.state(playlist.url)
+                                    }
+                                    checking = false
+                                }
+                            }
+                        }
+                        item {
+                            SettingRow(
+                                "Nur verschlüsselt",
+                                onOff(settings.onlyEncrypted),
+                                "An: Unverschlüsselt geht nichts mehr hinaus. Ein Anbieter ohne HTTPS spielt dann nur noch mit VPN-Tunnel oder mit einem " +
+                                    "Proxy der Art „HTTPS“. Aus: HTTPS, wo es geht, sonst wie bisher.",
+                            ) { update { it.copy(onlyEncrypted = !it.onlyEncrypted) } }
+                        }
+                    }
                     item(key = "group-proxy") {
                         SettingRow(
                             if (openGroup == "proxy") "Proxy  ▾" else "Proxy  ›",
@@ -964,7 +1021,9 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                 SettingRow(
                                     "Art Proxy $n",
                                     (if (n == 1) settings.proxyType else settings.proxy2Type).label,
-                                    "Steht beim Anbieter des Proxys in den Zugangsdaten (HTTP/HTTPS-Proxy oder SOCKS5).",
+                                    "Steht beim Anbieter des Proxys in den Zugangsdaten. HTTP und SOCKS5 verschlüsseln nichts: Bei Adressen mit http:// kann " +
+                                        "jeder auf dem Weg zum Proxy mitlesen. „HTTPS“ verschlüsselt diesen Weg. Das muss dein Proxy-Anbieter ausdrücklich " +
+                                        "anbieten (oft auf einem anderen Port, mit Namen statt IP).",
                                 ) {
                                     update { if (n == 1) it.copy(proxyType = it.proxyType.cycle()) else it.copy(proxy2Type = it.proxy2Type.cycle()) }
                                 }
@@ -999,9 +1058,17 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                 "Videostreams über den Proxy",
                                 onOff(settings.proxyStreams),
                                 "Aus: Nur Anmeldung, Listen und TV-Guide laufen über den Proxy, die Videos direkt. Viele Proxys liefern nur " +
-                                    "10–20 Mbit/s – zu wenig für 4K (Bild hängt, Puffer leer). Der Leitungs-Check zeigt beide Wege im Vergleich. " +
+                                    "10–20 Mbit/s – zu wenig für 4K (Bild hängt, Puffer leer). Der Proxy-Speedtest zeigt, was deiner schafft. " +
                                     "Hinweis: Der Anbieter sieht beim direkten Weg deine eigene Adresse.",
                             ) { update { it.copy(proxyStreams = !it.proxyStreams) } }
+                        }
+                        if (settings.proxyMode == de.ayutv.data.net.ProxyMode.ALL) item {
+                            SettingRow(
+                                "Untertitel über den Proxy",
+                                onOff(settings.proxySubtitles),
+                                "An: Auch OpenSubtitles und DeepL sehen nur die Adresse des Proxys. Aus: Diese beiden laden direkt. Das ist schneller, " +
+                                    "wenn der Proxy langsam ist, aber sie sehen dann deine eigene Adresse.",
+                            ) { update { it.copy(proxySubtitles = !it.proxySubtitles) } }
                         }
                         if (settings.proxyMode == de.ayutv.data.net.ProxyMode.SELECTED) {
                             item {
@@ -1029,7 +1096,7 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                         }
                         if (settings.proxyMode != de.ayutv.data.net.ProxyMode.OFF && !settings.proxyConfig.complete) {
                             item {
-                                Text("${settings.proxyConfig.missing}: Bis dahin geht alles direkt.", color = AyuColors.Live, fontSize = 14.sp)
+                                Text("${settings.proxyConfig.missing}: Bis dahin ist die Verbindung gesperrt, damit nichts mit deiner eigenen Adresse hinausgeht.", color = AyuColors.Live, fontSize = 14.sp)
                             }
                         }
                     }
@@ -1108,8 +1175,8 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                     // Dazu die echte Geschwindigkeit vom Anbieter: ein Film wird nicht in Echtzeit, sondern so schnell wie möglich geliefert.
                                     val movie = runCatching { container.db.vod().search("", 1).firstOrNull() }.getOrNull()
                                     val provider = movie?.let { check.provider(it.url, settings.userAgent) }
-                                    // Proxy aktiv: denselben Film auch am Proxy vorbei laden – zeigt, ob der Proxy bremst.
-                                    val direct = if (provider != null && de.ayutv.data.net.AppProxy.current.active) {
+                                    // Videos laufen trotz Proxy direkt: beide Wege vergleichen. Sonst nie direkt laden, der Anbieter sähe die eigene Adresse.
+                                    val direct = if (provider != null && de.ayutv.data.net.AppProxy.current.active && !settings.proxyStreams) {
                                         movie?.let { check.provider(it.url, settings.userAgent, direct = true) }
                                     } else null
                                     val uhd = channel?.let { de.ayutv.data.parse.ChannelQuality.height(it.key, it.name) >= 2_000 } == true
@@ -1200,7 +1267,7 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                     result != null -> "✗"
                                     else -> "Jetzt prüfen"
                                 },
-                                result?.summary() ?: ("Zeigt, mit welcher IP und aus welchem Land der Stick direkt und über ${settings.proxyConfig.label} " +
+                                result?.summary() ?: ("Zeigt, mit welcher IP und aus welchem Land der Stick ${if (de.ayutv.data.net.AppProxy.hidesAddress) "" else "direkt und "}über ${settings.proxyConfig.label} " +
                                     "zu sehen ist." + if (settings.proxyRoute == de.ayutv.data.net.ProxyRoute.CHAIN) {
                                         " Bei Proxy 1 + Proxy 2: über Proxy 1 allein und über die ganze Kette (Proxy 2 allein nie – er soll deine IP nicht sehen)."
                                     } else ""),
@@ -1217,7 +1284,7 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                             // Speedtest: direkt, Proxy 1 (bzw. Proxy 2) und bei der Kette Proxy 1 → Proxy 2 (neutraler Messserver, eine Verbindung).
                             var phase by remember { mutableStateOf<String?>(null) }
                             var result by remember { mutableStateOf(de.ayutv.data.net.ProxySpeedTest.last) }
-                            val ways = listOf("direkt") + de.ayutv.data.net.ProxyCheck.plan(settings.proxyConfig).map { "über ${it.first}" }
+                            val ways = (if (de.ayutv.data.net.AppProxy.hidesAddress) emptyList() else listOf("direkt")) + de.ayutv.data.net.ProxyCheck.plan(settings.proxyConfig).map { "über ${it.first}" }
                             SettingRow(
                                 "Proxy-Speedtest",
                                 phase?.let { "misst $it" } ?: "Jetzt messen",
@@ -1241,7 +1308,7 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                             SettingRow(
                                 "Meine IP-Adresse",
                                 if (running) "prüft …" else if (result == null) "Jetzt prüfen" else "",
-                                result ?: "Zeigt, mit welcher IP und aus welchem Land der Fire TV im Internet zu sehen ist – direkt und über die eingestellten Proxys.",
+                                result ?: ("Zeigt, mit welcher IP und aus welchem Land der Fire TV im Internet zu sehen ist." + if (de.ayutv.data.net.AppProxy.hidesAddress) " Alles läuft über den Proxy, deshalb fragt auch dieser Test nie direkt." else ""),
                             ) {
                                 if (running) return@SettingRow
                                 running = true
@@ -1319,6 +1386,17 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                 if (release != null) container.updates.downloadAndInstall(release) { context.startActivity(it) }
                             }
                         }
+                        if (update is de.ayutv.data.update.Updater.State.Failed && container.updates.viaProxy) SettingRow(
+                            "Update ohne Proxy laden",
+                            "",
+                            "Lässt der Proxy GitHub nicht durch, geht es auch direkt. Nur GitHub sieht dabei deine eigene Adresse, dein Anbieter nicht.",
+                        ) {
+                            scope.launch {
+                                container.updates.check(force = true, direct = true)?.let { release ->
+                                    container.updates.downloadAndInstall(release, direct = true) { context.startActivity(it) }
+                                }
+                            }
+                        }
                     }
                     item {
                         var showReport by remember { mutableStateOf(false) }
@@ -1389,9 +1467,10 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                             }
                             if (settings.phoneRemote && address != null) {
                                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
-                                    de.ayutv.ui.components.QrCode("$address/$pin", size = 150.dp)
+                                    de.ayutv.ui.components.QrCode("$address/#$pin", size = 150.dp)
                                     Spacer(Modifier.width(16.dp))
-                                    SettingRow("Neue PIN", pin, "Gekoppelte Handys müssen die neue PIN eingeben.", Modifier.weight(1f)) {
+                                    SettingRow("Neue PIN", pin, (if (remote.pairedDevices.isEmpty()) "" else "Gekoppelt: ${remote.pairedDevices.joinToString()}. ") +
+                                        "Mit einer neuen PIN müssen sich alle Geräte neu koppeln.", Modifier.weight(1f)) {
                                         pin = remote.newPin()
                                     }
                                 }
@@ -1403,7 +1482,7 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                             de.ayutv.ui.components.TvTextField(
                                 backupPassword,
                                 { backupPassword = it },
-                                "Passwort für die Sicherung (empfohlen)",
+                                "Passwort für die Sicherung (mindestens ${Backup.MIN_PASSWORD} Zeichen)",
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
                                 password = true,
                             )
@@ -1413,9 +1492,12 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                 "Sicherung speichern",
                                 backupInfo.orEmpty(),
                                 "Playlists, Favoriten, ausgeblendete Gruppen, Vereine und Einstellungen in eine Datei, z. B. für ein neues Handy " +
-                                    "oder den Fire TV. Mit Passwort verschlüsselt und mit allen Zugangsdaten; ohne Passwort ohne Passwörter und " +
-                                    "Schlüssel (die trägt man dann neu ein). Ohne Kindersicherung.",
+                                    "oder den Fire TV. Mit allen Zugangsdaten, darum nur mit Passwort verschlüsselt. Ohne Kindersicherung.",
                             ) {
+                                if (backupPassword.length < Backup.MIN_PASSWORD) {
+                                    backupInfo = "Bitte zuerst oben ein Passwort mit mindestens ${Backup.MIN_PASSWORD} Zeichen eingeben."
+                                    return@SettingRow
+                                }
                                 val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.GERMANY).format(java.util.Date())
                                 runCatching { saveBackup.launch("dna-tv-sicherung-$day.json") }
                             }
@@ -1489,6 +1571,70 @@ private fun LanguageList(selected: String, onSelect: (String) -> Unit) {
 private fun SubtitleSize.next(): SubtitleSize = SubtitleSize.entries[(ordinal + 1) % SubtitleSize.entries.size]
 
 /** Nächster Wert einer Auswahl (Einstellungen per OK durchschalten). */
+/** VPN-Tunnel an/aus: fragt beim ersten Mal die Erlaubnis des Systems ab. Die Datei kommt vom Handy oder (am Handy) aus einem Ordner. */
+@Composable
+private fun TunnelRow(settings: de.ayutv.data.AppSettings, touch: Boolean, update: ((de.ayutv.data.AppSettings) -> de.ayutv.data.AppSettings) -> Unit) {
+    val tunnel = de.ayutv.data.net.SecureTunnel
+    val state by tunnel.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var note by remember { mutableStateOf<String?>(null) }
+    val allow = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (tunnel.permission(context) == null) {
+            note = null
+            update { it.copy(tunnelOn = true) }
+            tunnel.retry()
+        } else note = "Ohne diese Erlaubnis kann DnA-TV den Tunnel nicht aufbauen."
+    }
+    fun turnOn() {
+        val ask = tunnel.permission(context)
+        if (ask == null) { update { it.copy(tunnelOn = true) }; tunnel.retry() }
+        else runCatching { allow.launch(ask) }.onFailure { note = "Dieses Gerät erlaubt Apps keinen VPN-Tunnel." }
+    }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val text = withContext(Dispatchers.IO) {
+                runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) } }.getOrNull()
+            }
+            note = if (text == null) "Datei nicht lesbar" else de.ayutv.data.net.TunnelConfig.problem(text)
+            if (note == null) { update { it.copy(tunnelConfig = text!!) }; turnOn() }
+        }
+    }
+    val ready = settings.tunnelConfig.isNotBlank()
+    val vpn by de.ayutv.data.net.DeviceVpn.active.collectAsStateWithLifecycle()
+    // Android lässt nur ein VPN zu: Der eigene Tunnel würde das laufende abschalten.
+    val other = vpn && !settings.tunnelOn && state == de.ayutv.data.net.SecureTunnel.State.OFF
+    Column {
+        SettingRow(
+            "VPN-Tunnel (WireGuard)",
+            if (settings.tunnelOn && ready) state.label else if (other) "Nicht nötig" else if (ready) "Aus" else "Nicht eingerichtet",
+            note ?: when {
+                other -> "Dein VPN läuft schon und verschlüsselt auch DnA-TV. Es kann nur eines geben: Dieser Tunnel ist für Geräte ohne eigene VPN-App."
+                !tunnel.supported -> "Braucht Android 8 oder neuer."
+                settings.tunnelOn && ready && state == de.ayutv.data.net.SecureTunnel.State.PERMISSION -> "OK drücken und die Verbindungsanfrage erlauben. Bis dahin ist die Verbindung gesperrt."
+                settings.tunnelOn && ready -> tunnel.describe() + ". Dein Internetanbieter sieht nur noch den VPN-Server, der Proxy statt deiner Adresse die des VPN-Servers. " +
+                    "Fällt der Tunnel aus, spielt die App nicht heimlich ohne ihn weiter. Andere Apps und das Heimnetz laufen nicht hindurch."
+                ready -> "Datei ist gespeichert. OK schaltet ein: Danach läuft alles von DnA-TV verschlüsselt durch das VPN, auch der Weg zum Proxy."
+                else -> "Du brauchst ein VPN, das WireGuard anbietet. Die Datei (.conf) aus deinem Konto dort " +
+                    (if (touch) "hier auswählen." else "am Handy eintragen: Einstellungen → Playlists zeigt Adresse und PIN der Einrichtungsseite.")
+            },
+        ) {
+            when {
+                !tunnel.supported || other -> Unit
+                !ready -> if (touch) pick.launch(arrayOf("*/*")) else note = null
+                settings.tunnelOn && state != de.ayutv.data.net.SecureTunnel.State.PERMISSION -> update { it.copy(tunnelOn = false) }
+                else -> turnOn()
+            }
+        }
+        if (ready) SettingRow(
+            if (touch) "Andere Datei wählen" else "VPN-Datei löschen",
+            "",
+            if (touch) "Ersetzt die gespeicherte WireGuard-Datei." else "Entfernt die WireGuard-Datei von diesem Gerät und schaltet den Tunnel aus.",
+        ) { if (touch) pick.launch(arrayOf("*/*")) else update { it.copy(tunnelOn = false, tunnelConfig = "") } }
+    }
+}
+
 private inline fun <reified T : Enum<T>> T.cycle(): T = enumValues<T>().let { it[(ordinal + 1) % it.size] }
 
 /** Speichert bei jeder Eingabe: Auf Fire TV schließt man die Tastatur oft mit "Zurück" statt "Fertig". */
@@ -1862,7 +2008,7 @@ private fun PhoneSetupCard(state: PhoneSetupServer.State, report: String?) {
                 color = AyuColors.TextSecondary,
                 fontSize = 13.sp,
             )
-            state.url?.let { Text(it, color = AyuColors.Accent, fontSize = 18.sp, modifier = Modifier.padding(top = 8.dp)) }
+            state.address?.let { Text("$it · PIN ${state.pin}", color = AyuColors.Accent, fontSize = 18.sp, modifier = Modifier.padding(top = 8.dp)) }
             state.error?.let { Text(it, color = AyuColors.Live, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp)) }
             report?.let { Text(it, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp)) }
         }

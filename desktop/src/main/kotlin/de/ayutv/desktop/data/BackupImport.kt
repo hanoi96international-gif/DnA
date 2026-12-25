@@ -1,6 +1,7 @@
 package de.ayutv.desktop.data
 
 import de.ayutv.data.setup.BackupCrypto
+import de.ayutv.data.setup.LocalLink
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -13,10 +14,8 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
-import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.IOException
 
 /**
@@ -32,28 +31,24 @@ class BackupImport(private val store: Store) {
     }
 
     /**
-     * Vom Fire TV laden: [setupUrl] wie dort angezeigt („http://192.168.x.y:8095/123456“), [given] = Passwort (optional). Ohne Passwort wählt die App selbst eines für die Übertragung: Nur verschlüsselt enthält die
-     * Sicherung Playlist- und Proxy-Passwörter und die Schlüssel – so kommen sie immer mit.
+     * Vom Fire TV laden: Adresse und PIN wie dort unter „Einrichtung per Handy“ angezeigt. Alles läuft über die verschlüsselte
+     * Verbindung ([LocalLink]); die Sicherung selbst ist zusätzlich mit einem zufälligen Passwort verschlüsselt.
      */
-    suspend fun fromFireTv(http: OkHttpClient, setupUrl: String, given: String): Result = withContext(Dispatchers.IO) {
-        val password = given.ifEmpty {
-            val bytes = ByteArray(18).also { java.security.SecureRandom().nextBytes(it) }
-            java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
-        }
-        val base = setupAddress(setupUrl)
-        val request = Request.Builder().url("$base/backup").post(FormBody.Builder().add("backup_password", password).build()).build()
+    suspend fun fromFireTv(http: OkHttpClient, address: String, pin: String): Result = withContext(Dispatchers.IO) {
+        val password = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(18).also { java.security.SecureRandom().nextBytes(it) })
+        val (base, code) = setupAddress(address, pin)
         // Kurz warten: Ist der Fire TV nicht da, soll die Meldung gleich kommen statt nach einer halben Minute.
-        val quick = http.newBuilder().connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS).build()
-        val text = try {
-            quick.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) throw IOException("Fire TV antwortet mit HTTP ${response.code}. Stimmt die Adresse aus „Einrichtung per Handy“ (mit der Zahl am Ende)?")
-                response.body.string()
-            }
+        val quick = http.newBuilder().proxy(java.net.Proxy.NO_PROXY).connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS).build()
+        val answer = try {
+            LocalLink.Client(LocalLink.PIN, code.toByteArray()) { path, body -> FireTvLink.post(quick, base + path, body) }.call("/backup", "backup_password=$password")
+        } catch (e: LocalLink.WrongSecret) {
+            throw IOException("Falsche PIN. Es gilt die aus „Einrichtung per Handy“ (Fire TV: Einstellungen → Playlists); sie ist jedes Mal neu.")
         } catch (e: IOException) {
             if (e is java.net.SocketTimeoutException || e is java.net.ConnectException || e is java.net.NoRouteToHostException) throw IOException(UNREACHABLE, e)
             throw e
         }
-        import(text, password.ifEmpty { null })
+        if (answer.code != 200) throw IOException("Fire TV antwortet mit ${answer.code}: ${answer.text.take(120)}")
+        import(answer.text, password)
     }
 
     /** Sicherung als Text einspielen. Ist sie verschlüsselt, wird [password] gebraucht. */
@@ -163,6 +158,7 @@ class BackupImport(private val store: Store) {
                 hiddenGroups = u.hiddenGroups + hidden,
                 hiddenMovieGroups = u.hiddenMovieGroups + hiddenByKind["VOD"].orEmpty(),
                 hiddenSeriesGroups = u.hiddenSeriesGroups + hiddenByKind["SERIES"].orEmpty(),
+                onlyEncrypted = setting("only_encrypted")?.toBooleanStrictOrNull() ?: u.onlyEncrypted,
                 openSubtitlesKey = setting("opensubtitles_key") ?: u.openSubtitlesKey,
                 openSubtitlesUser = setting("opensubtitles_user") ?: u.openSubtitlesUser,
                 openSubtitlesPassword = setting("opensubtitles_password") ?: u.openSubtitlesPassword,
@@ -189,18 +185,19 @@ class BackupImport(private val store: Store) {
          * Adresse aus „Einrichtung per Handy“ prüfen: Sie endet auf eine Zahl (PIN), Port 8095. Die Adresse der
          * Handy-Fernbedienung (Port 8096) ist eine andere und kann keine Sicherung liefern.
          */
-        fun setupAddress(input: String): String {
-            val base = input.trim().trimEnd('/').let { if ("://" in it) it else "http://$it" }
-            val url = base.toHttpUrlOrNull() ?: throw IllegalArgumentException("Das ist keine gültige Adresse (z. B. http://192.168.178.40:8095/123456).")
+        fun setupAddress(input: String, pin: String = ""): Pair<String, String> {
+            val base = input.trim().let { if ("://" in it) it else "http://$it" }
+            val url = base.replace("/#", "/").toHttpUrlOrNull() ?: throw IllegalArgumentException("Das ist keine gültige Adresse (z. B. http://192.168.178.40:8095).")
             if (url.port == 8096) throw IllegalArgumentException(
                 "Das ist die Adresse der Handy-Fernbedienung (Port 8096). Gebraucht wird die aus „Einrichtung per Handy“ " +
-                    "(Fire TV: Einstellungen → Playlists), z. B. http://${url.host}:8095/123456.",
+                    "(Fire TV: Einstellungen → Playlists), z. B. http://${url.host}:8095.",
             )
-            if (url.pathSegments.none { it.isNotEmpty() }) throw IllegalArgumentException(
-                "Es fehlt die Zahl am Ende der Adresse: Sie steht auf dem Fire TV unter Einstellungen → Playlists → „Einrichtung per Handy“, " +
-                    "z. B. http://${url.host}:${url.port}/123456.",
+            // Mit eingefügt (wie im QR-Code) geht es auch: „…:8095/#123456“.
+            val code = pin.trim().ifEmpty { url.pathSegments.firstOrNull { it.isNotEmpty() && it.all(Char::isDigit) }.orEmpty() }
+            if (code.isEmpty()) throw IllegalArgumentException(
+                "Es fehlt die PIN: Sie steht auf dem Fire TV unter Einstellungen → Playlists → „Einrichtung per Handy“ neben der Adresse.",
             )
-            return base
+            return "http://${url.host}:${url.port}" to code
         }
 
         /** Schlüssel beginnen mit der Playlist-Nummer („3:c:1234“): auf die neue Nummer umschreiben. */

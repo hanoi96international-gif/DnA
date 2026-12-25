@@ -17,8 +17,8 @@ android {
         // Fire OS 6 entspricht API 25: alle Fire TV Sticks ab 2018. ONNX Runtime verlangt API 24.
         minSdk = 24
         targetSdk = 35
-        versionCode = 208
-        versionName = "0.74.9"
+        versionCode = 209
+        versionName = "0.75.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             // Fire TV: ARM (32/64 Bit). x86_64 nur für den Emulator-Test in der CI.
@@ -65,6 +65,8 @@ android {
             useLegacyPackaging = true
             // Mehrere native Teile (ONNX Runtime, FFmpeg u. a.) bringen dieselbe C++-Laufzeit mit: nur eine einpacken.
             pickFirsts += "**/libc++_shared.so"
+            // Nur für gerootete Geräte.
+            excludes += listOf("**/libwg-quick.so", "**/libwg.so")
         }
     }
 
@@ -118,6 +120,8 @@ dependencies {
 
     implementation("androidx.datastore:datastore-preferences:1.2.1")
     implementation("com.squareup.okhttp3:okhttp:5.5.0")
+    // VPN-Tunnel nur für DnA-TV: die Umsetzung der WireGuard-Entwickler (Apache-Lizenz 2.0).
+    implementation("com.wireguard.android:tunnel:1.0.20260102")
     // Untertitel-Übersetzung auf dem Gerät: kostenlos, ohne Konto, Sprachpakete werden einmalig geladen.
     // QR-Code für die Einrichtung per Handy
     implementation("com.google.zxing:core:3.5.4")
@@ -133,6 +137,8 @@ dependencies {
     implementation("io.coil-kt.coil3:coil-network-okhttp:$coil")
 
     testImplementation("junit:junit:4.13.2")
+    // Führt im Test das Skript der Handy-Seite aus (LocalLinkTest): Browser und App müssen dieselbe Verschlüsselung rechnen.
+    testImplementation("org.mozilla:rhino:1.8.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test:core:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")

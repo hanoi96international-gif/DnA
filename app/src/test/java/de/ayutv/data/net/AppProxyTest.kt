@@ -49,6 +49,20 @@ class AppProxyTest {
         assertFalse(AppProxy.proxies("proxy.example"))
     }
 
+    /** „Alle Verbindungen“ heißt alle: auch Untertitel, Übersetzung, Bilder, TV-Guide und Updates. Ausnahme nur auf Wunsch. */
+    @Test
+    fun nothingBypassesTheProxyUnlessTheUserSaysSo() {
+        val hosts = listOf("api.opensubtitles.com", "dl.opensubtitles.org", "api-free.deepl.com", "epgshare01.online", "image.tmdb.org", "github.com", "huggingface.co", "ipwho.is")
+        val config = ProxyConfig(ProxyMode.ALL, ProxyType.SOCKS5, host = "proxy.example", port = 1080)
+        AppProxy.configure(config, emptySet())
+        assertTrue(AppProxy.hidesAddress)
+        for (host in hosts) assertEquals(host, Proxy.Type.SOCKS, AppProxy.selector.select(java.net.URI("https://$host/")).single().type())
+        AppProxy.configure(config.copy(subtitles = false), emptySet())
+        for (host in hosts) assertEquals(host, "opensubtitles" !in host && "deepl" !in host, AppProxy.proxies(host))
+        AppProxy.configure(config.copy(mode = ProxyMode.SELECTED), emptySet())
+        assertFalse(AppProxy.hidesAddress)
+    }
+
     @Test
     fun selectedPlaylistsOnly() {
         AppProxy.configure(ProxyConfig(ProxyMode.SELECTED, host = "proxy.example", port = 8080, playlists = setOf(1)), setOf("TR-Line.example"))

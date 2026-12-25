@@ -84,6 +84,7 @@ sourceSets {
             "de/ayutv/data/net/ProxySpeedTest.kt",
             "de/ayutv/data/net/SpeedStats.kt",
             "de/ayutv/data/net/SecureNet.kt",
+            "de/ayutv/data/net/ProviderTls.kt",
             "de/ayutv/data/net/DlnaCast.kt",
             "de/ayutv/data/net/DlnaRelay.kt",
             // Von DlnaRelay benutzt (umverpackte Filme; die native Bibliothek gibt es nur in der Android-App).
@@ -130,6 +131,13 @@ sourceSets {
             "de/ayutv/player/SubtitleAlign.kt",
             "de/ayutv/player/SparseAlign.kt",
             "de/ayutv/data/setup/BackupCrypto.kt",
+            // Verschlüsselung: eigene Dateien, Aufnahmen und die Verbindung im Heimnetz (gleich wie in der App).
+            "de/ayutv/data/setup/LocalLink.kt",
+            "de/ayutv/data/setup/LinkPage.kt",
+            "de/ayutv/data/setup/LinkEndpoint.kt",
+            "de/ayutv/data/security/Seal.kt",
+            "de/ayutv/data/security/SealedMedia.kt",
+            "de/ayutv/data/Redaction.kt",
             "de/ayutv/ui/live/BlockMove.kt",
         )
     }

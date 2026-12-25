@@ -1,5 +1,7 @@
 package de.ayutv.data.parse
 
+import de.ayutv.data.security.readSealedLines
+import de.ayutv.data.security.writeSealed
 import java.io.File
 import java.security.MessageDigest
 
@@ -72,9 +74,12 @@ object SparseSync {
     }
 
     /** Prüfsumme einer Datei, dazu was beim Eintragen außerdem zählt ([extra], z. B. Gruppennamen und Zugangsdaten). */
-    fun digest(file: File, extra: String = ""): String {
+    fun digest(file: File, extra: String = ""): String = digest(file.inputStream(), extra)
+
+    /** Dasselbe für den entschlüsselten Inhalt einer Datei. Schließt [source]. */
+    fun digest(source: java.io.InputStream, extra: String = ""): String {
         val md = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
+        source.use { input ->
             val buffer = ByteArray(64 * 1024)
             while (true) {
                 val n = input.read(buffer)
@@ -95,7 +100,7 @@ object SparseSync {
 
         init {
             runCatching {
-                if (file.isFile) file.readLines().forEach { line ->
+                if (file.isFile) file.readSealedLines().forEach { line ->
                     val tab = line.indexOf('\t')
                     if (tab > 0) values[line.substring(0, tab)] = line.substring(tab + 1)
                 }
@@ -112,13 +117,7 @@ object SparseSync {
 
         fun save() {
             runCatching {
-                file.parentFile?.mkdirs()
-                val tmp = File(file.path + ".tmp")
-                tmp.writeText(values.entries.joinToString("") { "${it.key}\t${it.value}\n" })
-                if (!tmp.renameTo(file)) {
-                    tmp.copyTo(file, overwrite = true)
-                    tmp.delete()
-                }
+                file.writeSealed(values.entries.joinToString("") { "${it.key}\t${it.value}\n" })
             }
         }
     }

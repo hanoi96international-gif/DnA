@@ -1,7 +1,8 @@
 package de.ayutv.data.update
 
+import de.ayutv.data.security.securePrefs
 import android.content.Context
-import android.util.Log
+import de.ayutv.Log
 import androidx.profileinstaller.ProfileInstaller
 import de.ayutv.BuildConfig
 import de.ayutv.data.DeviceInfo
@@ -108,16 +109,16 @@ class SelfCompile internal constructor(
          * und wer dort kurz die App wechselt, füllt vielleicht gerade etwas aus; ihre Apps beendet Android ohnehin oft genug.
          */
         fun endsItself(context: Context): Boolean = !DeviceInfo.isPhone(context) ||
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(LIKE_TV, false)
+            context.securePrefs(PREFS).getBoolean(LIKE_TV, false)
 
         /** Für den Test im Emulator, der als Handy zählt: Nach dem Update verhält sich die App hier wie auf dem Fernseher. */
         @androidx.annotation.VisibleForTesting
         fun behaveLikeTv(context: Context) {
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(LIKE_TV, true).commit()
+            context.securePrefs(PREFS).edit().putBoolean(LIKE_TV, true).commit()
         }
 
         /** Für den Kurzbericht: Antwort des Geräts, wenn es das Übersetzen dieser Fassung abgelehnt hat. */
-        fun refusal(context: Context): String? = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        fun refusal(context: Context): String? = context.securePrefs(PREFS)
             .takeIf { it.getInt(VERSION, 0) == BuildConfig.VERSION_CODE }?.getString(ANSWER, null)
 
         /** true = jetzt übersetzt. Dauert je nach Gerät eine bis mehrere Minuten. */
@@ -128,7 +129,7 @@ class SelfCompile internal constructor(
             // Ohne Profil übersetzte Android nichts. Von selbst läge es erst einige Sekunden nach dem ersten Öffnen bereit.
             runCatching { ProfileInstaller.writeProfile(context) }
             if (File("/data/misc/profiles/cur/0/${context.packageName}/primary.prof").length() == 0L) return false
-            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val prefs = context.securePrefs(PREFS)
             // Beim letzten Mal kam keine Antwort mehr: Das Gerät beendete die App dabei. Mit dieser Fassung nicht noch einmal.
             if (prefs.getBoolean(RUNNING, false)) {
                 val killed = prefs.getInt(KILLED, 0) + 1

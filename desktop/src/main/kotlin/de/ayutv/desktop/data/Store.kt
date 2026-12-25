@@ -2,6 +2,8 @@ package de.ayutv.desktop.data
 
 import de.ayutv.data.parse.ChannelVariants
 import de.ayutv.data.parse.Countries
+import de.ayutv.data.security.Seal
+import de.ayutv.data.security.SealedStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -602,7 +604,10 @@ class Store(val dir: File) {
      */
     private fun <T> read(name: String, serializer: KSerializer<T>): T? {
         fun decode(file: File): T? = runCatching {
-            val text = if (name.endsWith(".gz")) GZIPInputStream(file.inputStream()).bufferedReader().use { it.readText() } else file.readText()
+            val raw = file.readBytes()
+            // Alles ist verschlüsselt; lesbar sind nur Dateien früherer Versionen (siehe [WindowsVault.protectLeftovers]).
+            val bytes = if (Seal.isSealed(raw)) SealedStore.files.seal.open(name, raw) ?: return@runCatching null else raw
+            val text = if (name.endsWith(".gz")) GZIPInputStream(bytes.inputStream()).bufferedReader().use { it.readText() } else bytes.toString(Charsets.UTF_8)
             JSON.decodeFromString(serializer, text)
         }.getOrNull()
         val file = File(dir, name)
@@ -629,9 +634,12 @@ class Store(val dir: File) {
         // Platte voll oder Ordner gesperrt: Die Änderung gilt bis zum Beenden, gespeichert bleibt der letzte Stand. Vorher
         // endete die App mitten im Klick.
         try {
-            if (name.endsWith(".gz")) GZIPOutputStream(temp.outputStream()).bufferedWriter().use { it.write(text) }
-            else temp.outputStream().use {
-                it.write(text.toByteArray())
+            val plain = if (!name.endsWith(".gz")) text.toByteArray()
+                else java.io.ByteArrayOutputStream().also { out -> GZIPOutputStream(out).bufferedWriter().use { it.write(text) } }.toByteArray()
+            // Der Name gehört zum Siegel, auch in den Kopien daneben: Eine Datei lässt sich nicht gegen eine andere tauschen.
+            val sealed = SealedStore.files.seal.seal(name, plain)
+            temp.outputStream().use {
+                it.write(sealed)
                 // Erst auf der Platte, dann tauschen: Nach einem Stromausfall stand sonst eine leere Datei da.
                 it.fd.sync()
             }

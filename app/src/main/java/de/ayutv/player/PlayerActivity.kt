@@ -2,6 +2,10 @@
 
 package de.ayutv.player
 
+import de.ayutv.data.security.readSealedLines
+import de.ayutv.data.security.readSealed
+import de.ayutv.data.security.writeSealed
+import de.ayutv.data.security.securePrefs
 import de.ayutv.data.parse.headline
 import de.ayutv.data.parse.sportHeadline
 import android.content.Context
@@ -12,7 +16,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.os.Build
 import android.content.pm.PackageManager
-import android.util.Log
+import de.ayutv.Log
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -435,7 +439,7 @@ class PlayerActivity : ComponentActivity() {
         // Proxy an: einmal nachsehen, mit welcher IP und welchem Land die Streams laufen (für die Stream-Info) – je Proxy,
         // bei der Kette also Proxy 1 und Proxy 1 → Proxy 2. Neu, sobald andere Proxys eingestellt sind.
         if (de.ayutv.data.net.AppProxy.current.active && de.ayutv.data.net.ProxyCheck.stale(de.ayutv.data.net.AppProxy.current)) {
-            lifecycleScope.launch { runCatching { de.ayutv.data.net.ProxyCheck.run(container.http, de.ayutv.data.net.AppProxy.current) } }
+            lifecycleScope.launch { runCatching { de.ayutv.data.net.ProxyCheck.run(container.http, de.ayutv.data.net.AppProxy.current, askDirect = false) } }
         }
         frameRateMatcher = FrameRateMatcher(this)
         FrameRateMatcher.prefetchModes(this)
@@ -877,7 +881,7 @@ class PlayerActivity : ComponentActivity() {
      */
     private fun phoneAsyncDefault(): Boolean =
         hasTouchscreen() && Build.VERSION.SDK_INT >= 31 &&
-            !getSharedPreferences(DECODER_PREFS, MODE_PRIVATE).getBoolean(PHONE_ASYNC_BROKEN, false)
+            !securePrefs(DECODER_PREFS).getBoolean(PHONE_ASYNC_BROKEN, false)
 
     private fun rebuildPlayer(
         asyncDecoding: Boolean = asyncDecodingActive,
@@ -1885,8 +1889,8 @@ class PlayerActivity : ComponentActivity() {
         container.scope.launch(Dispatchers.IO) {
             runCatching {
                 synchronized(de.ayutv.data.parse.WatchLog) {
-                    val lines = if (file.isFile) file.readLines() else emptyList()
-                    file.writeText(de.ayutv.data.parse.WatchLog.append(lines, entry, System.currentTimeMillis()).joinToString("\n") + "\n")
+                    val lines = if (file.isFile) file.readSealedLines() else emptyList()
+                    file.writeSealed(de.ayutv.data.parse.WatchLog.append(lines, entry, System.currentTimeMillis()).joinToString("\n") + "\n")
                 }
             }
         }
@@ -3539,7 +3543,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun parseCues(file: File): List<TimedCue> =
-        runCatching { Srt.parse(file.readText()) }.getOrDefault(emptyList())
+        runCatching { Srt.parse(file.readSealed()) }.getOrDefault(emptyList())
             .mapNotNull { cue -> TimedCue(srtMillis(cue.start) ?: return@mapNotNull null, srtMillis(cue.end) ?: return@mapNotNull null, Srt.plainText(cue.text), cue) }
             .sortedBy { it.start }
 
@@ -5047,7 +5051,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     /** Live-TV: Untertitel bei Sendern automatisch (gespeichert, gilt für alle Sender). */
-    private val subtitleVariants by lazy { getSharedPreferences("live_subtitle_variants", MODE_PRIVATE) }
+    private val subtitleVariants by lazy { securePrefs("live_subtitle_variants") }
 
     /**
      * Viele Anbieter lassen den Videotext (und damit die Untertitel) nur in einer Variante eines Senders im Strom, meist der
@@ -5287,7 +5291,7 @@ class PlayerActivity : ComponentActivity() {
             handler.postDelayed({ if (message?.startsWith("Läuft auf dem Fernseher") == true) message = null }, 6_000)
             return
         }
-        val prefs = getSharedPreferences("cast", MODE_PRIVATE)
+        val prefs = securePrefs("cast")
         if (prefs.getBoolean("standby_asked", false)) return
         prefs.edit().putBoolean("standby_asked", true).apply()
         android.app.AlertDialog.Builder(this)
@@ -6189,7 +6193,7 @@ class PlayerActivity : ComponentActivity() {
 
     /** Kopplungsschlüssel der LG-Fernseher (webOS), je Adresse: Nach dem ersten „Zulassen“ fragt der LG nicht mehr. */
     private val lgKeys = object : de.ayutv.data.net.LgWebOs.Keys {
-        private val prefs get() = getSharedPreferences("lg_webos", MODE_PRIVATE)
+        private val prefs get() = securePrefs("lg_webos")
         // Kopplungsschlüssel verschlüsselt (Keystore), wie Passwörter; alte Klartext-Werte werden weiter gelesen.
         override fun get(host: String): String? = de.ayutv.data.security.Credentials.reveal(prefs.getString(host, null))
         override fun put(host: String, key: String) = prefs.edit().putString(host, de.ayutv.data.security.Credentials.protect(key)).apply()
@@ -6294,7 +6298,7 @@ class PlayerActivity : ComponentActivity() {
 
     fun togglePipSplit() {
         pipSplit = !pipSplit
-        getSharedPreferences(PIP_PREFS, MODE_PRIVATE).edit().putBoolean(PIP_SPLIT, pipSplit).apply()
+        securePrefs(PIP_PREFS).edit().putBoolean(PIP_SPLIT, pipSplit).apply()
         closeOverlay()
     }
 
@@ -6350,7 +6354,7 @@ class PlayerActivity : ComponentActivity() {
             })
         }
         pipRetries = 0
-        pipSplit = getSharedPreferences(PIP_PREFS, MODE_PRIVATE).getBoolean(PIP_SPLIT, false)
+        pipSplit = securePrefs(PIP_PREFS).getBoolean(PIP_SPLIT, false)
         val url = adaptLiveUrl(channel.url)
         preview.setMediaItem(mediaItem(url, guessMime(url)))
         preview.repeatMode = Player.REPEAT_MODE_ONE
@@ -6534,8 +6538,8 @@ class PlayerActivity : ComponentActivity() {
 
     /** Zuletzt benutzter Fernseher („dlna:<IP>|<Name>“ bzw. „dna:<Adresse>“): beim nächsten Mal ohne Auswahl. */
     private var lastTv: String?
-        get() = getSharedPreferences("cast", MODE_PRIVATE).getString("last_tv", null)
-        set(value) { getSharedPreferences("cast", MODE_PRIVATE).edit().putString("last_tv", value).apply() }
+        get() = securePrefs("cast").getString("last_tv", null)
+        set(value) { securePrefs("cast").edit().putString("last_tv", value).apply() }
 
     private fun tvId(renderer: de.ayutv.data.net.DlnaCast.Renderer) = "dlna:${renderer.host}|${renderer.name}"
 
@@ -6692,18 +6696,16 @@ class PlayerActivity : ComponentActivity() {
             showNotice("Aufnahmen und Downloads lassen sich nicht übertragen")
             return
         }
-        fun send(pin: String) {
+        fun send(pin: String?) {
             lifecycleScope.launch {
                 var released = false
                 runCatching {
-                    val name = client.check(tv.address, pin)
-                    client.address = tv.address
-                    client.pin = pin
+                    val name = if (pin != null) client.pair(tv.address, pin) else client.check()
                     // Erst hier loslassen: Viele Konten erlauben nur eine Verbindung, der Fernseher braucht sie.
                     if (!request.live) castStartPositionMs = request.positionMs
                     p.stop()
                     released = true
-                    client.play(request, tv.address, pin)
+                    client.play(request)
                     name
                 }.onSuccess { name ->
                     castingTo = name
@@ -6715,13 +6717,12 @@ class PlayerActivity : ComponentActivity() {
                     handler.postDelayed({ if (message?.startsWith("📺 Läuft") == true) message = null }, 8_000)
                 }.onFailure { e ->
                     if (released) restartStream()
-                    if (e.message?.contains("PIN") == true) askPin(tv) { send(it) }
+                    if (e is de.ayutv.data.setup.LocalLink.WrongSecret || e is de.ayutv.data.setup.LocalLink.NotPaired) askPin(tv) { send(it) }
                     else showNotice("Fernseher: ${e.message ?: "nicht erreichbar"}", 8_000)
                 }
             }
         }
-        val known = client.pin?.takeIf { client.address == tv.address }
-        if (known != null) send(known) else askPin(tv) { send(it) }
+        if (client.paired && client.address == tv.address) send(null) else askPin(tv) { send(it) }
     }
 
     private fun askPin(tv: de.ayutv.data.remote.RemoteClient.Tv, onPin: (String) -> Unit) {
@@ -6920,7 +6921,7 @@ class PlayerActivity : ComponentActivity() {
      * Am Fernseher-Lautsprecher gleicht der Fernseher seine Bildverarbeitung selbst aus – dort ist 0 richtig.
      */
     private suspend fun resetManualAvSyncOnce() {
-        val migrations = getSharedPreferences("migrations", MODE_PRIVATE)
+        val migrations = securePrefs("migrations")
         if (migrations.getBoolean(AV_SYNC_AUTO_KEY, false)) return
         val sources = container.playerMemory.avSyncCount
         if (settings.avSyncMs != 0 || sources > 0) {
@@ -7431,14 +7432,14 @@ class PlayerActivity : ComponentActivity() {
             playerErrors++
             if (isLive && error.isVideoDecoderError()) playing?.let { decoderFailedChannel = it }
             // Für den Fehlerbericht: welcher Fehler, mit der eigentlichen Ursache.
-            statusHistory += "Fehler ${error.errorCodeName}: ${(error.cause?.message ?: error.message).orEmpty().take(140)}"
+            statusHistory += "Fehler ${error.errorCodeName}: ${de.ayutv.data.Redaction.apply((error.cause?.message ?: error.message).orEmpty()).take(140)}"
             // Ursache genauer (Decoder-Diagnose von Android) und was der Video-Decoder bis dahin geschafft hat.
             generateSequence(error.cause) { it.cause }.filterIsInstance<android.media.MediaCodec.CodecException>().firstOrNull()?.let {
                 statusHistory += "Decoder-Diagnose: ${it.diagnosticInfo} (Code ${it.errorCode}, wiederholbar ${it.isTransient}/${it.isRecoverable})"
             }
             dna?.let { statusHistory += "DNA Engine: Decoder ${it.videoDecoderName ?: "?"}, ${it.renderedFrames} Bilder gezeigt, ${it.droppedFrames} verworfen" + it.lastInfo.takeIf { i -> i.isNotEmpty() }?.let { i -> ", zuletzt: $i" }.orEmpty() }
             watchLastError = error.errorCodeName.removePrefix("ERROR_CODE_") +
-                ((error.cause?.message ?: error.message)?.takeIf { it.isNotBlank() }?.let { ": ${it.take(180)}" } ?: "")
+                ((error.cause?.message ?: error.message)?.takeIf { it.isNotBlank() }?.let { ": ${de.ayutv.data.Redaction.apply(it).take(180)}" } ?: "")
             if (watchFirstError.isEmpty()) watchFirstError = watchLastError
             // Der Decoder des Geräts ist blockiert: nicht weiter versuchen (jeder neue Decoder daneben verschlimmert es).
             if (error.message == de.ayutv.player.dna.engine.DnaEngineCore.DECODER_HUNG) {
@@ -7557,7 +7558,7 @@ class PlayerActivity : ComponentActivity() {
                         else "Sender liefert gerade nichts" +
                             (if (streamViaProxy()) " (Anbieter oder Proxy-Weg)" else " (Anbieter)")
                         else -> "Stream nicht verfügbar (${error.errorCodeName})"
-                    }.let { base -> de.ayutv.data.net.AppProxy.recentFailure()?.let { "$it (Einstellungen → Netz & Daten → Proxy)" } ?: base }
+                    }.let { base -> de.ayutv.data.net.AppProxy.recentFailure()?.let { if ("Einstellungen" in it) it else "$it (Einstellungen → Netz & Daten → Proxy)" } ?: base }
                     if (!tryNextVariant(reason) { retrySlowly(reason, error.errorCode) }) retrySlowly(reason, error.errorCode)
                 }
             }

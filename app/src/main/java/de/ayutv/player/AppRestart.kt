@@ -1,5 +1,6 @@
 package de.ayutv.player
 
+import de.ayutv.data.security.securePrefs
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -48,6 +49,6 @@ internal object AppRestart {
     /** Prozess beenden, damit Android einen hängenden Decoder abräumt (im Rundgang ausgetauscht, sonst endete er mit). */
     @Volatile var end: () -> Unit = { android.os.Process.killProcess(android.os.Process.myPid()) }
 
-    private fun prefs(context: Context) = context.getSharedPreferences("app_restart", Context.MODE_PRIVATE)
+    private fun prefs(context: Context) = context.securePrefs("app_restart")
     private const val LAST = "last"
 }

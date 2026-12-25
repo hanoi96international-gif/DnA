@@ -24,7 +24,7 @@ class LineCheck(private val http: OkHttpClient) {
         val failed: String? = null,
         /** Höchstgeschwindigkeit vom Anbieter (Film-Datei so schnell wie möglich geladen); null = nicht gemessen. */
         val providerKbps: Int? = null,
-        /** Dasselbe am Proxy vorbei (nur gemessen, wenn ein Proxy aktiv ist). */
+        /** Dasselbe am Proxy vorbei (nur, wenn die Videos ohnehin direkt laufen: Sonst sähe der Anbieter die eigene Adresse). */
         val directKbps: Int? = null,
         /** Der gemessene Sender ist 4K (gemessen oder laut Name): dann nie „Schnell“ empfehlen. */
         val uhd: Boolean = false,
@@ -36,7 +36,7 @@ class LineCheck(private val http: OkHttpClient) {
             (providerKbps?.let { p ->
                 val direct = directKbps
                 if (direct != null) "\nVom Anbieter (Film): über Proxy ${"%.0f".format(p / 1000.0)} Mbit/s · direkt ${"%.0f".format(direct / 1000.0)} Mbit/s" +
-                    (if (direct > p * 2) " – der Proxy bremst: Einstellungen → Netz & Daten → Proxy → „Videostreams über den Proxy“ aus" else "")
+                    (if (direct > p * 2) " – der Proxy ist langsamer, die Videos laufen direkt" else "")
                 else "\nVom Anbieter geladen (Film): bis ${"%.0f".format(p / 1000.0)} Mbit/s – Live-Sender kommen in Echtzeit, nie schneller als ihre Datenrate (kein Limit der App)"
             } ?: "")
     }

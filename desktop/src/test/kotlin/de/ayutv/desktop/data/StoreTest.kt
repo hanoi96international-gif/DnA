@@ -2,6 +2,8 @@ package de.ayutv.desktop.data
 
 import de.ayutv.data.parse.Hid
 
+import de.ayutv.desktop.opened
+import de.ayutv.desktop.sealWith
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -43,7 +45,7 @@ class StoreTest {
         s.deletePlaylist(1)
         // Auch nach einem Neustart; gemerkt wird weder Adresse noch Benutzername.
         val again = Store(dir)
-        val saved = dir.walk().filter { it.isFile }.joinToString { it.readText() }
+        val saved = dir.walk().filter { it.isFile }.joinToString { it.opened() }
         assertTrue(saved, listOf("a.example", "b.example", "anna", "geheim", "abc").none { it in saved })
         assertEquals(3, again.playlistIdFor(PlaylistType.XTREAM, "http://c.example", "anna"))
         assertEquals(3, again.playlistIdFor(PlaylistType.XTREAM, "http://a.example:8080", "bert"))
@@ -291,11 +293,11 @@ class StoreTest {
         val dir = Files.createTempDirectory("dna-store").toFile()
         Store(dir).toggleFavorite("1:c:1")
         val file = java.io.File(dir, "user.json")
-        val broken = file.readText().dropLast(5)
-        file.writeText(broken)
+        val broken = file.opened().dropLast(5)
+        file.sealWith(broken)
         // Startet mit leeren Einstellungen und speichert – der alte Stand liegt noch daneben.
         Store(dir).toggleFavorite("1:c:2")
-        assertEquals(broken, java.io.File(dir, "user.json.defekt").readText())
+        assertEquals(broken, java.io.File(dir, "user.json.defekt").opened())
         assertEquals(listOf("1:c:2"), Store(dir).user.value.favorites)
     }
 
@@ -321,11 +323,11 @@ class StoreTest {
         // Zustand nach einem gescheiterten Ersetzen: die neue Fassung liegt fertig daneben.
         s.toggleFavorite("1:c:2")
         file.copyTo(temp)
-        file.writeText(file.readText().replace("1:c:2", "1:c:9"))
+        file.sealWith(file.opened().replace("1:c:2", "1:c:9"))
         temp.setLastModified(file.lastModified() + 1_000)
         assertEquals(listOf("1:c:1", "1:c:2"), Store(dir).user.value.favorites)
         // Nur halb geschrieben (Absturz beim Speichern): die alte Fassung gilt weiter.
-        temp.writeText(temp.readText().dropLast(5))
+        temp.writeBytes(temp.readBytes().dropLast(5).toByteArray())
         temp.setLastModified(file.lastModified() + 1_000)
         assertEquals(listOf("1:c:1", "1:c:9"), Store(dir).user.value.favorites)
     }

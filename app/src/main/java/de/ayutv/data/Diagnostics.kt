@@ -1,5 +1,8 @@
 package de.ayutv.data
 
+import de.ayutv.data.security.readSealedLines
+import de.ayutv.data.security.readSealed
+import de.ayutv.data.security.writeSealed
 import de.ayutv.data.parse.Hid
 
 import android.app.ActivityManager
@@ -19,8 +22,8 @@ import java.util.Locale
 
 /**
  * Fehlerbericht per Knopfdruck: Gerät, Speicher, Einstellungen, Übersetzer, TV-Guide, die letzte
- * Wiedergabe und das eigene Systemprotokoll in einer Textdatei. Ohne Zugangsdaten: Adressen nur mit
- * Server, Passwörter, Schlüssel und lange Kennungen werden unkenntlich gemacht.
+ * Wiedergabe und das eigene Systemprotokoll in einer Textdatei. Nichts darin führt zum Nutzer oder zu seinem Anbieter zurück:
+ * Server heißen „Anbieter 1“, Playlists „Playlist 1“, IP-Adressen, Zugangsdaten und lange Kennungen sind unkenntlich ([Redaction]).
  */
 object Diagnostics {
     private const val PLAYER_FILE = "player_session.txt"
@@ -34,27 +37,27 @@ object Diagnostics {
     /** Letzte Wiedergabe für den nächsten Bericht merken (Statusmeldungen, Technik, Abbrüche). */
     fun savePlayerSession(context: Context, title: String, lines: List<String>) {
         val time = SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY).format(Date())
-        runCatching { File(context.filesDir, PLAYER_FILE).writeText("$time · $title\n" + lines.takeLast(280).joinToString("\n")) }
+        runCatching { File(context.filesDir, PLAYER_FILE).writeSealed(Redaction.apply("$time · $title\n" + lines.takeLast(280).joinToString("\n"))) }
     }
 
     /** Letzte Übertragung zum Fernseher (LG/DLNA): Ablauf, Antworten des Fernsehers, Stand der Weiterleitung. */
     fun saveCast(context: Context, title: String, lines: List<String>) {
         val time = SimpleDateFormat("dd.MM. HH:mm:ss", Locale.GERMANY).format(Date())
-        runCatching { File(context.filesDir, CAST_FILE).writeText("$time · $title\n" + lines.takeLast(60).joinToString("\n")) }
+        runCatching { File(context.filesDir, CAST_FILE).writeSealed(Redaction.apply("$time · $title\n" + lines.takeLast(60).joinToString("\n"))) }
     }
 
     fun saveSelfTest(context: Context, result: String) {
-        runCatching { File(context.filesDir, SELFTEST_FILE).writeText(result) }
+        runCatching { File(context.filesDir, SELFTEST_FILE).writeSealed(Redaction.apply(result)) }
     }
 
     /** Der Bild-Decoder des Geräts hing: was die Engine bis dahin sah (die App startet danach neu und verliert es sonst). */
     fun saveDecoderHang(context: Context, lines: List<String>) {
-        runCatching { File(context.filesDir, HANG_FILE).writeText(lines.joinToString("\n")) }
+        runCatching { File(context.filesDir, HANG_FILE).writeSealed(Redaction.apply(lines.joinToString("\n"))) }
     }
 
     /** Absturzmeldung aufheben, damit sie auch nach dem Anzeigen im Bericht steht. */
     fun saveCrash(context: Context, report: String) {
-        runCatching { File(context.filesDir, CRASH_FILE).writeText(report) }
+        runCatching { File(context.filesDir, CRASH_FILE).writeSealed(Redaction.apply(report)) }
     }
 
     /**
@@ -64,7 +67,7 @@ object Diagnostics {
     suspend fun build(context: Context, container: AppContainer, short: Boolean = false): String = withContext(Dispatchers.IO) {
         val out = StringBuilder()
         fun section(title: String) = out.append("\n== ").append(title).append(" ==\n")
-        fun file(name: String) = runCatching { File(context.filesDir, name).takeIf { it.isFile }?.readText() }.getOrNull()
+        fun file(name: String) = runCatching { File(context.filesDir, name).takeIf { it.isFile }?.readSealed() }.getOrNull()
 
         out.append(if (short) "DnA-TV Kurzbericht " else "DnA-TV Fehlerbericht ").append(SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.GERMANY).format(Date())).append('\n')
         out.append("Version ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n")
@@ -91,22 +94,27 @@ object Diagnostics {
                 (de.ayutv.player.PlayerActivity.lastBufferBudgetMb.takeIf { it > 0 }?.let { ", Player-Vorrat zuletzt höchstens $it MB" } ?: "") + '\n')
             out.append("Speicher frei ${disk.availableBytes / MB} MB\n")
         }
-        out.append("Zeitzone ${java.util.TimeZone.getDefault().id}\n")
+        // Nur der Abstand zur Weltzeit (für die Uhrzeiten im Bericht), nicht der Ort.
+        out.append("Uhrzeit ${SimpleDateFormat("'UTC'XXX", Locale.GERMANY).format(Date())}\n")
 
         section("Netz")
         out.append("Namensauflösung: ${if (de.ayutv.data.net.SecureDns.enabled) "verschlüsselt (DNS über HTTPS)" else "normal"}, zuletzt ${de.ayutv.data.net.SecureDns.lastPath}\n")
 
+        out.append("VPN des Geräts: ${de.ayutv.data.net.DeviceVpn.describe()} (nur mit VPN senden: ${container.settings.current().vpnGuard.label})\n")
+        out.append("VPN-Tunnel: ${de.ayutv.data.net.SecureTunnel.describe()}\n")
+        runCatching {
+            for (p in container.db.playlists().all()) out.append("Verbindung zum Anbieter ${p.id}: ${de.ayutv.data.net.ProviderTls.state(p.url).label}\n")
+        }
         de.ayutv.data.net.NetInfo.sample(context).let { out.append("Verbindung jetzt: ${it.label}" + (if (it.rssi < 0) ", Signal ${it.rssi} dBm" else "") + "\n") }
         de.ayutv.data.net.ProxyCheck.last?.let { r ->
-            out.append("Proxy-Prüfung ${r.timeLabel()}: " + (r.direct?.let { "direkt ${it.country}" } ?: "direkt nicht ermittelt") +
-                r.ways.joinToString("") { w -> ", über ${w.label} " + (w.seen?.label ?: "nicht erreichbar (${w.error ?: "keine Antwort"})") } +
+            out.append("Proxy-Prüfung ${r.timeLabel()}: " + r.ways.joinToString { w -> "über ${w.label} " + (w.seen?.country ?: "nicht erreichbar (${w.error ?: "keine Antwort"})") } +
                 (r.problem?.let { ", $it" } ?: "") + "\n")
         }
         de.ayutv.data.net.ProxySpeedTest.last?.let { out.append(it.report()).append('\n') }
 
         section("Wiedergabe (letzte 48 h)")
         runCatching {
-            val lines = File(context.filesDir, WATCH_FILE).takeIf { it.isFile }?.readLines().orEmpty()
+            val lines = File(context.filesDir, WATCH_FILE).takeIf { it.isFile }?.readSealedLines().orEmpty()
             out.append(de.ayutv.data.parse.WatchLog.summary(lines.mapNotNull(de.ayutv.data.parse.WatchLog::decode), System.currentTimeMillis()))
         }
 
@@ -178,7 +186,7 @@ object Diagnostics {
                     "\nDeepL: " + de.ayutv.data.translate.DeepLUsage.summary() else "") + "\n")
             out.append("Zeitversatz ${s.liveTimeshift} (${s.timeshiftMinutes} min${if (s.timeshiftOnPause) ", erst beim Anhalten" else ""}), TV-Guide eigener ${s.ownGuideOnly}, frei ${s.internetGuide}, Verschiebung ${s.epgShiftHours} h\n")
             out.append("Vereine ${s.followedTeams.size}, Stichwörter ${s.alertKeywords.size}, Handy-Fernbedienung ${s.phoneRemote}\n")
-            out.append("Proxy ${s.proxyMode}" + (if (s.proxyMode != de.ayutv.data.net.ProxyMode.OFF) ", Proxy 1 ${s.proxyType}, Anmeldung ${s.proxyUser.isNotBlank()}, Videos über Proxy ${if (s.proxyStreams) "An" else "Aus"}, Playlists ${s.proxyPlaylists.size}" else "") +
+            out.append("Proxy ${s.proxyMode}" + (if (s.proxyMode != de.ayutv.data.net.ProxyMode.OFF) ", Proxy 1 ${s.proxyType}, Anmeldung ${s.proxyUser.isNotBlank()}, Videos über Proxy ${if (s.proxyStreams) "An" else "Aus"}, Untertitel ${if (s.proxySubtitles) "An" else "Aus"}, Playlists ${s.proxyPlaylists.size}" else "") +
                 ", Weg ${s.proxyRoute.label}" +
                 (if (s.proxyRoute != de.ayutv.data.net.ProxyRoute.FIRST) ", Proxy 2 ${s.proxy2Type}, Anmeldung ${s.proxy2User.isNotBlank()}" else "") +
                 (s.proxyConfig.missing?.let { ", unvollständig ($it)" } ?: "") +
@@ -191,7 +199,7 @@ object Diagnostics {
             for (p in container.db.playlists().all()) {
                 val status = container.playlists.epgStatus(p.id)
                 val limit = container.accountLimits.maxConnections(p.id)
-                out.append("${p.name} (Nr. ${p.id}): ${p.type}, ${if (p.enabled) "an" else "aus"}, Server ${host(p.url)}" +
+                out.append("Playlist ${p.id}: ${p.type}, ${if (p.enabled) "an" else "aus"}, ${if (p.url.startsWith("https", ignoreCase = true)) "https" else "http"}" +
                     (limit?.let { ", höchstens $it Verbindungen" } ?: "") +
                     (status?.let { ", TV-Guide ${it.withGuide}/${it.total} Sender (${it.sources.joinToString { s -> "${s.first} ${s.second}" }})" } ?: "") + '\n')
             }
@@ -203,7 +211,7 @@ object Diagnostics {
             for (p in container.db.playlists().all()) {
                 val status = container.playlists.epgStatus(p.id) ?: continue
                 if (status.missingChannels.isEmpty()) continue
-                out.append("${p.name} (Nr. ${p.id}): ${status.total - status.withGuide} von ${status.total}\n")
+                out.append("Playlist ${p.id}: ${status.total - status.withGuide} von ${status.total}\n")
                 if (status.excluded.isNotEmpty()) out.append("  Nicht mitgezählt (kein Programm möglich oder gerade keines): " +
                     status.excluded.joinToString { "${it.first} ${it.second}" } + "\n")
                 status.missingInGroups.groupBy({ it.first }, { it.second }).entries.take(40).forEach { (group, names) ->
@@ -261,7 +269,7 @@ object Diagnostics {
 
         // Nur Abstürze der letzten 48 h, mit Datum: Ein alter, längst behobener Absturz las sich sonst wie ein neuer.
         File(context.filesDir, CRASH_FILE).takeIf { it.isFile && System.currentTimeMillis() - it.lastModified() <= 48 * 3_600_000L }?.let { crash ->
-            val text = runCatching { crash.readText() }.getOrNull() ?: return@let
+            val text = runCatching { crash.readSealed() }.getOrNull() ?: return@let
             section("Letzter Absturz (${SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY).format(Date(crash.lastModified()))})")
             out.append(if (short) text.take(2_000) else text).append('\n')
         }
@@ -279,6 +287,25 @@ object Diagnostics {
         Redaction.apply(out.toString(), secrets(container))
     }
 
+    /**
+     * Eigene Server beim Namen nennen („Anbieter 1“) und die Zugangsdaten melden, damit beides nirgends im Klartext steht: beim Start
+     * und nach jedem Laden einer Playlist, denn schon das Systemprotokoll geht durch [Redaction].
+     */
+    suspend fun registerNames(container: AppContainer) = withContext(Dispatchers.IO) {
+        fun host(url: String?) = de.ayutv.data.net.AppProxy.hostOf(url)
+        runCatching {
+            for (p in container.db.playlists().all()) {
+                Redaction.name(host(p.epgUrl), "TV-Guide ${p.id}")
+                (container.db.channels().originsOf(p.id) + container.db.vod().originsOf(p.id)).map(::host)
+                    .filter { it != host(p.epgUrl) }.forEach { Redaction.name(it, "Anbieter ${p.id} (Streams)") }
+                Redaction.name(host(p.url), "Anbieter ${p.id}")
+            }
+            container.settings.current().tunnelConfig.lines().firstOrNull { it.trim().startsWith("Endpoint", ignoreCase = true) }
+                ?.let { Redaction.name(host(it.substringAfter('=').trim()), "VPN-Server") }
+        }
+        Redaction.secrets = secrets(container)
+    }
+
     /** Alle eigenen Zugangsdaten im Klartext, damit sie im Bericht garantiert nirgends stehen. */
     private suspend fun secrets(container: AppContainer): List<String> {
         val out = ArrayList<String>()
@@ -291,6 +318,8 @@ object Diagnostics {
         runCatching {
             val s = container.settings.current()
             out += listOf(s.openSubtitlesUser, s.openSubtitlesPassword, s.openSubtitlesApiKey, s.proxyUser, s.proxyPassword, s.proxy2User, s.proxy2Password, s.deeplKey)
+            // Schlüssel und Adressen aus der Datei des VPN-Anbieters.
+            for (line in s.tunnelConfig.lines()) if ('=' in line) out += line.substringAfter('=').split(',').map { it.trim() }.filter { it.length >= 7 }
         }
         return out
     }
@@ -304,8 +333,6 @@ object Diagnostics {
     }.getOrElse { "nicht lesbar: ${it.message}" }
 
     private val NOISE = Regex("""Choreographer|OpenGLRenderer|ViewRootImpl|InputEventReceiver|chatty|BufferQueue""")
-
-    private fun host(url: String): String = runCatching { java.net.URI(url.trim()).host }.getOrNull() ?: "?"
 
     private const val MB = 1024L * 1024L
 }

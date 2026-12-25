@@ -2,7 +2,7 @@ package de.ayutv.player.cast
 
 import android.content.Context
 import android.net.Uri
-import android.util.Log
+import de.ayutv.Log
 import android.view.ContextThemeWrapper
 import androidx.mediarouter.app.MediaRouteChooserDialog
 import androidx.mediarouter.media.MediaRouteSelector

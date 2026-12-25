@@ -76,13 +76,10 @@ class VideoPlayerTest {
     fun reconnectingKeepsTheLoadedSubtitles() {
         val player = VideoPlayer()
         player.muted = true
-        val srt = File.createTempFile("dna-", ".srt").apply {
-            deleteOnExit()
-            writeText("1\n00:00:00,500 --> 00:00:01,500\nHallo\n")
-        }
+        val srt = "1\n00:00:00,500 --> 00:00:01,500\nHallo\n"
         try {
             player.play(media("h264_aac_srt.mkv"))
-            player.addSubtitleFile(srt)
+            player.addSubtitles(srt)
             // Wie der Watchdog nach einem Abbruch: dieselbe Adresse noch einmal, an der letzten Stelle.
             player.play(media("h264_aac_srt.mkv"), startMs = 500)
             assertEquals(VideoPlayer.EXTERNAL, player.subtitleTrack)
@@ -90,7 +87,7 @@ class VideoPlayerTest {
             player.play(media("faststart.mp4"))
             assertEquals(-1, player.subtitleTrack)
             // Beendet und neu geöffnet: ebenfalls von vorn.
-            player.addSubtitleFile(srt)
+            player.addSubtitles(srt)
             player.stop()
             player.play(media("faststart.mp4"))
             assertEquals(-1, player.subtitleTrack)

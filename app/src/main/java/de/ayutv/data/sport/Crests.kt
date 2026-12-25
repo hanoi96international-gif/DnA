@@ -1,5 +1,7 @@
 package de.ayutv.data.sport
 
+import de.ayutv.data.security.readSealedLines
+import de.ayutv.data.security.appendSealed
 import de.ayutv.data.parse.Hid
 
 import de.ayutv.data.parse.Teams
@@ -50,7 +52,7 @@ class Crests(
 
     init {
         runCatching {
-            file?.takeIf { it.isFile }?.readLines()?.forEach { line ->
+            file?.takeIf { it.isFile }?.readSealedLines()?.forEach { line ->
                 val i = line.indexOf('\t')
                 // „Kein Wappen“ nur bis zum Neustart merken: Die Suche wird besser (z. B. „Inter Mailand“ → „Inter Milan“).
                 if (i > 0 && i < line.length - 1) known[line.substring(0, i)] = line.substring(i + 1)
@@ -85,7 +87,7 @@ class Crests(
 
     private fun remember(key: String, url: String) {
         known[key] = url
-        runCatching { file?.appendText("$key\t$url\n") }
+        runCatching { file?.appendSealed("$key\t$url\n") }
     }
 
     /** Wappen aus den Vereinslisten der großen Ligen bei Dienst (einmal am Tag alle Ligen geladen). */

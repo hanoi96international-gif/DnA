@@ -5,7 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import android.util.Log
+import de.ayutv.Log
 import androidx.core.content.FileProvider
 import de.ayutv.BuildConfig
 import kotlinx.coroutines.Dispatchers
@@ -42,19 +42,28 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
         data class Failed(val message: String) : State
     }
 
+    /**
+     * Ohne Proxy nur auf ausdrücklichen Wunsch ([direct]): GitHub sieht dabei die eigene Adresse. Von selbst weicht die App nie aus
+     * (bis 0.74.9 lief jeder zweite Versuch direkt).
+     */
+    private fun client(direct: Boolean): OkHttpClient = if (direct) http.newBuilder().proxy(java.net.Proxy.NO_PROXY).build() else http
+
+    /** Läuft das Laden über den Proxy? Dann bietet die Oberfläche nach einem Fehler „ohne Proxy“ an. */
+    val viaProxy: Boolean get() = de.ayutv.data.net.AppProxy.proxies("github.com")
+
     private val _state = MutableStateFlow<State>(State.Idle)
     val state: StateFlow<State> = _state.asStateFlow()
     private var lastCheck = 0L
 
     /** Höchstens alle [minIntervalMs] bei GitHub nachfragen (beim App-Start), auf Wunsch sofort. */
-    suspend fun check(force: Boolean = false, minIntervalMs: Long = 6 * HOUR): Release? = withContext(Dispatchers.IO) {
+    suspend fun check(force: Boolean = false, minIntervalMs: Long = 6 * HOUR, direct: Boolean = false): Release? = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         if (!force && now - lastCheck < minIntervalMs) return@withContext (state.value as? State.Available)?.release
         // Lädt gerade: Die Anzeige gehört dem Download, nicht einer neuen Prüfung.
         if (state.value is State.Downloading) return@withContext null
         lastCheck = now
         _state.value = State.Checking
-        runCatching { latest() }
+        runCatching { latest(client(direct)) }
             .onSuccess { release ->
                 _state.value = if (release != null && isNewer(release.version, BuildConfig.VERSION_NAME)) State.Available(release) else State.UpToDate
             }
@@ -62,12 +71,12 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
                 Log.i(TAG, "Update-Prüfung fehlgeschlagen", it)
                 // Kurz nach dem Einschalten ist das WLAN oft noch nicht da: nicht erst in sechs Stunden wieder fragen.
                 lastCheck = now - minIntervalMs + RETRY_MS
-                _state.value = State.Failed("Keine Verbindung zu GitHub")
+                _state.value = State.Failed("Keine Verbindung zu GitHub" + if (viaProxy && !direct) " über den Proxy" else "")
             }
         (state.value as? State.Available)?.release
     }
 
-    private fun latest(): Release? {
+    private fun latest(http: OkHttpClient): Release? {
         val request = Request.Builder().url(LATEST_URL).header("Accept", "application/vnd.github+json").build()
         val body = http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
@@ -80,25 +89,24 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
     val browserOnly: Boolean get() = BuildConfig.BUILD_TYPE == "phone"
 
     /** Lädt die APK und meldet den Fortschritt; danach [install]. */
-    suspend fun download(release: Release): File? = withContext(Dispatchers.IO) {
+    suspend fun download(release: Release, direct: Boolean = false): File? = withContext(Dispatchers.IO) {
         val dir = File(context.cacheDir, "update").apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() }
         val target = File(dir, "DnA-TV-${release.version}.apk")
         _state.value = State.Downloading(release, 0)
         // GitHub antwortet zeitweise mit 502/503/504 (oder der Proxy der App läuft in eine Zeitüberschreitung): mehrmals
-        // versuchen, abwechselnd über den Proxy und direkt, mit wachsender Pause.
+        // versuchen, mit wachsender Pause.
         var lastError: Exception? = null
         for (attempt in 0 until 5) {
             if (attempt > 0) kotlinx.coroutines.delay(2_000L shl attempt)
-            val client = if (attempt % 2 == 1) http.newBuilder().proxy(java.net.Proxy.NO_PROXY).build() else http
-            val result = downloadOnce(client, release, target) ?: verify(release, target)
+            val result = downloadOnce(client(direct), release, target) ?: verify(release, target)
             if (result == null) return@withContext target.also { _state.value = State.Ready(release, it) }
             lastError = result
             Log.w(TAG, "Update-Download Versuch ${attempt + 1} fehlgeschlagen", result)
             if (result.message?.startsWith("HTTP 4") == true || result.message?.contains("signiert") == true) break
         }
         target.delete()
-        _state.value = State.Failed("Download fehlgeschlagen: ${lastError?.message}")
+        _state.value = State.Failed("Download fehlgeschlagen: ${de.ayutv.data.Redaction.apply(lastError?.message.orEmpty())}")
         null
     }
 
@@ -196,7 +204,7 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
     }
 
     /** Ablauf beim Klick auf „Installieren“: Erlaubnis holen, laden, Installer öffnen. */
-    suspend fun downloadAndInstall(release: Release, start: (Intent) -> Unit) {
+    suspend fun downloadAndInstall(release: Release, direct: Boolean = false, start: (Intent) -> Unit) {
         if (browserOnly) {
             runCatching { start(Intent(Intent.ACTION_VIEW, Uri.parse(release.apkUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
                 .onFailure { _state.value = State.Failed("Browser nicht verfügbar: ${it.message}") }
@@ -208,7 +216,7 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
             _state.value = State.Available(release)
             return
         }
-        val file = (state.value as? State.Ready)?.file?.takeIf { it.isFile } ?: download(release) ?: return
+        val file = (state.value as? State.Ready)?.file?.takeIf { it.isFile } ?: download(release, direct) ?: return
         install(release, file, start)
     }
 

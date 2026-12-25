@@ -1,5 +1,9 @@
 package de.ayutv.desktop
 
+import de.ayutv.data.Redaction
+import de.ayutv.data.security.SealedStore
+import de.ayutv.data.security.readSealed
+import de.ayutv.data.security.writeSealed
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -8,7 +12,8 @@ import java.time.format.DateTimeFormatter
 
 /**
  * Protokoll im Datenordner (`%APPDATA%\DnA-TV\logs\dna-tv.log`): Start, Fehler, Abstürze, Stream-Probleme.
- * Wird bei 2 MB umbenannt (eine ältere Datei bleibt). Nichts Vertrauliches: Adressen mit Zugangsdaten werden gekürzt.
+ * Wird bei 2 MB umbenannt (eine ältere Datei bleibt). Jede Zeile ist verschlüsselt, und auch darin stehen weder Adressen noch
+ * Zugangsdaten ([Redaction]). Lesbar bekommt man es nur in der App (Einstellungen → „Protokoll kopieren“).
  */
 object Log {
     private const val MAX_BYTES = 2_000_000L
@@ -25,9 +30,11 @@ object Log {
             old.delete()
             target.renameTo(old)
         }
+        // Protokolle früherer Versionen waren lesbar.
+        for (name in listOf("dna-tv.log", "dna-tv.1.log")) runCatching { protect(File(dir, name)) }
         file = File(dir, "dna-tv.log")
         Thread.setDefaultUncaughtExceptionHandler { thread, error -> error("Absturz in ${thread.name}", error) }
-        info("Start ${System.getProperty("os.name")} ${System.getProperty("os.version")}, Java ${System.getProperty("java.version")}")
+        info("Start ${System.getProperty("os.name")} ${System.getProperty("os.version")}, Java ${Runtime.version().feature()}")
         runCatching { collectCrashFiles(dir) }
     }
 
@@ -44,9 +51,11 @@ object Log {
             val name = "absturz-" + java.time.Instant.ofEpochMilli(crash.lastModified()).atZone(java.time.ZoneId.systemDefault())
                 .format(DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss")) + ".log"
             val target = File(dir, name)
-            if (runCatching { crash.copyTo(target, overwrite = true); crash.delete() }.isSuccess) {
+            // Darin stehen auch Umgebung und Benutzername des PCs: verschlüsselt und ohne Kennungen aufheben, das Original löschen.
+            val text = runCatching { crash.readText() }.getOrNull() ?: continue
+            if (runCatching { target.writeSealed(redact(text)); crash.delete() }.isSuccess) {
                 // Erste Zeilen sagen, wo es passiert ist (z. B. „libvlc.dll“).
-                val where = target.useLines { lines -> lines.firstOrNull { "Problematic frame" in it || it.startsWith("# C ") || it.startsWith("# j ") } }
+                val where = text.lineSequence().firstOrNull { "Problematic frame" in it || it.startsWith("# C ") || it.startsWith("# j ") }
                 warn("Programmabsturz beim letzten Mal (${target.name})${where?.let { ": " + it.removePrefix("#").trim() } ?: ""}")
             }
         }
@@ -69,11 +78,50 @@ object Log {
             }
             append('\n')
         }
-        runCatching { target.appendText(line) }
+        runCatching { target.appendText(seal(line)) }
     }
 
-    /** Zugangsdaten aus Adressen entfernen (username=…, password=…, /live/<user>/<pass>/). */
-    fun redact(text: String): String = text
-        .replace(Regex("""(?i)(username|password|pass|user)=[^&\s]+"""), "$1=***")
-        .replace(Regex("""/(live|movie|series)/[^/\s]+/[^/\s]+/"""), "/$1/***/***/")
+    private const val NAME = "protokoll"
+    private fun seal(text: String): String =
+        java.util.Base64.getEncoder().encodeToString(SealedStore.files.seal.seal(NAME, text.toByteArray())) + "\n"
+
+    /** Lesbare Zeilen einer früheren Version verschlüsseln. */
+    private fun protect(log: File) {
+        if (!log.isFile) return
+        val lines = log.readLines()
+        if (lines.none { it.isNotEmpty() && open(it) == null }) return
+        val sealed = StringBuilder()
+        val plain = StringBuilder()
+        for (line in lines) {
+            if (open(line) == null) plain.append(redact(line)).append('\n')
+            else {
+                if (plain.isNotEmpty()) sealed.append(seal(plain.toString()))
+                plain.setLength(0)
+                sealed.append(line).append('\n')
+            }
+        }
+        if (plain.isNotEmpty()) sealed.append(seal(plain.toString()))
+        log.writeText(sealed.toString())
+    }
+
+    private fun open(line: String): String? =
+        runCatching { SealedStore.files.seal.open(NAME, java.util.Base64.getDecoder().decode(line.trim())) }.getOrNull()?.toString(Charsets.UTF_8)
+
+    /** Das Protokoll zum Weitergeben: die letzten [max] Zeilen, dazu der letzte harte Absturz (Anfang). */
+    @Synchronized
+    fun text(max: Int = 1_500): String {
+        val log = file ?: return ""
+        val lines = listOf(File(log.parentFile, "dna-tv.1.log"), log).filter { it.isFile }
+            .flatMap { f -> runCatching { f.readLines() }.getOrDefault(emptyList()) }.mapNotNull(::open).flatMap { it.trimEnd().lines() }
+        val crash = log.parentFile.listFiles { f -> f.name.startsWith("absturz-") }.orEmpty().maxByOrNull { it.name }
+            ?.let { f -> runCatching { "\n== ${f.name} ==\n" + f.readSealed().lines().take(60).joinToString("\n") }.getOrNull() }.orEmpty()
+        return redact(lines.takeLast(max).joinToString("\n") + crash)
+    }
+
+    /** Ohne Adressen, Zugangsdaten und den Namen des Windows-Kontos (steht in jedem Pfad). */
+    fun redact(text: String): String {
+        val account = System.getProperty("user.name").orEmpty()
+        val clean = Redaction.apply(text)
+        return if (account.length < 3) clean else clean.replace(Regex("""(?i)([\\/](?:Users|home)[\\/])${Regex.escape(account)}"""), "$1…")
+    }
 }

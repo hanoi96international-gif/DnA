@@ -120,6 +120,15 @@ class DeviceTourTest {
 
     private fun focusedText(): String = instrumentation.focusedText()
 
+    /** Wie der Browser des Handys: mit der PIN verbinden, danach ist alles verschlüsselt. */
+    private fun setupLink(server: de.ayutv.data.setup.PhoneSetupServer, pin: String = server.state.value.pin!!): de.ayutv.data.setup.LocalLink.Client {
+        val address = server.state.value.address!!
+        return de.ayutv.data.setup.LocalLink.Client(de.ayutv.data.setup.LocalLink.PIN, pin.toByteArray()) { path, body ->
+            app.container.http.newCall(okhttp3.Request.Builder().url(address + path).post(body.toRequestBody("application/octet-stream".toMediaTypeOrNull())).build())
+                .execute().use { de.ayutv.data.setup.LocalLink.Answer(it.code, it.body.bytes()) }
+        }
+    }
+
     @Test
     fun tour() {
         val container = app.container
@@ -1476,33 +1485,38 @@ class DeviceTourTest {
             server.start()
             try {
                 assertTrue("Keine Adresse", waitFor(5_000) { server.state.value.url != null })
-                val url = server.state.value.url!!
-                val page = container.http.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { it.code to it.body.string() }
-                val form = okhttp3.FormBody.Builder().add("os_user", "ayu-ci").build()
-                val saved = container.http.newCall(okhttp3.Request.Builder().url(url).post(form).build()).execute().use { it.code }
+                val url = server.state.value.address!!
+                val link = setupLink(server)
+                // Die Seite, die jeder im WLAN abrufen kann, verrät nichts; alles andere gibt es nur mit der PIN und verschlüsselt.
+                val shell = container.http.newCall(okhttp3.Request.Builder().url("$url/").build()).execute().use { it.body.string() }
+                assertTrue("Seite verrät die PIN", server.state.value.pin!! !in shell && "os_key" !in shell)
+                for (path in listOf("/report.txt", "/backup", "/${server.state.value.pin}")) {
+                    val code = container.http.newCall(okhttp3.Request.Builder().url("$url$path").build()).execute().use { it.code }
+                    assertTrue("Ohne PIN lesbar: $path $code", code != 200)
+                }
+                assertTrue("Falsche PIN angenommen", runCatching { setupLink(server, "000000").call("/") }.exceptionOrNull() is de.ayutv.data.setup.LocalLink.WrongSecret)
+                val page = link.call("/").let { it.code to it.text }
+                val saved = link.call("/save", "os_user=ayu-ci").code
                 val user = runBlocking { container.settings.current().openSubtitlesUser }
                 log("phone_setup: url=$url get=${page.first} has_form=${"os_key" in page.second} post=$saved user=$user report=${server.state.value.lastSaved?.replace('\n', '|')}")
                 assertTrue("Formular nicht gespeichert", page.first == 200 && saved == 200 && user == "ayu-ci")
                 // Sicherung herunterladen und wieder einspielen: nichts doppelt, Favoriten bleiben
                 val favoritesBefore = runBlocking { container.db.favorites().keys().size }
                 val playlistsBefore = runBlocking { container.db.playlists().all().size }
-                val backup = container.http.newCall(okhttp3.Request.Builder().url("$url/backup").build()).execute()
-                    .use { it.code to it.body.string() }
-                val upload = okhttp3.MultipartBody.Builder().setType(okhttp3.MultipartBody.FORM)
-                    .addFormDataPart("backup", "sicherung.json", backup.second.toRequestBody("application/json".toMediaTypeOrNull()))
-                    .build()
-                val restored = container.http.newCall(okhttp3.Request.Builder().url("$url/restore").post(upload).build()).execute().use { it.code }
+                // Ohne (langes) Passwort gibt es keine Sicherung: Darin stehen die Zugangsdaten.
+                assertEquals(400, link.call("/backup", "backup_password=kurz").code)
+                val backup = link.call("/backup", "backup_password=ci-langes-wort").let { it.code to it.text }
+                val restored = link.call("/restore", "ci-langes-wort\n" + backup.second).code
                 val report = server.state.value.lastSaved.orEmpty()
                 val playlistsAfter = runBlocking { container.db.playlists().all().size }
                 val favoritesAfter = runBlocking { container.db.favorites().keys().size }
                 log(
-                    "backup: get=${backup.first} bytes=${backup.second.length} has_playlists=${"\"playlists\"" in backup.second} " +
+                    "backup: get=${backup.first} bytes=${backup.second.length} " +
                         "restore=$restored report=$report playlists=$playlistsBefore→$playlistsAfter favorites=$favoritesBefore→$favoritesAfter"
                 )
                 assertTrue("Sicherung: $report", backup.first == 200 && restored == 200 && report.startsWith("✓") &&
                     playlistsAfter == playlistsBefore && favoritesAfter == favoritesBefore)
-                // Ohne Sicherungs-Passwort keine Passwörter oder Schlüssel in der Datei.
-                assertTrue("Passwort in ungeschützter Sicherung", "\"password\"" !in backup.second && "deepl_key" !in backup.second && "proxy_password" !in backup.second)
+                assertTrue("Sicherung lesbar", listOf("\"playlists\"", "\"password\"", "deepl_key", "proxy_password", "ayu-ci").none { it in backup.second })
                 runBlocking { container.settings.update { it.copy(openSubtitlesUser = "") } }
             } finally {
                 server.stop()
@@ -1644,8 +1658,7 @@ class DeviceTourTest {
             server.start()
             try {
                 assertTrue("Keine Adresse", waitFor(5_000) { server.state.value.url != null })
-                val (code, text) = container.http.newCall(okhttp3.Request.Builder().url("${server.state.value.url}/report.txt").build()).execute()
-                    .use { it.code to it.body.string() }
+                val (code, text) = setupLink(server).call("/report.txt").let { it.code to it.text }
                 val passwords = runBlocking { container.db.playlists().all() }.mapNotNull { it.password }
                     .mapNotNull { runCatching { de.ayutv.data.security.Credentials.reveal(it) }.getOrDefault(it) }.filter { it.length >= 4 }
                 val leaked = passwords.filter { it in text }
@@ -1657,6 +1670,12 @@ class DeviceTourTest {
                 assertTrue("Keine Bilder gemessen: $frames", Regex("""^Menüs: (ruhig|während[^:]*): \d+ Bilder""").containsMatchIn(frames))
                 assertTrue("Bericht unvollständig", code == 200 && "Fehlerbericht" in text && "== Protokoll ==" in text && "== Playlists ==" in text)
                 assertTrue("Passwort im Bericht", leaked.isEmpty() && !Regex("password=(?!\\*)").containsMatchIn(text))
+                // Nichts führt zum Nutzer oder seinem Anbieter zurück: keine Server, keine IP-Adressen (auch nicht im Systemprotokoll).
+                val hosts = runBlocking { container.db.playlists().all() }.flatMap { listOf(it.url, it.epgUrl) }
+                    .mapNotNull { de.ayutv.data.net.AppProxy.hostOf(it) }.distinct()
+                val traces = hosts.filter { it in text } + Regex("""(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])""").findAll(text).map { it.value }.distinct().take(5)
+                log("report_traces: hosts=${hosts.size} found=${traces.size}")
+                assertTrue("Adressen im Bericht: $traces", traces.isEmpty())
             } finally {
                 server.stop()
             }
@@ -1698,12 +1717,12 @@ class DeviceTourTest {
                 val before = de.ayutv.data.translate.PhoneHelper.served
                 val result = runBlocking { de.ayutv.data.repo.Translators.withPhone.translate(listOf("Hello, how are you?", "Thank you."), "de", "en") }
                 val served = de.ayutv.data.translate.PhoneHelper.served - before
-                log("phone_helper: address=${address.substringBeforeLast('/')} served=$served helper_lines=${helper.state.value.lines} result=$result")
+                log("phone_helper: address=${address.substringBefore("/#")} served=$served helper_lines=${helper.state.value.lines} result=$result")
                 assertTrue("Handy hat nicht übersetzt", served == 2 && helper.state.value.lines == 2 && result.first() != "Hello, how are you?")
                 // Kein Schlüssel: abgewiesen
-                val wrong = container.http.newCall(okhttp3.Request.Builder().url(address.substringBeforeLast('/') + "/x/translate")
+                val wrong = container.http.newCall(okhttp3.Request.Builder().url(address.substringBefore("/#") + "/translate")
                     .post("{}".toRequestBody("application/json".toMediaTypeOrNull())).build()).execute().use { it.code }
-                assertTrue("Ohne Schlüssel angenommen: $wrong", wrong == 404)
+                assertTrue("Ohne Schlüssel angenommen: $wrong", wrong == 403)
             } finally {
                 de.ayutv.data.translate.PhoneHelper.register(null, null)
                 helper.stop()
@@ -1762,12 +1781,13 @@ class DeviceTourTest {
                 assertTrue("Fernbedienung ohne Adresse", waitFor(5_000) { container.remote.address != null })
                 val channel = runBlocking { container.db.channels().all() }.first { it.name == "HLS Test" }
                 val client = de.ayutv.data.remote.RemoteClient(app, container)
-                val name = runBlocking { client.check(container.remote.address!!, container.remote.pin) }
-                runBlocking { client.play(de.ayutv.data.remote.RemotePlay(true, channel.url, channel.name), container.remote.address!!, container.remote.pin) }
+                val name = runBlocking { client.pair(container.remote.address!!, container.remote.pin) }
+                // Ab hier gilt der eigene Schlüssel des Handys, die PIN braucht es nicht mehr.
+                runBlocking { client.play(de.ayutv.data.remote.RemotePlay(true, channel.url, channel.name)) }
                 val started = waitFor(10_000) { (container.foreground?.get() as? PlayerActivity)?.current?.key == channel.key }
                 // Sender, den es hier nicht gibt (andere Playlist auf dem Handy): läuft direkt über die Adresse
                 val foreign = channel.url + "?vom=handy"
-                runBlocking { client.play(de.ayutv.data.remote.RemotePlay(true, foreign, "Vom Handy"), container.remote.address!!, container.remote.pin) }
+                runBlocking { client.play(de.ayutv.data.remote.RemotePlay(true, foreign, "Vom Handy")) }
                 // Der Player darf nur vom Hauptthread aus gelesen werden.
                 val foreignPlays = waitFor(15_000) {
                     var ready = false
@@ -2366,7 +2386,7 @@ class DeviceTourTest {
         // Der 4K-Test aus den Einstellungen: läuft durch und meldet ein Ergebnis mit Bild (im Emulator in Software, also
         // eher „nicht flüssig“ – auf Geräten mit 4K-Decoder „flüssig“).
         section("uhd_selftest") {
-            app.getSharedPreferences("selftest", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+            de.ayutv.data.security.Vault.prefs(app, "selftest").edit().clear().commit()
             de.ayutv.player.UhdSelfTest.start(app)
             val done = waitFor(90_000) { de.ayutv.player.UhdSelfTest.lastResult(app) != null }
             val result = de.ayutv.player.UhdSelfTest.lastResult(app)

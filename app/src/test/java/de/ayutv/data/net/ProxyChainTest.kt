@@ -315,13 +315,13 @@ class ProxyChainTest {
         assertEquals(ProxyCheck.Seen("3.3.3.3", "Türkiye (TR)"), result.proxied)
         // Stream-Info: jedes Glied mit seinem Ausgang.
         assertEquals(
-            "Proxy 1 (HTTP · Niederlande (NL) · 2.2.2.2) → Proxy 2 (SOCKS5 · Türkiye (TR) · 3.3.3.3)",
+            "Proxy 1 (HTTP · Niederlande (NL)) → Proxy 2 (SOCKS5 · Türkiye (TR))",
             ProxyCheck.path(config, result),
         )
         assertNotNull(ProxyCheck.checkedAt(config, result))
         // Anderer Benutzer bei Proxy 2 (oft ein anderes Land): alte Prüfung passt nicht mehr.
         val changed = config.copy(second = config.second.copy(user = "u2-country-us"))
-        assertEquals("Proxy 1 (HTTP · Niederlande (NL) · 2.2.2.2) → Proxy 2 (SOCKS5)", ProxyCheck.path(changed, result))
+        assertEquals("Proxy 1 (HTTP · Niederlande (NL)) → Proxy 2 (SOCKS5)", ProxyCheck.path(changed, result))
         assertNull(ProxyCheck.checkedAt(changed, result))
 
         val same = result.copy(ways = listOf(result.ways[0], result.ways[1].copy(seen = ProxyCheck.Seen("2.2.2.2", "Niederlande (NL)")))).summary()
@@ -330,6 +330,8 @@ class ProxyChainTest {
         assertTrue(leak, leak.contains("gleiche IP wie direkt – der Proxy wirkt nicht"))
         val missing = ProxyCheck.Result(null, emptyList(), "Proxy 2: Adresse und Port fehlen").summary()
         assertEquals("Direkt: nicht ermittelt\nProxy 2: Adresse und Port fehlen", missing)
+        val hidden = result.copy(direct = null, directHidden = true).summary()
+        assertTrue(hidden, hidden.startsWith("Direkt: nicht gefragt (alles läuft über den Proxy)\nÜber Proxy 1:"))
     }
 
     @Test

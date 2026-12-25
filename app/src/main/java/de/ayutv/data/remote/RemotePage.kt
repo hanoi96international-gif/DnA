@@ -1,10 +1,10 @@
 package de.ayutv.data.remote
 
-/** Fernbedienung als Webseite: für jedes Handy im Heimnetz, auch ohne DnA-TV-App. */
+import de.ayutv.data.setup.LinkPage
+
+/** Fernbedienung als Webseite: für jedes Handy im Heimnetz, auch ohne DnA-TV-App (verschlüsselt, siehe [LinkPage]). */
 object RemotePage {
-    fun html(pin: String): String = """<!doctype html><html lang=de><head><meta charset=utf-8>
-<meta name=viewport content="width=device-width,initial-scale=1,user-scalable=no"><title>DnA-TV Fernbedienung</title>
-<style>
+    private const val STYLE = """
 body{font-family:system-ui,sans-serif;background:#0d0f14;color:#e8eaf0;margin:0 auto;max-width:420px;padding:16px;user-select:none;-webkit-user-select:none}
 h1{font-size:1.1em;color:#8fb4ff;text-align:center;margin:6px 0 16px}
 .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:14px}
@@ -14,8 +14,9 @@ button:active{background:#4f7cff}
 .small{font-size:15px}
 input{width:100%;box-sizing:border-box;padding:14px;border-radius:12px;border:1px solid #333a48;background:#171a22;color:#fff;font-size:17px}
 p{color:#8a92a3;font-size:13px;text-align:center}
-</style></head><body>
-<h1>DnA-TV Fernbedienung</h1>
+"""
+
+    private val BODY = """<h1>DnA-TV Fernbedienung</h1>
 <div class=grid>
 <button class=small data-k=menu>☰ Menü</button><button data-k=up>▲</button><button class=small data-k=info>ⓘ Info</button>
 <button data-k=left>◀</button><button class=ok data-k=ok>OK</button><button data-k=right>▶</button>
@@ -30,16 +31,20 @@ p{color:#8a92a3;font-size:13px;text-align:center}
 ${(1..9).joinToString("") { "<button data-k=$it>$it</button>" }}<span></span><button data-k=0>0</button><span></span>
 </div>
 <form id=s><input id=q placeholder="Suchen (Sender, Film, Serie) …" enterkeyhint=search></form>
-<p>Adresse als Lesezeichen speichern – die PIN bleibt gleich.</p>
-<script>
-const base='/$pin';
-document.querySelectorAll('button[data-k]').forEach(b=>b.addEventListener('click',()=>{
-  fetch(base+'/key?k='+b.dataset.k,{method:'POST'});
-  if(navigator.vibrate)navigator.vibrate(15);
-}));
-document.getElementById('s').addEventListener('submit',e=>{
-  e.preventDefault();const q=document.getElementById('q');
-  fetch(base+'/search',{method:'POST',body:q.value});q.blur();
+<p id=m>Adresse als Lesezeichen speichern – die PIN bleibt gleich.</p>
+"""
+
+    const val SCRIPT = """
+function say(e){document.getElementById('m').textContent=e.message}
+function send(path,body){Dna.call(path,body).catch(say)}
+document.querySelectorAll('button[data-k]').forEach(function(b){b.addEventListener('click',function(){
+  send('/key?k='+b.dataset.k);if(navigator.vibrate)navigator.vibrate(15);
+})});
+document.getElementById('s').addEventListener('submit',function(e){
+  e.preventDefault();var q=document.getElementById('q');send('/search',q.value);q.blur();
 });
-</script></body></html>"""
+Dna.call('/info').catch(say);
+"""
+
+    fun html(): String = LinkPage.html("DnA-TV Fernbedienung", STYLE, BODY, SCRIPT)
 }

@@ -1,5 +1,6 @@
 package de.ayutv.player
 
+import de.ayutv.data.security.SealedMedia
 import java.io.ByteArrayOutputStream
 
 /**
@@ -48,12 +49,18 @@ class TsContinuity {
 
     /** Eine frühere Aufnahme geht weiter (Dienst neu gestartet): Stand der Uhr vom Ende der Datei [file] übernehmen. */
     fun resume(file: java.io.File) {
-        val length = file.length()
+        val length = SealedMedia.length(file)
         if (length < PACKET) return
         val from = (length - TAIL).coerceAtLeast(0) / PACKET * PACKET
-        val tail = java.io.RandomAccessFile(file, "r").use { f ->
-            f.seek(from)
-            ByteArray(((length - from) / PACKET * PACKET).toInt()).also(f::readFully)
+        val tail = ByteArray(((length - from) / PACKET * PACKET).toInt())
+        de.ayutv.player.dna.engine.FileByteSource(file).use { source ->
+            source.seek(from)
+            var done = 0
+            while (done < tail.size) {
+                val n = source.read(tail, done, tail.size - done)
+                if (n < 0) return
+                done += n
+            }
         }
         // Nur ganze Pakete ab einer Paketgrenze (nicht jede Aufnahme ist TS).
         if (tail.indices.step(PACKET).any { tail[it] != 0x47.toByte() }) return

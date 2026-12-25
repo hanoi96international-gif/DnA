@@ -1,5 +1,8 @@
 package de.ayutv.data.record
 
+import de.ayutv.data.security.writeSealed
+import de.ayutv.data.security.readSealed
+import de.ayutv.data.security.SealedMedia
 import de.ayutv.data.toTheEnd
 import android.app.AlarmManager
 import android.app.PendingIntent
@@ -57,7 +60,12 @@ data class Recording(
 
 class Recordings(private val context: Context) {
     private val dir = File(context.getExternalFilesDir(null) ?: context.filesDir, "recordings").apply { mkdirs() }
-    private val index = File(dir, "index.json")
+    /**
+     * Die Liste mit den Adressen des Anbieters (samt Zugangsdaten): verschlüsselt im eigenen Bereich der App. Früher lag sie lesbar
+     * neben den Aufnahmen auf dem gemeinsamen Speicher ([oldIndex]) – sie wird übernommen und dort gelöscht.
+     */
+    private val index = File(context.filesDir, "recordings.dna")
+    private val oldIndex = File(dir, "index.json")
     private val json = Json { ignoreUnknownKeys = true }
     private val lock = Mutex()
     private val _all = MutableStateFlow(load())
@@ -136,14 +144,33 @@ class Recordings(private val context: Context) {
         val next = transform(_all.value).sortedBy { it.start }
         _all.value = next
         withContext(Dispatchers.IO) {
-            val tmp = File(dir, "index.json.tmp")
-            tmp.writeText(json.encodeToString(LIST, next))
-            tmp.renameTo(index)
+            index.writeSealed(json.encodeToString(LIST, next))
         }
     }
 
-    private fun load(): List<Recording> =
-        runCatching { json.decodeFromString(LIST, index.readText()) }.getOrDefault(emptyList())
+    private fun load(): List<Recording> {
+        val old = runCatching { if (oldIndex.isFile) json.decodeFromString(LIST, oldIndex.readText()) else null }.getOrNull()
+        val known = runCatching { json.decodeFromString(LIST, index.readSealed()) }.getOrNull()
+        if (known == null && old != null) runCatching { index.writeSealed(json.encodeToString(LIST, old)) }.onFailure { return old }
+        oldIndex.delete()
+        File(dir, "index.json.tmp").delete()
+        return known ?: old.orEmpty()
+    }
+
+    /** Aufnahmen und Downloads früherer Versionen, die noch lesbar auf dem Speicher liegen. */
+    fun readable(): List<File> = dir.listFiles().orEmpty().filter { it.isFile && !it.name.endsWith(".stand") && it.length() > 0 && !SealedMedia.isSealed(it) }
+
+    /**
+     * Sie nacheinander verschlüsseln und die lesbare Fassung löschen. Braucht vorübergehend so viel Platz wie die Datei groß ist;
+     * reicht er nicht, bleibt sie bis zum nächsten Mal. [idle] = false (es wird geschaut) hört sofort auf.
+     */
+    suspend fun protectOld(idle: () -> Boolean) = withContext(Dispatchers.IO) {
+        dir.listFiles().orEmpty().filter { it.name.endsWith(".neu") }.forEach { it.delete() }
+        for (file in readable()) {
+            if (!idle() || running) return@withContext
+            if (file.length() < dir.usableSpace - RESERVE) runCatching { SealedMedia.protect(file) { idle() && !running } }
+        }
+    }
 
     /** Nach Neustart: offene Aufträge wieder einplanen. */
     fun rescheduleAll() = all.value.filter { it.state == Recording.State.SCHEDULED || it.state == Recording.State.RUNNING }.forEach(::schedule)
@@ -176,6 +203,7 @@ class Recordings(private val context: Context) {
 
     companion object {
         private val LIST = ListSerializer(Recording.serializer())
+        private const val RESERVE = 500L * 1024 * 1024
 
         /** Was ein weiterer Druck auf „Aufnehmen“ bei der vorhandenen Aufnahme [old] tut (null = noch keine). */
         internal fun toggled(old: Recording?): Toggled = when {

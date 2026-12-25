@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
+import de.ayutv.data.net.AppProxy
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -26,6 +27,7 @@ class TranslationService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + de.ayutv.BackgroundErrors.handler)
     private lateinit var translator: OnDeviceTranslator
     private lateinit var ocr: SubtitleOcr
+    private val tunnel by lazy { de.ayutv.data.net.VpnWatch(this).also { it.start() } }
 
     @Volatile
     private var client: Messenger? = null
@@ -37,7 +39,14 @@ class TranslationService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        // Eigener Prozess, derselbe Proxy: Die Einstellungen kommen mit jedem Auftrag ([RemoteTranslator]), bis dahin geht nichts hinaus.
+        java.net.Authenticator.setDefault(AppProxy.socksAuthenticator)
+        AppProxy.gate = tunnel
         val http = OkHttpClient.Builder()
+            .proxySelector(AppProxy.selector)
+            .proxyAuthenticator(AppProxy.authenticator)
+            .addNetworkInterceptor(AppProxy.interceptor)
+            .dns(de.ayutv.data.net.SecureDns)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
@@ -75,6 +84,10 @@ class TranslationService : Service() {
         val id = msg.arg1
         val data = Bundle(msg.data)
         client = replyTo
+        data.getBundle(RemoteTranslator.PROXY)?.let {
+            tunnel.required = it.getBoolean(RemoteTranslator.TUNNEL)
+            AppProxy.configure(RemoteTranslator.proxyOf(it), emptySet())
+        }
         scope.launch {
             val result = try {
                 when (what) {

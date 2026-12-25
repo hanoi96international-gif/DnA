@@ -1,5 +1,8 @@
 package de.ayutv.data.record
 
+import de.ayutv.data.security.writeSealed
+import de.ayutv.data.security.readSealed
+import de.ayutv.data.security.SealedMedia
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,7 +13,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
-import android.util.Log
+import de.ayutv.Log
 import de.ayutv.AyuApp
 import de.ayutv.R
 import de.ayutv.player.TsContinuity
@@ -26,7 +29,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.Request
-import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -117,7 +119,7 @@ class RecordingService : Service() {
         if (kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive == false) return
         val error = result.exceptionOrNull()
         if (recordings.all.value.none { it.id == r.id }) return
-        val bytes = recordings.file(r).length()
+        val bytes = SealedMedia.length(recordings.file(r))
         recordings.update(r.id) {
             when {
                 error != null && !(r.kind == Recording.Kind.RECORDING && bytes > MIN_USEFUL) ->
@@ -149,8 +151,8 @@ class RecordingService : Service() {
             if (recordings.freeBytes() < MIN_FREE) throw StorageFull()
             replay.reconnected()
             try {
-                FileOutputStream(file, true).use { out ->
-                    val before = file.length()
+                SealedMedia.writer(file).use { out ->
+                    val before = out.length
                     var written = before
                     var reported = 0L
                     val write: (ByteArray, Int, Int) -> Unit = { b, o, l ->
@@ -179,7 +181,7 @@ class RecordingService : Service() {
                             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
                             val input = response.body.byteStream()
                             val buffer = ByteArray(64 * 1024)
-                            var first = file.length() == 0L
+                            var first = before == 0L
                             while (wanted()) {
                                 val n = input.read(buffer)
                                 if (n < 0) break
@@ -206,17 +208,17 @@ class RecordingService : Service() {
                 // Kam noch nie etwas, ist der Fehler echt. Läuft die Aufnahme schon, nach langem Ausfall jede Minute weiter
                 // versuchen: Bisher endete eine Aufnahme nach gut vier Minuten Störung, der Rest der Sendung fehlte.
                 failures++
-                if (Recordings.givesUp(failures, file.length() == 0L, r.start, System.currentTimeMillis())) throw e
+                if (Recordings.givesUp(failures, SealedMedia.length(file) == 0L, r.start, System.currentTimeMillis())) throw e
                 Log.w(TAG, "Aufnahme ${r.title}: ${e.message}, neuer Versuch")
                 // Vor der ersten Minute Bild höchstens 20 s Pause, sonst fehlt der Anfang eines spät beginnenden Senders.
-                val pause = if (failures > MAX_FAILURES) (if (file.length() == 0L) 20_000L else 60_000L) else minOf(1_000L * failures, 10_000L)
+                val pause = if (failures > MAX_FAILURES) (if (SealedMedia.length(file) == 0L) 20_000L else 60_000L) else minOf(1_000L * failures, 10_000L)
                 // In kurzen Schritten: Von Hand beendet soll nicht noch eine Minute „läuft“ heißen.
                 val until = System.currentTimeMillis() + pause
                 while (System.currentTimeMillis() < until && wanted()) delay(500)
             }
         }
         // Das letzte Bild wartete noch auf seine Fortsetzung. Eine gelöschte Aufnahme nicht wieder anlegen.
-        if (file.exists()) FileOutputStream(file, true).use { out ->
+        if (file.exists()) SealedMedia.writer(file).use { out ->
             val write: (ByteArray, Int, Int) -> Unit = { b, o, l -> out.write(b, o, l) }
             replay.flush { b, o, l -> clocked(b, o, l, write) }
             continuity.flush(write)
@@ -231,9 +233,9 @@ class RecordingService : Service() {
         var failures = 0
         // Weitester Stand: Nur ein Stück darüber hinaus zählt als Fortschritt. Erlaubt der Anbieter kein Fortsetzen und bricht
         // immer an derselben Stelle ab, fing der Download sonst endlos von vorn an.
-        var best = file.length()
+        var best = SealedMedia.length(file)
         while (scope.isActive) {
-            val have = file.length()
+            val have = SealedMedia.length(file)
             try {
                 val request = Request.Builder().url(r.url).header("User-Agent", r.userAgent)
                     .apply { if (have > 0) header("Range", "bytes=$have-") }
@@ -246,7 +248,7 @@ class RecordingService : Service() {
                     if (total > 0 && total - (if (append) have else 0) > recordings.freeBytes() - MIN_FREE) throw StorageFull()
                     recordings.update(r.id) { it.copy(totalBytes = total) }
                     val input = response.body.byteStream()
-                    FileOutputStream(file, append).use { out ->
+                    SealedMedia.writer(file, if (append) have else 0).use { out ->
                         val buffer = ByteArray(64 * 1024)
                         var written = if (append) have else 0L
                         var reported = 0L
@@ -289,17 +291,17 @@ class RecordingService : Service() {
         fun wanted() = job?.isActive != false && recordings.all.value.any { it.id == r.id }
         val continuity = TsContinuity()
         val parts = HlsCopy(http, r.userAgent, continuity, running = ::wanted)
-        val (done, size) = runCatching { mark.readText().split(' ').let { it[0].toLong() to it[1].toLong() } }.getOrNull()
-            ?.takeIf { (_, size) -> size in 1..file.length() } ?: (-1L to 0L)
+        val (done, size) = runCatching { mark.readSealed().split(' ').let { it[0].toLong() to it[1].toLong() } }.getOrNull()
+            ?.takeIf { (_, size) -> size in 1..SealedMedia.length(file) } ?: (-1L to 0L)
         // Halb geschriebenes von zuletzt fällt weg.
-        if (file.exists()) java.io.RandomAccessFile(file, "rw").use { it.setLength(size) }
+        SealedMedia.writer(file, size).close()
         parts.position = done
         if (size > 0) runCatching { continuity.resume(file) }
         var failures = 0
         while (wanted()) {
             try {
-                FileOutputStream(file, true).use { out ->
-                    var written = file.length()
+                SealedMedia.writer(file).use { out ->
+                    var written = out.length
                     var reported = 0L
                     try {
                         parts.open(r.url) { b, o, l ->
@@ -308,7 +310,9 @@ class RecordingService : Service() {
                         }
                         while (parts.step()) {
                             failures = 0
-                            mark.writeText("${parts.position} $written")
+                            // Erst der Film, dann der Stand: Er darf nie weiter sein als die Datei.
+                            out.flush()
+                            mark.writeSealed("${parts.position} $written", sync = false)
                             if (recordings.freeBytes() < MIN_FREE) throw StorageFull()
                             if (written - reported > REPORT_EVERY) {
                                 reported = written
@@ -322,7 +326,7 @@ class RecordingService : Service() {
                 }
                 if (!parts.finished) return
                 mark.delete()
-                recordings.update(r.id) { it.copy(totalBytes = file.length()) }
+                recordings.update(r.id) { it.copy(totalBytes = SealedMedia.length(file)) }
                 return
             } catch (e: StorageFull) {
                 throw e

@@ -1,5 +1,6 @@
 package de.ayutv.player.dna.engine
 
+import de.ayutv.data.security.SealedMedia
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.Closeable
@@ -39,24 +40,29 @@ class ArrayByteSource(private val data: ByteArray) : ByteSource {
     override fun close() = Unit
 }
 
+/** Datei auf dem Gerät; verschlüsselte Aufnahmen und Downloads (siehe [SealedMedia]) werden beim Lesen entschlüsselt. */
 class FileByteSource(file: File) : ByteSource {
-    private val raf = RandomAccessFile(file, "r")
-    override val length: Long = raf.length()
+    private val sealed = if (SealedMedia.isSealed(file)) SealedMedia.reader(file) else null
+    private val raf = if (sealed == null) RandomAccessFile(file, "r") else null
+    override val length: Long = sealed?.length ?: raf!!.length()
     override var position = 0L
         private set
 
     override fun read(buffer: ByteArray, offset: Int, len: Int): Int {
-        val n = raf.read(buffer, offset, len)
+        val n = sealed?.read(position, buffer, offset, len) ?: raf!!.read(buffer, offset, len)
         if (n > 0) position += n
         return n
     }
 
     override fun seek(position: Long) {
         this.position = position
-        raf.seek(position)
+        raf?.seek(position)
     }
 
-    override fun close() = raf.close()
+    override fun close() {
+        sealed?.close()
+        raf?.close()
+    }
 }
 
 private val closer = java.util.concurrent.Executors.newCachedThreadPool { r -> Thread(r, "dna-http-close").apply { isDaemon = true } }

@@ -44,9 +44,13 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        val started = System.currentTimeMillis()
+        // Vor allem anderen: Was die App ablegt, legt sie nur verschlüsselt ab.
+        de.ayutv.data.security.Vault.install(this)
         AppTime.fixZone()
         val process = processName()
         CrashReport.install(this, process)
+        Log.guardPlayer()
         // Der Übersetzer-Prozess braucht nichts davon (keine Datenbank, keine Synchronisierung).
         if (process.endsWith(":mt")) return DispatcherNudge.start { 2_000 }
         // Der Neustart-Prozess auch nicht: Er beendet nur die App und öffnet sie wieder.
@@ -58,7 +62,7 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
         de.ayutv.data.translate.DeepLUsage.init(this)
         // Speicher fast voll: gleich aufräumen, nicht erst nachts (sonst wird der ganze Fire TV träge).
         Thread {
-            runCatching { if (de.ayutv.data.StorageCleaner.isLow(this)) android.util.Log.i("AyuStorage", de.ayutv.data.StorageCleaner.clean(this)) }
+            runCatching { if (de.ayutv.data.StorageCleaner.isLow(this)) de.ayutv.Log.i("AyuStorage", de.ayutv.data.StorageCleaner.clean(this)) }
         }.apply { priority = Thread.MIN_PRIORITY }.start()
         container = AppContainer(this)
         de.ayutv.ui.UiPerformance.busy = { container.playlists.state.value is de.ayutv.data.repo.SyncState.Running }
@@ -103,7 +107,7 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
             val now = android.os.SystemClock.elapsedRealtime()
             val last = cleanedAt.get()
             if ((last < 0 || now - last > 10 * 60_000L) && cleanedAt.compareAndSet(last, now)) container.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                android.util.Log.i("AyuStorage", de.ayutv.data.StorageCleaner.clean(this@AyuApp))
+                de.ayutv.Log.i("AyuStorage", de.ayutv.data.StorageCleaner.clean(this@AyuApp))
             }
         }
         // Bildwiederholrate: „Fest 50 Hz“ laufend übernehmen (die Menüs stellen den Fernseher dann einmal auf 50 Hz).
@@ -202,6 +206,17 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
             kotlinx.coroutines.delay(15_000)
             runCatching { de.ayutv.data.FireTvHome.update(this@AyuApp, container) }
         }
+        // Nach dem Update auf diese Version: alles, was noch lesbar auf dem Gerät liegt, verschlüsseln und die lesbare Fassung löschen.
+        container.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            kotlinx.coroutines.delay(3_000)
+            runCatching { de.ayutv.data.security.Vault.protectLeftovers(this@AyuApp, started) }.onFailure { de.ayutv.Log.w("AyuVault", "Altes", it) }
+            runCatching { de.ayutv.data.repo.EmbeddedPrep(this@AyuApp, container).hideOldNames() }
+            // Große Aufnahmen nur, solange niemand schaut (Fernsehen hat Vorrang); sonst eben später.
+            while (container.recordings.readable().isNotEmpty()) {
+                if (openPlayers == 0) runCatching { container.recordings.protectOld { openPlayers == 0 } }
+                kotlinx.coroutines.delay(10 * 60_000L)
+            }
+        }
         // Erinnerungen nach einem Update oder Prozessneustart sicher wieder einplanen.
         container.scope.launch {
             container.reminders.rescheduleAll()
@@ -249,7 +264,8 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
         .memoryCache { MemoryCache.Builder().maxSizePercent(context, 0.15).build() }
         .diskCache {
             DiskCache.Builder()
-                .directory(cacheDir.resolve("images").toOkioPath())
+                .directory(cacheDir.resolve(de.ayutv.data.StorageCleaner.IMAGES).toOkioPath())
+                .fileSystem(de.ayutv.data.security.SealedImages({ de.ayutv.data.security.Vault.keyFor("images v1") }))
                 .maxSizeBytes(150L * 1024 * 1024)
                 .build()
         }

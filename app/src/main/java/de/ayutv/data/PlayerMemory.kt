@@ -1,5 +1,6 @@
 package de.ayutv.data
 
+import de.ayutv.data.security.securePrefs
 import android.content.Context
 
 /** Bildformat im Player: ganz zeigen, füllen (Ränder abschneiden) oder auf den Bildschirm strecken. */
@@ -14,7 +15,7 @@ enum class AspectMode(val label: String) {
  * und Bildformat. Beim nächsten Mal stellt der Player es wieder so ein.
  */
 class PlayerMemory(context: Context) {
-    private val prefs = context.getSharedPreferences("player_memory", Context.MODE_PRIVATE)
+    private val prefs = context.securePrefs("player_memory")
 
     /**
      * [load]: Untertitel, die von außen kamen (OpenSubtitles, Übersetzung) – bei einer Serie lädt die nächste
@@ -32,7 +33,7 @@ class PlayerMemory(context: Context) {
         prefs.edit().putString(key, encode(next)).apply()
     }
 
-    private val sources = context.getSharedPreferences("subtitle_source", Context.MODE_PRIVATE)
+    private val sources = context.securePrefs("subtitle_source")
 
     /**
      * Woher die Untertitel kommen sollen: [SOURCE_FILE] (OpenSubtitles) oder [SOURCE_TRANSLATE] (Spur des Films
@@ -44,7 +45,7 @@ class PlayerMemory(context: Context) {
         sources.edit().apply { if (source == null) remove(key) else putString(key, source) }.apply()
     }
 
-    private val avSync = context.getSharedPreferences("av_sync", Context.MODE_PRIVATE)
+    private val avSync = context.securePrefs("av_sync")
 
     /**
      * Ton-Bild-Abgleich je Sender bzw. Film/Serie (ms, positiv: Ton später), zusätzlich zum Wert für das Gerät. Manche
@@ -65,7 +66,7 @@ class PlayerMemory(context: Context) {
         avSync.edit().clear().apply()
     }
 
-    private val rates = context.getSharedPreferences("frame_rates", Context.MODE_PRIVATE)
+    private val rates = context.securePrefs("frame_rates")
 
     /**
      * Bildrate, die bei [key] zuletzt gemessen oder gemeldet wurde (0 = unbekannt). Damit schaltet der Fernseher

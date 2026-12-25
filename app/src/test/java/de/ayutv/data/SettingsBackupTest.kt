@@ -1,6 +1,5 @@
 package de.ayutv.data
 
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
@@ -24,17 +23,15 @@ import java.io.File
 class SettingsBackupTest {
     @get:Rule val folder = TemporaryFolder()
     private val proxy = stringPreferencesKey("proxy")
-    private val settings get() = File(folder.root, "settings.preferences_pb")
+    private val settings get() = File(folder.root, "settings.dna")
+    /** Die lesbare Datei bis 0.74. */
+    private val old get() = File(folder.root, "datastore/settings.preferences_pb")
     private val copy get() = File(folder.root, "settings.sicher")
 
     /** Wie beim Start der App öffnen, [change] ausführen und den Stand liefern. */
     private fun start(change: String? = null): Preferences = runBlocking {
         val job = Job()
-        val store = PreferenceDataStoreFactory.create(
-            corruptionHandler = SettingsBackup.onCorruption,
-            migrations = listOf(SettingsBackup.restore(copy)),
-            scope = CoroutineScope(Dispatchers.IO + job),
-        ) { settings }
+        val store = SealedSettings.create(settings, old, copy, CoroutineScope(Dispatchers.IO + job))
         if (change != null) store.edit { it[proxy] = change }
         store.data.first().also { job.cancelAndJoin() }
     }
@@ -78,5 +75,33 @@ class SettingsBackupTest {
         save(emptyPreferences())
         assertEquals("an", runBlocking { SettingsBackup.read(copy) }!![proxy])
         assertFalse(File(copy.path + ".neu").exists())
+    }
+
+    /** Einstellungen einer älteren Version: Alles kommt mit, danach steht nichts mehr lesbar auf dem Gerät. */
+    @Test
+    fun readableSettingsMoveAndDisappear() {
+        old.parentFile!!.mkdirs()
+        old.writeBytes(runBlocking { SealedSettings.pack(preferencesOf(proxy to "proxy.example ich geheim")) })
+        copy.writeBytes(old.readBytes())
+        val prefs = start()
+        assertEquals("proxy.example ich geheim", prefs[proxy])
+        assertFalse(old.exists())
+        save(prefs)
+        for (file in folder.root.walkTopDown().filter { it.isFile }) {
+            assertFalse(file.name, String(file.readBytes(), Charsets.ISO_8859_1).contains("geheim"))
+        }
+        assertEquals("proxy.example ich geheim", start()[proxy])
+        assertEquals("proxy.example ich geheim", runBlocking { SettingsBackup.read(copy) }!![proxy])
+    }
+
+    /** Die alte Datei ist beschädigt: Die zweite Fassung gilt, und die unbrauchbare Datei bleibt nicht liegen. */
+    @Test
+    fun damagedReadableSettingsFallBackToTheCopy() {
+        copy.writeBytes(runBlocking { SealedSettings.pack(preferencesOf(proxy to "an")) })
+        old.parentFile!!.mkdirs()
+        old.writeBytes(byteArrayOf(0x7F, 0x01, 0x55, 0x12))
+        assertEquals("an", start()[proxy])
+        assertFalse(old.exists())
+        assertEquals("an", start()[proxy])
     }
 }

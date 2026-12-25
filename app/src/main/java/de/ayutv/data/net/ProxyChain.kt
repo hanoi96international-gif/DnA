@@ -25,8 +25,8 @@ import java.util.concurrent.Executors
  *
  * Aufbau je Verbindung ([open]): TCP zu Proxy 1, dort Tunnel zu Proxy 2 (HTTP CONNECT oder SOCKS5), durch diesen Tunnel
  * bei Proxy 2 der Tunnel zum Ziel. Die Ziel-Adresse geht als Name an Proxy 2 (keine eigene Namensauflösung, das Gerät
- * fragt nur nach Proxy 1). Die Strecke zwischen den Proxys ist nicht zusätzlich verschlüsselt: Bei http-Adressen kann
- * wie bei einem einzelnen Proxy jeder der beiden mitlesen, bei https nicht.
+ * fragt nur nach Proxy 1). Zu einem [ProxyType.HTTPS]-Proxy ist die Strecke mit TLS verschlüsselt, zu den anderen nicht: Bei
+ * http-Adressen kann dann jeder dazwischen mitlesen, bei https nicht.
  *
  * OkHttp kann selbst keine Kette; es spricht deshalb einen SOCKS5-Eingang auf 127.0.0.1 an ([Relay]), der die Kette
  * aufbaut und die Daten durchreicht. Der Eingang verlangt eine zufällige Anmeldung, damit keine andere App auf dem Gerät
@@ -62,12 +62,13 @@ object ProxyChain {
     ): Socket {
         require(hops.isNotEmpty()) { "keine Proxys" }
         val first = hops[0]
-        val socket = connect(first, connectTimeoutMs)
+        var socket = connect(first, connectTimeoutMs)
         try {
             socket.soTimeout = handshakeTimeoutMs
-            val input = socket.getInputStream()
-            val output = socket.getOutputStream()
             for (i in hops.indices) {
+                if (hops[i].type == ProxyType.HTTPS) socket = encrypt(hops[i], i + 1, socket)
+                val input = socket.getInputStream()
+                val output = socket.getOutputStream()
                 val last = i == hops.lastIndex
                 val nextHost = if (last) host else hops[i + 1].host.trim()
                 val nextPort = if (last) port else hops[i + 1].port
@@ -87,6 +88,7 @@ object ProxyChain {
 
     private fun connect(hop: ProxyHop, timeoutMs: Int): Socket {
         val host = hop.host.trim()
+        AppProxy.requireGate(host)
         val addresses = try {
             literal(host)?.let { listOf(InetAddress.getByAddress(host.trim('[', ']'), it)) } ?: SecureDns.lookup(host)
         } catch (e: IOException) {
@@ -99,6 +101,7 @@ object ProxyChain {
                 socket.tcpNoDelay = true
                 socket.keepAlive = true
                 socket.connect(InetSocketAddress(address, hop.port), timeoutMs)
+                AppProxy.checkGate(host, socket)
                 return socket
             } catch (e: IOException) {
                 runCatching { socket.close() }
@@ -113,10 +116,29 @@ object ProxyChain {
         throw ChainException(1, if (failure is SocketTimeoutException) Reason.TIMEOUT else Reason.UNREACHABLE, "${who(hop, 1)} nicht erreichbar ($why)", failure)
     }
 
+    /** TLS zum Proxy, mit gültigem Zertifikat auf seinen Namen (sonst könnte sich jeder dazwischen als Proxy ausgeben). */
+    private fun encrypt(hop: ProxyHop, index: Int, socket: Socket): Socket = try {
+        val host = hop.host.trim().trim('[', ']')
+        val tls = tlsFactory.createSocket(socket, host, hop.port, true) as javax.net.ssl.SSLSocket
+        tls.soTimeout = socket.soTimeout
+        tls.startHandshake()
+        if (!okhttp3.internal.tls.OkHostnameVerifier.verify(host, tls.session)) throw javax.net.ssl.SSLException("Zertifikat gilt für einen anderen Namen")
+        tls
+    } catch (e: SocketTimeoutException) {
+        throw ChainException(index, Reason.TIMEOUT, "${who(hop, index)} antwortet nicht auf HTTPS (Art oder Port prüfen)", e)
+    } catch (e: javax.net.ssl.SSLException) {
+        throw ChainException(index, Reason.PROTOCOL, "${who(hop, index)}: keine gesicherte Verbindung (Art, Port und den Namen statt der IP prüfen)", e)
+    } catch (e: IOException) {
+        throw ChainException(index, Reason.UNREACHABLE, "${who(hop, index)}: ${e.message ?: e.javaClass.simpleName}", e)
+    }
+
+    /** Für Tests austauschbar. */
+    @Volatile internal var tlsFactory: javax.net.ssl.SSLSocketFactory = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
+
     private fun handshake(hop: ProxyHop, index: Int, input: InputStream, output: OutputStream, host: String, port: Int, next: String) {
         try {
             when (hop.type) {
-                ProxyType.HTTP -> httpConnect(hop, index, input, output, host, port, next)
+                ProxyType.HTTP, ProxyType.HTTPS -> httpConnect(hop, index, input, output, host, port, next)
                 ProxyType.SOCKS5 -> socks5(hop, index, input, output, host, port, next)
             }
         } catch (e: ChainException) {

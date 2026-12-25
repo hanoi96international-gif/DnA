@@ -1,5 +1,6 @@
 package de.ayutv.data.translate
 
+import de.ayutv.data.security.securePrefs
 import android.content.Context
 import de.ayutv.data.attempt
 import de.ayutv.data.repo.Translator
@@ -67,7 +68,7 @@ class SubtitleTranslator(private val base: Translator, private val names: Set<St
 
 /** Gelernte Namen je Serie (oder Film), damit auch die nächste Folge sie von der ersten Zeile an kennt. */
 class SeriesNames(context: Context) {
-    private val prefs = context.getSharedPreferences("translation_names", Context.MODE_PRIVATE)
+    private val prefs = context.securePrefs("translation_names")
 
     fun get(key: String): Set<String> = TranslationNames.decode(prefs.getString(key, null).orEmpty())
 

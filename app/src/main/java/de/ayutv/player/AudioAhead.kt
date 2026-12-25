@@ -5,7 +5,7 @@ package de.ayutv.player
 import android.media.MediaCodec
 import android.media.MediaCodecList
 import android.media.MediaFormat
-import android.util.Log
+import de.ayutv.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.Format
 import androidx.media3.common.util.MediaFormatUtil
