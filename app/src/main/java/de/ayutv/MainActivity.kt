@@ -40,7 +40,7 @@ class MainActivity : ComponentActivity() {
                     FitToScreen {
                         androidx.compose.foundation.layout.Box {
                             AyuRoot()
-                            if (!hasTouchscreen()) de.ayutv.ui.home.AmbientScreen(idle)
+                            if (!hasTouchscreen() || de.ayutv.ui.home.Idle.onTouchForTest) de.ayutv.ui.home.AmbientScreen(idle)
                             if (intro) when (de.ayutv.ui.theme.AyuColors.theme) {
                                 de.ayutv.ui.theme.UiTheme.PRESTIGE -> de.ayutv.ui.theme.PrestigeIntro { intro = false }
                                 de.ayutv.ui.theme.UiTheme.NORDLICHT -> de.ayutv.ui.theme.AuroraIntro { intro = false }
@@ -82,7 +82,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Für den Ruhebildschirm: wann zuletzt bedient wurde, und ob er gerade zu sehen ist. */
-    private val idle = de.ayutv.ui.home.Idle()
+    internal val idle = de.ayutv.ui.home.Idle()
 
     /** Suchtaste der Fernbedienung öffnet die Suche. */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -162,6 +162,12 @@ class MainActivity : ComponentActivity() {
         prepareJob = null
         stopHdmiWatch?.invoke()
         stopHdmiWatch = null
+    }
+
+    /** Nicht mehr zu sehen (Startseite des Geräts, Player): Beim Zurückkommen stehen gleich die Menüs da, nicht erst der Ruhebildschirm. */
+    override fun onStop() {
+        super.onStop()
+        idle.showing = false
     }
 
     private companion object {

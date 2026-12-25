@@ -21,7 +21,9 @@ object SpokenQuery {
     /** Sender, dessen Namenskern genau dem Gesprochenen entspricht (in der besten Fassung), sonst null. */
     fun <T> channel(spoken: String, candidates: List<T>, name: (T) -> String): T? {
         val key = ChannelVariants.key(normalize(spoken)) ?: return null
-        return candidates.filter { ChannelVariants.key(name(it)) == key }.minByOrNull { ChannelVariants.rank(name(it)) }
+        // Wer kein Land nennt, meint zuerst den deutschsprachigen Sender.
+        return candidates.filter { ChannelVariants.key(name(it))?.let(ChannelVariants::core) == key }
+            .minWithOrNull(compareBy({ ChannelVariants.key(name(it)) != key }, { ChannelVariants.rank(name(it)) }))
     }
 
     /** Film oder Serie mit genau diesem Titel (ohne Jahr, Länder-Vorsatz, Satzzeichen), sonst null. */

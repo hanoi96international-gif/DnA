@@ -99,28 +99,28 @@ for i in $(seq 1 30); do
   grep -q "de.ayutv/.MainActivity" ci-out/update_reopened.txt && break
   sleep 1
 done
-# Gleich nach dem Installieren übersetzt sich die App selbst (SelfCompile), auch wenn sie schon wieder offen ist: Niemand muss sie dafür
-# verlassen. Erst danach Home drücken: Nach wenigen Sekunden endet der alte Prozess, damit der schnelle Code gilt.
-for i in $(seq 1 90); do
-  adb logcat -d -v time DnASelfCompile:I '*:S' > ci-out/update_compiled.txt 2>&1 || true
-  grep -q "angefragt" ci-out/update_compiled.txt && break
-  sleep 2
-done
+# Offen heißt offen: Die App bleibt nach „Öffnen“ stehen, und solange sie zu sehen ist, übersetzt sie nichts.
+compiled() { adb logcat -d -v time DnASelfCompile:I '*:S' > ci-out/update_compiled.txt 2>&1 || true; grep -q "$1" ci-out/update_compiled.txt; }
+sleep 20
 adb shell dumpsys activity activities | grep -m3 -i "ResumedActivity" > ci-out/update_still_open.txt || true
 OLD_CODE_PID=$(adb shell pidof de.ayutv | tr -d '\r')
-sleep 3
+compiled "beginnt" && echo "zu früh" > ci-out/update_too_early.txt
+# Verlassen: Nach einer Minute übersetzt sie sich (SelfCompile). Auch dabei muss sie sich öffnen lassen und offen bleiben.
 adb shell input keyevent KEYCODE_HOME
-# Lädt gerade noch eine Playlist, wartet die App damit, bis sie fertig ist.
-for i in $(seq 1 60); do
-  adb logcat -d -v time DnASelfCompile:I '*:S' > ci-out/update_compiled.txt 2>&1 || true
-  grep -q "Neustart im Hintergrund" ci-out/update_compiled.txt && break
-  sleep 1
-done
+for i in $(seq 1 120); do compiled "beginnt" && break; sleep 1; done
+adb shell am start -W -n de.ayutv/.MainActivity > ci-out/update_open_while.txt 2>&1 || true
+for i in $(seq 1 90); do compiled "angefragt" && break; sleep 2; done
+sleep 5
+adb shell dumpsys activity activities | grep -m3 -i "ResumedActivity" >> ci-out/update_open_while.txt || true
+# Wieder verlassen: Nach wenigen Sekunden endet der alte Prozess, damit der schnelle Code gilt. Lädt gerade noch eine Playlist, wartet
+# die App damit, bis sie fertig ist.
+adb shell input keyevent KEYCODE_HOME
+for i in $(seq 1 60); do compiled "Neustart im Hintergrund" && break; sleep 1; done
 sleep 2
 adb shell am start -W -n de.ayutv/.MainActivity > ci-out/update_fast_start.txt 2>&1 || true
 NEW_CODE_PID=$(adb shell pidof de.ayutv | tr -d '\r')
 echo "Prozess nach dem Update $OLD_CODE_PID, nach dem Verlassen $NEW_CODE_PID" >> ci-out/update_compiled.txt
-cat ci-out/update_compiled.txt ci-out/update_still_open.txt
+cat ci-out/update_compiled.txt ci-out/update_still_open.txt ci-out/update_open_while.txt
 adb logcat -d -v time DnASelfCompile:I DnAUpdate:I PackageManager:I PackageInstaller:I PackageInstallerSession:I dex2oat:I ActivityTaskManager:W AndroidRuntime:E '*:S' > ci-out/update_log.txt 2>&1 || true
 timeout 120 adb shell am instrument -w -e class de.ayutv.UpdateInstallTest#reportsCompilation de.ayutv.test/androidx.test.runner.AndroidJUnitRunner | tee ci-out/update_status.txt
 
@@ -174,7 +174,9 @@ grep -q "^OK (" ci-out/instrument.txt || { echo "::error::Rundgang im Emulator f
 grep -qi 'text="open"' ci-out/update_window.xml || { echo "::error::Update aus der App: nicht installiert oder kein Knopf „Öffnen“ (siehe update_window.xml, update_open.png, update_log.txt)"; status=1; }
 grep -q "de.ayutv/.MainActivity" ci-out/update_reopened.txt || { echo "::error::Update aus der App: „Öffnen“ führt nicht zurück in die App (siehe update_reopened.txt)"; status=1; }
 grep -q "übersetzt: true" ci-out/update_compiled.txt || { echo "::error::Nach dem Update übersetzt sich die App nicht selbst (siehe update_compiled.txt, update_log.txt)"; status=1; }
-grep -q "de.ayutv/.MainActivity" ci-out/update_still_open.txt || { echo "::error::Die App ging beim Übersetzen zu (siehe update_still_open.txt, update_log.txt)"; status=1; }
+grep -q "de.ayutv/.MainActivity" ci-out/update_still_open.txt || { echo "::error::Nach dem Update blieb die App nicht offen (siehe update_still_open.txt, update_log.txt)"; status=1; }
+[ ! -f ci-out/update_too_early.txt ] || { echo "::error::Die App übersetzt sich, während sie zu sehen ist (siehe update_compiled.txt)"; status=1; }
+grep -q "ResumedActivity.*de.ayutv/.MainActivity" ci-out/update_open_while.txt || { echo "::error::Beim Übersetzen ließ sich die App nicht öffnen (siehe update_open_while.txt, update_log.txt)"; status=1; }
 grep -q "Neustart im Hintergrund" ci-out/update_compiled.txt && [ -n "$NEW_CODE_PID" ] && [ "$OLD_CODE_PID" != "$NEW_CODE_PID" ] || \
   { echo "::error::Nach dem Übersetzen gilt der schnelle Code nicht beim nächsten Öffnen (siehe update_compiled.txt)"; status=1; }
 grep -q "^OK (" ci-out/update_status.txt || { echo "::error::Kurzbericht erkennt die Übersetzung nicht (siehe update_status.txt)"; status=1; }

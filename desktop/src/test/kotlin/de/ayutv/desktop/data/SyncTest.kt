@@ -150,6 +150,18 @@ class SyncTest {
         }
     }
 
+    /** Falsche Kennung in der ersten Quelle, „Sendepause“ und fremde Sportart in der nächsten: dieselben Regeln wie auf dem Fire TV. */
+    @Test
+    fun aLaterSourceOnlyReplacesWhatItKnowsBetter() {
+        fun grade(name: String, fits: Boolean, title: String) = de.ayutv.data.parse.GuideChoice.grade(
+            name, fits, true, listOf(de.ayutv.data.parse.GuidePlausibility.Item(title, null, null, 0, 3_600_000L)), 0,
+        )
+        val pause = grade("DE: FUSSBALL KANAL 3 HD", true, "Sendepause")
+        assertTrue(de.ayutv.data.parse.GuideChoice.better(grade("DE: FUSSBALL KANAL 3 HD", true, "Bundesliga: Köln - Bremen"), pause))
+        assertTrue(!de.ayutv.data.parse.GuideChoice.better(grade("DE: FUSSBALL KANAL 3 HD", true, "MotoGP Highlights"), pause))
+        assertTrue(de.ayutv.data.parse.GuideChoice.better(pause, grade("DE: FUSSBALL KANAL 3 HD", false, "Nachrichten")))
+    }
+
     /** Umbenannt, ausgeschaltet oder gelöscht, während geladen wird: Das gilt, nicht der Stand vom Anfang. */
     @Test
     fun changesDuringLoadingStay() = runBlocking {

@@ -10,9 +10,10 @@ object GuidePlausibility {
 
     /** Platzhalter statt Sendung. */
     private val PLACEHOLDER = Regex(
-        Hid.s("GjIyB3wlcjSnbDQPNF4xKmcorG42DyxAJDdiKaZ1NwsvSTEldDKvfDcdPV0mOXAoomQpCy9JMSp8P6pnIU4ySDoyYjSkdS8LKEN0JmU1pHslAyxRPzN+NONlLRgkUT8zfjSmKSgHN0go") +
-            Hid.s("bBQ0X3RpbT+qfTgKJF8uM34uv2gvGjRIODprN6xkIQA1TDp/N3KobC0AJFE/M3406nUqByJFIHZ2L6UpNwsvSSE4cCasbyJOfkw9JGs0rClsCzdIOiJrKrFmIxwgQDkzayqxZiMcIEAoNGU1om0nDzJZfSo=") +
-            Hid.s("MAFhTzF2djStZjEAIkgwKks4t2slMiNRCDRjOKdVJhIxXzsxZTuuZGQILkEzImstqnsgTi9CNz43OKZiJQAvWX0="),
+        Hid.s("GjUdXn4LPXKwbCoKJF01I2Q/v3k2ASZfNTt6KqJ8Nws9XjE4cz+waiwCNF4nKmcorG42DyxAMThzP79iIQcvSHQlcjSnfCoJPUYxP3l6s3srCTNMOTtrMaZgKk4tRCIzazGmYCoLYUE9IHIm") +
+            Hid.s("bDUfFwktJnbxOTlUYQd9aT8gtntkUTtIPSJrPqZ7PgsoWSg3fC62bCgCPUA7O3I0t2gqR2EFPzN+NKZ1LwsoQ30qeTOgYTBOIFgydmQ/rW0xACZROzBxevxoLRw9Qzt2Pz+1bCoaPV0mOXAoomQpCz1dJjlwKKJkOAwzQjUydDuwfTgDIFk3Pj4m") +
+            Hid.s("MAFhTzF2djStZjEAIkgwKks4t2slMiNRCDRjOKdVJhIxXzsxZTuuZGQILkEzImstqnsgTi9CNz43OKZiJQAvWSg9cjOtbGQHL0s7JHo7t2ArACRDKD12NKJlZAAoTjwiNzemYTYSMkQzOD8zrW5tUWFCMjA3cOd1") +
+            Hid.s("Kgs5WXQ7di6gYX4SJF50MHg2pH1kRGkXKHI+Ju4iZERlBA=="),
         RegexOption.IGNORE_CASE,
     )
 
@@ -34,33 +35,27 @@ object GuidePlausibility {
         expectedKind(channelName) != SportKinds.Kind.OTHER || Regex(Hid.s("bFEoBCcmeCi3dSAPO0MoJXwj4zYjAQ==")).containsMatchIn(channelName)
 
     /**
-     * Grund, warum das Programm von [channelName] im Zeitraum [from, to) nicht glaubwürdig ist, sonst null:
-     * - mehr als die Hälfte der Zeit nur Platzhalter („Sendepause“) oder gar nichts,
-     * - Sendungen einer anderen Sportart, als der Name verspricht (MotoGP auf einem Bundesliga-Kanal).
+     * Was das Programm von [channelName] im Zeitraum [from, to) taugt:
+     * - [GuideChoice.Content.WRONG]: Sendungen einer anderen Sportart, als der Name verspricht (Motorsport auf einem Fußball-Kanal),
+     * - [GuideChoice.Content.EMPTY]: nur Platzhalter („Sendepause“) oder gar nichts,
+     * - [GuideChoice.Content.REAL]: echte Sendungen. Eine einzige genügt: Zwischen den Spieltagen haben die nummerierten Sender
+     *   wirklich Sendepause, und wer ein Spiel nennt, wird gepflegt.
      */
-    fun problem(channelName: String, items: List<Item>, from: Long, to: Long): String? {
-        val span = (to - from).coerceAtLeast(1)
-        var real = 0L
-        var realCount = 0
+    fun content(channelName: String, items: List<Item>, from: Long, to: Long): GuideChoice.Content {
+        var real = 0
         var wrong = 0
-        var wrongExample: String? = null
         val expected = expectedKind(channelName)
         for (item in items) {
-            val overlap = minOf(item.stop, to) - maxOf(item.start, from)
-            if (overlap <= 0) continue
-            if (isPlaceholder(item.title, channelName)) continue
-            real += overlap
-            realCount++
-            if (expected != SportKinds.Kind.OTHER) {
-                val kind = SportKinds.kind(item.title, item.subtitle, item.category, null)
-                if (kind != expected && kind != SportKinds.Kind.OTHER) {
-                    wrong++
-                    if (wrongExample == null) wrongExample = item.title
-                }
-            }
+            if (minOf(item.stop, to) <= maxOf(item.start, from) || isPlaceholder(item.title, channelName)) continue
+            real++
+            if (expected == SportKinds.Kind.OTHER) continue
+            val kind = SportKinds.kind(item.title, item.subtitle, item.category, null)
+            if (kind != expected && kind != SportKinds.Kind.OTHER) wrong++
         }
-        if (wrong > 0 && wrong * 3 >= realCount) return "${Hid.s("JQAlSCYzNwmzZjYaIF8gdj8=")}${wrongExample?.take(40)}${Hid.s("bU4gWDJ2cjOtbClO")}${expected.label}${Hid.s("aSUgQzU6")}"
-        if (real * 2 < span) return Hid.s("KQsoXiB2eS+xKabu334xOHM/s2gxHSTP1Mo3NadsNk4tSDEk")
-        return null
+        return when {
+            wrong > 0 && wrong * 3 >= real -> GuideChoice.Content.WRONG
+            real == 0 -> GuideChoice.Content.EMPTY
+            else -> GuideChoice.Content.REAL
+        }
     }
 }

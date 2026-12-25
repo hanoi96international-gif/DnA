@@ -103,7 +103,8 @@ class PlayerMemory(context: Context) {
         const val OFF = "-"
         const val SOURCE_FILE = "os"
         const val SOURCE_TRANSLATE = "tr"
-        fun autoKey(key: String) = "auto:$key"
+        /** Neuer Name seit 0.74.9: Vorher entschied die Automatik oft für die Übersetzung, ohne alle Dateien von OpenSubtitles zu prüfen. */
+        fun autoKey(key: String) = "auto2:$key"
         private const val LAST_LIVE = "~live"
         private const val VOTES_PAL = "~votes50"
         private const val VOTES_NTSC = "~votes60"

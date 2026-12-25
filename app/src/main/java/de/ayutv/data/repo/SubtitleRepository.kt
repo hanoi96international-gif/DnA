@@ -182,7 +182,12 @@ class SubtitleRepository(
         film: FilmInfo = FilmInfo(),
         progress: (String) -> Unit = {},
     ): Result? = withContext(Dispatchers.IO) {
-        cached(key, language)?.let { return@withContext Result(it, Source.CACHE) }
+        cached(key, language)?.let { file ->
+            // Aus früheren Fassungen kann hier eine Datei in der falschen Sprache liegen.
+            val other = otherLanguage(language, runCatching { file.readText() }.getOrDefault("")) ?: return@withContext Result(file, Source.CACHE)
+            noteOtherLanguage(language, other, "die gespeicherte Datei")
+            markWrong(key, language)
+        }
 
         if (settings.onlineSubtitlesEnabled) {
             progress("Suche Untertitel (${Languages.label(language)}) …")
@@ -387,26 +392,41 @@ class SubtitleRepository(
         candidates = OpenSubtitlesParsing.preferRelease(candidates, OpenSubtitlesParsing.releaseHints(title, videoUrl))
         // Höchstens drei Dateien laden (Tageslimit): Passt die Länge nicht zum Film (andere Fassung, anderer
         // Film), die nächste nehmen. Passt sie nur mit PAL-Umrechnung, wird die gleich voreingestellt.
-        val tries = candidates.take(3)
+        // Dateien in der falschen Sprache zählen nicht mit, höchstens zwei.
+        var left = 3
+        var mislabelled = 0
         SubtitleJournal.add("${language ?: "beliebige Sprache"}: ${candidates.size} passende Dateien (${source})" +
             (candidates.firstOrNull()?.let { " · zuerst „${it.release}“" } ?: ""))
         if (candidates.isNotEmpty()) lastProblem = null
-        for ((attempt, best) in tries.withIndex()) {
+        for ((attempt, best) in candidates.withIndex()) {
+            if (left == 0) break
             val link = downloadLink(apiKey, best.fileId, settings) ?: return null
-            val actualLanguage = language ?: best.language.ifEmpty { "xx" }
             val text = http.newCall(Request.Builder().url(link).build()).execute().use { response ->
                 if (!response.isSuccessful) throw IOException("Untertitel-Download: HTTP ${response.code}")
                 response.body.string()
             }
+            val other = otherLanguage(language ?: best.language, text)
+            if (other != null && language != null) {
+                // Auch als letzte nicht nehmen: Lieber die Spur des Films übersetzen als eine fremde Sprache zeigen.
+                noteOtherLanguage(language, other, "„${best.release}“")
+                runCatching { badFile(key, language).appendText("${best.fileId}\n") }
+                mislabelledNotes["$key|$language"] =
+                    "OpenSubtitles: Die Dateien für ${Languages.label(language)} sind falsch eingetragen (in Wirklichkeit ${other.label})"
+                if (++mislabelled > 2) left--
+                continue
+            }
+            val actualLanguage = language ?: other?.code ?: best.language.ifEmpty { "xx" }
             val last = OpenSubtitlesParsing.lastCueEndMs(text)
             val fit = if (best.hashMatch || film.durationMs <= 0 || last == null) OpenSubtitlesParsing.LengthFit(1.0, 0)
                 else OpenSubtitlesParsing.lengthFit(last, film.durationMs, best.fps, film.frameRate)
-            if (fit == null && attempt < tries.lastIndex) {
+            left--
+            if (fit == null && left > 0 && attempt < candidates.lastIndex) {
                 Log.i(TAG, "„${best.release}“ endet bei ${last?.div(60_000)} min, Film dauert ${film.durationMs / 60_000} min: nächste Datei")
                 SubtitleJournal.add("„${best.release}“ passt in der Länge nicht (${last?.div(60_000)} statt ${film.durationMs / 60_000} min) – nächste")
                 language?.let { lang -> runCatching { badFile(key, lang).appendText("${best.fileId}\n") } }
                 continue
             }
+            mislabelledNotes.remove("$key|$actualLanguage")
             val target = cacheFile(key, actualLanguage)
             writeAtomically(target, text)
             runCatching { sourceFile(key, actualLanguage).writeText(best.fileId.toString()) }
@@ -426,6 +446,20 @@ class SubtitleRepository(
         }
         return null
     }
+
+    private val mislabelledNotes = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** Warum es für diesen Film nichts in [language] gibt, wenn die gefundenen Dateien alle in einer anderen Sprache waren. */
+    fun mislabelledNote(key: String, language: String): String? = mislabelledNotes["$key|$language"]
+
+    /** Sprache der Datei [text], wenn sie sicher nicht [language] ist (siehe [Languages.otherThan]). Einige hundert Zeilen genügen. */
+    private fun otherLanguage(language: String, text: String): Languages.Other? {
+        val lines = text.lineSequence().filter { line -> "-->" !in line && line.any(Char::isLetter) }.take(MAX_LANGUAGE_LINES).map(Srt::plainText).toList()
+        return Languages.otherThan(language, lines)
+    }
+
+    private fun noteOtherLanguage(language: String, other: Languages.Other, what: String) =
+        searchLog("$what ist nicht ${Languages.label(language)}, sondern ${other.label} – verworfen")
 
     /** Filme, für die schon nach einer Zeitvorlage gesucht wurde (nur im Speicher). */
     private val referenceSearched = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -497,10 +531,12 @@ class SubtitleRepository(
                 if (!response.isSuccessful) throw IOException("Untertitel-Download: HTTP ${response.code}")
                 response.body.string()
             }
+            val other = otherLanguage(language, text)
+            if (other != null) noteOtherLanguage(language, other, "„${parts.getOrNull(2).orEmpty()}“")
             val last = OpenSubtitlesParsing.lastCueEndMs(text)
             val fit = if (film.durationMs <= 0 || last == null) OpenSubtitlesParsing.LengthFit(1.0, 0)
                 else OpenSubtitlesParsing.lengthFit(last, film.durationMs, parts.getOrNull(1)?.toDoubleOrNull(), film.frameRate)
-            if (fit == null) {
+            if (fit == null || other != null) {
                 runCatching { badFile(key, language).appendText("$fileId\n") }
                 continue
             }
@@ -602,6 +638,26 @@ class SubtitleRepository(
         val marker = File(dir, ".cache_v3")
         if (marker.exists()) return
         dir.listFiles()?.filter { it.name.endsWith(".srt") || it.name.endsWith(".sync") }?.forEach { it.delete() }
+        runCatching { dir.mkdirs(); marker.createNewFile() }
+    }
+
+    /**
+     * Einmalig nach dem Update auf 0.74.9: gespeicherte Dateien verwerfen, in denen eine andere Sprache steht als eingetragen. Sonst böte
+     * das Menü sie weiter an. Geladen wird beim nächsten Ansehen eine andere, sonst übersetzt die App.
+     */
+    fun purgeOtherLanguages() {
+        val dir = File(cacheDir, "subtitles")
+        val marker = File(dir, ".languages_v1")
+        if (marker.exists()) return
+        dir.listFiles()?.filter { it.name.endsWith(".srt") }?.forEach { file ->
+            val base = file.name.removeSuffix(".srt")
+            val language = base.substringAfterLast('.')
+            val other = runCatching { otherLanguage(language, file.readText()) }.getOrNull() ?: return@forEach
+            noteOtherLanguage(language, other, "eine gespeicherte Datei")
+            fun part(ending: String) = File(dir, "$base.$ending")
+            runCatching { part("src").takeIf { it.isFile }?.let { part("bad").appendText(it.readText().trim() + "\n") } }
+            listOf(file, part("src"), part("sync")).forEach { it.delete() }
+        }
         runCatching { dir.mkdirs(); marker.createNewFile() }
     }
 
@@ -974,6 +1030,7 @@ class SubtitleRepository(
     private companion object {
         const val TAG = "Subtitles"
         const val HASH_DURING_PLAYBACK = false
+        const val MAX_LANGUAGE_LINES = 400
         const val PREFETCH_TTL_MS = 10 * 60_000L
         const val HASH_TIMEOUT_MS = 3_000L
         /** So viele weitere Treffer werden für den Vergleich am Ton gemerkt (jeder kostet einen Download). */

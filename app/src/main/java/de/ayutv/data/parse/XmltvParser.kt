@@ -27,6 +27,8 @@ data class XmltvProgramme(
  */
 class XmltvParser(private val parser: XmlPullParser) {
     private companion object {
+        val ENTITY = Regex("&(#\\d{1,6}|#[xX][0-9a-fA-F]{1,5}|amp|quot|apos|lt|gt|nbsp);")
+        val NAMED = mapOf("amp" to '&'.code, "quot" to '"'.code, "apos" to '\''.code, "lt" to '<'.code, "gt" to '>'.code, "nbsp" to ' '.code)
         // Gleiche Werte wie de.ayutv.data.db.ProgrammeFlags (der Parser bleibt ohne Datenbank-Abhängigkeit).
         const val REPEAT = 1
         const val LIVE = 2
@@ -190,11 +192,22 @@ class XmltvParser(private val parser: XmlPullParser) {
             }
         }
         return XmltvProgramme(
-            channel, start, stop, title?.trim().orEmpty(), description?.trim(), category?.trim(),
-            subtitle?.trim()?.takeIf { it.isNotEmpty() },
+            channel, start, stop, title?.let(::readable)?.trim().orEmpty(), description?.let(::readable)?.trim(), category?.trim(),
+            subtitle?.let(::readable)?.trim()?.takeIf { it.isNotEmpty() },
             icon,
             flags,
         )
+    }
+
+    /** Manche Listen verschlüsseln Zeichen doppelt: Im Guide stand dann „Let&#039;s go“ statt „Let's go“. */
+    private fun readable(text: String): String = if ('&' !in text) text else ENTITY.replace(text) { found ->
+        val name = found.groupValues[1]
+        val code = when {
+            name.startsWith("#x", ignoreCase = true) -> name.drop(2).toInt(16)
+            name.startsWith("#") -> name.drop(1).toInt()
+            else -> NAMED.getValue(name)
+        }
+        if (code >= 0x20 && Character.isValidCodePoint(code)) String(Character.toChars(code)) else found.value
     }
 
     /** Liest den Text eines Elements und steht danach auf dessen END_TAG. */

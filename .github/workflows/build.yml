@@ -6,6 +6,11 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      langsam:
+        description: Zusätzlich auf einem gebremsten Gerät prüfen (Tempo eines Fire TV Sticks)
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -14,7 +19,8 @@ permissions:
 
 # Neuer Push auf denselben PR: den alten Lauf abbrechen (main und Tags laufen immer zu Ende).
 concurrency:
-  group: build-${{ github.event.pull_request.number || github.ref }}
+  # Die Prüfung auf dem gebremsten Gerät dauert Stunden: eigene Gruppe, damit gewöhnliche Läufe nicht darauf warten.
+  group: build-${{ github.event.pull_request.number || github.ref }}${{ inputs.langsam && '-langsam' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -150,6 +156,12 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v5
         if: steps.reuse.outcome != 'success'
+
+      # Nur eine Warnung im Lauf, falls ein Dienst seine Dateien umbenannt hat (TV-Guide, Übersetzer, Spielstände).
+      - name: Adressen der App prüfen
+        continue-on-error: true
+        timeout-minutes: 3
+        run: python3 ci/check-addresses.py
 
       - name: Tests und Debug-APKs bauen
         if: steps.reuse.outcome != 'success'
@@ -473,6 +485,50 @@ jobs:
           name: keys-results
           path: ci-keys
           retention-days: 7
+
+  # So langsam wie ein Fire TV Stick: findet Warten und Wettläufe, die auf dem schnellen Emulator nie auffallen.
+  slow:
+    if: github.event_name == 'workflow_dispatch' && inputs.langsam
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    strategy:
+      fail-fast: false
+      matrix:
+        teil: [keys, tour]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: KVM aktivieren
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Testinhalte erzeugen und bereitstellen
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg espeak-ng > /dev/null
+          ci/make-test-media.sh ci-media
+          nohup python3 ci/test_server.py ci-media > http.log 2>&1 &
+
+      - name: APKs aus dem Build übernehmen
+        uses: actions/download-artifact@v5
+        with:
+          name: ${{ needs.build.outputs.apks }}
+          path: app/build/outputs/apk
+
+      - name: Gebremster Emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: default
+          arch: x86_64
+          profile: tv_1080p
+          cores: 4
+          ram-size: 1536M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim
+          disable-animations: true
+          script: ci/run-slow-device.sh ${{ matrix.teil }}
 
   # Handy mit Touchscreen: tippen statt Fernbedienung, Hoch- und Querformat, Player.
   phone:

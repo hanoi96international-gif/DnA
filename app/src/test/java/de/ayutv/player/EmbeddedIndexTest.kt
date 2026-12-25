@@ -23,7 +23,7 @@ class EmbeddedIndexTest {
     fun wholeFilmIsKnownBeforeAnythingIsRead() {
         val store = EmbeddedSubtitles()
         val format = track("a")
-        store.setIndex(format, starts(1_000, 5_000, 9_000), sure = true)
+        store.setIndex(format, starts(1_000, 5_000, 9_000), LongArray(50), sure = true)
         assertEquals(listOf(1_000L, 5_000L, 9_000L), store.referenceStarts())
         // Nur Zeiten, noch kein Text: Für die Übersetzung gilt die Spur als nicht gelesen.
         assertFalse(store.hasEntries(format))
@@ -56,13 +56,13 @@ class EmbeddedIndexTest {
     @Test
     fun guessedTimesCanBeDropped() {
         val store = EmbeddedSubtitles()
-        store.setIndex(track("a"), starts(1_000, 5_000, 9_000), sure = false)
+        store.setIndex(track("a"), starts(1_000, 5_000, 9_000), LongArray(50), sure = false)
         store.read(track("a"), 2_000)
         assertEquals(4, store.referenceStarts().size)
         assertTrue(store.dropUnsureIndex())
         assertEquals(listOf(2_000L), store.referenceStarts())
         assertFalse(store.dropUnsureIndex())
-        store.setIndex(track("b"), starts(1_000, 5_000, 9_000), sure = true)
+        store.setIndex(track("b"), starts(1_000, 5_000, 9_000), LongArray(50), sure = true)
         assertFalse(store.dropUnsureIndex())
         assertEquals(3, store.referenceStarts().size)
     }
@@ -70,9 +70,21 @@ class EmbeddedIndexTest {
     @Test
     fun picksTheFullTrack() {
         val store = EmbeddedSubtitles()
-        store.setIndex(track("erzwungen", forced = true), LongArray(50) { it * 3_000_000L }, sure = true)
-        store.setIndex(track("hörgeschädigt", sdh = true), LongArray(30) { it * 3_000_000L }, sure = true)
-        store.setIndex(track("normal"), LongArray(20) { it * 4_000_000L }, sure = true)
+        store.setIndex(track("erzwungen", forced = true), LongArray(50) { it * 3_000_000L }, LongArray(50), sure = true)
+        store.setIndex(track("hörgeschädigt", sdh = true), LongArray(30) { it * 3_000_000L }, LongArray(50), sure = true)
+        store.setIndex(track("normal"), LongArray(20) { it * 4_000_000L }, LongArray(50), sure = true)
         assertEquals(20, store.referenceStarts().size)
+    }
+
+    @Test
+    fun foreignPartsAreKeptWithTheirLength() {
+        val store = EmbeddedSubtitles()
+        val forced = track("erzwungen", forced = true)
+        store.setIndex(forced, starts(10_000, 60_000), longArrayOf(1_500_000, 0), sure = true)
+        assertTrue(store.referenceStarts().isEmpty())
+        // Gelesen: Die fehlende Dauer kommt dazu, eine unbekannte Einblendung auch.
+        store.read(forced, 60_005)
+        store.read(forced, 80_000)
+        assertEquals(listOf(10_000L to 1_500L, 60_000L to 1_000L, 80_000L to 1_000L), store.sparseReferences().map { it.start to it.duration })
     }
 }

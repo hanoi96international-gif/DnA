@@ -183,14 +183,15 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     } else null
 
-    fun installIntent(file: File): Intent {
+    /** [again]: Der Installer war für dieses Update schon einmal offen, es wurde aber nicht installiert. */
+    fun installIntent(file: File, again: Boolean = false): Intent {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
         @Suppress("DEPRECATION")
         return Intent(Intent.ACTION_INSTALL_PACKAGE)
             .setDataAndType(uri, "application/vnd.android.package-archive")
-            // CLEAR_TASK: Steht von einem früheren Update noch ein Fenster des Installers offen (mit Home verlassen), holte Android
-            // sonst nur dieses alte Fenster nach vorn.
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            // CLEAR_TASK nur beim zweiten Anlauf: Steht vom ersten noch ein Fenster des Installers offen (mit Home verlassen), holte
+            // Android sonst nur dieses alte nach vorn. Beim ersten genau wie bis 0.74.2 – so zeigte das Fire TV danach „Öffnen“.
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK or if (again) Intent.FLAG_ACTIVITY_CLEAR_TASK else 0)
             .putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
     }
 
@@ -220,10 +221,20 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
      * messbar flüssiger. Das Profil legt die App beim ersten Start ab, übersetzt wird im Ruhezustand.
      */
     internal fun install(release: Release, file: File, start: (Intent) -> Unit) {
-        // Reste abgebrochener Sitzungen dieser Fassungen: Jede hält eine ganze APK auf dem Speicher.
-        runCatching { context.packageManager.packageInstaller.let { installer -> installer.mySessions.forEach { installer.abandonSession(it.sessionId) } } }
         _state.value = State.Ready(release, file)
-        runCatching { start(installIntent(file)) }.onFailure { _state.value = State.Failed("Installer nicht verfügbar: ${it.message}") }
+        // Ab jetzt arbeitet der Installer mit der Datei dieser App: Bis sie wieder zu sehen ist, beendet sie sich nicht selbst und
+        // lässt auch nichts übersetzen (beides stünde dem Installieren im Weg).
+        SelfCompile.installing = true
+        val again = UpdateTrace.asked(context, release.version)
+        runCatching { start(installIntent(file, again)) }.onFailure {
+            SelfCompile.installing = false
+            _state.value = State.Failed("Installer nicht verfügbar: ${it.message}")
+        }
+    }
+
+    /** Reste abgebrochener Sitzungen von 0.74.3 bis 0.74.5: Jede hält eine ganze APK auf dem Speicher. */
+    fun dropOldSessions() {
+        runCatching { context.packageManager.packageInstaller.let { installer -> installer.mySessions.forEach { installer.abandonSession(it.sessionId) } } }
     }
 
     companion object {

@@ -1074,6 +1074,19 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             if (showAlignedToFilm(vod, language, variant, found, text) { find(it, deeplKey = "") }) return@onSuccess
             if ((playing as? Playback.Vod)?.key != vod.key) return@onSuccess
             val cues = SubtitleFiles.cues(text)
+            val texts = filmTexts(vod)
+            val few = withContext(Dispatchers.Default) { if (TrackAlign.fit(texts, cues.map { it.first }) == null) TrackAlign.sparse(texts, cues) else null }
+            val position = player.positionMs
+            val spotted = few?.let { withContext(Dispatchers.Default) { it.fit(position) } }
+            if ((playing as? Playback.Vod)?.key != vod.key) return@onSuccess
+            if (spotted != null) {
+                de.ayutv.desktop.Log.info("Untertitel $language: ${spotted.matched} von ${spotted.references} wenigen Einblendungen des Films haben eine Zeile, ${spotted.timing}")
+                showSubtitles(vod, language, found.file, text, spotted.timing)
+                rememberTiming(vod, spotted.timing, language)
+                subtitleSync = "An den wenigen Einblendungen des Films ausgerichtet"
+                toast("Untertitel eingeblendet (${found.source}) und am Film ausgerichtet.")
+                return@onSuccess
+            }
             val known = mark?.takeIf { it.variant == variant }?.let { SubtitleTiming(it.ratio, it.offsetMs) }
             if (known != null) {
                 showSubtitles(vod, language, found.file, text, known)
@@ -1083,7 +1096,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             }
             showFile(language, found.file, text)
             toast("Untertitel eingeblendet (${found.source}). Sie richten sich gleich am Ton aus.")
-            align(vod, language, found.file, text, cues)
+            align(vod, language, found.file, text, cues, few)
         }.onFailure {
             subtitleBusy = null
             toast(it.message ?: "Keine Untertitel")
@@ -1216,7 +1229,10 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         if ((playing as? Playback.Vod)?.key == vod.key) showFile(language, aligned, shifted)
     }
 
-    private fun align(vod: Playback.Vod, language: String, file: java.io.File, text: String, cues: List<Pair<Long, Long>>) {
+    /** [few]: wenige Einblendungen des Films, die allein nicht genügen – zusammen mit ihnen reicht weniger Ton. */
+    private fun align(
+        vod: Playback.Vod, language: String, file: java.io.File, text: String, cues: List<Pair<Long, Long>>, few: de.ayutv.player.SparseAlign?,
+    ) {
         alignJob?.cancel()
         alignJob = scope.launch {
             if (cues.size < 20) {
@@ -1238,21 +1254,23 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                 delay(if (applied == null) 5_000 else 10_000)
                 if (!player.playing) continue
                 val heard = player.speech.seconds()
-                if (heard < SpeechSync.MIN_SECONDS) {
-                    if (applied == null) subtitleSync = "Hört zu: $heard von ${SpeechSync.MIN_SECONDS} Sekunden Ton"
+                val needed = if (few != null && applied == null) SPARSE_MIN_SECONDS else SpeechSync.MIN_SECONDS
+                if (heard < needed) {
+                    if (applied == null) subtitleSync = "Hört zu: $heard von $needed Sekunden Ton"
                     continue
                 }
                 if (heard == lastHeard) continue
                 lastHeard = heard
                 val position = player.positionMs
-                val fit = withContext(Dispatchers.Default) {
-                    SpeechSync.trusted(SpeechSync.estimateAt(player.speech.signal(position - WINDOW_MS, position + 5_000), cues, position), cues)
+                val timing = withContext(Dispatchers.Default) {
+                    val signal = player.speech.signal(position - WINDOW_MS, position + 5_000)
+                    (if (heard < SpeechSync.MIN_SECONDS) null else SpeechSync.trusted(SpeechSync.estimateAt(signal, cues, position), cues)?.timing)
+                        ?: few?.takeIf { applied == null }?.fit(position, SpeechSync.voiceScores(signal, cues, SPARSE_MIN_SECONDS))?.timing
                 }
-                if (fit == null) {
-                    if (applied == null) subtitleSync = "${heard / 60} min Ton geprüft, noch kein eindeutiger Takt – prüft weiter"
+                if (timing == null) {
+                    if (applied == null) subtitleSync = "$heard s Ton geprüft, noch kein eindeutiger Takt – prüft weiter"
                     continue
                 }
-                val timing = fit.timing
                 // Nur neu einblenden, wenn sich an der aktuellen Stelle wirklich etwas ändert.
                 val now = applied
                 if (now != null && kotlin.math.abs(timing.toVideo(position) - now.toVideo(position)) < 400) continue
@@ -1296,6 +1314,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     private companion object {
         /** So viel gehörter Ton (rückwärts ab jetzt) zählt für die Ausrichtung. */
         const val WINDOW_MS = 15 * 60_000L
+        /** Zusammen mit wenigen Einblendungen des Films genügt so viel Ton (Sekunden). */
+        const val SPARSE_MIN_SECONDS = 15
         const val REFRESH_CHECK_MS = 15 * 60_000L
         /** So lange ohne neues Bild gilt ein Stream als eingefroren. */
         const val STALL_MS = 12_000L

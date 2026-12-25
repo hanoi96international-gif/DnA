@@ -11,10 +11,14 @@ class TextIndex private constructor(
     val startsUs: LongArray,
     /** Jede Zeit ist sicher eine Einblendung. false = bei Bild-Untertiteln aus den Pausen erschlossen. */
     val sure: Boolean,
+    /** So lange steht jede Einblendung (0 = steht nicht im Verzeichnis), gleich lang wie [startsUs]. */
+    val shownUs: LongArray,
 ) {
     companion object {
-        /** Darunter lohnt es nicht (so viele braucht die Ausrichtung mindestens). */
+        /** Darunter lohnt es nicht (so viele braucht die Ausrichtung mindestens) … */
         private const val MIN_STARTS = 6
+        /** … bei fremdsprachigen Stellen zählt jede ([de.ayutv.player.SparseAlign]). */
+        private const val MIN_FORCED_STARTS = 2
         /** So lange steht keine Einblendung: Kommt nach einem Eintrag länger nichts, war er ein Ausblenden. */
         private const val MAX_SHOWN_US = 8_000_000L
 
@@ -37,21 +41,27 @@ class TextIndex private constructor(
             val order = timesUs.indices.sortedBy { timesUs[it] }
             val times = LongArray(order.size) { timesUs[order[it]] }
             val withHiding = track.codec == Codec.PGS || track.codec == Codec.DVBSUB
-            val timed = LongArray(order.count { durationsUs[it] > 0 }).also { out ->
-                var n = 0
-                for (i in order) if (durationsUs[i] > 0) out[n++] = timesUs[i]
-            }
+            val timed = order.filter { durationsUs[it] > 0 }
             return when {
-                !withHiding -> of(track, times, sure = true)
+                !withHiding -> of(track, times, LongArray(order.size) { durationsUs[order[it]] }, sure = true)
                 // Nur Einblendungen haben eine Dauer.
-                timed.size * 3 >= times.size -> of(track, timed, sure = true)
-                else -> of(track, shown(times), sure = false)
+                timed.size * 3 >= times.size -> of(track, LongArray(timed.size) { timesUs[timed[it]] }, LongArray(timed.size) { durationsUs[timed[it]] }, sure = true)
+                else -> shown(times).let { starts -> of(track, starts, untilNext(starts, times), sure = false) }
             }
         }
 
-        private fun of(track: Track, sorted: LongArray, sure: Boolean): TextIndex? {
-            val starts = sorted.distinct().toLongArray()
-            return if (starts.size < MIN_STARTS) null else TextIndex(track, starts, sure)
+        private fun of(track: Track, sorted: LongArray, shown: LongArray, sure: Boolean): TextIndex? {
+            val keep = sorted.indices.filter { it == 0 || sorted[it] != sorted[it - 1] }
+            if (keep.size < if (track.forced) MIN_FORCED_STARTS else MIN_STARTS) return null
+            return TextIndex(track, LongArray(keep.size) { sorted[keep[it]] }, sure, LongArray(keep.size) { shown[keep[it]].coerceAtLeast(0) })
+        }
+
+        /** Bis zum nächsten Eintrag der Spur: Dort wird ausgeblendet (oder die nächste Einblendung löst ab). */
+        private fun untilNext(starts: LongArray, times: LongArray) = LongArray(starts.size) { i ->
+            val at = times.binarySearch(starts[i])
+            var next = at
+            while (next in times.indices && times[next] == starts[i]) next++
+            if (next in times.indices) (times[next] - starts[i]).takeIf { it <= MAX_SHOWN_US } ?: 0L else 0L
         }
 
         /**

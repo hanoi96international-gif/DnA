@@ -43,20 +43,21 @@ class SelfCompileTest {
 
     private fun hasEnded(ms: Long) = ended.await(ms, TimeUnit.MILLISECONDS)
 
-    @Test fun nachDemUpdateSofortUndOhneWarten() {
-        val c = compile()
-        c.onHidden()
-        c.onUpdated()
-        assertTrue(started.await(2, TimeUnit.SECONDS))
+    @Test fun erstWennNiemandZusiehtUndDannMitNeuemProzess() {
         finish.countDown()
-        // Niemand hat sie inzwischen geöffnet: Der nächste Start benutzt schon den schnellen Code.
+        val c = compile(quietMs = 100)
+        visible = true
+        c.onHidden()
+        assertFalse("Während jemand zusieht", started.await(400, TimeUnit.MILLISECONDS))
+        visible = false
+        assertTrue(started.await(2, TimeUnit.SECONDS))
         assertTrue(hasEnded(2_000))
+        assertEquals(1, translated.get())
     }
 
     @Test fun offenBleibtSieOffenUndWechseltErstNachDemVerlassen() {
-        val c = compile()
+        val c = compile(quietMs = 100)
         c.onHidden()
-        c.onUpdated()
         assertTrue(started.await(2, TimeUnit.SECONDS))
         visible = true
         c.onVisible()
@@ -72,8 +73,8 @@ class SelfCompileTest {
     @Test fun beiAngehaltenemFilmEndetSieNicht() {
         filmOpen = true
         finish.countDown()
-        val c = compile()
-        c.onUpdated()
+        val c = compile(quietMs = 100)
+        c.onHidden()
         assertTrue(started.await(2, TimeUnit.SECONDS))
         assertFalse(hasEnded(400))
         filmOpen = false
@@ -81,22 +82,38 @@ class SelfCompileTest {
         assertTrue(hasEnded(2_000))
     }
 
-    @Test fun ohneMeldungDesUpdatesErstInRuheUndNurEinmalZugleich() {
+    @Test fun waehrendDesInstallierensTutSieNichts() {
         finish.countDown()
         val c = compile(quietMs = 100)
-        visible = true
+        SelfCompile.installing = true
         c.onHidden()
-        assertFalse("Während jemand zusieht", started.await(400, TimeUnit.MILLISECONDS))
-        visible = false
+        assertFalse("Übersetzt, während der Installer arbeitet", started.await(500, TimeUnit.MILLISECONDS))
+        // Abgebrochen und zurück in der App: Danach gilt wieder das Übliche.
+        c.onVisible()
+        assertFalse(SelfCompile.installing)
+        c.onHidden()
         assertTrue(started.await(2, TimeUnit.SECONDS))
         assertTrue(hasEnded(2_000))
-        assertEquals(1, translated.get())
+    }
+
+    @Test fun schonUebersetztBeendetSieSichNichtUnterDemInstaller() {
+        finish.countDown()
+        filmOpen = true
+        val c = compile(quietMs = 100)
+        c.onHidden()
+        assertTrue(started.await(2, TimeUnit.SECONDS))
+        assertFalse(hasEnded(300))
+        filmOpen = false
+        SelfCompile.installing = true
+        c.onHidden()
+        // Der Installer liest da gerade die Datei aus dieser App: Endete sie, risse sie ihn mit.
+        assertFalse(hasEnded(600))
     }
 
     @Test fun lehntDasGeraetAbLaeuftSieWeiter() {
         finish.countDown()
-        val c = compile(works = false)
-        c.onUpdated()
+        val c = compile(quietMs = 100, works = false)
+        c.onHidden()
         assertTrue(started.await(2, TimeUnit.SECONDS))
         assertFalse(hasEnded(400))
         assertFalse(SelfCompile.fresh)

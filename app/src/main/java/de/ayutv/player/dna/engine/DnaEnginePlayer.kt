@@ -151,7 +151,7 @@ class DnaEnginePlayer(
     /** Eingebettete Untertitel für die App (Übersetzung mit Vorlauf): Format der Spur, Zeit, Dauer, Einblendungen. */
     var textSink: ((format: Format, timeUs: Long, durationUs: Long, cues: List<Cue>) -> Unit)? = null
     /** Einblendungen einer eingebetteten Spur im ganzen Film, gleich beim Öffnen (siehe [TextIndex]). */
-    var textIndexSink: ((format: Format, startsUs: LongArray, sure: Boolean) -> Unit)? = null
+    var textIndexSink: ((format: Format, text: TextIndex) -> Unit)? = null
 
     private val core: DnaEngineCore = DnaEngineCore(http, object : DnaEngineCore.Listener {
         override fun onPrepared(durationUs: Long, seekable: Boolean, live: Boolean) = onMain {
@@ -197,7 +197,7 @@ class DnaEnginePlayer(
                 if (released || token != streamToken) return@post
                 for (text in texts) {
                     DnaLog.i("DnaEngine", "Untertitelspur ${text.track.id} (${text.track.language ?: "?"}): ${text.startsUs.size} Einblendungen laut Verzeichnis${if (text.sure) "" else " (erschlossen)"}")
-                    textIndexSink?.invoke(textFormat(text.track), text.startsUs, text.sure)
+                    textIndexSink?.invoke(textFormat(text.track), text)
                 }
             }
         }
@@ -663,6 +663,11 @@ class DnaEnginePlayer(
         holder = null
         videoOutput = null
         if (textureSurface != null) dropTextureSurface() else core.detachSurface()
+    }
+
+    /** Der Player ist ausgeblendet und schließt gleich, siehe [DnaEngineCore.letGoOfPicture]. */
+    fun letGoOfPicture() {
+        if (textureSurface == null) core.letGoOfPicture()
     }
 
     /** Eigene Bildfläche erst freigeben, wenn der Decoder nicht mehr hineinschreibt (das geschieht auf dem Bild-Thread). */

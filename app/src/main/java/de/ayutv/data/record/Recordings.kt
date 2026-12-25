@@ -1,5 +1,6 @@
 package de.ayutv.data.record
 
+import de.ayutv.data.toTheEnd
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
@@ -118,8 +119,8 @@ class Recordings(private val context: Context) {
         schedule(r)
     }
 
-    /** Aufnahme/Download beenden, Datei löschen, aus der Liste nehmen. */
-    suspend fun delete(r: Recording) {
+    /** Aufnahme/Download beenden, Datei löschen, aus der Liste nehmen (ganz: Sonst bliebe die große Datei liegen, ohne in der Liste zu stehen). */
+    suspend fun delete(r: Recording): Unit = toTheEnd {
         cancelAlarm(r)
         update { list -> list.filterNot { it.id == r.id } }
         // Läuft sie gerade, bemerkt der Dienst das Fehlen in der Liste und hört auf.

@@ -228,7 +228,7 @@ class SubtitleSearchTest {
 
     @Test
     fun fittingFileIsUsedInsteadOfATranslation() {
-        // Mit Übersetzer: Die gefundene Datei passt nachweislich, also gleich sie zeigen und nicht erst die Spur übersetzen.
+        // Mit Übersetzer: OpenSubtitles kommt zuerst. Die gefundene Datei passt nachweislich, also gleich sie zeigen.
         translate(TranslationProvider.ON_DEVICE)
         val ms = play("spur-statt-uebersetzung", "gesprochen_spur.mkv", listOf("versatz"), 60_000) { scenario ->
             assertEquals(null, scenario.read { it.liveTranslateTarget })
@@ -245,16 +245,38 @@ class SubtitleSearchTest {
     }
 
     @Test
-    fun anotherHitReplacesTheTranslation() {
-        // Mit Übersetzer, und der beliebteste Treffer gehört zu einem anderen Film: Die Spur wird übersetzt, nebenbei werden die anderen
-        // Treffer an ihr gemessen, und der passende löst die Übersetzung ab.
-        withDeepL {
+    fun anotherHitComesBeforeATranslation() {
+        // Mit DeepL, und der beliebteste Treffer gehört zu einem anderen Film: Die anderen Treffer werden an der Spur gemessen, und der
+        // passende wird gezeigt. DeepL wird dafür nicht gebraucht (OpenSubtitles immer zuerst).
+        withDeepL { server ->
             val ms = play("spur-zweiter-treffer", "gesprochen_spur.mkv", listOf("falsch", "versatz"), 60_000) { scenario ->
                 assertEquals(null, scenario.read { it.liveTranslateTarget })
-                assertTrue("Übersetzung lief nicht", scenario.read { it.statusHistory.toList() }.any { it.startsWith("Übersetze") })
+                assertTrue("Erst übersetzt", scenario.read { it.statusHistory.toList() }.none { it.startsWith("Übersetze") })
             }
             assertTrue("Erst nach $ms ms", ms < 20_000)
             assertEquals("Dateien geladen", 2, downloads)
+            assertEquals("Anfragen an DeepL", 0, server.requests)
+        }
+    }
+
+    @Test
+    fun translationOnlyWhenNoFileFits() {
+        // Mit DeepL, und kein Treffer gehört zu diesem Film: Dann übersetzt DeepL die Spur, statt falsche Zeilen stehen zu lassen.
+        withDeepL { server ->
+            offered = listOf("falsch")
+            downloads = 0
+            val request = VodRequest("test:vod:spur-kein-treffer", HistoryKind.VOD, "Testfilm (2020)", null, null, "$base/gesprochen_spur.mkv")
+            ActivityScenario.launch<PlayerActivity>(PlayerActivity.vodIntent(app, request)).use { scenario ->
+                assertTrue("Film startet nicht", waitFor(40_000) { scenario.read { it.player?.playbackState } == Player.STATE_READY })
+                val started = System.currentTimeMillis()
+                scenario.onActivity { it.loadSubtitles("de") }
+                val switched = waitFor(40_000) { scenario.read { it.liveTranslateTarget == "de" && it.externalLanguage == null } }
+                Log.i(TAG, "spur-kein-treffer: Übersetzung=$switched nach ${System.currentTimeMillis() - started} ms, geladen $downloads, Verlauf ${scenario.read { it.statusHistory.toList() }.takeLast(6)}")
+                if (!switched) de.ayutv.data.repo.SubtitleJournal.excerpt(60, 20).forEach { Log.i(TAG, "spur-kein-treffer Protokoll: $it") }
+                assertTrue("Falsche Datei bleibt stehen", switched)
+                assertTrue("OpenSubtitles nicht gefragt", downloads >= 1)
+                assertTrue("DeepL nicht gefragt", waitFor(20_000) { server.requests > 0 })
+            }
         }
     }
 
@@ -288,10 +310,64 @@ class SubtitleSearchTest {
     }
 
     @Test
+    fun mislabelledFileIsNotShown() {
+        // Meldung vom 25.12.: Indonesisch gewählt, zu sehen war Englisch – die Dateien waren bei OpenSubtitles falsch eingetragen. Der Film
+        // hat eine englische Spur: Die wird übersetzt, die falsche Datei nie gezeigt.
+        withDeepL { server ->
+            offered = listOf("spur", "spur")
+            offeredLanguage = "id"
+            downloads = 0
+            val request = VodRequest("test:vod:falsch-eingetragen", HistoryKind.VOD, "Testfilm (2020)", null, null, "$base/gesprochen_spur.mkv")
+            ActivityScenario.launch<PlayerActivity>(PlayerActivity.vodIntent(app, request)).use { scenario ->
+                assertTrue("Film startet nicht", waitFor(40_000) { scenario.read { it.player?.playbackState } == Player.STATE_READY })
+                scenario.onActivity { it.loadSubtitles("id") }
+                var right = 0
+                var seen = 0
+                var english = 0
+                val end = System.currentTimeMillis() + 60_000
+                while (System.currentTimeMillis() < end) {
+                    val (at, cue) = scenario.read { (it.player?.currentPosition ?: 0L) to it.translatedCue }
+                    if (cue?.startsWith("Line") == true) english++
+                    val now = truth.indexOfFirst { at in it.start + 700..it.end - 500 }
+                    if (now >= 0) {
+                        seen++
+                        if (cue?.replace('\n', ' ') == "TR:Line ${now + 1}: where is my brother?") right++
+                        else Log.i(TAG, "falsch-eingetragen: bei $at ms „$cue“ statt Zeile ${now + 1}")
+                    }
+                    Thread.sleep(200)
+                }
+                Log.i(TAG, "falsch-eingetragen: im Bild richtig $right von $seen, englisch $english, geladen $downloads, ${server.requests} Anfragen, " +
+                    "Verlauf ${scenario.read { it.statusHistory.toList() }.takeLast(6)}")
+                de.ayutv.data.repo.SubtitleJournal.excerpt(20, 10).forEach { Log.i(TAG, "falsch-eingetragen Protokoll: $it") }
+                assertEquals("Englische Zeilen im Bild", 0, english)
+                assertTrue("Falsche Zeilen im Bild ($right von $seen richtig)", seen >= 5 && right * 10 >= seen * 9)
+                assertTrue("OpenSubtitles nicht gefragt", downloads >= 1)
+            }
+        }
+    }
+
+    @Test
     fun withoutOwnSubtitlesTheVoiceDecides() {
         val ms = play("ton-versatz", "gesprochen.mkv", listOf("versatz"), 150_000)
         // Der Ton der nächsten Minuten liegt nach wenigen Sekunden im Speicher. Länger dauert es nur, wenn die Auswertung hinterherhinkt.
         assertTrue("Erst nach $ms ms", ms < 25_000)
+    }
+
+    @Test
+    fun foreignPartsOfTheFilmAreEnough() {
+        // Der Film hat nur eine Spur für fremdsprachige Stellen, die erste nach drei Minuten: Die sechs Zeilen legen den Versatz fest, bevor
+        // die erste gesprochen wird (20 s) – ohne auf den Ton zu warten.
+        val ms = play("fremd-versatz", "gesprochen_fremd.mkv", listOf("versatz"), 60_000) { scenario ->
+            assertTrue("Ausgerichtet erst nach der ersten Zeile", scenario.read { it.player?.currentPosition ?: 0L } < 20_000)
+            assertTrue("Nicht an den Einblendungen ausgerichtet", de.ayutv.data.repo.SubtitleJournal.excerpt(40, 20).any { "An den wenigen Einblendungen" in it })
+        }
+        assertTrue("Erst nach $ms ms", ms < 15_000)
+    }
+
+    @Test
+    fun foreignPartsDoNotMisleadAWrongFile() {
+        val ms = play("fremd-falsche-datei", "gesprochen_fremd.mkv", listOf("falsch", "versatz"), 300_000)
+        assertTrue("Erst nach $ms ms", ms < 30_000)
     }
 
     @Test

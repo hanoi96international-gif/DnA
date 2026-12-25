@@ -47,9 +47,17 @@ interface ChannelDao {
     @Query("SELECT url FROM channels WHERE playlistId = :playlistId GROUP BY substr(url, 1, instr(substr(url, 9), '/') + 8)")
     suspend fun originsOf(playlistId: Long): List<String>
 
-    // Blockierende Varianten für den Import, der komplett in runInTransaction läuft.
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    fun insertAll(channels: List<ChannelEntity>)
+    // Blockierende Varianten für den Import, der auf einem eigenen Thread läuft.
+    /** Mit fertiger Zeilennummer (Reihenfolge des Anbieters, siehe ListDiff); ersetzt dieselbe Nummer und denselben Schlüssel. */
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun putAll(channels: List<ChannelEntity>)
+
+    /** Der Reihe nach lesen, in Stücken: Zeilen nach der Nummer [after]. */
+    @Query("SELECT * FROM channels WHERE playlistId = :playlistId AND id > :after ORDER BY id LIMIT :limit")
+    fun rowsAfter(playlistId: Long, after: Long, limit: Int): List<ChannelEntity>
+
+    @Query("DELETE FROM channels WHERE id IN (:ids)")
+    fun deleteRows(ids: List<Long>)
 
     @Query("DELETE FROM channels WHERE playlistId = :playlistId")
     fun deleteForPlaylist(playlistId: Long)
@@ -141,6 +149,10 @@ interface ChannelDao {
            AND (`key` IN (SELECT `key` FROM favorites) OR `key` IN (SELECT `key` FROM custom_group_items) OR `key` IN (SELECT `key` FROM group_order))"""
     )
     fun referenced(playlistId: Long): List<ChannelRef>
+
+    /** Zuordnung zum TV-Guide und dessen Logo je Sender (vor dem Neuladen, siehe ProviderIds). */
+    @Query("SELECT `key`, epgId, logo FROM channels WHERE playlistId = :playlistId AND epgId IS NOT NULL")
+    fun links(playlistId: Long): List<ChannelLink>
 
     @Query("SELECT `key`, name, epgId, groupTitle FROM channels WHERE playlistId = :playlistId")
     fun refs(playlistId: Long): List<ChannelRef>
@@ -291,8 +303,16 @@ interface VodDao {
     @Query("SELECT url FROM vod WHERE playlistId = :playlistId GROUP BY substr(url, 1, instr(substr(url, 9), '/') + 8)")
     suspend fun originsOf(playlistId: Long): List<String>
 
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    fun insertAll(items: List<VodEntity>)
+    /** Mit fertiger Zeilennummer (Reihenfolge des Anbieters, siehe ListDiff); ersetzt dieselbe Nummer und denselben Schlüssel. */
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun putAll(items: List<VodEntity>)
+
+    /** Der Reihe nach lesen, in Stücken: Zeilen nach der Nummer [after]. */
+    @Query("SELECT * FROM vod WHERE playlistId = :playlistId AND id > :after ORDER BY id LIMIT :limit")
+    fun rowsAfter(playlistId: Long, after: Long, limit: Int): List<VodEntity>
+
+    @Query("DELETE FROM vod WHERE id IN (:ids)")
+    fun deleteRows(ids: List<Long>)
 
     @Query("DELETE FROM vod WHERE playlistId = :playlistId")
     fun deleteForPlaylist(playlistId: Long)
@@ -326,8 +346,16 @@ interface VodDao {
 
 @Dao
 interface SeriesDao {
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    fun insertAll(items: List<SeriesEntity>)
+    /** Mit fertiger Zeilennummer (Reihenfolge des Anbieters, siehe ListDiff); ersetzt dieselbe Nummer und denselben Schlüssel. */
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun putAll(items: List<SeriesEntity>)
+
+    /** Der Reihe nach lesen, in Stücken: Zeilen nach der Nummer [after]. */
+    @Query("SELECT * FROM series WHERE playlistId = :playlistId AND id > :after ORDER BY id LIMIT :limit")
+    fun rowsAfter(playlistId: Long, after: Long, limit: Int): List<SeriesEntity>
+
+    @Query("DELETE FROM series WHERE id IN (:ids)")
+    fun deleteRows(ids: List<Long>)
 
     @Query("DELETE FROM series WHERE playlistId = :playlistId")
     fun deleteForPlaylist(playlistId: Long)

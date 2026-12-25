@@ -491,6 +491,16 @@ class DnaEngineCore(
     }
 
     /**
+     * Der Player ist schon ausgeblendet und schließt gleich: den Decoder jetzt loslassen, auf dem Bild-Thread und ohne zu warten. Sonst
+     * wartete [detachSurface] im Hauptthread darauf, während die Menüs ihre ersten Bilder zeichnen (Kurzbericht 25.12.: dreimal, im
+     * Mittel 258 ms).
+     */
+    fun letGoOfPicture() {
+        surface = null
+        videoHandler?.post { releaseVideo() }
+    }
+
+    /**
      * Die Bildfläche verschwindet gleich (Player verlassen, Gerät schläft ein). Android verlangt, dass danach niemand mehr
      * hineinschreibt – deshalb hier warten, bis der Decoder sie losgelassen hat (wie Media3), auch auf den eines eben beendeten
      * Stroms. Bisher ging es sofort weiter: Der Decoder schrieb in eine Fläche, die es nicht mehr gab; auf dem Fire TV kann er
@@ -3116,15 +3126,7 @@ class DnaEngineCore(
          * mehreren Schlüsselbildern, folgte Sprung auf Sprung; lag das nächste weit voraus, stand das Bild bis dahin.
          */
         private fun keyframeTarget(nowUs: Long): Long = synchronized(lock) {
-            val limit = nowUs + SKIP_AHEAD_US
-            var target = Long.MIN_VALUE
-            for (s in videoQueue) {
-                if (!s.keyframe) continue
-                if (target != Long.MIN_VALUE && s.timeUs > limit) break
-                target = s.timeUs
-                if (s.timeUs > limit) break
-            }
-            target
+            KeyTarget.pick(videoQueue.asSequence().filter { it.keyframe }.map { it.timeUs }, nowUs, SKIP_AHEAD_US, CATCH_UP_US)
         }
 
         fun release() {

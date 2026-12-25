@@ -51,6 +51,9 @@ sourceSets {
             "de/ayutv/data/parse/XmltvParser.kt",
             "de/ayutv/data/parse/EpgSources.kt",
             "de/ayutv/data/parse/EpgMatcher.kt",
+            "de/ayutv/data/parse/GuideChoice.kt",
+            "de/ayutv/data/parse/GuidePlausibility.kt",
+            "de/ayutv/data/parse/SportKinds.kt",
             "de/ayutv/data/parse/Hid.kt",
             "de/ayutv/data/parse/EventNames.kt",
             "de/ayutv/data/parse/Episodes.kt",
@@ -125,6 +128,7 @@ sourceSets {
             "de/ayutv/player/dna/engine/PgsImages.kt",
             "de/ayutv/player/SubtitleSync.kt",
             "de/ayutv/player/SubtitleAlign.kt",
+            "de/ayutv/player/SparseAlign.kt",
             "de/ayutv/data/setup/BackupCrypto.kt",
             "de/ayutv/ui/live/BlockMove.kt",
         )

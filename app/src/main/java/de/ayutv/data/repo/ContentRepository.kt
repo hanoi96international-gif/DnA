@@ -33,6 +33,8 @@ import de.ayutv.data.parse.pairing
 import de.ayutv.data.parse.sportHeadline
 import de.ayutv.data.parse.isSportEvent
 import de.ayutv.data.reminders.Reminder
+import androidx.room.withTransaction
+import de.ayutv.data.toTheEnd
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -290,10 +292,16 @@ class ContentRepository(
         return out
     }
 
-    suspend fun toggleFavorite(key: String): Boolean {
+    /** Änderungen des Nutzers: ganz oder gar nicht, auch wenn die Seite gleich schließt, und die Listen laden danach nur einmal neu. */
+    private suspend fun <T> change(block: suspend () -> T): T = toTheEnd { db.withTransaction { block() } }
+
+    suspend fun toggleFavorite(key: String): Boolean = toTheEnd {
+        // Vorher lesen, was gerade gilt: Muss das Schreiben warten und der Nutzer drückt noch einmal, meint er dasselbe.
         val favorite = db.favorites().isFavorite(key)
-        if (favorite) db.favorites().remove(key) else db.favorites().add(FavoriteEntity(key, System.currentTimeMillis(), db.favorites().maxPosition() + 1))
-        return !favorite
+        change {
+            if (favorite) db.favorites().remove(key) else db.favorites().add(FavoriteEntity(key, System.currentTimeMillis(), db.favorites().maxPosition() + 1))
+        }
+        !favorite
     }
 
     // ---------------------------------------------------------------- Eigene Gruppen und Reihenfolge
@@ -303,32 +311,34 @@ class ContentRepository(
         customGroupId(group)?.let { id -> db.customGroups().group(id)?.name?.let { "📁 $it" } } ?: group
 
     /** Neue eigene Gruppe (am Ende), auf Wunsch gleich mit den Sendern [firstKeys]. Liefert die Kennung für die Liste. */
-    suspend fun createGroup(name: String, firstKeys: List<String> = emptyList()): String {
+    suspend fun createGroup(name: String, firstKeys: List<String> = emptyList()): String = change {
         val id = db.customGroups().insert(CustomGroupEntity(name = name.trim(), position = db.customGroups().maxGroupPosition() + 1))
         firstKeys.forEachIndexed { index, key -> db.customGroups().addItem(CustomGroupItemEntity(id, key, index + 1)) }
-        return customGroupKey(id)
+        customGroupKey(id)
     }
 
     /** Mehrere Sender in eine eigene Gruppe aufnehmen (ans Ende, schon enthaltene bleiben, wo sie sind). Liefert die Anzahl neuer. */
     suspend fun addToGroup(group: String, keys: List<String>): Int {
         val id = customGroupId(group) ?: return 0
-        var position = db.customGroups().maxItemPosition(id)
-        var added = 0
-        for (key in keys) {
-            if (id in db.customGroups().groupsOf(key)) continue
-            db.customGroups().addItem(CustomGroupItemEntity(id, key, ++position))
-            added++
+        return change {
+            var position = db.customGroups().maxItemPosition(id)
+            var added = 0
+            for (key in keys) {
+                if (id in db.customGroups().groupsOf(key)) continue
+                db.customGroups().addItem(CustomGroupItemEntity(id, key, ++position))
+                added++
+            }
+            added
         }
-        return added
     }
 
     suspend fun removeFromGroup(group: String, keys: List<String>) {
         val id = customGroupId(group) ?: return
-        keys.forEach { db.customGroups().removeItem(id, it) }
+        change { keys.forEach { db.customGroups().removeItem(id, it) } }
     }
 
     /** Mehrere Sender zu den Favoriten (ans Ende). Liefert die Anzahl neuer. */
-    suspend fun addFavorites(keys: List<String>): Int {
+    suspend fun addFavorites(keys: List<String>): Int = change {
         var position = db.favorites().maxPosition()
         var added = 0
         val now = System.currentTimeMillis()
@@ -337,30 +347,36 @@ class ContentRepository(
             db.favorites().add(FavoriteEntity(key, now, ++position))
             added++
         }
-        return added
+        added
     }
 
-    suspend fun removeFavorites(keys: List<String>) = keys.forEach { db.favorites().remove(it) }
+    suspend fun removeFavorites(keys: List<String>) = change { keys.forEach { db.favorites().remove(it) } }
 
     suspend fun renameGroup(group: String, name: String) {
-        customGroupId(group)?.let { db.customGroups().rename(it, name.trim()) }
+        customGroupId(group)?.let { change { db.customGroups().rename(it, name.trim()) } }
     }
 
     suspend fun deleteGroup(group: String) {
         val id = customGroupId(group) ?: return
-        db.customGroups().deleteItems(id)
-        db.customGroups().deleteGroup(id)
+        change {
+            db.customGroups().deleteItems(id)
+            db.customGroups().deleteGroup(id)
+        }
     }
 
     /** Eigene Gruppe eine Stelle nach oben ([delta] = -1) oder unten (+1) in der Gruppenspalte. */
     suspend fun moveGroup(group: String, delta: Int) {
         val id = customGroupId(group) ?: return
-        val ordered = db.customGroups().groups().map { it.id }.toMutableList()
-        val from = ordered.indexOf(id)
-        val to = (from + delta).coerceIn(0, ordered.lastIndex)
-        if (from < 0 || from == to) return
-        ordered.add(to, ordered.removeAt(from))
-        ordered.forEachIndexed { index, groupId -> db.customGroups().setGroupPosition(groupId, index + 1) }
+        // Lesen und Schreiben in einem Zug: Bei zweimal schnell Drücken rechnete der zweite Schritt sonst noch mit der alten Reihenfolge.
+        change {
+            val ordered = db.customGroups().groups().map { it.id }.toMutableList()
+            val from = ordered.indexOf(id)
+            val to = (from + delta).coerceIn(0, maxOf(0, ordered.lastIndex))
+            if (from >= 0 && from != to) {
+                ordered.add(to, ordered.removeAt(from))
+                ordered.forEachIndexed { index, groupId -> db.customGroups().setGroupPosition(groupId, index + 1) }
+            }
+        }
     }
 
     /** Eigene Gruppen, in denen der Sender steht (Kennungen wie in der Gruppenspalte). */
@@ -369,12 +385,14 @@ class ContentRepository(
     /** Sender in eine eigene Gruppe aufnehmen (ans Ende) oder herausnehmen. true = jetzt drin. */
     suspend fun toggleInGroup(group: String, key: String): Boolean {
         val id = customGroupId(group) ?: return false
-        if (id in db.customGroups().groupsOf(key)) {
-            db.customGroups().removeItem(id, key)
-            return false
+        return toTheEnd {
+            val inside = id in db.customGroups().groupsOf(key)
+            change {
+                if (inside) db.customGroups().removeItem(id, key)
+                else db.customGroups().addItem(CustomGroupItemEntity(id, key, db.customGroups().maxItemPosition(id) + 1))
+            }
+            !inside
         }
-        db.customGroups().addItem(CustomGroupItemEntity(id, key, db.customGroups().maxItemPosition(id) + 1))
-        return true
     }
 
     /**
@@ -383,12 +401,14 @@ class ContentRepository(
      */
     suspend fun saveOrder(group: String?, favorites: Boolean, keys: List<String>) {
         val custom = group?.let(::customGroupId)
-        when {
-            favorites -> keys.forEachIndexed { index, key -> db.favorites().setPosition(key, index + 1) }
-            custom != null -> keys.forEachIndexed { index, key -> db.customGroups().setItemPosition(custom, key, index + 1) }
-            group != null -> {
-                db.groupOrder().clear(group)
-                db.groupOrder().upsert(keys.mapIndexed { index, key -> GroupOrderEntity(group, key, index + 1) })
+        change {
+            when {
+                favorites -> keys.forEachIndexed { index, key -> db.favorites().setPosition(key, index + 1) }
+                custom != null -> keys.forEachIndexed { index, key -> db.customGroups().setItemPosition(custom, key, index + 1) }
+                group != null -> {
+                    db.groupOrder().clear(group)
+                    db.groupOrder().upsert(keys.mapIndexed { index, key -> GroupOrderEntity(group, key, index + 1) })
+                }
             }
         }
     }
@@ -509,7 +529,7 @@ class ContentRepository(
         return if (ContinueWatching.isFinished(entry)) 0L else (entry.positionMs - 3_000).coerceAtLeast(0)
     }
 
-    suspend fun clearHistory() = db.history().clear()
+    suspend fun clearHistory() = change { db.history().clear() }
 
     fun historyOf(key: String) = db.history().observeByKey(key)
 
@@ -519,7 +539,7 @@ class ContentRepository(
     /** Von Hand als gesehen / nicht gesehen markieren (lange OK auf einer Folge). */
     suspend fun setWatched(entry: HistoryEntity, watched: Boolean) {
         val duration = entry.durationMs.takeIf { it > 0 } ?: 1L
-        db.history().upsert(entry.copy(positionMs = if (watched) duration else 0L, durationMs = duration, watchedAt = System.currentTimeMillis()))
+        change { db.history().upsert(entry.copy(positionMs = if (watched) duration else 0L, durationMs = duration, watchedAt = System.currentTimeMillis())) }
     }
 
     /** Angaben zum Film beim Anbieter (Handlung, Besetzung, Trailer); null, wenn das Panel keine liefert. */
@@ -540,7 +560,7 @@ class ContentRepository(
 
     val hiddenGroupCount = db.hiddenGroups().observeHiddenCount()
 
-    suspend fun setGroupsHidden(playlistId: Long, kind: GroupKind, names: List<String>, hidden: Boolean) {
+    suspend fun setGroupsHidden(playlistId: Long, kind: GroupKind, names: List<String>, hidden: Boolean) = change {
         names.chunked(SQL_CHUNK).forEach { chunk ->
             if (hidden) {
                 db.hiddenGroups().hide(chunk.map { HiddenGroupEntity(playlistId, kind, it) })
@@ -571,17 +591,19 @@ class ContentRepository(
     }
 
     /** Alle Gruppen eines Landes ([code], "" = ohne Länderkennung) ein- oder ausblenden. */
-    suspend fun setCountryVisible(code: String, visible: Boolean) {
-        allGroups().filter { (_, _, g) -> Countries.of(g.name)?.code.orEmpty() == code }
+    suspend fun setCountryVisible(code: String, visible: Boolean) = toTheEnd {
+        val groups = allGroups().filter { (_, _, g) -> Countries.of(g.name)?.code.orEmpty() == code }
             .groupBy({ it.first to it.second }, { it.third.name })
-            .forEach { (key, names) -> setGroupsHidden(key.first, key.second, names, hidden = !visible) }
+        change { groups.forEach { (key, names) -> setGroupsHidden(key.first, key.second, names, hidden = !visible) } }
     }
 
     /** Schnellaktion aus den Listen: Gruppe in allen Playlists ausblenden, die sie enthalten. */
-    suspend fun hideGroupEverywhere(kind: GroupKind, name: String) = when (kind) {
-        GroupKind.LIVE -> db.hiddenGroups().hideLiveEverywhere(name)
-        GroupKind.VOD -> db.hiddenGroups().hideVodEverywhere(name)
-        GroupKind.SERIES -> db.hiddenGroups().hideSeriesEverywhere(name)
+    suspend fun hideGroupEverywhere(kind: GroupKind, name: String) = change {
+        when (kind) {
+            GroupKind.LIVE -> db.hiddenGroups().hideLiveEverywhere(name)
+            GroupKind.VOD -> db.hiddenGroups().hideVodEverywhere(name)
+            GroupKind.SERIES -> db.hiddenGroups().hideSeriesEverywhere(name)
+        }
     }
 
     suspend fun episodes(series: SeriesEntity): List<Pair<XtreamEpisode, String>> = withContext(Dispatchers.IO) {

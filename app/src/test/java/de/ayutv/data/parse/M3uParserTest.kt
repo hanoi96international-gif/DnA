@@ -91,4 +91,21 @@ class M3uParserTest {
         assertEquals(listOf("http://h/1.ts", "http://h/2.ts", "http://h/3.ts", "http://h/4.ts?a=1&b=2"), entries.map { it.url })
         assertEquals(listOf("My Player", null, "VLC", null), entries.map { it.userAgent })
     }
+
+    /** Die Suche von Hand findet genau dasselbe wie der frühere reguläre Ausdruck, auch in kaputten Zeilen. */
+    @Test
+    fun `Angaben wie mit dem regulaeren Ausdruck`() {
+        val regex = Regex("""([A-Za-z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s",']+))""")
+        fun old(text: String) = regex.findAll(text).map { m ->
+            m.groupValues[1].lowercase() to (m.groups[2]?.value ?: m.groups[3]?.value ?: m.groups[4]?.value.orEmpty())
+        }.toList()
+        fun new(text: String) = ArrayList<Pair<String, String>>().also { out -> M3uParser.attributes(text) { k, v -> out += k to v } }
+        val parts = listOf("tvg-id", "a", "B_1", "=", "=", "=", "\"", "\"", "'", "'", " ", "  ", "\t", ",", "ä", "ard.de", "http://x/1?a=b", "-", ":", "|", "")
+        val random = java.util.Random(7)
+        for (line in listOf("-1 tvg-id=\"a\" tvg-logo='x' group-title=News,", "a=\"b=c", "a = 'x\" b=\"y'\"", "=a", "a=", "a='", "a==b", "a=b=c d = e")) assertEquals(line, old(line), new(line))
+        repeat(200_000) {
+            val text = (0 until random.nextInt(14)).joinToString("") { parts[random.nextInt(parts.size)] }
+            assertEquals(text, old(text), new(text))
+        }
+    }
 }

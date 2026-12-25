@@ -1,5 +1,6 @@
 package de.ayutv.data.reminders
 
+import de.ayutv.data.toTheEnd
 import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -45,7 +46,7 @@ class Reminders(private val context: Context) {
     suspend fun isSet(channelKey: String, start: Long) = all.first().any { it.channelKey == channelKey && it.start == start }
 
     /** Setzt die Erinnerung oder nimmt sie wieder weg. Liefert true, wenn sie jetzt gesetzt ist. */
-    suspend fun toggle(reminder: Reminder): Boolean {
+    suspend fun toggle(reminder: Reminder): Boolean = toTheEnd {
         var nowSet = false
         context.settingsDataStore.edit { prefs ->
             val list = decode(prefs[key])
@@ -58,7 +59,7 @@ class Reminders(private val context: Context) {
             prefs[key] = json.encodeToString(LIST, next)
         }
         if (nowSet) schedule(reminder) else cancel(reminder)
-        return nowSet
+        nowSet
     }
 
     /** Fehlende Erinnerungen setzen (bestehende bleiben, nichts wird entfernt). Liefert die neu gesetzten. */
@@ -151,7 +152,7 @@ class ReminderReceiver : BroadcastReceiver() {
         val app = context.applicationContext as AyuApp
         when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> {
-                if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) app.onUpdated()
+                if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) de.ayutv.data.update.UpdateTrace.replaced(app)
                 // Nicht von Android zugestellt (direkt aufgerufen): dann gibt es nichts abzumelden.
                 val pending: PendingResult? = goAsync()
                 app.container.scope.launch {

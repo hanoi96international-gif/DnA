@@ -124,6 +124,7 @@ object Diagnostics {
             out.append("Anzeige: Oberfläche ${metrics.widthPixels}×${metrics.heightPixels} (${metrics.densityDpi} dpi)" +
                 (mode?.let { ", Fernseher $it" } ?: "") + "\n")
         }
+        runCatching { de.ayutv.data.update.UpdateTrace.text(context) }.getOrNull()?.let { out.append("Letztes Update: $it\n") }
         // Baseline-Profil (vorkompilierte Menüs): Wirkt erst, wenn das System die App damit übersetzt hat – bei
         // installierten APKs außerhalb eines Stores meist erst nachts im Ruhezustand. Steht hier „noch nicht“, laufen
         // die Menüs bis dahin im langsameren Interpreter/JIT. Android 9–11 meldet es nicht: dort selbst nachsehen.

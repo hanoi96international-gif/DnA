@@ -446,7 +446,7 @@ class SettingsStore(private val context: Context) {
         }
     }
 
-    suspend fun clearSearchHistory() {
+    suspend fun clearSearchHistory(): Unit = toTheEnd {
         context.settingsDataStore.edit { it.remove(searchHistoryKey) }
     }
 
@@ -511,7 +511,7 @@ class SettingsStore(private val context: Context) {
         }
     }
 
-    suspend fun update(transform: (AppSettings) -> AppSettings) {
+    suspend fun update(transform: (AppSettings) -> AppSettings): Unit = toTheEnd {
         context.settingsDataStore.edit { prefs ->
             val before = prefs.toSettings()
             val next = transform(before)
