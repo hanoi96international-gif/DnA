@@ -2323,13 +2323,15 @@ class DeviceTourTest {
                         if (sample.track.codec.kind == de.ayutv.player.dna.engine.Kind.VIDEO) times += sample.timeUs else sound++
                     }
                 }).run {
-                    file!!.inputStream().use { input ->
+                    // Die Datei ist verschlüsselt: lesen wie der Player.
+                    assertTrue("$name: Aufnahme liegt lesbar da", de.ayutv.data.security.SealedMedia.isSealed(file!!))
+                    de.ayutv.player.dna.engine.FileByteSource(file).use { input ->
                         val buffer = ByteArray(188 * 1_000)
-                        while (true) { val n = input.read(buffer); if (n < 0) break; feed(buffer, 0, n) }
+                        while (true) { val n = input.read(buffer, 0, buffer.size); if (n < 0) break; feed(buffer, 0, n) }
                     }
                     flush()
                 }
-                log("recording $name: ${file!!.length() / 1024} KB, ${times.size} Bilder, $sound Ton-Rahmen, doppelt ${times.size - times.toSet().size}")
+                log("recording $name: ${file!!.length() / 1024} KB verschlüsselt, ${times.size} Bilder, $sound Ton-Rahmen, doppelt ${times.size - times.toSet().size}")
                 assertTrue("$name: nur ${times.size} Bilder", times.size >= pictures)
                 assertTrue("$name: Bilder doppelt", times.toSet().size == times.size)
                 assertTrue("$name: ohne Ton ($sound)", sound > times.size / 2)
