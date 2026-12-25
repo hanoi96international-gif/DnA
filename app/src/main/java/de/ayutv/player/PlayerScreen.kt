@@ -919,7 +919,10 @@ private fun ChannelListOverlay(activity: PlayerActivity) {
     }
 
     LaunchedEffect(channels, activity.groupMode) {
-        if (activity.groupMode) return@LaunchedEffect
+        if (activity.groupMode || channels.isEmpty()) return@LaunchedEffect
+        // Liste erst nach dem Öffnen geladen oder andere Kategorie: zum laufenden Sender springen. Sonst blieb sie an der alten
+        // Stelle stehen, und kein Sender war markiert.
+        if (listState.layoutInfo.visibleItemsInfo.none { it.index == currentIndex }) listState.scrollToItem((currentIndex - 4).coerceAtLeast(0))
         // Warten, bis die Zeile komponiert ist, dann den aktuellen Sender fokussieren.
         repeat(20) {
             if (focusRequester.focusNow()) return@LaunchedEffect

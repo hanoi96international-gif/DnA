@@ -1470,6 +1470,29 @@ class DeviceTourTest {
                     "now_playing_all_ms=${System.currentTimeMillis() - nowStart} now_found=${now.size} sync=${container.playlists.state.value}"
             )
         }
+        // Mit so vielen Sendern lädt die Liste noch, wenn das Bild schon läuft: ▲ gilt trotzdem (Rundgang 25.12.: Tastendruck verfiel),
+        // und eine schon geöffnete Senderliste springt danach zum laufenden Sender. Der letzte steht am weitesten weg vom Anfang.
+        section("early_keys") {
+            val list = runBlocking { container.content.zapList(null, false, merge = container.settings.current().mergeVariants) }
+            val first = live.first { l -> "4K" !in l.name && "UHD" !in l.name && list.any { it.key == l.key } }
+            val next = list[(list.indexOfFirst { it.key == first.key } + 1) % list.size]
+            launchPlayer(PlayerActivity.liveIntent(app, first.key, null)).use { scenario ->
+                val early = scenario.read { a -> a.channels.isEmpty().also { a.remoteZap(+1) } }
+                val zapped = waitFor(20_000) { scenario.read { it.current?.key } == next.key }
+                log("early_keys zap: liste_lud_noch=$early umgeschaltet=$zapped now=${scenario.read { it.current?.name }} erwartet=${next.name} sender=${list.size}")
+                assertTrue("Tastendruck vor dem Laden der Senderliste verfallen", zapped)
+            }
+            val last = list.last()
+            launchPlayer(PlayerActivity.liveIntent(app, last.key, null)).use { scenario ->
+                val early = scenario.read { a -> a.channels.isEmpty().also { a.openChannelList() } }
+                waitFor(20_000) { scenario.read { it.channels.isNotEmpty() } }
+                var focused = ""
+                val marked = waitFor(6_000) { last.name in focusedText().also { focused = it } }
+                shot("33_early_channel_list")
+                log("early_keys liste: lud_noch=$early markiert=$marked fokus=$focused erwartet=${last.name}")
+                assertTrue("Laufender Sender in der Liste nicht markiert: $focused", marked)
+            }
+        }
         // Einrichtung per Handy: Seite erreichbar, Formular speichert Werte
         section("phone_setup") {
             val server = de.ayutv.data.setup.PhoneSetupServer(container)

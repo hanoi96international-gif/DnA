@@ -239,6 +239,8 @@ class PlayerActivity : ComponentActivity() {
     private var groupJob: Job? = null
     private var lastZapAt = 0L
     private var zapTarget: ChannelEntity? = null
+    /** ▲ ▼ gedrückt, bevor die Senderliste geladen war: so viele Schritte folgen, sobald sie da ist. */
+    private var waitingZap = 0
     private var seekJob: Job? = null
     private var pendingSeekMs = C.TIME_UNSET
     private var lastAudioErrorAt = 0L
@@ -557,7 +559,7 @@ class PlayerActivity : ComponentActivity() {
                     return@launch
                 }
                 if (direct == null) playChannel(start)
-                channels = if (list.none { it.key == start.key }) listOf(start) + list else list
+                zapListLoaded(if (list.none { it.key == start.key }) listOf(start) + list else list)
             }
             // Mit „📺 Fernseher“ gestartet: gleich die Auswahl der Fernseher.
             if (castOnStart && castAvailable && castTarget == null && castingTo == null) handler.post { if (!isFinishing) toggleCast() }
@@ -1962,6 +1964,8 @@ class PlayerActivity : ComponentActivity() {
             if (channel.key !in alternatives && playing != null) alternatives = emptyList()
         }
         hangs.clear()
+        // Selbst einen Sender gewählt: vorher gedrückte ▲ ▼ gelten nicht mehr (beim ersten Sender noch).
+        if (playing != null) waitingZap = 0
         // Beim Ausweichen auf eine andere Fassung bleibt der Sender derselbe: kein „vorheriger Sender“.
         if (!switchingVariant) playing?.takeIf { it.key != channel.key }?.let { previousChannel = it }
         playing = channel
@@ -2113,10 +2117,15 @@ class PlayerActivity : ComponentActivity() {
      */
     private fun zap(step: Int) {
         val list = channels
+        // Der Sender läuft schon, die Liste (evtl. zehntausende Einträge) lädt noch. Früher verfiel der Tastendruck.
+        if (list.isEmpty()) {
+            waitingZap += step
+            return
+        }
         val from = zapTarget ?: current ?: return
         if (list.size < 2) return
         val index = list.indexOfFirst { it.key == from.key }.coerceAtLeast(0)
-        val target = list[(index + step + list.size) % list.size]
+        val target = list[Math.floorMod(index + step, list.size)]
         val now = SystemClock.elapsedRealtime()
         val burst = now - lastZapAt < ZAP_BURST_MS
         lastZapAt = now
@@ -2133,6 +2142,18 @@ class PlayerActivity : ComponentActivity() {
             zapTarget = null
             playChannel(target)
         }
+    }
+
+    /** Die Senderliste ist da: nachholen, was inzwischen gedrückt wurde (▲ ▼, Liste geöffnet). */
+    private fun zapListLoaded(list: List<ChannelEntity>) {
+        // Inzwischen schon eine Kategorie gewählt: deren Liste bleibt.
+        if (channels.isEmpty()) channels = list
+        if (overlay == Overlay.CHANNELS) lifecycleScope.launch { nowPlayingMap = nowPlayingOf(channels) }
+        val steps = waitingZap
+        waitingZap = 0
+        if (steps == 0) return
+        Log.i(TAG, "Umschalten nachgeholt: Senderliste erst jetzt geladen (${list.size} Sender)")
+        zap(steps)
     }
 
     /** Infoleiste zeigt schon den Zielsender, der Player bleibt noch beim alten. */
@@ -8087,6 +8108,7 @@ class PlayerActivity : ComponentActivity() {
             finish()
         }
         // Noch nicht ausgeführtes Schnell-Zappen verwerfen: im Hintergrund keinen neuen Stream öffnen.
+        waitingZap = 0
         if (zapJob != null) {
             zapJob?.cancel()
             zapJob = null
