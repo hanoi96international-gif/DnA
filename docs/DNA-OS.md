@@ -20,10 +20,25 @@ Dieses Dokument ist der Bauplan. Es ist ehrlich über das, was geht, was riskant
 
 Der 4K Plus ist laut Entsperr-Projekt eine Neuauflage des 4K (2. Gen), **dieselbe Hardware**.
 
-**Entsperren:** Bootloader-Unlock ist per Software möglich (amonet-BootROM-Exploit, kein Löten/Aufschrauben),
-TWRP-Recovery existiert. Von Amazon noch nicht gestopft, kann sich aber ändern. **Es gibt noch kein fertiges
-Ersatz-System zum Flashen** — nur Quellcode-Ansätze (`jrobdog/lineage-karat`, einmal gebootet) und die
-TWRP-Trees (`R0rt1z2`). Darum bauen wir es selbst.
+**Vorhandene Geräte (Stand 25.12.2026):**
+
+- Ersatzstick — 4K Plus, **Fire OS 8.1.8.6 (RS8186/3977)**
+- Hauptstick — 4K Plus, **Version noch zu prüfen** (entscheidend, siehe unten).
+
+**⚠️ Entsperr-Fenster — kritisch:** Der Einstiegs-Exploit **GhostLock** (CVE-2026-43499), über den die
+amonet-Entsperrung bei `karat` läuft, funktioniert nach mehreren Quellen **nur bis Fire OS 8.1.8.5 (RS8185)**.
+**Ab 8.1.8.6 (RS8186) gilt das Gerät als gepatcht** — ein Entsperr-Werkzeug nennt „8.1.8.6 and newer are
+patched", die GhostLock-Unterstützung endet bei RS8185, erfolgreiche Unlocks zuletzt auf 8.1.8.5.
+
+Folgen:
+- Der **Ersatzstick (8.1.8.6)** lässt sich mit aktuellen öffentlichen Mitteln **aller Voraussicht nach nicht
+  mehr entsperren**. (Herabstufen braucht selbst wieder die fehlende Lücke.) Am lebenden XDA-Thread gegenchecken.
+- **Jeder Stick auf ≤ 8.1.8.5 muss sofort vom Updaten abgehalten werden** (WLAN/Strom trennen, später Router-Sperre),
+  sonst springt er auf 8.1.8.6 und das Fenster schließt sich dauerhaft.
+- Taugt kein Gerät mehr (beide ≥ 8.1.8.6), ist der Voll-OS-Weg bis zu einem neuen Exploit blockiert.
+
+**Ersatz-System:** Es gibt noch kein fertiges zum Flashen — nur Quellcode-Ansätze (`jrobdog/lineage-karat`,
+einmal gebootet) und die TWRP-Trees (`R0rt1z2`). Darum bauen wir es selbst (nur möglich, wenn ein Stick entsperrbar ist).
 
 ---
 
@@ -218,4 +233,6 @@ sideloaden und ausprobieren.
 - Build-Typ `dnaos` angelegt (`app/build.gradle.kts`).
 - `app/src/dnaos/AndroidManifest.xml` macht DnA zum Startbildschirm (nur in dieser Fassung).
 - Netzwerk-Entscheidung: eingebauter WireGuard-Tunnel gegen ISP-Einblick (Abschnitt 4b). Offen: der Server-Endpunkt.
-- Nächster Schritt: Stufe 1 — Autostart nach Boot und die ersten Geräte-Einstellungsseiten in DnA.
+- Gerät bestätigt: 4K Plus (`karat`). Ersatz auf 8.1.8.6 = wahrscheinlich nicht mehr entsperrbar.
+- **OFFEN & KRITISCH:** Version des Hauptsticks prüfen. ≤ 8.1.8.5 = entsperrbar (dann sofort Updates sperren).
+- Nächster Schritt hängt davon ab: ist ein Stick ≤ 8.1.8.5 → Voll-OS-Weg offen; sonst neu bewerten.
