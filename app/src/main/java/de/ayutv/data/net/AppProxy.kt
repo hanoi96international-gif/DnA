@@ -164,12 +164,19 @@ object AppProxy {
         for (hop in listOf(next.first, next.secondHop)) de.ayutv.data.Redaction.name(hop.host, hop.name)
         config = next
         // Kette aus: Eingang schließen (laufende Verbindungen laufen über ihn zu Ende).
-        if (!next.relayed) synchronized(this) {
+        if (!viaRelay(next)) synchronized(this) {
             relay?.close()
             relay = null
         }
         loaded.countDown()
     }
+
+    /**
+     * Über den eigenen Eingang? Immer bei [ProxyConfig.relayed]. Solange ein VPN Pflicht ist, auch bei einem einzelnen SOCKS5-Proxy: Den
+     * erreicht sonst Java selbst, ohne [sockets]. Riss das VPN während einer Anfrage ab, wiederholte OkHttp sie sofort, und der Proxy sah die
+     * eigene Adresse.
+     */
+    private fun viaRelay(c: ProxyConfig): Boolean = c.relayed || c.active && c.single?.type == ProxyType.SOCKS5 && gate?.required == true
 
     /**
      * Weg über die Kette: der lokale Eingang ([ProxyChain.Relay]). Startet er nicht, ein Weg ins Leere – die
@@ -180,7 +187,7 @@ object AppProxy {
         synchronized(this) {
             relay?.takeIf { it.isOpen }?.let { return it.proxy }
             return try {
-                ProxyChain.Relay({ current.takeIf { it.relayed }?.hops.orEmpty() }) { fail(it) }.also { relay = it }.proxy
+                ProxyChain.Relay({ current.takeIf { it.active }?.hops.orEmpty() }) { fail(it) }.also { relay = it }.proxy
             } catch (e: IOException) {
                 fail("${if (current.chained) "Proxy-Kette" else current.label} startet nicht (${e.message ?: e.javaClass.simpleName})")
                 NOWHERE
@@ -194,10 +201,16 @@ object AppProxy {
      */
     interface Gate {
         val required: Boolean
-        /** Steht der Tunnel? Wartet kurz, wenn er gerade aufgebaut wird. */
+        /** Steht der Tunnel in diesem Augenblick? */
+        fun isUp(): Boolean
+        /** Dasselbe, wartet aber kurz, wenn er gerade aufgebaut wird. */
         fun awaitUp(timeoutMs: Long): Boolean
         /** Kommt eine Verbindung mit dieser eigenen Adresse aus dem Tunnel? */
         fun covers(local: java.net.InetAddress?): Boolean
+        /** Eigene Adresse im Tunnel für eine Verbindung zu [target]. null: Er führt nicht dorthin (manches VPN kann nur IPv4 und lässt IPv6 an sich vorbei). */
+        fun source(target: java.net.InetAddress): java.net.InetAddress?
+        /** Verbindung fest an den Tunnel binden, wo das System es erlaubt: Reißt er ab, verlässt auch kein Paket von ihr mehr das Gerät. */
+        fun hold(socket: java.net.Socket) = Unit
         val problem: String
     }
 
@@ -216,13 +229,51 @@ object AppProxy {
         throw IOException(g.problem)
     }
 
-    /** Nach dem Verbinden, bevor etwas gesendet wird: Fiel der Tunnel genau dazwischen aus, liefe die Verbindung an ihm vorbei. */
-    internal fun checkGate(host: String, socket: java.net.Socket?) {
+    /**
+     * Nach dem Verbinden, bevor etwas gesendet wird: Fiel der Tunnel genau dazwischen aus, liefe die Verbindung an ihm vorbei. [toLocal]: Sie
+     * führt nur zu einem Proxy auf diesem Gerät (eigener Eingang, den Weg nach draußen hat [ProxyChain] geprüft) oder im Heimnetz.
+     */
+    internal fun checkGate(host: String, socket: java.net.Socket?, toLocal: Boolean = false) {
         val g = gate?.takeIf { it.required } ?: return
-        if (isLocal(host) || g.covers(socket?.localAddress)) return
+        if (isLocal(host) || (toLocal || g.covers(socket?.localAddress)) && g.isUp()) return
         runCatching { socket?.close() }
         fail(g.problem, byGate = true)
         throw IOException(g.problem)
+    }
+
+    /**
+     * Jede Verbindung fragt unmittelbar vor dem Verbinden noch einmal die Sperre. Der [selector] allein genügt nicht: Wo „direkt“ eingestellt
+     * ist oder eine Anfrage wiederholt wird, fragt ihn niemand, und einen Namen zu suchen dauert manchmal Sekunden. Absender ist immer die
+     * Adresse des VPN: Fällt es genau jetzt aus, kommt über das WLAN keine Verbindung zustande.
+     */
+    val sockets: javax.net.SocketFactory = object : javax.net.SocketFactory() {
+        override fun createSocket(): java.net.Socket = object : java.net.Socket(Proxy.NO_PROXY) {
+            override fun connect(endpoint: SocketAddress?, timeout: Int) {
+                val target = endpoint as? InetSocketAddress
+                val host = target?.address?.hostAddress ?: target?.hostString.orEmpty()
+                requireGate(host)
+                val g = gate?.takeIf { it.required && !isLocal(host) }
+                if (g != null && target?.address != null) {
+                    val own = g.source(target.address) ?: throw IOException("Das VPN führt nicht zu dieser Adresse")
+                    try {
+                        bind(InetSocketAddress(own, 0))
+                        g.hold(this)
+                    } catch (e: IOException) {
+                        fail(g.problem, byGate = true)
+                        throw IOException(g.problem, e)
+                    }
+                }
+                super.connect(endpoint, timeout)
+                checkGate(host, this)
+            }
+        }
+
+        override fun createSocket(host: String?, port: Int) = createSocket().apply { connect(InetSocketAddress(host, port)) }
+        override fun createSocket(host: java.net.InetAddress?, port: Int) = createSocket().apply { connect(InetSocketAddress(host, port)) }
+        override fun createSocket(host: String?, port: Int, local: java.net.InetAddress?, localPort: Int) =
+            createSocket().apply { bind(InetSocketAddress(local, localPort)); connect(InetSocketAddress(host, port)) }
+        override fun createSocket(host: java.net.InetAddress?, port: Int, local: java.net.InetAddress?, localPort: Int) =
+            createSocket().apply { bind(InetSocketAddress(local, localPort)); connect(InetSocketAddress(host, port)) }
     }
 
     private const val GATE_WAIT_MS = 15_000L
@@ -236,8 +287,8 @@ object AppProxy {
     /** Dürfen Verbindungen gerade hinaus? Wartet kurz und stößt dabei den eigenen Tunnel an; nicht auf dem Haupt-Thread. */
     fun gateOpen(): Boolean = gate?.takeIf { it.required }?.awaitUp(GATE_WAIT_MS) ?: true
 
-    /** Gibt es nicht (Endung .invalid): Verbindungen darüber scheitern sicher. */
-    private val NOWHERE = Proxy(Proxy.Type.SOCKS, InetSocketAddress.createUnresolved("proxy-kette.invalid", 9))
+    /** Ein Proxy, den es nicht gibt, auf diesem Gerät: Verbindungen darüber scheitern sofort, ohne dass jemand nach einem Namen fragt. */
+    private val NOWHERE = Proxy(Proxy.Type.SOCKS, InetSocketAddress(java.net.InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), 9))
 
     /** Läuft eine Verbindung zu [host] über den Proxy? */
     fun proxies(host: String?): Boolean {
@@ -280,7 +331,7 @@ object AppProxy {
                     listOf(NOWHERE)
                 }
                 !proxies(uri?.host) -> listOf(Proxy.NO_PROXY)
-                c.relayed -> listOf(chainRoute())
+                viaRelay(c) -> listOf(chainRoute())
                 else -> listOf(c.toProxy())
             }
         }
@@ -289,6 +340,8 @@ object AppProxy {
             // Selbst abgebrochen (Umschalten, Neustart des Streams): kein Fehler des Proxys. Sonst hieß es fälschlich
             // „Proxy nicht erreichbar (Socket closed)“, und der eigentliche Grund ging unter.
             val text = ioe?.message.orEmpty()
+            // Gesperrt: Den Grund hat schon genannt, wer gesperrt hat.
+            if (sa == NOWHERE.address()) return
             if (text.contains("closed", ignoreCase = true) || text.contains("canceled", ignoreCase = true) || ioe is java.io.InterruptedIOException && text.isEmpty()) return
             if (config?.active != true) return
             // In der Meldung steht nie der Server selbst, sondern „Anbieter 1“ (sie erscheint im Player und in Berichten).
@@ -358,8 +411,7 @@ object AppProxy {
             }
         }
         val route = chain.connection()?.route()
-        // Eingang der Kette: Die Verbindung nach draußen baut und prüft [ProxyChain].
-        if (ProxyChain.relayAt(route?.proxy?.address()) == null) checkGate(request.url.host, chain.connection()?.socket())
+        checkGate(request.url.host, chain.connection()?.socket(), toLocal = (route?.proxy?.address() as? InetSocketAddress)?.let { isLocal(it.hostString) } == true)
         val hop = c?.single
         if (hop != null && hop.user.isNotEmpty() && route?.proxy?.type() == Proxy.Type.HTTP && !request.isHttps &&
             request.header("Proxy-Authorization") == null
@@ -396,7 +448,9 @@ object AppProxy {
         lastFailure?.takeIf { it.byProxy && now - it.at < 30_000 }?.message
 
     private fun fail(message: String, byProxy: Boolean = true, byGate: Boolean = false) {
-        lastFailure = Failure(System.currentTimeMillis(), message, byProxy, byGate)
+        // Ohne VPN scheitert auch jeder Proxy. Schuld ist dann das VPN: Darauf wartet der Player, bei einem Proxy gäbe er auf.
+        val closed = gate?.takeIf { !byGate && it.required && !it.isUp() }
+        lastFailure = Failure(System.currentTimeMillis(), closed?.problem ?: message, byProxy || closed != null, byGate || closed != null)
     }
 
     private fun basic(hop: ProxyHop) = okhttp3.Credentials.basic(hop.user, hop.password)

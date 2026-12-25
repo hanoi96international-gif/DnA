@@ -118,23 +118,22 @@ object SecureTunnel : AppProxy.Gate, Tunnel {
     /** Läuft ein VPN, das nicht unseres ist? Es verschlüsselt DnA-TV genauso. */
     private fun otherVpn(): Boolean = !up && DeviceVpn.active.value && addresses.none(DeviceVpn::covers)
 
+    override fun isUp(): Boolean = if (state.value == State.OTHER) DeviceVpn.isUp() else up && VpnWatch.routed(addresses)
+
     override fun awaitUp(timeoutMs: Long): Boolean {
-        if (up || state.value == State.OTHER && DeviceVpn.active.value) return true
+        if (isUp()) return true
         if (state.value != State.CONNECTING) retry()
         if (state.value == State.OTHER) state.value = State.CONNECTING // es ist gerade ausgefallen, der eigene Tunnel kommt
-        return runBlocking { withTimeoutOrNull(timeoutMs) { state.first { it != State.CONNECTING } } } != null && up
+        return runBlocking { withTimeoutOrNull(timeoutMs) { state.first { it != State.CONNECTING } } } != null && isUp()
     }
-
-    /** Womit ginge eine Verbindung ins Internet jetzt hinaus? (UDP „verbinden“ sendet nichts.) */
-    private fun routed(): Boolean = runCatching {
-        java.net.DatagramSocket().use {
-            it.connect(java.net.InetSocketAddress(InetAddress.getByAddress(byteArrayOf(192.toByte(), 0, 2, 1)), 9))
-            it.localAddress in addresses
-        }
-    }.getOrDefault(false)
 
     override fun covers(local: InetAddress?): Boolean =
         if (state.value == State.OTHER) DeviceVpn.covers(local) else up && local != null && local in addresses
+
+    override fun source(target: InetAddress): InetAddress? =
+        if (state.value == State.OTHER) DeviceVpn.source(target) else VpnWatch.source(addresses, target)
+
+    override fun hold(socket: java.net.Socket) = VpnWatch.pin(socket)
 
     override val problem: String
         get() = "VPN-Tunnel: ${if (state.value == State.UP) "gerade unterbrochen" else state.value.label}. Ohne ihn geht nichts hinaus (Einstellungen → Netz & Daten)"
@@ -179,7 +178,7 @@ object SecureTunnel : AppProxy.Gate, Tunnel {
                 backend.setState(this@SecureTunnel, Tunnel.State.UP, config)
                 // „Verbunden“ heißt noch nicht umgeleitet: Android stellt die Wege danach um, bis dahin ginge alles am Tunnel vorbei.
                 val until = System.currentTimeMillis() + 10_000
-                while (!routed()) {
+                while (!VpnWatch.routed(addresses)) {
                     if (System.currentTimeMillis() > until) throw java.io.IOException("Android leitet die Verbindung nicht um")
                     delay(20)
                 }

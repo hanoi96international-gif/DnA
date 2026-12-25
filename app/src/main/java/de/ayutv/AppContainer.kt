@@ -41,6 +41,7 @@ class AppContainer(val context: Context) {
         .followSslRedirects(true)
         // Proxy nur für DnA-TV (Einstellungen → Netz & Daten → Proxy); ohne Einstellung geht alles direkt.
         .proxySelector(AppProxy.selector)
+        .socketFactory(AppProxy.sockets)
         .proxyAuthenticator(AppProxy.authenticator)
         .addNetworkInterceptor(AppProxy.interceptor)
         // Verschlüsselt, wo es geht: Namensauflösung über HTTPS, bekannte Dienste nie per http://.

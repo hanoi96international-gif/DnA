@@ -13,7 +13,8 @@ import java.nio.charset.StandardCharsets;
 
 /**
  * Kleinstes VPN: Es leitet nichts weiter, sondern beantwortet jede HTTP-Anfrage selbst, mit der Adresse, von der sie kam. Kommt eine
- * Antwort, lief die Verbindung also durch das VPN. Nur Java und nur Android: Im Prozess des Test-APKs gibt es kein Kotlin.
+ * Antwort, lief die Verbindung also durch das VPN. Auf Port 1080 ist es dabei zugleich ein SOCKS5-Proxy, und auf „/langsam“ kommt nie eine
+ * Antwort. Nur Java und nur Android: Im Prozess des Test-APKs gibt es kein Kotlin.
  */
 public class TestVpn extends VpnService {
     static final String ADDRESS = "10.9.0.2";
@@ -28,7 +29,15 @@ public class TestVpn extends VpnService {
         } else if (action.endsWith("AN")) {
             close();
             if (prepare(this) != null) Log.w("TestVpn", "nicht erlaubt");
-            Builder b = new Builder().setSession("Test-VPN").addAddress(ADDRESS, 32).addRoute("0.0.0.0", 0).setMtu(1400).setBlocking(true);
+            Builder b = new Builder().setSession("Test-VPN").addAddress(ADDRESS, 32).setMtu(1400).setBlocking(true);
+            if (action.startsWith("HEIMNETZ")) {
+                // Alles außer 10.0.0.0/8, wie bei VPN-Apps mit „lokales Netzwerk erlauben“.
+                String[] routes = {"0.0.0.0/5", "8.0.0.0/7", "11.0.0.0/8", "12.0.0.0/6", "16.0.0.0/4", "32.0.0.0/3", "64.0.0.0/2", "128.0.0.0/1"};
+                for (String route : routes) b.addRoute(route.split("/")[0], Integer.parseInt(route.split("/")[1]));
+            } else if (action.startsWith("NUR_NAMEN")) {
+                // Wie ein Werbeblocker: Nur die Namensabfragen gehen hinein.
+                b.addDnsServer("10.9.0.53").addRoute("10.9.0.53", 32);
+            } else b.addRoute("0.0.0.0", 0);
             try {
                 b.addAllowedApplication(action.startsWith("OHNE_UNS") ? getPackageName() : "de.ayutv");
                 tun = b.establish();
@@ -69,10 +78,16 @@ public class TestVpn extends VpnService {
                 short fromPort = p.getShort(ip), toPort = p.getShort(ip + 2);
                 if ((flags & 4) != 0) continue;
                 if ((flags & 2) != 0) out.write(reply(to, from, toPort, fromPort, 1000, seq + 1, 0x12, new byte[0]));
-                else if (data > 0) {
+                else if (data > 0 && toPort == 1080 && (packet[ip + tcp] == 5 || packet[ip + tcp] == 1)) {
+                    out.write(reply(to, from, toPort, fromPort, ack, seq + data, 0x18, socks(packet, ip + tcp, data)));
+                } else if (data > 0) {
                     String asked = new String(packet, ip + tcp, data, StandardCharsets.US_ASCII);
                     Log.i("TestVpn", "Anfrage " + (packet[16] & 255) + "." + (packet[17] & 255) + "." + (packet[18] & 255) + "." + (packet[19] & 255) + " " +
                             (asked.startsWith("GET ") ? asked.substring(4, Math.max(4, asked.indexOf(" HTTP"))) : "(kein GET)"));
+                    if (asked.startsWith("GET /langsam ")) {
+                        out.write(reply(to, from, toPort, fromPort, ack, seq + data, 0x10, new byte[0]));
+                        continue;
+                    }
                     String who = (from >>> 24) + "." + (from >> 16 & 255) + "." + (from >> 8 & 255) + "." + (from & 255);
                     boolean channel = asked.contains(".ts HTTP");
                     byte[] body = channel ? channel() : who.getBytes(StandardCharsets.US_ASCII);
@@ -83,6 +98,13 @@ public class TestVpn extends VpnService {
         } catch (IOException e) {
             Log.i("TestVpn", "aus");
         }
+    }
+
+    /** SOCKS5: mit Anmeldung, wenn sie angeboten wird; jeder Benutzer und jedes Ziel ist recht. */
+    private static byte[] socks(byte[] p, int at, int size) {
+        if (p[at] == 1) return new byte[] {1, 0};
+        if (size == 2 + p[at + 1]) return new byte[] {5, (byte) (size == 4 ? 2 : 0)};
+        return new byte[] {5, 0, 0, 1, 0, 0, 0, 0, 0, 0};
     }
 
     /** Ein Sender: sechs leere Pakete eines Fernsehstroms (mehr passt nicht in ein Netzpaket). */

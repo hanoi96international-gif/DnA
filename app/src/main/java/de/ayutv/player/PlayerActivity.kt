@@ -6703,6 +6703,7 @@ class PlayerActivity : ComponentActivity() {
     private fun askPin(tv: de.ayutv.data.remote.RemoteClient.Tv, onPin: (String) -> Unit) {
         val input = android.widget.EditText(this).apply {
             inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            imeOptions = imeOptions or android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
             hint = "PIN"
         }
         android.app.AlertDialog.Builder(this)

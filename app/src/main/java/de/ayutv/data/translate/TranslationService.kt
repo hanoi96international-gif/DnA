@@ -44,6 +44,7 @@ class TranslationService : Service() {
         AppProxy.gate = tunnel
         val http = OkHttpClient.Builder()
             .proxySelector(AppProxy.selector)
+            .socketFactory(AppProxy.sockets)
             .proxyAuthenticator(AppProxy.authenticator)
             .addNetworkInterceptor(AppProxy.interceptor)
             .dns(de.ayutv.data.net.SecureDns)

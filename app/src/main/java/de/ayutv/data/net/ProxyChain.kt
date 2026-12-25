@@ -96,12 +96,11 @@ object ProxyChain {
         }
         var failure: IOException? = null
         for (address in addresses) {
-            val socket = Socket(Proxy.NO_PROXY)
+            val socket = AppProxy.sockets.createSocket()
             try {
                 socket.tcpNoDelay = true
                 socket.keepAlive = true
                 socket.connect(InetSocketAddress(address, hop.port), timeoutMs)
-                AppProxy.checkGate(host, socket)
                 return socket
             } catch (e: IOException) {
                 runCatching { socket.close() }

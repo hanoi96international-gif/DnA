@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Läuft im gestarteten Emulator: Was die App speichert, ist nicht lesbar (auch nach dem Update von der Vorversion), beim Schließen
-# verschwinden die Spuren, und ohne VPN geht nichts hinaus.
+# verschwinden die Spuren, und ohne VPN geht nichts hinaus. Mit „vpn“ als Angabe nur der letzte Punkt (für ein neueres Android).
 set -x
 mkdir -p ci-sicher
 adb wait-for-device
@@ -19,6 +19,31 @@ run() {
   fi
 }
 test_apk=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+# Notschalter, dabei ein Mitschnitt der echten Leitung (WLAN und Mobilfunk): Zu den Adressen des Ausfall-Versuchs (203.0.113.60, über den
+# Proxy .61) darf nichts mit der eigenen Adresse gehen. Ab Linux 5.7 auch kein Rest einer alten Verbindung mit der Adresse des VPN.
+vpn() {
+  local file=/data/local/tmp/leitung.txt kernel own
+  adb root; sleep 2; adb wait-for-device
+  adb shell "rm -f $file; for i in radio0 wlan0 eth0; do [ -e /sys/class/net/\$i ] && (nohup tcpdump -i \$i -n -l 'tcp and (host 203.0.113.60 or host 203.0.113.61)' >> $file 2>/dev/null </dev/null &); done; sleep 2"
+  run "vpn$1" 400 DeviceVpnTest "Notschalter: Ohne VPN geht etwas hinaus, oder mit VPN nichts"
+  # Gegenprobe: Eine Verbindung am VPN vorbei muss im Mitschnitt stehen, sonst sagt er nichts aus.
+  adb shell "echo x | timeout 3 nc 203.0.113.60 81"
+  sleep 1
+  adb shell pkill tcpdump
+  adb pull "$file" "ci-sicher/leitung$1.txt"
+  own=$(grep -E "> 203\.0\.113\.6[01]\." "ci-sicher/leitung$1.txt" | grep -v "> 203\.0\.113\.60\.81:")
+  kernel=$(adb shell uname -r | cut -d. -f1,2)
+  echo "Kernel $kernel, neben dem VPN:"; echo "$own" | head -20
+  grep -q "> 203\.0\.113\.60\.81:" "ci-sicher/leitung$1.txt" || { echo "::error::Der Mitschnitt der Leitung funktioniert nicht"; status=1; }
+  if [ "$(printf '%s\n' 5.7 "$kernel" | sort -V | head -1)" != 5.7 ]; then own=$(echo "$own" | grep -v " 10\.9\.0\.2\."); fi
+  if [ -n "$own" ]; then echo "::error::Beim Ausfall des VPN ging etwas daran vorbei"; status=1; fi
+}
+if [ "$1" = vpn ]; then
+  adb install -r app/build/outputs/apk/debug/app-debug.apk
+  adb install -r "$test_apk"
+  vpn -neu
+  exit $status
+fi
 if [ -f previous-debug.apk ]; then
   # Daten in der Vorversion anlegen, dann die neue Version darüber: Alles muss noch da und nichts mehr lesbar sein.
   adb install previous-debug.apk
@@ -33,6 +58,6 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r "$test_apk"
 run ablage 300 DataAtRestTest "Gespeicherte Daten sind lesbar"
 run spuren 400 TracesTest "Beim Schließen bleiben Spuren"
-run vpn 400 DeviceVpnTest "Notschalter: Ohne VPN geht etwas hinaus, oder mit VPN nichts"
 run tunnel 400 TunnelTest "Eigener VPN-Tunnel klappt nicht"
+vpn ""
 exit $status

@@ -62,6 +62,9 @@ object SecureDns : Dns {
             .build()
     }
 
+    /** Alles außer dem Namen des VPN-Servers: nur durch das VPN, wenn eines verlangt ist. */
+    private val guarded: OkHttpClient by lazy { client.newBuilder().socketFactory(AppProxy.sockets).build() }
+
     /** Bis wann die verschlüsselte Abfrage übersprungen wird, weil zuletzt kein Dienst antwortete. */
     @Volatile private var downUntil = 0L
     private val refreshing = ConcurrentHashMap.newKeySet<String>()
@@ -84,7 +87,10 @@ object SecureDns : Dns {
             }
             return cached.addresses
         }
-        return resolve(hostname) ?: Dns.SYSTEM.lookup(hostname)
+        resolve(hostname)?.let { return it }
+        // Bis hierher vergehen bis zu neun Sekunden, wenn gerade das VPN ausfällt: Dann auch nicht unverschlüsselt fragen.
+        if (hostname != allowed) AppProxy.requireGate(hostname)
+        return Dns.SYSTEM.lookup(hostname)
     }
 
     /** Verschlüsselt abfragen und merken; null = nicht möglich (dann normale Namensauflösung). */
@@ -118,7 +124,7 @@ object SecureDns : Dns {
     private fun query(resolver: String, hostname: String, type: String): Pair<List<String>, Int>? {
         val url = "$resolver?name=${java.net.URLEncoder.encode(hostname, "UTF-8")}&type=$type"
         val request = Request.Builder().url(url).header("Accept", "application/dns-json").apply { if (hostname != allowed) tag(String::class.java, hostname) }.build()
-        return client.newCall(request).execute().use { response ->
+        return (if (hostname == allowed) client else guarded).newCall(request).execute().use { response ->
             if (!response.isSuccessful) null else parseAnswer(response.body.string())
         }
     }

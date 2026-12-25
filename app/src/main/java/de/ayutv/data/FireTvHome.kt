@@ -79,7 +79,8 @@ object FireTvHome {
                 val extras = android.os.Bundle().apply {
                     putString("com.amazon.extra.DISPLAY_NAME", "DnA-TV")
                     putInt("com.amazon.extra.RANK", rank)
-                    putString("com.amazon.extra.CONTENT_ID", item.key)
+                    // Der eigene Schlüssel enthält bei Playlist-Links die ganze Adresse samt Zugangsdaten; dem System genügt ein Kennzeichen.
+                    putString("com.amazon.extra.CONTENT_ID", de.ayutv.data.security.SealedStore.files.hiddenName(item.key))
                     putString("com.amazon.extra.LONG_DESCRIPTION", item.text)
                 }
                 @Suppress("DEPRECATION")

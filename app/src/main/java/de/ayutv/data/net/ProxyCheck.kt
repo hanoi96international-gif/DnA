@@ -138,13 +138,13 @@ object ProxyCheck {
      * Client über diese Proxys, mit genau den eingetragenen (vielleicht noch nicht gespeicherten) Anmeldungen. [block]
      * bekommt dazu die passende Erklärung für Fehler: Bei der Kette nennt sie das gescheiterte Glied.
      *
-     * Ein HTTP-Proxy geht wie im Betrieb direkt über OkHttp. Kette und SOCKS5 mit Anmeldung laufen über einen eigenen,
-     * kurzlebigen Eingang ([ProxyChain.Relay]): Java fragt SOCKS-Zugangsdaten sonst nur systemweit ab, also die
-     * gespeicherten statt der gerade eingetragenen.
+     * Ein HTTP-Proxy geht wie im Betrieb direkt über OkHttp. Kette und SOCKS5 laufen über einen eigenen, kurzlebigen Eingang
+     * ([ProxyChain.Relay]): Java fragt SOCKS-Zugangsdaten sonst nur systemweit ab, also die gespeicherten statt der gerade
+     * eingetragenen, und ob ein VPN da sein muss, fragt es gar nicht.
      */
     fun <T> withProxiedClient(base: OkHttpClient.Builder, hops: List<ProxyHop>, block: (OkHttpClient, (Throwable) -> String) -> T): T {
         val hop = hops.singleOrNull()
-        if (hop != null && (hop.type == ProxyType.HTTP || hop.type == ProxyType.SOCKS5 && hop.user.isEmpty())) return block(singleClient(base, hop), ::explain)
+        if (hop?.type == ProxyType.HTTP) return block(singleClient(base, hop), ::explain)
         val relay = ProxyChain.Relay({ hops })
         return try {
             block(base.proxy(relay.proxy).build()) { e -> relay.lastError ?: explain(e) }

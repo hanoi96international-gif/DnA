@@ -92,7 +92,7 @@ DnA-TV ist ein reiner Player. Sender, Filme und Serien kommen aus deinem eigenen
 
 **Auf der Leitung**
 
-- **Notschalter für das VPN:** Lief auf dem Gerät einmal ein VPN (etwa NordVPN oder CyberGhost), sendet DnA-TV nur noch mit VPN. Fällt es aus, hält das Bild an, statt mit der eigenen Adresse weiterzulaufen. Ist es wieder da, geht es ohne Tastendruck weiter, auch bei Aufnahmen und Downloads. Ein VPN im Router erkennt die App nicht; dort den Notschalter des Routers nutzen.
+- **Notschalter für das VPN:** Lief auf dem Gerät einmal ein VPN (etwa NordVPN oder CyberGhost), sendet DnA-TV nur noch mit VPN. Fällt es aus, hält das Bild an, statt mit der eigenen Adresse weiterzulaufen, auch wenn gerade eine Anfrage unterwegs ist und auch mit Proxy dahinter. Ist es wieder da, geht es ohne Tastendruck weiter, auch bei Aufnahmen und Downloads. Ein VPN im Router erkennt die App nicht; dort den Notschalter des Routers nutzen.
 - **Anbieter verschlüsselt:** Bietet der Anbieter HTTPS an, nimmt DnA-TV es von selbst, auch wenn die Adresse mit `http://` eingetragen ist, und merkt sich sein Zertifikat. Bietet er es nicht, kann die App es nicht erzwingen; dann schützt nur ein VPN, und zwar bis zum VPN-Server. „Nur verschlüsselt“ sperrt solche Verbindungen ganz.
 - **Eigener VPN-Tunnel (WireGuard)** nur für DnA-TV, für Geräte ohne VPN-App, und verschlüsselte Namensauflösung.
 - **Im Heimnetz:** Abgleich, Fernbedienung und Berichte zwischen Fire TV, Handy und Windows sind verschlüsselt und nur mit dem Code vom Fernseher möglich (beide Geräte brauchen 0.75). Ein Fernseher oder Chromecast bekommt beim Übertragen nur eine zufällige Adresse des Handys, nie die des Anbieters oder Zugangsdaten. Handy oder PC müssen dabei an bleiben.
