@@ -17,8 +17,15 @@ grep -q "^OK (" ci-keys/schaden.txt || { echo "::error::Beschädigte Datenbank: 
 adb logcat -c
 timeout 1200 adb shell am instrument -w -e class de.ayutv.SubtitleSearchTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/untertitel.txt
 adb logcat -d -v time > ci-keys/logcat_untertitel.txt 2>&1 || true
-grep -E "AyuUntertitel|AyuSubtitles|Einblendungen laut" ci-keys/logcat_untertitel.txt | cut -c1-600
+grep -E "AyuUntertitel|AyuSubtitles|DnAAudioAhead|Einblendungen laut" ci-keys/logcat_untertitel.txt | cut -c1-600
 grep -q "^OK (" ci-keys/untertitel.txt || { echo "::error::Untertitel werden nicht richtig ausgerichtet"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/untertitel.txt | tail -40; status=1; }
+adb shell am force-stop de.ayutv
+# Tasten gleich nach dem Start eines Senders, während 3000 Sender noch laden (EarlyKeysTest).
+adb logcat -c
+timeout 600 adb shell am instrument -w -e class de.ayutv.EarlyKeysTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/frueh.txt
+adb logcat -d -v time > ci-keys/logcat_frueh.txt 2>&1 || true
+grep -E "AyuFrueh" ci-keys/logcat_frueh.txt | cut -c1-400
+grep -q "^OK (" ci-keys/frueh.txt || { echo "::error::Tasten gleich nach dem Start gehen ins Leere"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/frueh.txt | tail -40; status=1; }
 adb shell am force-stop de.ayutv
 # Jeder Lauf beginnt mit der App frisch gestartet, aber mit dem Stand (Einstellungen, Verlauf) des vorigen.
 for run in "1" "2 -e schwach 1" "3" "4 -e schwach 1"; do

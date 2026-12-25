@@ -289,12 +289,15 @@ class SubtitleSearchTest {
 
     @Test
     fun withoutOwnSubtitlesTheVoiceDecides() {
-        play("ton-versatz", "gesprochen.mkv", listOf("versatz"), 150_000)
+        val ms = play("ton-versatz", "gesprochen.mkv", listOf("versatz"), 150_000)
+        // Der Ton der nächsten Minuten liegt nach wenigen Sekunden im Speicher. Länger dauert es nur, wenn die Auswertung hinterherhinkt.
+        assertTrue("Erst nach $ms ms", ms < 25_000)
     }
 
     @Test
     fun wrongFileIsRecognisedByTheVoice() {
-        play("ton-falsche-datei", "gesprochen.mkv", listOf("falsch", "versatz"), 300_000)
+        val ms = play("ton-falsche-datei", "gesprochen.mkv", listOf("falsch", "versatz"), 300_000)
+        assertTrue("Erst nach $ms ms", ms < 30_000)
     }
 
     private companion object {

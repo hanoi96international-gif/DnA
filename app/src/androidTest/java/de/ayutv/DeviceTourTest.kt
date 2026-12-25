@@ -118,26 +118,7 @@ class DeviceTourTest {
         return false
     }
 
-    /** Beschriftung dessen, was gerade ausgewählt ist (Fokus der Fernbedienung), leer = nichts. */
-    private fun focusedText(): String {
-        fun texts(node: android.view.accessibility.AccessibilityNodeInfo?, into: LinkedHashSet<String>) {
-            node ?: return
-            node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { into += it }
-            node.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { into += it }
-            for (i in 0 until node.childCount) texts(node.getChild(i), into)
-        }
-        fun focused(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
-            node ?: return null
-            // Das innerste ausgewählte Element; die Ansicht, die den ganzen Bildschirm füllt, zählt nicht.
-            for (i in 0 until node.childCount) focused(node.getChild(i))?.let { return it }
-            val area = android.graphics.Rect().also { node.getBoundsInScreen(it) }
-            return node.takeIf { it.isFocused && area.width() < app.resources.displayMetrics.widthPixels * 9 / 10 }
-        }
-        instrumentation.waitForIdleSync()
-        val root = instrumentation.uiAutomation.rootInActiveWindow ?: return ""
-        val node = focused(root) ?: return ""
-        return LinkedHashSet<String>().also { texts(node, it) }.joinToString(" ").take(80)
-    }
+    private fun focusedText(): String = instrumentation.focusedText()
 
     @Test
     fun tour() {
@@ -1488,45 +1469,7 @@ class DeviceTourTest {
                     "now_playing_all_ms=${System.currentTimeMillis() - nowStart} now_found=${now.size} sync=${container.playlists.state.value}"
             )
         }
-        // Mit so vielen Sendern lädt die Liste noch, wenn das Bild schon läuft: ▲ gilt trotzdem (Rundgang 25.12.: Tastendruck verfiel),
-        // und eine schon geöffnete Senderliste springt danach zum laufenden Sender. Der letzte steht am weitesten weg vom Anfang.
-        section("early_keys") {
-            val list = runBlocking { container.content.zapList(null, false, merge = container.settings.current().mergeVariants) }
-            val first = live.first { l -> "4K" !in l.name && "UHD" !in l.name && list.any { it.key == l.key } }
-            val next = list[(list.indexOfFirst { it.key == first.key } + 1) % list.size]
-            // Sobald der Sender anläuft (vorher nimmt der Player keine Taste an): auf dem Hauptthread nachsehen, sonst ist die Liste schon da.
-            fun ActivityScenario<PlayerActivity>.asSoonAsStarted(press: (PlayerActivity) -> Unit): Boolean? {
-                var listMissing: Boolean? = null
-                onActivity { a ->
-                    val handler = android.os.Handler(android.os.Looper.getMainLooper())
-                    handler.post(object : Runnable {
-                        override fun run() {
-                            if (a.current == null && !a.isFinishing) { handler.postDelayed(this, 2); return }
-                            listMissing = a.channels.isEmpty()
-                            press(a)
-                        }
-                    })
-                }
-                waitFor(20_000) { listMissing != null }
-                return listMissing
-            }
-            launchPlayer(PlayerActivity.liveIntent(app, first.key, null)).use { scenario ->
-                val early = scenario.asSoonAsStarted { it.remoteZap(+1) }
-                val zapped = waitFor(20_000) { scenario.read { it.current?.key } == next.key }
-                log("early_keys zap: liste_lud_noch=$early umgeschaltet=$zapped now=${scenario.read { it.current?.name }} erwartet=${next.name} sender=${list.size}")
-                assertTrue("Tastendruck vor dem Laden der Senderliste verfallen", zapped)
-            }
-            val last = list.last()
-            launchPlayer(PlayerActivity.liveIntent(app, last.key, null)).use { scenario ->
-                val early = scenario.asSoonAsStarted { it.openChannelList() }
-                waitFor(20_000) { scenario.read { it.channels.isNotEmpty() } }
-                var focused = ""
-                val marked = waitFor(6_000) { last.name in focusedText().also { focused = it } }
-                shot("33_early_channel_list")
-                log("early_keys liste: lud_noch=$early markiert=$marked fokus=$focused erwartet=${last.name} offen=${scenario.read { it.overlay }}")
-                assertTrue("Laufender Sender in der Liste nicht markiert: $focused", marked)
-            }
-        }
+        // Tasten, während so viele Sender noch laden: EarlyKeysTest (läuft bei den zufälligen Tasten).
         // Einrichtung per Handy: Seite erreichbar, Formular speichert Werte
         section("phone_setup") {
             val server = de.ayutv.data.setup.PhoneSetupServer(container)

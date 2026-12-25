@@ -41,8 +41,13 @@ class AudioAhead(val levels: SpeechActivity) {
 
     // Nur unter [decodeLock] benutzt.
     private var codec: MediaCodec? = null
-    /** Eigener Decoder der DNA Engine, wenn das Gerät für das Format keinen hat (DTS, TrueHD, oft auch Dolby). */
+    /** Eigener Decoder der DNA Engine: erste Wahl, siehe [decode]. */
     private var native: de.ayutv.player.dna.engine.NativeAudio.Decoder? = null
+    private val nativePcm = de.ayutv.player.dna.engine.NativeAudio.Pcm()
+    /** Dieses Format hat der eigene Decoder nicht geschafft: dafür den des Geräts nehmen. */
+    private var nativeFailed: String? = null
+    /** Seit dieser Stelle im Film kam aus dem eigenen Decoder kein Ton. */
+    private var silentSinceUs = Long.MIN_VALUE
     private var codecFormat: Format? = null
     private var unsupported: String? = null
     private var expectedUs = Long.MIN_VALUE
@@ -124,13 +129,13 @@ class AudioAhead(val levels: SpeechActivity) {
                         seenGeneration = generation
                         closeCodec()
                         unsupported = null
+                        nativeFailed = null
                     }
                     runCatching { decode(sample) }.onFailure {
                         Log.w(TAG, "Ton nicht auswertbar: ${it.message}")
-                        val hadNative = native != null
+                        // Eigener Decoder versagt: der des Geräts; versagt auch der, bleibt es ohne Auswertung.
+                        if (native != null) nativeFailed = sample.format.sampleMimeType else unsupported = sample.format.sampleMimeType
                         closeCodec()
-                        // Decoder des Geräts versagt: einmal der eigene; versagt auch der, bleibt es ohne Auswertung.
-                        if (hadNative || runCatching { openNative(sample.format) }.getOrNull() == null) unsupported = sample.format.sampleMimeType
                     }
                 }
             }
@@ -140,13 +145,21 @@ class AudioAhead(val levels: SpeechActivity) {
         }
     }
 
+    /**
+     * Zuerst mit dem eigenen Decoder (FFmpeg in der App): Er rechnet jedes Paket sofort durch. Der Decoder des Geräts läuft in einem
+     * anderen Prozess und gab den Ton in manchen Testläufen nur so schnell heraus, wie der Film läuft – vier Minuten Ton lagen im
+     * Speicher, die Untertitel saßen trotzdem erst nach 40 s (25.12.). Außerdem belegt die Auswertung so keinen zweiten Decoder
+     * des Geräts neben dem der Wiedergabe.
+     */
     private fun decode(sample: Sample) {
         if (sample.format.sampleMimeType == unsupported) return
-        native?.takeIf { codecFormat?.sampleMimeType == sample.format.sampleMimeType }?.let { return decodeNative(it, sample) }
+        native?.takeIf { codecFormat?.sampleMimeType == sample.format.sampleMimeType && codecFormat?.sampleRate == sample.format.sampleRate }
+            ?.let { return decodeNative(it, sample) }
         val current = codec?.takeIf { codecFormat?.sampleMimeType == sample.format.sampleMimeType && codecFormat?.sampleRate == sample.format.sampleRate }
-            ?: open(sample.format) ?: run {
-                native?.let { decodeNative(it, sample) }
-                return
+            ?: run {
+                closeCodec()
+                if (sample.format.sampleMimeType != nativeFailed) openNative(sample.format)?.let { return decodeNative(it, sample) }
+                open(sample.format) ?: return
             }
         // Sprung im Film (Spulen): Decoder leeren, die Lautstärke beginnt an der neuen Stelle.
         if (expectedUs != Long.MIN_VALUE && abs(sample.timeUs - expectedUs) > JUMP_US) {
@@ -227,13 +240,11 @@ class AudioAhead(val levels: SpeechActivity) {
     }
 
     private fun open(format: Format): MediaCodec? {
-        closeCodec()
         val mediaFormat = MediaFormatUtil.createMediaFormatFromFormat(format)
         // Ausgabe als 16-Bit-PCM, höchstens Stereo + Center genügt; manche Decoder mischen auf Wunsch herunter.
         mediaFormat.setInteger(MediaFormat.KEY_PCM_ENCODING, android.media.AudioFormat.ENCODING_PCM_16BIT)
         val name = MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(mediaFormat)
         if (name == null) {
-            openNative(format)?.let { return null }
             Log.i(TAG, "Kein Decoder für ${format.sampleMimeType}: Auswertung nur mit Ton im Gerät")
             unsupported = format.sampleMimeType
             return null
@@ -253,7 +264,7 @@ class AudioAhead(val levels: SpeechActivity) {
         return created
     }
 
-    /** Ohne Decoder im Gerät: der eigene der DNA Engine (FFmpeg). */
+    /** Der eigene Decoder der DNA Engine (FFmpeg), null = kann das Format nicht. */
     private fun openNative(format: Format): de.ayutv.player.dna.engine.NativeAudio.Decoder? {
         val engineCodec = when (format.sampleMimeType) {
             "audio/eac3", "audio/eac3-joc" -> de.ayutv.player.dna.engine.Codec.EAC3
@@ -261,14 +272,14 @@ class AudioAhead(val levels: SpeechActivity) {
             "audio/vnd.dts", "audio/vnd.dts.hd" -> de.ayutv.player.dna.engine.Codec.DTS
             "audio/true-hd" -> de.ayutv.player.dna.engine.Codec.TRUEHD
             "audio/mp4a-latm" -> de.ayutv.player.dna.engine.Codec.AAC
-            "audio/mpeg" -> de.ayutv.player.dna.engine.Codec.MPEG_AUDIO
+            "audio/mpeg", "audio/mpeg-L1", "audio/mpeg-L2" -> de.ayutv.player.dna.engine.Codec.MPEG_AUDIO
             "audio/flac" -> de.ayutv.player.dna.engine.Codec.FLAC
             "audio/opus" -> de.ayutv.player.dna.engine.Codec.OPUS
             else -> return null
         }
         val decoder = runCatching {
             de.ayutv.player.dna.engine.NativeAudio.open(engineCodec, format.sampleRate.coerceAtLeast(0), format.channelCount.coerceAtLeast(0),
-                format.initializationData.firstOrNull())
+                format.initializationData.firstOrNull(), if (format.sampleMimeType == "audio/mpeg") 3 else 2)
         }.getOrNull() ?: return null
         native = decoder
         codecFormat = format
@@ -279,16 +290,21 @@ class AudioAhead(val levels: SpeechActivity) {
     }
 
     private fun decodeNative(decoder: de.ayutv.player.dna.engine.NativeAudio.Decoder, sample: Sample) {
-        val pcm = decoder.decode(sample.data) ?: return
+        val heard = decoder.decode(sample.data, nativePcm)
         val rate = decoder.sampleRate
         val channels = decoder.channels
-        if (pcm.isEmpty() || rate <= 0 || channels <= 0) return
-        val frames = pcm.size / (2 * channels)
+        if (!heard || rate <= 0 || channels <= 0) {
+            if (silentSinceUs == Long.MIN_VALUE || sample.timeUs < silentSinceUs) silentSinceUs = sample.timeUs
+            else if (sample.timeUs - silentSinceUs > SILENT_US) error("eigener Decoder liefert keinen Ton")
+            return
+        }
+        silentSinceUs = Long.MIN_VALUE
+        val frames = nativePcm.length / (2 * channels)
         // Lücke oder Sprung (Spulen): an der Zeit des Pakets neu ansetzen.
         if (nextOutUs == Long.MIN_VALUE || abs(sample.timeUs - nextOutUs) > JUMP_US) levels.restart(sample.timeUs / 1000, rate)
         nextOutUs = sample.timeUs + frames * 1_000_000L / rate
         if (mono.size < frames) mono = FloatArray(frames)
-        val data = java.nio.ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN)
+        val data = java.nio.ByteBuffer.wrap(nativePcm.bytes).order(ByteOrder.LITTLE_ENDIAN)
         val center = channels == 3 || channels >= 6
         fun at(frame: Int, channel: Int): Float = data.getShort((frame * channels + channel) * 2) / 32768f
         for (i in 0 until frames) {
@@ -306,6 +322,7 @@ class AudioAhead(val levels: SpeechActivity) {
         codec = null
         native?.let { runCatching { it.release() } }
         native = null
+        silentSinceUs = Long.MIN_VALUE
         codecFormat = null
     }
 
@@ -321,6 +338,8 @@ class AudioAhead(val levels: SpeechActivity) {
         /** Nimmt der Decoder so lange nichts an, fällt das Paket aus. */
         const val INPUT_GIVE_UP_NS = 300_000_000L
         const val JUMP_US = 500_000L
+        /** So viel Film ohne einen einzigen Ton aus dem eigenen Decoder: Er kann das Format nicht. */
+        const val SILENT_US = 3_000_000L
         /** Grobe Länge eines Ton-Pakets (Dolby: 32 ms); nur um Sprünge zu erkennen. */
         const val FRAME_GUESS_US = 32_000L
     }
