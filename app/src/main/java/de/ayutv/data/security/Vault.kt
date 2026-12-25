@@ -93,6 +93,8 @@ object Vault {
         // Beiseitegelegte Datenbank einer Version, die sie noch gar nicht verschlüsselte.
         val shelved = File(context.dataDir(), "databases").listFiles().orEmpty().filter { ".unlesbar" in it.name }
         if (shelved.any(::isPlainDatabase)) shelved.forEach { it.delete() }
+        // Nutzungsdaten, die der Baustein für Chromecast in früheren Versionen für Google gesammelt hat.
+        context.deleteDatabase("com.google.android.datatransport.events")
         if (done > 0) Log.i(TAG, "$done Dateien verschlüsselt")
     }
 

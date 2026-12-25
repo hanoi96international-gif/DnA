@@ -1,5 +1,6 @@
 package de.ayutv
 
+import android.content.pm.PackageManager
 import android.os.ParcelFileDescriptor
 import android.view.View
 import android.view.accessibility.AccessibilityNodeInfo
@@ -87,5 +88,14 @@ class PrivateWindowTest {
         assertTrue("Der Versuch beweist nichts, auch ohne Schutz sieht er kein Feld: $open", "EditText" in open)
         val shut = look(open = false)
         assertFalse(shut, "EditText" in shut || secret in shut)
+    }
+
+    /** Kein fremder Baustein schickt Nutzungsdaten (der für Chromecast tut es sonst, vorbei an Proxy und VPN-Sperre). */
+    @Test
+    fun noLibraryReportsUsage() {
+        val found = app.packageManager.getPackageInfo(app.packageName, PackageManager.GET_SERVICES or PackageManager.GET_PROVIDERS or PackageManager.GET_META_DATA)
+        val senders = found.services.orEmpty().filter { it.metaData?.keySet().orEmpty().any { key -> key.startsWith("backend:") } }.map { it.name } +
+            found.providers.orEmpty().map { it.name }.filter { "telemetry" in it.lowercase() }
+        assertTrue(senders.toString(), senders.isEmpty())
     }
 }

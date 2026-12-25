@@ -155,5 +155,10 @@
             android:name="ai.onnxruntime.TelemetryInitializer"
             android:authorities="${applicationId}.onnxruntime_telemetry_initializer"
             tools:node="remove" />
+        <!-- Keine Nutzungsdaten an Google: Der Baustein für Chromecast schickt sie sonst selbst, an Proxy und VPN-Sperre vorbei.
+             Ohne diesen Eintrag findet er keinen Weg dafür und verwirft sie. -->
+        <service
+            android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
+            tools:node="remove" />
     </application>
 </manifest>
