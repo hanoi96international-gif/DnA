@@ -32,6 +32,9 @@ class EarlyKeysTest {
 
     @Before
     fun setUp() = runBlocking {
+        // Bedient wird mit der Fernbedienung. Ein frisch gestartetes Testgerät gilt bis zur ersten Taste als Touch-Gerät: Dort markiert
+        // Android nichts, und die Liste wird hier ohne Taste geöffnet (Lauf 25.12.: „berührmodus=true“).
+        inst.setInTouchMode(false)
         val base = "http://10.0.2.2:8000"
         app.container.settings.update { it.copy(internetGuide = false, ownGuideOnly = false, countryChoiceDone = true) }
         playlist = app.container.playlists.add(
