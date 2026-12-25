@@ -31,19 +31,27 @@ class ListDiff(playlistId: Long) {
         contents.add(content)
     }
 
-    /** Geladener Eintrag, in der Reihenfolge des Anbieters. Ein Schlüssel, der schon kam, zählt nicht noch einmal. */
-    fun loaded(key: String, content: Long) {
+    /**
+     * Geladener Eintrag, in der Reihenfolge des Anbieters. Ein Schlüssel, der schon kam, zählt nicht noch einmal.
+     * true = neu oder geändert, muss also auf jeden Fall geschrieben werden (sonst höchstens, weil er woanders steht).
+     */
+    fun loaded(key: String, content: Long): Boolean {
         val hash = hash(key)
         val place = places.get(hash)
-        when {
-            place == NONE -> { places.put(hash, NEW); loaded.add(NEW) }
-            place == NEW || kept.get(place) -> loaded.add(DOUBLE)
-            else -> {
-                kept.set(place)
-                if (contents[place] == content) same.set(loaded.size)
-                loaded.add(place)
-            }
+        if (place == NONE) {
+            places.put(hash, NEW)
+            loaded.add(NEW)
+            return true
         }
+        if (place == NEW || kept.get(place)) {
+            loaded.add(DOUBLE)
+            return false
+        }
+        kept.set(place)
+        val unchanged = contents[place] == content
+        if (unchanged) same.set(loaded.size)
+        loaded.add(place)
+        return !unchanged
     }
 
     /**

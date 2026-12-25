@@ -36,10 +36,48 @@ data class M3uEntry(
  * im Speicher zu halten. Große Playlists mit 100k Einträgen bleiben so auf dem Fire TV Stick handhabbar.
  */
 object M3uParser {
-    // Werte in doppelten, einfachen oder ganz ohne Anführungszeichen (tvg-id=ard.de) – alles kommt in Playlists vor.
-    private val attributeRegex = Regex("""([A-Za-z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s",']+))""")
+    /**
+     * Alle Angaben „Name=Wert“ der Reihe nach. Werte in doppelten, einfachen oder ganz ohne Anführungszeichen (tvg-id=ard.de) –
+     * alles kommt in Playlists vor. Von Hand gesucht statt mit einem regulären Ausdruck: Der brauchte auf Android den größten Teil
+     * der Zeit, die das Einlesen einer großen Playlist dauert.
+     */
+    internal inline fun attributes(text: String, onAttribute: (name: String, value: String) -> Unit) {
+        var i = 0
+        while (i < text.length) {
+            if (!isNameChar(text[i])) { i++; continue }
+            val start = i
+            while (i < text.length && isNameChar(text[i])) i++
+            val end = i
+            var at = skipSpace(text, i)
+            if (at >= text.length || text[at] != '=') continue
+            at = skipSpace(text, at + 1)
+            if (at >= text.length) return
+            val from: Int
+            val to: Int
+            val quote = text[at]
+            if (quote == '"' || quote == '\'') {
+                from = at + 1
+                to = text.indexOf(quote, from)
+                if (to < 0) continue
+                i = to + 1
+            } else {
+                from = at
+                while (at < text.length && !text[at].isWhitespace() && text[at] != '"' && text[at] != ',' && text[at] != '\'') at++
+                if (at == from) continue
+                to = at
+                i = at
+            }
+            onAttribute(text.substring(start, end).lowercase(), text.substring(from, to))
+        }
+    }
 
-    private fun MatchResult.attributeValue(): String = groups[2]?.value ?: groups[3]?.value ?: groups[4]?.value.orEmpty()
+    internal fun isNameChar(c: Char) = c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '-' || c == '_'
+
+    internal fun skipSpace(text: String, from: Int): Int {
+        var i = from
+        while (i < text.length && text[i].isWhitespace()) i++
+        return i
+    }
 
     fun parse(reader: BufferedReader, onEntry: (M3uEntry) -> Unit): M3uHeader {
         val epgUrls = mutableListOf<String>()
@@ -54,10 +92,9 @@ object M3uParser {
 
             when {
                 line.startsWith("#EXTM3U", ignoreCase = true) -> {
-                    for (match in attributeRegex.findAll(line)) {
-                        val key = match.groupValues[1].lowercase()
+                    attributes(line) { key, value ->
                         if (key == "url-tvg" || key == "x-tvg-url" || key == "tvg-url") {
-                            match.attributeValue().split(',').map { it.trim() }.filter { it.isNotEmpty() }.forEach(epgUrls::add)
+                            value.split(',').map { it.trim() }.filter { it.isNotEmpty() }.forEach(epgUrls::add)
                         }
                     }
                 }
@@ -98,9 +135,7 @@ object M3uParser {
         val name = if (commaIndex >= 0) body.substring(commaIndex + 1).trim() else ""
 
         val attributes = HashMap<String, String>()
-        for (match in attributeRegex.findAll(attributePart)) {
-            attributes[match.groupValues[1].lowercase()] = match.attributeValue().trim()
-        }
+        attributes(attributePart) { key, value -> attributes[key] = value.trim() }
         val displayName = name.ifEmpty { attributes["tvg-name"].orEmpty() }.ifEmpty { url.substringAfterLast('/') }
         return M3uEntry(displayName, url, attributes, group, userAgent)
     }
