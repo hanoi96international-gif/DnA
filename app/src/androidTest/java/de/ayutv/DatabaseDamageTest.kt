@@ -41,7 +41,7 @@ class DatabaseDamageTest {
         val group = db.customGroups().insert(CustomGroupEntity(name = "Meine", position = 0))
         db.customGroups().addItem(CustomGroupItemEntity(group, "7:c:3", 0))
         db.history().upsert(HistoryEntity("7:c:2", HistoryKind.LIVE, "Sender 2", null, null, "http://localhost/2", "G", watchedAt = 9))
-        db.channels().insertAll(List(4_000) { ChannelEntity(key = "7:c:$it", playlistId = 7, name = "Sender $it", groupTitle = "G ${it % 40}", logo = null, url = "http://localhost/$it", epgId = null, number = it) })
+        db.channels().putAll(List(4_000) { ChannelEntity(key = "7:c:$it", playlistId = 7, name = "Sender $it", groupTitle = "G ${it % 40}", logo = null, url = "http://localhost/$it", epgId = null, number = it) })
         if (copy) runBlocking {
             val job = launch(Dispatchers.Default) { db.keepSafeCopy() }
             val until = System.currentTimeMillis() + 30_000
@@ -90,7 +90,7 @@ class DatabaseDamageTest {
             assertEquals("$kind: eigene Gruppe", listOf("7:c:3"), db.customGroups().allItems().map { it.key })
             assertEquals("$kind: Verlauf", "Sender 2", db.history().byKey("7:c:2")?.title)
             assertEquals("$kind: Sender kommen vom Anbieter", 0, db.channels().countFor(7))
-            db.channels().insertAll(listOf(ChannelEntity(key = "7:c:1", playlistId = 7, name = "Neu", groupTitle = "G", logo = null, url = "http://localhost/1", epgId = null, number = 1)))
+            db.channels().putAll(listOf(ChannelEntity(key = "7:c:1", playlistId = 7, name = "Neu", groupTitle = "G", logo = null, url = "http://localhost/1", epgId = null, number = 1)))
             assertEquals(1, db.channels().countFor(7))
         } finally {
             db.close()

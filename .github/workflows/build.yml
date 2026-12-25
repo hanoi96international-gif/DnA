@@ -19,7 +19,8 @@ permissions:
 
 # Neuer Push auf denselben PR: den alten Lauf abbrechen (main und Tags laufen immer zu Ende).
 concurrency:
-  group: build-${{ github.event.pull_request.number || github.ref }}
+  # Die Prüfung auf dem gebremsten Gerät dauert Stunden: eigene Gruppe, damit gewöhnliche Läufe nicht darauf warten.
+  group: build-${{ github.event.pull_request.number || github.ref }}${{ inputs.langsam && '-langsam' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

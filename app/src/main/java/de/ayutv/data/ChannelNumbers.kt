@@ -29,7 +29,8 @@ class ChannelNumbers(context: Context) {
      * Nummer setzen ([number] null oder ≤ 0: entfernen, die Nummer der Playlist gilt wieder). [original] ist die
      * Nummer, die der Sender gerade hat (zum Wiederherstellen).
      */
-    suspend fun set(db: AyuDatabase, key: String, name: String, original: Int, number: Int?) {
+    // Zu Ende: Sonst stand die Nummer schon in der Senderliste, war nach dem nächsten Laden der Playlist aber wieder weg.
+    suspend fun set(db: AyuDatabase, key: String, name: String, original: Int, number: Int?) = toTheEnd {
         val current = _all.value.toMutableMap()
         val previous = current.remove(key)
         val restore = previous?.original ?: original

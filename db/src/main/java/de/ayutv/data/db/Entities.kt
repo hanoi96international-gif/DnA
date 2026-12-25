@@ -60,6 +60,9 @@ data class EpgChannel(val id: Long, val name: String, val epgId: String?, val gr
 /** Sender kurz gefasst, um Favoriten und eigene Gruppen nach neuem Laden wieder zuzuordnen. */
 data class ChannelRef(val key: String, val name: String, val epgId: String?, val groupTitle: String)
 
+/** Wozu ein Sender im TV-Guide gehört. */
+data class ChannelLink(val key: String, val epgId: String?, val logo: String?)
+
 @Entity(
     tableName = "programmes",
     indices = [Index(value = ["channelEpgId", "start"]), Index("playlistId"), Index("stop")],

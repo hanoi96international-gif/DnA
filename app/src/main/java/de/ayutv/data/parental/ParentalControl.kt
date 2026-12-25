@@ -1,5 +1,6 @@
 package de.ayutv.data.parental
 
+import de.ayutv.data.toTheEnd
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import android.content.Context
@@ -40,15 +41,17 @@ class ParentalControl(private val context: Context, private val db: AyuDatabase)
 
     suspend fun setPin(pin: String) {
         require(pin.length >= 4 && pin.all(Char::isDigit)) { "PIN: mindestens 4 Ziffern" }
-        context.settingsDataStore.edit { it[pinKey] = hash(pin) }
+        toTheEnd { context.settingsDataStore.edit { it[pinKey] = hash(pin) } }
     }
 
     /** PIN entfernen (nur mit der richtigen PIN): Danach ist nichts mehr gesperrt. */
     suspend fun removePin(pin: String): Boolean {
         if (!check(pin)) return false
-        context.settingsDataStore.edit { it.remove(pinKey) }
-        _unlocked.value = false
-        applyLocks()
+        toTheEnd {
+            context.settingsDataStore.edit { it.remove(pinKey) }
+            _unlocked.value = false
+            applyLocks()
+        }
         return true
     }
 
@@ -71,7 +74,7 @@ class ParentalControl(private val context: Context, private val db: AyuDatabase)
         applyLocks()
     }
 
-    suspend fun setLocked(group: LockedGroup, locked: Boolean) {
+    suspend fun setLocked(group: LockedGroup, locked: Boolean) = toTheEnd {
         context.settingsDataStore.edit { prefs ->
             val set = decode(prefs[groupsKey]).toMutableSet()
             if (locked) set += group else set -= group
@@ -81,7 +84,8 @@ class ParentalControl(private val context: Context, private val db: AyuDatabase)
     }
 
     /** Sperren in der Datenbank anwenden (beim Start, nach Ändern, Sperren und Entsperren). */
-    suspend fun applyLocks() = mutex.withLock {
+    // Zu Ende: Sonst stand „entsperrt“ schon da, die Listen blieben aber gesperrt (oder umgekehrt), wenn die Seite gleich schloss.
+    suspend fun applyLocks() = toTheEnd { mutex.withLock {
         val prefs = context.settingsDataStore.data.first()
         val active = !_unlocked.value && !prefs[pinKey].isNullOrEmpty()
         // In einem Zug: Sonst standen die gesperrten Gruppen kurz offen in den Listen (nach einem Abbruch bis zum nächsten Start).
@@ -89,7 +93,7 @@ class ParentalControl(private val context: Context, private val db: AyuDatabase)
             db.lockedGroups().clear()
             if (active) db.lockedGroups().insertAll(decode(prefs[groupsKey]).map { LockedGroupEntity(it.playlistId, it.kind, it.name) })
         }
-    }
+    } }
 
     private fun hash(pin: String): String =
         MessageDigest.getInstance("SHA-256").digest("dna-tv:$pin".toByteArray()).joinToString("") { "%02x".format(it) }
