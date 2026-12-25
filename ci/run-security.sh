@@ -12,7 +12,7 @@ run() {
   adb logcat -c
   timeout "$limit" adb shell am instrument -w -e class "de.ayutv.$class" "$@" de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > "ci-sicher/$name.txt"
   adb logcat -d -v time > "ci-sicher/logcat_$name.txt" 2>&1 || true
-  grep -E "AyuTresor|AyuVpn|AyuTunnel|AyuTraces|TestVpn" "ci-sicher/logcat_$name.txt" | cut -c1-300 | tail -30
+  grep -E "AyuTresor|AyuVpn|AyuTunnel|AyuTraces|TestVpn" "ci-sicher/logcat_$name.txt" | grep -vE "[[:space:]]at [a-z]" | cut -c1-300 | tail -30
   # Ein übersprungener Test meldet auch „OK“, hier muss aber jeder laufen.
   if ! grep -q "^OK (" "ci-sicher/$name.txt" || grep -q "AssumptionViolated\|ASSUMPTION" "ci-sicher/$name.txt"; then
     echo "::error::$problem"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" "ci-sicher/$name.txt" | tail -40; status=1
