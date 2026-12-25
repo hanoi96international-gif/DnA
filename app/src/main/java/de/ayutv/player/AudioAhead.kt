@@ -27,7 +27,7 @@ class AudioAhead(val levels: SpeechActivity) {
     /** Nur Ton aus diesem Abschnitt des Films auswerten (ms). */
     @Volatile var untilMs = Long.MAX_VALUE
 
-    private val queue = SoundQueue<Sample>(QUEUE, CATCH_UP_QUEUE) { it.timeUs }
+    private val queue = SoundQueue<Sample>(QUEUE_BYTES, QUEUE_ITEMS, { it.timeUs }, { it.data.size })
     @Volatile private var trackId: String? = null
     @Volatile private var generation = 0
     @Volatile private var thread: Thread? = null
@@ -60,12 +60,10 @@ class AudioAhead(val levels: SpeechActivity) {
         return id == key(format)
     }
 
-    /** Vom Lade-Thread des Players: Sample (fertige Bytes) übergeben. Ist der Thread im Rückstand, wird verworfen. */
+    /** Vom Lade-Thread des Players: Sample (fertige Bytes) übergeben. Wartet nie; ist der Thread weit im Rückstand, wird verworfen. */
     fun offer(format: Format, timeUs: Long, data: ByteArray) {
         if (trackId == null) trackId = key(format)
-        // Kurz warten statt verwerfen: Beim weiten Vorausladen (Untertitel-Ausrichtung) kommt der Ton schneller, als er
-        // ausgewertet wird; Lücken kosten dort Treffsicherheit. Der Lade-Thread ist ohnehin weit voraus.
-        if (!queue.offer(Sample(format, timeUs, data), OFFER_WAIT_MS)) return
+        if (!queue.offer(Sample(format, timeUs, data))) return
         ensureThread()
     }
 
@@ -157,11 +155,15 @@ class AudioAhead(val levels: SpeechActivity) {
         }
         expectedUs = sample.timeUs + FRAME_GUESS_US
         var input = -1
-        repeat(INPUT_TRIES) {
-            if (input < 0) {
-                input = current.dequeueInputBuffer(TIMEOUT_US)
-                if (input < 0) drain(current)
-            }
+        // Nie auf einen Eingang warten, solange fertiger Ton abzuholen ist: Der Decoder gibt den nächsten Eingang erst frei, wenn seine
+        // Ausgänge geleert sind. Früher vergingen so bei fast jedem Paket 20 ms (so lang wie das Paket selbst) – die Auswertung kam
+        // kaum schneller voran als der Film (Gerätetest 25.12.: 11 s Ton in 10 s, die Spracherkennung brauchte davon 0,1 s).
+        val giveUp = System.nanoTime() + INPUT_GIVE_UP_NS
+        while (input < 0) {
+            input = current.dequeueInputBuffer(0)
+            if (input >= 0) break
+            drain(current, WAIT_US)
+            if (System.nanoTime() > giveUp) break
         }
         if (input >= 0) {
             val buffer = current.getInputBuffer(input) ?: return
@@ -173,10 +175,13 @@ class AudioAhead(val levels: SpeechActivity) {
         drain(current)
     }
 
-    private fun drain(current: MediaCodec) {
+    /** Fertigen Ton abholen, bis keiner mehr da ist; auf den ersten höchstens [waitUs] warten. */
+    private fun drain(current: MediaCodec, waitUs: Long = 0) {
         val info = MediaCodec.BufferInfo()
+        var wait = waitUs
         while (true) {
-            val index = current.dequeueOutputBuffer(info, 0)
+            val index = current.dequeueOutputBuffer(info, wait)
+            wait = 0
             when {
                 index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     val out = current.outputFormat
@@ -308,13 +313,13 @@ class AudioAhead(val levels: SpeechActivity) {
 
     private companion object {
         const val TAG = "DnAAudioAhead"
-        const val QUEUE = 3_000
-        /** Rund vier Minuten AAC: So viel darf warten, während der geladene Vorrat nachgeholt wird. */
-        const val CATCH_UP_QUEUE = 12_000
+        /** Meist dieselben Daten, die auch der Player noch im Vorrat hat: AAC für viele Minuten, TrueHD für eine halbe. */
+        const val QUEUE_BYTES = 16L * 1024 * 1024
+        const val QUEUE_ITEMS = 40_000
         const val IDLE_MS = 30_000L
-        const val OFFER_WAIT_MS = 100L
-        const val TIMEOUT_US = 20_000L
-        const val INPUT_TRIES = 10
+        const val WAIT_US = 5_000L
+        /** Nimmt der Decoder so lange nichts an, fällt das Paket aus. */
+        const val INPUT_GIVE_UP_NS = 300_000_000L
         const val JUMP_US = 500_000L
         /** Grobe Länge eines Ton-Pakets (Dolby: 32 ms); nur um Sprünge zu erkennen. */
         const val FRAME_GUESS_US = 32_000L

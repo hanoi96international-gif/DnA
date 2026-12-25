@@ -9,54 +9,60 @@ import kotlin.concurrent.thread
 
 /** Reihenfolge des Tons für die Auswertung nebenbei: erst der geladene Vorrat, dann das neu Gelesene. */
 class SoundQueueTest {
-    private fun queue(capacity: Int = 3, catchUp: Int = 20) = SoundQueue<Long>(capacity, catchUp) { it }
-    private fun SoundQueue<Long>.all(): List<Long> = generateSequence { take(1) }.toList()
+    private fun queue(bytes: Long = 1_000, items: Int = 100) = SoundQueue<Long>(bytes, items, { it }, { 10 })
+    private fun SoundQueue<Long>.all(): List<Long> = generateSequence { take(0) }.toList()
 
     @Test
     fun loadedSoundComesFirstAndNothingTwice() {
         val q = queue()
         // Zwischen Einschalten und Nachholen kam schon Neues: 10 liegt auch im Vorrat, 11 nicht.
-        q.offer(10, 1)
-        q.offer(11, 1)
+        q.offer(10)
+        q.offer(11)
         q.catchUp((1L..10L).toList())
-        q.offer(12, 1)
+        q.offer(12)
         assertEquals((1L..12L).toList(), q.all())
     }
 
     @Test
-    fun readingIsNotHeldUpWhileCatchingUp() {
-        val q = queue(capacity = 3, catchUp = 20)
-        q.catchUp((1L..10L).toList())
-        for (t in 11L..20L) assertTrue("$t", q.offer(t, 1))
-        assertFalse("voll", q.offer(21, 1))
-        // Abgearbeitet: wieder die kleine Grenze.
-        repeat(19) { q.take(1) }
-        assertTrue(q.offer(21, 1))
-        assertTrue(q.offer(22, 1))
-        assertFalse(q.offer(23, 1))
-        assertEquals(listOf(20L, 21L, 22L), q.all())
+    fun whenFullAWholeStretchIsLeftOut() {
+        for (q in listOf(queue(items = 10), queue(bytes = 100))) {
+            for (t in 1L..10L) assertTrue("$t", q.offer(t))
+            assertFalse("voll", q.offer(11))
+            // Ein Platz frei: noch nicht weiter, sonst fehlte jedes zweite Paket.
+            repeat(4) { q.take(0) }
+            assertFalse(q.offer(12))
+            q.take(0)
+            assertTrue("halb leer", q.offer(13))
+            assertEquals(listOf(6L, 7L, 8L, 9L, 10L, 13L), q.all())
+        }
     }
 
     @Test
-    fun aFullQueueWaitsForRoom() {
-        val q = queue(capacity = 1)
-        q.offer(1, 1)
-        val reader = thread { Thread.sleep(50); q.take(1) }
-        assertTrue(q.offer(2, 5_000))
-        reader.join()
-        assertEquals(listOf(2L), q.all())
+    fun offeringNeverWaits() {
+        val q = queue(items = 1)
+        q.offer(1)
+        val started = System.nanoTime()
+        repeat(1_000) { q.offer(2) }
+        assertTrue((System.nanoTime() - started) / 1_000_000 < 100)
+    }
+
+    @Test
+    fun takingWaitsForTheNextPacket() {
+        val q = queue()
+        thread { Thread.sleep(50); q.offer(7) }
+        assertEquals(7L, q.take(5_000))
+        assertNull(q.take(1))
     }
 
     @Test
     fun clearedAndEmpty() {
-        val q = queue()
+        val q = queue(items = 2)
         q.catchUp(emptyList())
         assertNull(q.take(1))
-        q.catchUp(listOf(1, 2))
+        q.catchUp(listOf(1, 2, 3))
+        assertFalse(q.offer(4))
         q.clear()
         assertEquals(0, q.size)
-        // Nach dem Leeren gilt wieder die kleine Grenze.
-        for (t in 1L..3L) q.offer(t, 1)
-        assertFalse(q.offer(4, 1))
+        assertTrue(q.offer(5))
     }
 }

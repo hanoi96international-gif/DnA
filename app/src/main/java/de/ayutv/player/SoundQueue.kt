@@ -3,20 +3,26 @@ package de.ayutv.player
 /**
  * Warteschlange der Ton-Pakete für die Auswertung nebenbei ([AudioAhead]). Beim Einschalten kommt zuerst, was der Player schon geladen
  * hat ([catchUp]), danach das neu Gelesene ([offer]) – in Filmreihenfolge, sonst setzte der Decoder bei jedem Paket neu an.
+ *
+ * Der Lade-Thread wartet hier nie: Früher hielt ihn eine volle Schlange bei jedem Ton-Paket bis zu 100 ms auf. Kam die Auswertung
+ * nicht nach, lud der Film selbst kaum schneller, als er lief. Ist die Schlange voll ([maxBytes], [maxItems]), fällt ein ganzes
+ * Stück aus, bis sie wieder halb leer ist: Einzelne Lücken wären zu kurz, um aufzufallen, und verschöben alles danach.
  */
-internal class SoundQueue<T>(private val capacity: Int, private val catchUpCapacity: Int, private val timeUs: (T) -> Long) {
+internal class SoundQueue<T>(private val maxBytes: Long, private val maxItems: Int, private val timeUs: (T) -> Long, private val bytes: (T) -> Int) {
     private val lock = Object()
     private val items = ArrayDeque<T>()
-    /** Der geladene Vorrat wird noch abgearbeitet: So lange darf mehr warten, damit der Lade-Thread nicht aufgehalten wird. */
-    private var catchingUp = false
+    private var queuedBytes = 0L
+    private var refusing = false
 
     val size: Int get() = synchronized(lock) { items.size }
 
-    /** Neu gelesenes Paket. Ist die Schlange voll, höchstens [waitMs] warten; false = kein Platz, verworfen. */
-    fun offer(item: T, waitMs: Long): Boolean = synchronized(lock) {
-        if (full()) lock.wait(waitMs)
-        if (full()) return false
-        items.addLast(item)
+    /** Neu gelesenes Paket; false = kein Platz, verworfen. */
+    fun offer(item: T): Boolean = synchronized(lock) {
+        if (refusing || items.size >= maxItems || queuedBytes >= maxBytes) {
+            refusing = true
+            return false
+        }
+        add(item)
         lock.notifyAll()
         true
     }
@@ -26,10 +32,9 @@ internal class SoundQueue<T>(private val capacity: Int, private val catchUpCapac
         if (loaded.isEmpty()) return
         val end = timeUs(loaded.last())
         val newer = items.filter { timeUs(it) > end }
-        items.clear()
-        items.addAll(loaded.takeLast(catchUpCapacity))
-        items.addAll(newer)
-        catchingUp = true
+        clear()
+        loaded.forEach(::add)
+        newer.forEach(::add)
         lock.notifyAll()
     }
 
@@ -42,16 +47,19 @@ internal class SoundQueue<T>(private val capacity: Int, private val catchUpCapac
             lock.wait(left)
         }
         val item = items.removeFirst()
-        if (catchingUp && items.size < capacity) catchingUp = false
-        lock.notifyAll()
+        queuedBytes -= bytes(item)
+        if (refusing && items.size <= maxItems / 2 && queuedBytes <= maxBytes / 2) refusing = false
         item
     }
 
     fun clear() = synchronized(lock) {
         items.clear()
-        catchingUp = false
-        lock.notifyAll()
+        queuedBytes = 0
+        refusing = false
     }
 
-    private fun full() = items.size >= if (catchingUp) catchUpCapacity else capacity
+    private fun add(item: T) {
+        items.addLast(item)
+        queuedBytes += bytes(item)
+    }
 }
