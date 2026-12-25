@@ -921,10 +921,11 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                         item {
                             val vpn by de.ayutv.data.net.DeviceVpn.active.collectAsStateWithLifecycle()
                             val running = vpn && de.ayutv.data.net.DeviceVpn.foreign
+                            val blocked = de.ayutv.data.net.DeviceVpn.blocking.collectAsStateWithLifecycle().value
                             SettingRow(
                                 "Nur mit VPN senden",
                                 settings.vpnGuard.label,
-                                (if (running) "Auf diesem Gerät läuft gerade ein VPN. " else "Auf diesem Gerät läuft gerade kein VPN (eines im Router erkennt die App nicht). ") +
+                                (if (blocked != null) "$blocked " else if (running) "Auf diesem Gerät läuft gerade ein VPN. " else "Auf diesem Gerät läuft gerade kein VPN (eines im Router erkennt die App nicht). ") +
                                     when (settings.vpnGuard) {
                                         de.ayutv.data.net.VpnGuard.AUTO -> "Automatisch: Lief hier einmal ein VPN, etwa NordVPN oder CyberGhost, sendet DnA-TV nur noch mit VPN. Fällt es aus, wartet die App, statt offen mit deiner eigenen Adresse weiterzumachen."
                                         de.ayutv.data.net.VpnGuard.ON -> "Immer: Ohne VPN auf diesem Gerät sendet DnA-TV nichts."

@@ -124,6 +124,38 @@ class VpnWatchTest {
         }
     }
 
+    /** Einen SOCKS5-Proxy erreicht Java sonst selbst und fragt dabei niemanden: Mit Pflicht-VPN geht es darum über den Eingang der App. */
+    @Test fun aSocksProxyIsNeverReachedWithoutAsking() {
+        fun ownEntry(type: ProxyType): Boolean {
+            AppProxy.configure(ProxyConfig(mode = ProxyMode.ALL, type = type, host = "203.0.113.51", port = 1080), emptySet())
+            return ProxyChain.relayAt(AppProxy.selector.select(java.net.URI("http://anbieter.example/1")).single().address()) != null
+        }
+        try {
+            AppProxy.gate = Gate(required = true, up = true, own = "10.9.0.2")
+            assertTrue(ownEntry(ProxyType.SOCKS5))
+            assertTrue("OkHttp nimmt dafür schon geprüfte Verbindungen", !ownEntry(ProxyType.HTTP))
+            AppProxy.gate = null
+            assertTrue("ohne Pflicht wie bisher", !ownEntry(ProxyType.SOCKS5))
+        } finally {
+            AppProxy.configure(ProxyConfig(), emptySet())
+        }
+    }
+
+    /** Die Meldung steht im Player auf dem Bildschirm und landet auf Fotos. */
+    @Test fun messagesNameNoServerAndNoAddress() {
+        try {
+            AppProxy.configure(ProxyConfig(mode = ProxyMode.ALL, type = ProxyType.SOCKS5, host = "proxy.anbieter-a.example", port = 1080), emptySet())
+            AppProxy.selector.connectFailed(
+                java.net.URI("http://strom.anbieter-b.example/1"), java.net.InetSocketAddress.createUnresolved("proxy.anbieter-a.example", 1080),
+                IOException("failed to connect to proxy.anbieter-a.example/203.0.113.51 (port 1080) from /198.51.100.7 (port 40000) after 10000ms"),
+            )
+            val shown = AppProxy.recentFailure()!!
+            assertTrue(shown, shown.startsWith("Proxy 1 nicht erreichbar") && listOf("anbieter-a", "anbieter-b", "203.0", "198.51").none { it in shown })
+        } finally {
+            AppProxy.configure(ProxyConfig(), emptySet())
+        }
+    }
+
     @Test fun switchedOffItChangesNothing() {
         AppProxy.gate = Gate(required = false, up = false, own = null)
         AppProxy.requireGate("anbieter.example")

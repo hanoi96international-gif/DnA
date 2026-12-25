@@ -14,6 +14,7 @@ import de.ayutv.ui.LocalContainer
 import de.ayutv.ui.AyuRoot
 import de.ayutv.ui.components.FitToScreen
 import de.ayutv.ui.components.hasTouchscreen
+import de.ayutv.ui.keepWindowPrivate
 import de.ayutv.ui.theme.AyuTheme
 import kotlinx.coroutines.launch
 
@@ -26,6 +27,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         de.ayutv.player.FrameRateMatcher.withoutTransitionAnimation(this)
+        keepWindowPrivate()
         val container = (application as AyuApp).container
         if (hasTouchscreen()) hideSystemBars()
         // Kurzes Intro nur beim echten Start (nicht nach Drehen o. Ä.), passend zum Design (Standard: keins).

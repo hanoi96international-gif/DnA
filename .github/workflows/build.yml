@@ -548,7 +548,7 @@ jobs:
           disable-animations: true
           script: ci/run-security.sh
 
-      # Neueres Android und neuerer Kernel: Dort ist jede Verbindung fest an das VPN gebunden.
+      # Dasselbe mit einem neueren Android.
       - name: Notschalter mit Android 14
         if: always()
         uses: reactivecircus/android-emulator-runner@v2

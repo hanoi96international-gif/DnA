@@ -23,14 +23,13 @@ import kotlinx.coroutines.launch
 /** Das VPN des Geräts ist ausgefallen, DnA-TV sendet nichts: sagen, warum, und die VPN-App mit einem Druck öffnen (Startseite). */
 @Composable
 fun VpnBanner(modifier: Modifier = Modifier) {
-    val blocking by DeviceVpn.blocking.collectAsStateWithLifecycle()
-    if (!blocking) return
+    val reason = DeviceVpn.blocking.collectAsStateWithLifecycle().value ?: return
     val container = LocalContainer.current
     val context = LocalContext.current
     val scope = rememberTaskScope()
     val apps = remember { DeviceVpn.apps(context) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Dein VPN ist aus. Bis es wieder läuft, sendet DnA-TV nichts.", fontSize = 15.sp, color = AyuColors.TextSecondary)
+        Text(reason, fontSize = 15.sp, color = AyuColors.TextSecondary)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for ((name, open) in apps.take(3)) BannerButton("$name öffnen") { runCatching { context.startActivity(open) } }
             BannerButton("Ohne VPN weiter") { scope.launch { container.settings.update { it.copy(vpnGuard = VpnGuard.OFF) } } }

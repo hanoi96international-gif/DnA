@@ -209,8 +209,11 @@ object AppProxy {
         fun covers(local: java.net.InetAddress?): Boolean
         /** Eigene Adresse im Tunnel für eine Verbindung zu [target]. null: Er führt nicht dorthin (manches VPN kann nur IPv4 und lässt IPv6 an sich vorbei). */
         fun source(target: java.net.InetAddress): java.net.InetAddress?
-        /** Verbindung fest an den Tunnel binden, wo das System es erlaubt: Reißt er ab, verlässt auch kein Paket von ihr mehr das Gerät. */
+        /** Verbindung fest an den Tunnel binden: Reißt er ab, verlässt auch kein Paket von ihr mehr das Gerät. */
         fun hold(socket: java.net.Socket) = Unit
+        fun hold(socket: java.net.DatagramSocket) = Unit
+        /** Namensdienste hinter dem Tunnel. */
+        val nameServers: List<java.net.InetAddress> get() = emptyList()
         val problem: String
     }
 
@@ -247,33 +250,64 @@ object AppProxy {
      * Adresse des VPN: Fällt es genau jetzt aus, kommt über das WLAN keine Verbindung zustande.
      */
     val sockets: javax.net.SocketFactory = object : javax.net.SocketFactory() {
-        override fun createSocket(): java.net.Socket = object : java.net.Socket(Proxy.NO_PROXY) {
-            override fun connect(endpoint: SocketAddress?, timeout: Int) {
-                val target = endpoint as? InetSocketAddress
-                val host = target?.address?.hostAddress ?: target?.hostString.orEmpty()
-                requireGate(host)
-                val g = gate?.takeIf { it.required && !isLocal(host) }
-                if (g != null && target?.address != null) {
-                    val own = g.source(target.address) ?: throw IOException("Das VPN führt nicht zu dieser Adresse")
-                    try {
-                        bind(InetSocketAddress(own, 0))
-                        g.hold(this)
-                    } catch (e: IOException) {
-                        fail(g.problem, byGate = true)
-                        throw IOException(g.problem, e)
-                    }
-                }
-                super.connect(endpoint, timeout)
-                checkGate(host, this)
-            }
-        }
-
-        override fun createSocket(host: String?, port: Int) = createSocket().apply { connect(InetSocketAddress(host, port)) }
+        override fun createSocket(): java.net.Socket = GatedSocket()
+        override fun createSocket(host: String?, port: Int) = createSocket(find(host), port)
         override fun createSocket(host: java.net.InetAddress?, port: Int) = createSocket().apply { connect(InetSocketAddress(host, port)) }
-        override fun createSocket(host: String?, port: Int, local: java.net.InetAddress?, localPort: Int) =
-            createSocket().apply { bind(InetSocketAddress(local, localPort)); connect(InetSocketAddress(host, port)) }
+        override fun createSocket(host: String?, port: Int, local: java.net.InetAddress?, localPort: Int) = createSocket(find(host), port, local, localPort)
         override fun createSocket(host: java.net.InetAddress?, port: Int, local: java.net.InetAddress?, localPort: Int) =
             createSocket().apply { bind(InetSocketAddress(local, localPort)); connect(InetSocketAddress(host, port)) }
+        /** Auch der Name nie über das Gerät. */
+        private fun find(host: String?) = SecureDns.lookup(host.orEmpty()).first()
+    }
+
+    private class GatedSocket : java.net.Socket(Proxy.NO_PROXY) {
+        override fun connect(endpoint: SocketAddress?, timeout: Int) {
+            val target = endpoint as? InetSocketAddress
+            val host = target?.address?.hostAddress ?: target?.hostString.orEmpty()
+            requireGate(host)
+            val g = gate?.takeIf { it.required && !isLocal(host) }
+            if (g != null && target?.address != null) {
+                val own = source(g, target.address)
+                try {
+                    bind(InetSocketAddress(own, 0))
+                    g.hold(this)
+                } catch (e: IOException) {
+                    stopped(g, e)
+                }
+            }
+            try {
+                super.connect(endpoint, timeout)
+            } catch (e: IOException) {
+                // Fiel das VPN genau jetzt aus, liegt es nicht am Server.
+                if (g != null && !g.isUp()) stopped(g, e)
+                throw e
+            }
+            checkGate(host, this)
+        }
+    }
+
+    /** UDP zum Namensdienst [server], nur durch das VPN, auch wenn dessen Adresse nach Heimnetz aussieht (das ist meistens so). */
+    internal fun datagrams(server: InetSocketAddress): java.net.DatagramSocket {
+        val g = gate ?: throw IOException("Kein VPN")
+        val own = source(g, server.address)
+        val socket = java.net.DatagramSocket(null as SocketAddress?)
+        try {
+            socket.bind(InetSocketAddress(own, 0))
+            g.hold(socket)
+            socket.connect(server)
+            return socket
+        } catch (e: IOException) {
+            socket.close()
+            stopped(g, e)
+        }
+    }
+
+    private fun source(g: Gate, target: java.net.InetAddress): java.net.InetAddress =
+        g.source(target) ?: throw IOException("Das VPN führt nicht zu dieser Adresse")
+
+    private fun stopped(g: Gate, cause: IOException): Nothing {
+        fail(g.problem, byGate = true)
+        throw IOException(g.problem, cause)
     }
 
     private const val GATE_WAIT_MS = 15_000L
@@ -450,7 +484,8 @@ object AppProxy {
     private fun fail(message: String, byProxy: Boolean = true, byGate: Boolean = false) {
         // Ohne VPN scheitert auch jeder Proxy. Schuld ist dann das VPN: Darauf wartet der Player, bei einem Proxy gäbe er auf.
         val closed = gate?.takeIf { !byGate && it.required && !it.isUp() }
-        lastFailure = Failure(System.currentTimeMillis(), closed?.problem ?: message, byProxy || closed != null, byGate || closed != null)
+        // Der Player zeigt es auf dem Bildschirm: Die Meldungen des Systems nennen Server und Adressen.
+        lastFailure = Failure(System.currentTimeMillis(), closed?.problem ?: de.ayutv.data.Redaction.apply(message), byProxy || closed != null, byGate || closed != null)
     }
 
     private fun basic(hop: ProxyHop) = okhttp3.Credentials.basic(hop.user, hop.password)

@@ -23,7 +23,8 @@ import java.util.concurrent.TimeUnit
  *
  * Gefragt wird direkt über die IP-Adresse des Dienstes (kein Henne-Ei-Problem). Antwortet keiner (gesperrt, kein
  * Internet), gilt wie bisher die normale Namensauflösung – es geht nie schlechter als vorher (danach 5 Minuten lang
- * gleich normal, damit nicht jeder Name erneut wartet). Abgelaufene Einträge gelten sofort weiter und werden im
+ * gleich normal, damit nicht jeder Name erneut wartet). Ist ein VPN verlangt, geht auch sie nur hindurch
+ * ([TunnelDns]). Abgelaufene Einträge gelten sofort weiter und werden im
  * Hintergrund erneuert, damit Umschalten nie auf eine Abfrage wartet. Namen im Heimnetz
  * (ohne Punkt, .local, .lan, .box, .home, .internal) fragt DnA-TV wie bisher beim Router. Ergebnisse werden so lange
  * gemerkt, wie der Dienst es erlaubt (höchstens eine Stunde).
@@ -75,7 +76,7 @@ object SecureDns : Dns {
     override fun lookup(hostname: String): List<InetAddress> {
         // Ohne den Tunnel erfährt niemand, wonach die App sucht (nur der VPN-Server selbst darf vorher gesucht werden).
         if (hostname != allowed && !isLocal(hostname)) AppProxy.requireGate(hostname)
-        if (!enabled || isLocal(hostname)) return Dns.SYSTEM.lookup(hostname)
+        if (isLocal(hostname) || !enabled && !inside(hostname)) return Dns.SYSTEM.lookup(hostname)
         val now = System.currentTimeMillis()
         val cached = cache[hostname]
         if (cached != null && cached.until > now) return cached.addresses
@@ -83,18 +84,29 @@ object SecureDns : Dns {
         // So kostet das Umschalten nie eine Abfrage (Sender, Logos, TV-Guide).
         if (cached != null && now - cached.until < STALE_MS) {
             if (refreshing.add(hostname)) refresher.execute {
-                try { resolve(hostname) } finally { refreshing.remove(hostname) }
+                try { runCatching { resolve(hostname) } } finally { refreshing.remove(hostname) }
             }
             return cached.addresses
         }
-        resolve(hostname)?.let { return it }
-        // Bis hierher vergehen bis zu neun Sekunden, wenn gerade das VPN ausfällt: Dann auch nicht unverschlüsselt fragen.
-        if (hostname != allowed) AppProxy.requireGate(hostname)
-        return Dns.SYSTEM.lookup(hostname)
+        return resolve(hostname) ?: Dns.SYSTEM.lookup(hostname)
     }
 
-    /** Verschlüsselt abfragen und merken; null = nicht möglich (dann normale Namensauflösung). */
+    /** Darf nur durch das VPN gefragt werden? */
+    private fun inside(hostname: String) = hostname != allowed && AppProxy.gate?.required == true
+
+    /** Abfragen und merken; null = das Gerät fragen (nie, wenn ein VPN verlangt ist). */
     private fun resolve(hostname: String): List<InetAddress>? {
+        if (enabled) encrypted(hostname)?.let { return it }
+        if (!inside(hostname)) return null
+        // Bis hierher vergehen bis zu neun Sekunden, wenn gerade das VPN ausfällt.
+        AppProxy.requireGate(hostname)
+        val (addresses, ttl) = TunnelDns.lookup(hostname, AppProxy.gate?.nameServers.orEmpty())
+        cache[hostname] = Entry(addresses, System.currentTimeMillis() + ttl.coerceIn(60, 3_600) * 1000L)
+        lastPath = if (enabled) "durch das VPN (verschlüsselt nicht erreichbar)" else "durch das VPN"
+        return addresses
+    }
+
+    private fun encrypted(hostname: String): List<InetAddress>? {
         val now = System.currentTimeMillis()
         // Antwortete zuletzt keiner (gesperrt, Netz ohne Internet), nicht bei jedem Namen erneut warten.
         if (now < downUntil) {
@@ -152,6 +164,94 @@ object SecureDns : Dns {
     }
 
     private val LOCAL_SUFFIXES = listOf(".local", ".lan", ".home", ".box", ".internal", ".localdomain", ".home.arpa", ".intranet")
+}
+
+/**
+ * Gewöhnliche Namensabfrage (RFC 1035), aber über eine Verbindung, die das VPN nicht verlassen kann. Android selbst fragte daran vorbei, wenn
+ * das VPN keinen Namensdienst mitbringt oder gerade neu verbindet: Router und Internetanbieter sähen, welchen Server die App sucht.
+ */
+internal object TunnelDns {
+    /** Falls das VPN keinen mitbringt. Auch sie werden nur durch das VPN gefragt. */
+    private val PUBLIC = listOf(byteArrayOf(1, 1, 1, 1), byteArrayOf(9, 9, 9, 9)).map(InetAddress::getByAddress)
+
+    /** Für Tests austauschbar. */
+    @Volatile internal var port = 53
+
+    /** Die IPv4-Adressen von [host] und wie viele Sekunden sie gelten. */
+    fun lookup(host: String, servers: List<InetAddress>): Pair<List<InetAddress>, Int> {
+        var failure: Exception? = null
+        for (server in (servers.filterIsInstance<java.net.Inet4Address>() + PUBLIC).distinct().take(3)) try {
+            return AppProxy.datagrams(java.net.InetSocketAddress(server, port)).use { ask(it, host) }
+        } catch (e: java.net.UnknownHostException) {
+            throw e // Den Namen gibt es nicht: Auch die anderen kennen ihn nicht.
+        } catch (e: Exception) {
+            failure = e
+        }
+        throw java.net.UnknownHostException(host).apply { initCause(failure) }
+    }
+
+    /** Ein Paket kann verloren gehen: zweimal fragen. */
+    private fun ask(socket: java.net.DatagramSocket, host: String): Pair<List<InetAddress>, Int> {
+        val id = kotlin.random.Random.nextInt(0x10000)
+        val question = question(id, host)
+        val packet = java.net.DatagramPacket(ByteArray(1_500), 1_500)
+        socket.soTimeout = 1_500
+        var last: java.io.IOException? = null
+        repeat(2) {
+            try {
+                socket.send(java.net.DatagramPacket(question, question.size))
+                packet.length = packet.data.size
+                socket.receive(packet)
+                return answer(id, host, packet.data.copyOf(packet.length))
+            } catch (e: java.net.SocketTimeoutException) {
+                last = e
+            }
+        }
+        throw last!!
+    }
+
+    private fun question(id: Int, host: String): ByteArray {
+        val name = java.net.IDN.toASCII(host.trimEnd('.')).split('.')
+        return java.nio.ByteBuffer.allocate(12 + name.sumOf { it.length + 1 } + 5).apply {
+            putShort(id.toShort()).putShort(0x0100).putShort(1).putShort(0).putShort(0).putShort(0)
+            name.forEach { part -> put(part.length.toByte()).put(part.toByteArray(Charsets.US_ASCII)) }
+            put(0).putShort(1).putShort(1)
+        }.array()
+    }
+
+    /** Öffentlich für Tests. */
+    internal fun answer(id: Int, host: String, message: ByteArray): Pair<List<InetAddress>, Int> {
+        val m = java.nio.ByteBuffer.wrap(message)
+        fun number() = m.short.toInt() and 0xffff
+        fun skipName() {
+            while (true) {
+                val length = m.get().toInt() and 0xff
+                if (length == 0) return
+                if (length >= 0xc0) { m.get(); return }
+                m.position(m.position() + length)
+            }
+        }
+        if (number() != id) throw java.io.IOException("Antwort auf eine andere Frage")
+        val flags = number()
+        if (flags and 15 == 3) throw java.net.UnknownHostException(host)
+        if (flags and 0x8000 == 0 || flags and 15 != 0) throw java.io.IOException("Namensdienst meldet Fehler ${flags and 15}")
+        val questions = number()
+        val answers = number()
+        m.position(12)
+        repeat(questions) { skipName(); m.int }
+        val found = ArrayList<InetAddress>()
+        var ttl = 3_600
+        repeat(answers) {
+            skipName()
+            val type = number()
+            number()
+            val seconds = m.int
+            val data = ByteArray(number()).also(m::get)
+            if (type == 1 && data.size == 4) { found += InetAddress.getByAddress(host, data); ttl = minOf(ttl, seconds) }
+        }
+        if (found.isEmpty()) throw java.net.UnknownHostException(host)
+        return found to ttl
+    }
 }
 
 /**

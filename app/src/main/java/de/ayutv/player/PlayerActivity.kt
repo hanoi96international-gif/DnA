@@ -51,6 +51,7 @@ import de.ayutv.data.AudioMode
 import de.ayutv.data.PlayerMemory
 import de.ayutv.data.SubtitleBackground
 import de.ayutv.data.SubtitleColor
+import de.ayutv.ui.keepWindowPrivate
 import de.ayutv.data.SubtitlePosition
 import de.ayutv.data.AudioOutput
 import de.ayutv.data.BufferProfile
@@ -435,6 +436,7 @@ class PlayerActivity : ComponentActivity() {
         // Verhindert Screenshots und Screen-Recording (auch Fire-TV-eigene Funktion und die meisten Mirror-Apps).
         // Die Menüs und der Stream erscheinen in Aufnahmen schwarz.
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        keepWindowPrivate()
         watchMirroring()
         // Proxy an: einmal nachsehen, mit welcher IP und welchem Land die Streams laufen (für die Stream-Info) – je Proxy,
         // bei der Kette also Proxy 1 und Proxy 1 → Proxy 2. Neu, sobald andere Proxys eingestellt sind.

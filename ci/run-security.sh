@@ -16,26 +16,26 @@ run() {
   # Ein übersprungener Test meldet auch „OK“, hier muss aber jeder laufen.
   if ! grep -q "^OK (" "ci-sicher/$name.txt" || grep -q "AssumptionViolated\|ASSUMPTION" "ci-sicher/$name.txt"; then
     echo "::error::$problem"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" "ci-sicher/$name.txt" | tail -40; status=1
+    # Die Dateien dazu gibt es nur zum Herunterladen, das Wichtigste daraus gleich hier.
+    grep -E "TestRunner.*(started|failed|finished):|Recording|ForegroundService|AyuVpnTest|TestFill|Autofill|AndroidRuntime" "ci-sicher/logcat_$name.txt" | cut -c1-300 | tail -120
   fi
 }
 test_apk=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 # Notschalter, dabei ein Mitschnitt der echten Leitung (WLAN und Mobilfunk): Zu den Adressen des Ausfall-Versuchs (203.0.113.60, über den
-# Proxy .61) darf nichts mit der eigenen Adresse gehen. Ab Linux 5.7 auch kein Rest einer alten Verbindung mit der Adresse des VPN.
+# Proxy .61) darf nichts gehen, auch kein Rest einer alten Verbindung mit der Adresse des VPN. Nach „…anbieter.example“ darf niemand fragen.
 vpn() {
-  local file=/data/local/tmp/leitung.txt kernel own
+  local file=/data/local/tmp/leitung.txt own
   adb root; sleep 2; adb wait-for-device
-  adb shell "rm -f $file; for i in radio0 wlan0 eth0; do [ -e /sys/class/net/\$i ] && (nohup tcpdump -i \$i -n -l 'tcp and (host 203.0.113.60 or host 203.0.113.61)' >> $file 2>/dev/null </dev/null &); done; sleep 2"
-  run "vpn$1" 400 DeviceVpnTest "Notschalter: Ohne VPN geht etwas hinaus, oder mit VPN nichts"
-  # Gegenprobe: Eine Verbindung am VPN vorbei muss im Mitschnitt stehen, sonst sagt er nichts aus.
-  adb shell "echo x | timeout 3 nc 203.0.113.60 81"
+  adb shell "rm -f $file; for i in radio0 wlan0 eth0; do [ -e /sys/class/net/\$i ] && (nohup tcpdump -i \$i -n -l 'tcp and (host 203.0.113.60 or host 203.0.113.61) or port 53' >> $file 2>/dev/null </dev/null &); done; sleep 2"
+  run "vpn$1" 600 DeviceVpnTest "Notschalter: Ohne VPN geht etwas hinaus, oder mit VPN nichts"
+  # Gegenprobe: Verbindung und Namensabfrage am VPN vorbei müssen im Mitschnitt stehen, sonst sagt er nichts aus.
+  adb shell "echo x | timeout 3 nc 203.0.113.60 81; ping -c 1 -W 2 gegenprobe.example"
   sleep 1
   adb shell pkill tcpdump
   adb pull "$file" "ci-sicher/leitung$1.txt"
-  own=$(grep -E "> 203\.0\.113\.6[01]\." "ci-sicher/leitung$1.txt" | grep -v "> 203\.0\.113\.60\.81:")
-  kernel=$(adb shell uname -r | cut -d. -f1,2)
-  echo "Kernel $kernel, neben dem VPN:"; echo "$own" | head -20
-  grep -q "> 203\.0\.113\.60\.81:" "ci-sicher/leitung$1.txt" || { echo "::error::Der Mitschnitt der Leitung funktioniert nicht"; status=1; }
-  if [ "$(printf '%s\n' 5.7 "$kernel" | sort -V | head -1)" != 5.7 ]; then own=$(echo "$own" | grep -v " 10\.9\.0\.2\."); fi
+  own=$(grep -E "> 203\.0\.113\.6[01]\.|anbieter\.example" "ci-sicher/leitung$1.txt" | grep -v "> 203\.0\.113\.60\.81:")
+  echo "Neben dem VPN:"; echo "$own" | head -20
+  grep -q "> 203\.0\.113\.60\.81:" "ci-sicher/leitung$1.txt" && grep -q "gegenprobe\.example" "ci-sicher/leitung$1.txt" || { echo "::error::Der Mitschnitt der Leitung funktioniert nicht"; status=1; }
   if [ -n "$own" ]; then echo "::error::Beim Ausfall des VPN ging etwas daran vorbei"; status=1; fi
 }
 if [ "$1" = vpn ]; then
@@ -58,6 +58,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r "$test_apk"
 run ablage 300 DataAtRestTest "Gespeicherte Daten sind lesbar"
 run spuren 400 TracesTest "Beim Schließen bleiben Spuren"
+run fenster 200 PrivateWindowTest "Der Passwort-Manager des Geräts sieht die Felder der App"
 run tunnel 400 TunnelTest "Eigener VPN-Tunnel klappt nicht"
 vpn ""
 exit $status

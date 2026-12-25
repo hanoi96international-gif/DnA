@@ -22,5 +22,15 @@
                 <action android:name="android.net.VpnService" />
             </intent-filter>
         </service>
+        <!-- Ein Passwort-Manager, der nur aufschreibt, was er zu lesen bekommt. Siehe PrivateWindowTest. -->
+        <service
+            android:name="de.ayutv.testvpn.TestFill"
+            android:exported="true"
+            android:label="Test-Ausfüllen"
+            android:permission="android.permission.BIND_AUTOFILL_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.autofill.AutofillService" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>

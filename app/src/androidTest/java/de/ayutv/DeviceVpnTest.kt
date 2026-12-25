@@ -41,10 +41,10 @@ class DeviceVpnTest {
     private fun change(block: (de.ayutv.data.AppSettings) -> de.ayutv.data.AppSettings) = runBlocking { container.settings.update(block) }
     private fun get(url: String = outside) = container.http.newCall(Request.Builder().url(url).build()).execute().use { it.body.string() }
 
-    private fun waitFor(what: String, seconds: Int = 15, done: () -> Boolean) {
+    private fun waitFor(what: String, seconds: Int = 15, state: () -> Any = { "" }, done: () -> Boolean) {
         val until = System.currentTimeMillis() + seconds * 1000
         while (!done()) {
-            if (System.currentTimeMillis() >= until) org.junit.Assert.fail("$what (${DeviceVpn.describe()}), zu sehen: ${screen()}")
+            if (System.currentTimeMillis() >= until) org.junit.Assert.fail("$what ${state()} (${DeviceVpn.describe()}), zu sehen: ${screen()}")
             Thread.sleep(100)
         }
     }
@@ -64,6 +64,9 @@ class DeviceVpnTest {
     @Before
     fun fresh() {
         shell("appops set de.ayutv.test ACTIVATE_VPN allow")
+        // Ein VPN vom letzten Versuch gälte sonst als das des Nutzers.
+        vpn("AUS")
+        waitFor("noch kein VPN") { !DeviceVpn.active.value }
         // Ein Bericht über einen früheren Lauf läge sonst als Fenster über der Startseite.
         CrashReport.takePending(app)
         change { it.copy(tunnelOn = false, proxyMode = ProxyMode.OFF, vpnGuard = VpnGuard.OFF, countryChoiceDone = true) }
@@ -98,7 +101,7 @@ class DeviceVpnTest {
         val error = runCatching { get() }.exceptionOrNull()
         assertTrue("$error", error != null && "VPN ist aus" in AppProxy.recentFailure().orEmpty())
         assertTrue("wartet nicht auf die Rückkehr", System.currentTimeMillis() - start > 5_000)
-        waitFor("Hinweis", 30) { DeviceVpn.blocking.value }
+        waitFor("Hinweis", 30) { "VPN ist aus" in DeviceVpn.blocking.value.orEmpty() }
         // Lange weg: sofort Bescheid statt jedes Mal zu warten.
         val again = System.currentTimeMillis()
         assertTrue(runCatching { get() }.isFailure)
@@ -112,7 +115,7 @@ class DeviceVpnTest {
         vpn("AN")
         waitFor("wieder da") { DeviceVpn.active.value }
         assertEquals("10.9.0.2", get())
-        assertFalse(DeviceVpn.blocking.value)
+        waitFor("Hinweis weg") { DeviceVpn.blocking.value == null }
         val report = runBlocking { de.ayutv.data.Diagnostics.build(app, container, short = true) }
         assertTrue(report.lines().firstOrNull { "VPN des Geräts" in it }.orEmpty(), "VPN des Geräts: läuft" in report)
     }
@@ -175,14 +178,14 @@ class DeviceVpnTest {
         fun mine() = recordings.all.value.filter { it.title == "VPN-Test" }
         fun film() = mine().single { it.kind == Recording.Kind.DOWNLOAD }
         fun show() = mine().single { it.kind == Recording.Kind.RECORDING }
-        fun waiting() = shell("logcat -d -v pid").lines().count { "VPN weg, warte darauf" in it }
+        fun waiting() = shell("logcat -d -s Recording").lines().count { "VPN weg, warte darauf" in it }
         try {
             val before = waiting()
             runBlocking {
                 recordings.download("vpn-test", "VPN-Test", null, null, outside + "film.mkv", "Test")
                 recordings.toggleRecording("vpn-sender", "Sender", "VPN-Test", outside + "sender.ts", "Test", System.currentTimeMillis(), System.currentTimeMillis() + 600_000, null)
             }
-            waitFor("beide warten: ${mine()}", 100) { waiting() >= before + 2 }
+            waitFor("beide warten", 100, { "${waiting() - before}: ${mine()}" }) { waiting() >= before + 2 }
             assertEquals("${mine()}", listOf(Recording.State.RUNNING, Recording.State.RUNNING), listOf(film().state, show().state))
             vpn("AN")
             waitFor("wieder da") { DeviceVpn.active.value }
@@ -229,9 +232,14 @@ class DeviceVpnTest {
         } + kotlin.concurrent.thread { while (!stop.get()) beside += besideTheVpn() }
         try {
             repeat(3) {
-                val before = answers.get()
-                vpn("AN")
-                waitFor("$way: Anfragen gehen durch das VPN", 20) { answers.get() > before + 1 }
+                // Beim zweiten Mal übernimmt ein neuer Tunnel den laufenden, wie wenn die VPN-App den Server wechselt.
+                repeat(2) { round ->
+                    val before = answers.get()
+                    vpn("AN")
+                    val since = System.currentTimeMillis()
+                    waitFor("$way: Anfragen gehen durch das VPN", 20) { answers.get() > before + 2 }
+                    if (round == 1) android.util.Log.i("AyuVpnTest", "$way: weiter ${System.currentTimeMillis() - since} ms nach dem Wechsel")
+                }
                 vpn("AUS")
                 waitFor("aus") { !DeviceVpn.active.value }
                 Thread.sleep(700)
@@ -246,6 +254,18 @@ class DeviceVpnTest {
         }
         android.util.Log.i("AyuVpnTest", "$way: ${answers.get()} Antworten durch das VPN, daneben $beside")
         assertTrue("$way am VPN vorbei: $beside", beside.isEmpty())
+    }
+
+    /**
+     * Geht die verschlüsselte Namensabfrage nicht, fragt die App durch das VPN, nie über das Gerät: Dieses VPN bringt keinen Namensdienst mit,
+     * Android fragte den im Heimnetz. (Auf der echten Leitung sieht der Mitschnitt nach, siehe ci/run-security.sh.)
+     */
+    @Test
+    fun namesAreOnlyAskedInsideTheVpn() {
+        change { it.copy(vpnGuard = VpnGuard.ON) }
+        vpn("AN")
+        waitFor("an") { DeviceVpn.active.value }
+        assertEquals("10.9.0.2", get("http://line.anbieter.example/"))
     }
 
     /** Verbindungen zu den Beispieladressen dieses Versuchs, die nicht von der Adresse des VPN (10.9.0.2) ausgehen. */
@@ -268,6 +288,38 @@ class DeviceVpnTest {
         vpn("AN")
         waitFor("wieder da") { DeviceVpn.active.value }
         assertEquals("10.9.0.2", ask())
+    }
+
+    /**
+     * Eine VPN-App baut ab und sofort wieder auf: Android 11 meldet dann oft weiter ein VPN, leitet aber alles daran vorbei. Hinaus darf davon
+     * nichts, und der Nutzer erfährt, was zu tun ist. Verbindet er neu, geht es von selbst weiter.
+     */
+    @Test
+    fun aHastyReconnectNeverOpensTheDoor() {
+        change { it.copy(vpnGuard = VpnGuard.ON) }
+        waitFor("Sperre") { DeviceVpn.required }
+        fun ask() = runCatching { get("http://203.0.113.60/kurz") }
+        vpn("AN")
+        waitFor("an", 20) { ask().getOrNull() == "10.9.0.2" }
+        var astray = 0
+        for (i in 1..5) {
+            vpn("HASTIG.AN")
+            Thread.sleep(2_000)
+            val answer = ask()
+            assertTrue("am VPN vorbei: ${besideTheVpn()}", besideTheVpn().isEmpty())
+            if (answer.isSuccess) { assertEquals("10.9.0.2", answer.getOrNull()); continue }
+            astray = i
+            assertTrue(AppProxy.recentFailure().orEmpty(), "leitet aber nichts weiter" in AppProxy.recentFailure().orEmpty())
+            assertTrue(DeviceVpn.describe(), "leitet aber nichts weiter" in DeviceVpn.describe())
+            waitFor("Hinweis für die Startseite", 25) { "leitet aber nichts weiter" in DeviceVpn.blocking.value.orEmpty() }
+            break
+        }
+        android.util.Log.i("AyuVpnTest", if (astray > 0) "nach $astray hastigen Aufbauten: VPN gemeldet, aber ohne Weg" else "Android kam jedes Mal mit")
+        vpn("AUS")
+        waitFor("aus") { !DeviceVpn.active.value }
+        vpn("AN")
+        waitFor("neu verbunden", 20) { ask().getOrNull() == "10.9.0.2" }
+        waitFor("Hinweis weg") { DeviceVpn.blocking.value == null }
     }
 
     /** Fernseher und Handy im Heimnetz bleiben erreichbar, mit und ohne VPN, und ein Serverwechsel des VPN stört nicht. */

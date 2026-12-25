@@ -133,7 +133,11 @@ object SecureTunnel : AppProxy.Gate, Tunnel {
     override fun source(target: InetAddress): InetAddress? =
         if (state.value == State.OTHER) DeviceVpn.source(target) else VpnWatch.source(addresses, target)
 
-    override fun hold(socket: java.net.Socket) = VpnWatch.pin(socket)
+    override fun hold(socket: java.net.Socket) = DeviceVpn.hold(socket)
+
+    override fun hold(socket: java.net.DatagramSocket) = DeviceVpn.hold(socket)
+
+    override val nameServers: List<InetAddress> get() = DeviceVpn.nameServers
 
     override val problem: String
         get() = "VPN-Tunnel: ${if (state.value == State.UP) "gerade unterbrochen" else state.value.label}. Ohne ihn geht nichts hinaus (Einstellungen → Netz & Daten)"
@@ -169,7 +173,11 @@ object SecureTunnel : AppProxy.Gate, Tunnel {
                 state.value = State.CONNECTING
                 // Erst abbauen, dann den Server suchen: Durch einen Tunnel, der nicht mehr antwortet, fände ihn niemand.
                 up = false
-                if (backend.getState(this@SecureTunnel) == Tunnel.State.UP) backend.setState(this@SecureTunnel, Tunnel.State.DOWN, null)
+                if (backend.getState(this@SecureTunnel) == Tunnel.State.UP) {
+                    backend.setState(this@SecureTunnel, Tunnel.State.DOWN, null)
+                    // Erst wenn Android das bemerkt hat, wieder aufbauen: Sonst hält es den neuen Tunnel für den alten und legt keinen Weg hinein.
+                    withTimeoutOrNull(3_000) { DeviceVpn.active.first { !it } }
+                }
                 val config = TunnelConfig.forApp(text, context.packageName) { host ->
                     SecureDns.allowed = host
                     SecureDns.lookup(host).firstOrNull { it is java.net.Inet4Address } ?: SecureDns.lookup(host).first()
