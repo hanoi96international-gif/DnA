@@ -207,6 +207,10 @@ class RecordingService : Service() {
             } catch (e: IOException) {
                 // Kam noch nie etwas, ist der Fehler echt. Läuft die Aufnahme schon, nach langem Ausfall jede Minute weiter
                 // versuchen: Bisher endete eine Aufnahme nach gut vier Minuten Störung, der Rest der Sendung fehlte.
+                if (waitedForGate(r.url, ::wanted)) {
+                    if (!wanted() && SealedMedia.length(file) == 0L) throw e
+                    continue
+                }
                 failures++
                 if (Recordings.givesUp(failures, SealedMedia.length(file) == 0L, r.start, System.currentTimeMillis())) throw e
                 Log.w(TAG, "Aufnahme ${r.title}: ${e.message}, neuer Versuch")
@@ -230,11 +234,12 @@ class RecordingService : Service() {
         if (Recordings.isHls(r.url)) return downloadParts(r)
         val file = recordings.file(r)
         val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+        fun wanted() = job?.isActive != false && recordings.all.value.any { it.id == r.id }
         var failures = 0
         // Weitester Stand: Nur ein Stück darüber hinaus zählt als Fortschritt. Erlaubt der Anbieter kein Fortsetzen und bricht
         // immer an derselben Stelle ab, fing der Download sonst endlos von vorn an.
         var best = SealedMedia.length(file)
-        while (scope.isActive) {
+        while (scope.isActive && wanted()) {
             val have = SealedMedia.length(file)
             try {
                 val request = Request.Builder().url(r.url).header("User-Agent", r.userAgent)
@@ -277,6 +282,7 @@ class RecordingService : Service() {
                 // Wird nicht von selbst besser: gleich sagen statt eine Viertelstunde lang neu versuchen.
                 throw e
             } catch (e: IOException) {
+                if (waitedForGate(r.url, ::wanted)) continue
                 if (++failures > MAX_FAILURES) throw e
                 delay(minOf(2_000L * failures, 30_000L))
             }
@@ -331,10 +337,22 @@ class RecordingService : Service() {
             } catch (e: StorageFull) {
                 throw e
             } catch (e: IOException) {
+                if (waitedForGate(r.url, ::wanted)) continue
                 if (++failures > MAX_FAILURES) throw e
                 delay(minOf(2_000L * failures, 30_000L))
             }
         }
+    }
+
+    /**
+     * Lag es nur am fehlenden VPN, ist das keine Störung des Anbieters: warten, bis es wieder läuft, und sofort weitermachen. Ein Download
+     * gab sonst nach gut zwei Minuten auf, eine Aufnahme verschlief nach der Rückkehr noch bis zu einer Minute.
+     */
+    private suspend fun waitedForGate(url: String, wanted: () -> Boolean): Boolean {
+        if (!de.ayutv.data.net.AppProxy.stoppedByGate(url)) return false
+        Log.w(TAG, "VPN weg, warte darauf")
+        while (scope.isActive && wanted() && !de.ayutv.data.net.AppProxy.gateOpen()) delay(1_000)
+        return true
     }
 
     /** Zu wenig Platz: Sonst liefe der Speicher ganz voll, und die App könnte nicht einmal mehr Einstellungen sichern. */

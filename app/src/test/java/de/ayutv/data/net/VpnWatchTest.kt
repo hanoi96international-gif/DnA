@@ -46,6 +46,21 @@ class VpnWatchTest {
         }
     }
 
+    /** Der Player wartet dann auf das VPN, statt Sender oder Film für gestört zu halten. */
+    @Test fun playbackKnowsThatOnlyTheVpnIsMissing() {
+        AppProxy.gate = Gate(required = true, up = false, own = null)
+        assertTrue(runCatching { AppProxy.requireGate("anbieter.example") }.isFailure)
+        assertTrue(AppProxy.stoppedByGate("http://anbieter.example:80/movie/1.mkv"))
+        assertTrue("eigene Aufnahme", !AppProxy.stoppedByGate("file:///data/aufnahme.ts"))
+        assertTrue("im Heimnetz", !AppProxy.stoppedByGate("http://192.168.1.20:8080/film.mkv"))
+        assertTrue("länger her", !AppProxy.stoppedByGate("http://anbieter.example/1", System.currentTimeMillis() + 6_000))
+        assertTrue(!AppProxy.gateOpen())
+        AppProxy.gate = Gate(required = true, up = true, own = "10.9.0.2")
+        assertTrue(AppProxy.gateOpen())
+        AppProxy.gate = null
+        assertTrue("ohne Sperre", AppProxy.gateOpen() && !AppProxy.stoppedByGate("http://anbieter.example/1"))
+    }
+
     @Test fun switchedOffItChangesNothing() {
         AppProxy.gate = Gate(required = false, up = false, own = null)
         AppProxy.requireGate("anbieter.example")

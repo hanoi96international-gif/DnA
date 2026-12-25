@@ -9,6 +9,8 @@ import de.ayutv.data.db.PlaylistType
 import de.ayutv.data.net.AppProxy
 import de.ayutv.data.net.DeviceVpn
 import de.ayutv.data.net.VpnGuard
+import de.ayutv.player.PlayerActivity
+import de.ayutv.player.VodRequest
 import kotlinx.coroutines.runBlocking
 import okhttp3.Request
 import org.junit.After
@@ -109,6 +111,31 @@ class DeviceVpnTest {
         assertFalse(DeviceVpn.blocking.value)
         val report = runBlocking { de.ayutv.data.Diagnostics.build(app, container, short = true) }
         assertTrue(report.lines().firstOrNull { "VPN des Geräts" in it }.orEmpty(), "VPN des Geräts: läuft" in report)
+    }
+
+    /** Das VPN fällt mitten im Film länger aus: Der Player wartet und setzt ohne Tastendruck fort, sobald es wieder da ist. */
+    @Test
+    fun playbackContinuesByItselfWhenTheVpnIsBack() {
+        change { it.copy(vpnGuard = VpnGuard.ON) }
+        waitFor("Sperre") { DeviceVpn.required }
+        val film = VodRequest("vpn-test", de.ayutv.data.db.HistoryKind.VOD, "VPN-Test", null, null, outside + "film.mkv")
+        var text: String? = null
+        fun asked() = shell("logcat -d -s TestVpn").lines().count { "Anfrage 203.0.113.50" in it }
+        try {
+            ActivityScenario.launch<PlayerActivity>(PlayerActivity.vodIntent(app, film)).use { player ->
+                // Auch nach langem Warten kein Aufgeben. Gleich nach dem Start der App wartet sie bis zu 60 s auf das VPN.
+                waitFor("Player sagt Bescheid: $text", 90) { player.onActivity { text = it.message }; text == PlayerActivity.GATE_CLOSED_TEXT }
+                Thread.sleep(5_000)
+                player.onActivity { assertEquals(PlayerActivity.GATE_CLOSED_TEXT, it.message); assertFalse("aufgegeben", it.fatalError) }
+                val before = asked()
+                vpn("AN")
+                waitFor("wieder da") { DeviceVpn.active.value }
+                waitFor("Film geht von selbst weiter", 20) { asked() > before }
+                player.onActivity { assertTrue("${it.message}", it.message != PlayerActivity.GATE_CLOSED_TEXT) }
+            }
+        } finally {
+            runBlocking { container.db.history().clear() }
+        }
     }
 
     /** Die VPN-App nimmt DnA-TV aus (Split-Tunneling): Das VPN läuft, aber nicht für uns. Das zählt nicht. */

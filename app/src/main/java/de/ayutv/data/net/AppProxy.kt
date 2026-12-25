@@ -139,7 +139,7 @@ object AppProxy {
     @Volatile private var relay: ProxyChain.Relay? = null
 
     /** [byProxy]: Liegt es am Proxy (dann sagt es auch der Player), oder schweigt nur der Server dahinter? */
-    class Failure(val at: Long, val message: String, val byProxy: Boolean = true)
+    class Failure(val at: Long, val message: String, val byProxy: Boolean = true, val byGate: Boolean = false)
 
     /** Letzter Fehler am Proxy (nicht erreichbar, Anmeldung abgelehnt). */
     @Volatile var lastFailure: Failure? = null
@@ -207,7 +207,7 @@ object AppProxy {
     internal fun requireGate(host: String) {
         val g = gate?.takeIf { it.required } ?: return
         if (isLocal(host) || g.awaitUp(GATE_WAIT_MS)) return
-        fail(g.problem)
+        fail(g.problem, byGate = true)
         throw IOException(g.problem)
     }
 
@@ -216,11 +216,20 @@ object AppProxy {
         val g = gate?.takeIf { it.required } ?: return
         if (isLocal(host) || g.covers(socket?.localAddress)) return
         runCatching { socket?.close() }
-        fail(g.problem)
+        fail(g.problem, byGate = true)
         throw IOException(g.problem)
     }
 
     private const val GATE_WAIT_MS = 15_000L
+
+    /** Scheiterte die Wiedergabe von [url] eben daran, dass das VPN (oder der eigene Tunnel) weg ist? Dann ist am Sender oder Film nichts. */
+    fun stoppedByGate(url: String?, now: Long = System.currentTimeMillis()): Boolean {
+        val outside = url.orEmpty().startsWith("http", ignoreCase = true) && hostOf(url)?.let { !isLocal(it) } == true
+        return outside && gate?.required == true && lastFailure?.let { it.byGate && now - it.at < 5_000 } == true
+    }
+
+    /** Dürfen Verbindungen gerade hinaus? Wartet kurz und stößt dabei den eigenen Tunnel an; nicht auf dem Haupt-Thread. */
+    fun gateOpen(): Boolean = gate?.takeIf { it.required }?.awaitUp(GATE_WAIT_MS) ?: true
 
     /** Gibt es nicht (Endung .invalid): Verbindungen darüber scheitern sicher. */
     private val NOWHERE = Proxy(Proxy.Type.SOCKS, InetSocketAddress.createUnresolved("proxy-kette.invalid", 9))
@@ -381,8 +390,8 @@ object AppProxy {
     fun recentFailure(now: Long = System.currentTimeMillis()): String? =
         lastFailure?.takeIf { it.byProxy && now - it.at < 30_000 }?.message
 
-    private fun fail(message: String, byProxy: Boolean = true) {
-        lastFailure = Failure(System.currentTimeMillis(), message, byProxy)
+    private fun fail(message: String, byProxy: Boolean = true, byGate: Boolean = false) {
+        lastFailure = Failure(System.currentTimeMillis(), message, byProxy, byGate)
     }
 
     private fun basic(hop: ProxyHop) = okhttp3.Credentials.basic(hop.user, hop.password)

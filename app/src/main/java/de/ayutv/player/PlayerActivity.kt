@@ -1582,6 +1582,24 @@ class PlayerActivity : ComponentActivity() {
         handler.postDelayed({ if (generation == streamGeneration) restartStream(keepPaused = true) }, 800L * retries.coerceAtLeast(1))
     }
 
+    /**
+     * Das VPN ist weg, also ging nichts hinaus: weder Sender noch Film sind gestört. Warten, bis es wieder läuft, und dann ohne Tastendruck
+     * weiter – ein Film blieb sonst nach drei Versuchen stehen, ein Sender rutschte auf eine andere Fassung.
+     */
+    private fun resumeWhenGateOpens() {
+        val generation = streamGeneration
+        message = GATE_CLOSED_TEXT
+        presenceNote("VPN weg, Wiedergabe wartet")
+        lifecycleScope.launch {
+            while (generation == streamGeneration && !withContext(Dispatchers.IO) { de.ayutv.data.net.AppProxy.gateOpen() }) delay(1_000)
+            if (generation != streamGeneration) return@launch
+            presenceNote("VPN wieder da, Wiedergabe geht weiter")
+            if (message == GATE_CLOSED_TEXT) message = null
+            retries = 0
+            restartStream(keepPaused = true)
+        }
+    }
+
     /** Player gerade nicht zu sehen (Startseite, Gerät schläft): Dann beginnt hier nichts Neues, [onStart] setzt an. */
     private var hidden = false
 
@@ -7439,6 +7457,10 @@ class PlayerActivity : ComponentActivity() {
                 }
                 return
             }
+            if (de.ayutv.data.net.AppProxy.stoppedByGate(originalUrl())) {
+                resumeWhenGateOpens()
+                return
+            }
             if (decoderStorm(error)) return
             when {
                 // Fehler während des HDMI-Moduswechsels: einfach weiterspielen, nichts umbauen.
@@ -8152,6 +8174,7 @@ class PlayerActivity : ComponentActivity() {
             PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
         )
         private const val MAX_RETRIES = 3
+        internal const val GATE_CLOSED_TEXT = "Dein VPN ist gerade aus. Sobald es wieder läuft, geht es hier von selbst weiter."
         private const val DECODER_STORM_WINDOW_MS = 120_000L
         /** Lebenszeichen der Wiedergabe: so oft (s) und so viele Zeilen der Engine. */
         private const val BEACON_EVERY_S = 10
