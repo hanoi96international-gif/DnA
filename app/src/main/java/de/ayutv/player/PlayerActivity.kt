@@ -2598,7 +2598,7 @@ class PlayerActivity : ComponentActivity() {
             }
             if (embeddedSource != null) {
                 startLiveTranslation(language, embeddedSource, preroll = true)
-                if (chosen == PlayerMemory.SOURCE_FILE) subtitleStatus = (onlineProblem ?: noFileReason()) + " – übersetze stattdessen die Spur des Films"
+                if (chosen == PlayerMemory.SOURCE_FILE) subtitleStatus = (onlineProblem ?: noFileReason(language)) + " – übersetze stattdessen die Spur des Films"
                 return@launch
             }
             if (!settings.translationEnabled) {
@@ -2628,7 +2628,7 @@ class PlayerActivity : ComponentActivity() {
             subtitleStatus = when {
                 request == null -> "Dieser Sender hat keine Untertitel, die übersetzt werden könnten"
                 !settings.onlineSubtitlesEnabled ->
-                    "Dieser Film hat keine Untertitel. " + noFileReason() + " – damit gibt es welche für fast jeden Film"
+                    "Dieser Film hat keine Untertitel. " + noFileReason(language) + " – damit gibt es welche für fast jeden Film"
                 else -> "Für diesen Film gibt es weder eingebettete noch Online-Untertitel"
             }
         }
@@ -2660,11 +2660,11 @@ class PlayerActivity : ComponentActivity() {
     }
 
     /** Warum keine Datei von OpenSubtitles kam – ohne eigenen API-Schlüssel auf diesem Gerät wird gar nicht gesucht. */
-    private fun noFileReason(): String = when {
+    private fun noFileReason(language: String): String = when {
         settings.openSubtitlesApiKey.isBlank() ->
             "OpenSubtitles: auf diesem Gerät ist kein API-Key eingetragen (Einstellungen → Untertitel & Übersetzung)"
         !settings.onlineSubtitles -> "OpenSubtitles ist in den Einstellungen aus"
-        else -> "Keine Datei bei OpenSubtitles"
+        else -> vod?.let { container.subtitles.mislabelledNote(it.key, language) } ?: "Keine Datei bei OpenSubtitles"
     }
 
     private suspend fun attachLoaded(language: String, result: SubtitleRepository.Result) {
@@ -4703,6 +4703,13 @@ class PlayerActivity : ComponentActivity() {
                 attachLoaded(language, found)
                 return@launch
             }
+            // Die eigene vollständige Spur des Films übersetzen, sie ist immer zeitgenau.
+            val own = if (settings.translationEnabled) bestTranslationSource(allowForced = false) else null
+            if (own != null) {
+                de.ayutv.data.repo.SubtitleJournal.add("Keine weitere Datei in $language – übersetze die Spur des Films")
+                startLiveTranslation(language, own, preroll = true)
+                return@launch
+            }
             // Keine weitere Datei in der Sprache (bei Indonesisch & Co. gibt es oft nur eine): eine Datei in anderer
             // Sprache (meist Englisch, davon gibt es viele, sie passen oft zur Fassung) übersetzen – mit DeepL bzw. Gerät.
             if (settings.translationEnabled) {
@@ -4715,7 +4722,7 @@ class PlayerActivity : ComponentActivity() {
                     return@launch
                 }
             }
-            subtitleStatus = problem ?: container.subtitles.lastProblem ?: "Keine passenden Untertitel in ${Languages.label(language)} gefunden" +
+            subtitleStatus = problem ?: container.subtitles.mislabelledNote(request.key, language) ?: container.subtitles.lastProblem ?: "Keine passenden Untertitel in ${Languages.label(language)} gefunden" +
                 if (!settings.translationEnabled) " (Übersetzung ist in den Einstellungen aus)" else ""
         }
         return true
@@ -7952,7 +7959,9 @@ class PlayerActivity : ComponentActivity() {
 
         override fun showMenus() {
             // Folgt gleich der nächste Player, bleibt das letzte Bild stehen, bis er da ist.
-            if (!openingNext) window.attributes = window.attributes.apply { alpha = 0f }
+            if (openingNext) return
+            window.attributes = window.attributes.apply { alpha = 0f }
+            dna?.letGoOfPicture()
         }
     })
     private val rateHolder by lazy { RateHolder(this) }

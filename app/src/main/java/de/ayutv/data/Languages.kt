@@ -120,6 +120,43 @@ object Languages {
         return best.key.takeIf { obvious || enough }
     }
 
+    /** So viele von hundert Wörtern eines gewöhnlichen Textes stehen in [HINTS] (gemessen an Worthäufigkeiten). */
+    private val USUAL = mapOf("de" to 22, "en" to 24, "fr" to 19, "es" to 19, "it" to 16, "tr" to 12)
+
+    /** Diese Sprachen haben eine eigene Schrift. Serbisch und Kurdisch gibt es in beiden. */
+    private val OWN_SCRIPT = setOf("ru", "uk", "ar", "el", "bg", "he", "fa", "hi", "ur", "th", "ja", "ko", "zh")
+    private val BOTH_SCRIPTS = setOf(Hid.s("Nxw="), "ku")
+
+    /** Sprache eines Textes, der nicht in der versprochenen ist; [code] = null: nur an der Schrift erkannt. */
+    data class Other(val code: String?, val label: String)
+
+    /**
+     * Steht in einer Untertitel-Datei, die [wanted] sein soll, in Wirklichkeit eine andere Sprache? Bei OpenSubtitles kommt das vor: Unter
+     * „Indonesisch“ lagen englische Dateien (Meldung vom 25.12.). null: nein, oder nicht sicher. Verglichen wird, wie oft typische kurze
+     * Wörter einer Sprache vorkommen: In fremden Sprachen erreichen sie höchstens die Hälfte des Üblichen (Katalanisch bei Französisch),
+     * meist weit unter einem Fünftel. Und in den meisten Zeilen muss eins stehen, sonst ist die Datei zweisprachig und bleibt.
+     */
+    fun otherThan(wanted: String, texts: List<String>): Other? {
+        val target = normalize(wanted) ?: return null
+        val letters = texts.sumOf { line -> line.count(Char::isLetter) }
+        if (letters >= 300 && target !in BOTH_SCRIPTS) {
+            val latin = texts.sumOf { line -> line.count { it.isLetter() && Character.UnicodeScript.of(it.code) == Character.UnicodeScript.LATIN } }
+            if (target !in OWN_SCRIPT && latin * 100 < letters * 20) return Other(null, "eine Sprache mit anderer Schrift")
+            if (target in OWN_SCRIPT && latin * 100 > letters * 95) return Other(guess(texts), "eine Sprache mit lateinischer Schrift")
+        }
+        val words = words(texts)
+        if (words.size < 150) return null
+        fun percentOfUsual(code: String) = HINTS.getValue(code).let { hints -> words.count { it in hints } } * 10_000 / words.size / USUAL.getValue(code)
+        val best = HINTS.keys.associateWith(::percentOfUsual).maxBy { it.value }
+        val own = if (target in HINTS) percentOfUsual(target) else 0
+        if (best.key == target || best.value < 70 || own * 2 >= best.value) return null
+        val long = texts.map { words(listOf(it)) }.filter { it.size >= 4 }
+        val with = long.count { line -> line.any { it in HINTS.getValue(best.key) } }
+        return Other(best.key, label(best.key)).takeIf { with * 100 >= long.size * 65 }
+    }
+
+    private val BETWEEN_WORDS = Regex("[^\\p{L}']+")
+
     private fun words(texts: List<String>): List<String> =
-        texts.joinToString(" ").lowercase().split(Regex("[^\\p{L}']+")).filter { it.isNotEmpty() }
+        texts.joinToString(" ").lowercase().split(BETWEEN_WORDS).filter { it.isNotEmpty() }
 }

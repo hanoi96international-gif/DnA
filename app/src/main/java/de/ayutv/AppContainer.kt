@@ -68,7 +68,7 @@ class AppContainer(val context: Context) {
     val crests = de.ayutv.data.sport.Crests(http, java.io.File(context.filesDir, "crests2.tsv").also { java.io.File(context.filesDir, "crests.tsv").delete() })
     // filesDir statt cacheDir: Fire OS leert den Cache bei wenig Speicher, Untertitel sollen bleiben.
     val subtitles = SubtitleRepository(http, context.filesDir).also { repo ->
-        scope.launch(Dispatchers.IO) { repo.purgeLegacyCache() }
+        scope.launch(Dispatchers.IO) { repo.purgeLegacyCache(); repo.purgeOtherLanguages() }
     }
 
     /** Suche von außen (Suchtaste der Fernbedienung, Sprachassistent): Begriff für die Suche, "" = nur öffnen. */

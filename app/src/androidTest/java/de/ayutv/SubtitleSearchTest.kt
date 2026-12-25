@@ -310,6 +310,43 @@ class SubtitleSearchTest {
     }
 
     @Test
+    fun mislabelledFileIsNotShown() {
+        // Meldung vom 25.12.: Indonesisch gewählt, zu sehen war Englisch – die Dateien waren bei OpenSubtitles falsch eingetragen. Der Film
+        // hat eine englische Spur: Die wird übersetzt, die falsche Datei nie gezeigt.
+        withDeepL { server ->
+            offered = listOf("spur", "spur")
+            offeredLanguage = "id"
+            downloads = 0
+            val request = VodRequest("test:vod:falsch-eingetragen", HistoryKind.VOD, "Testfilm (2020)", null, null, "$base/gesprochen_spur.mkv")
+            ActivityScenario.launch<PlayerActivity>(PlayerActivity.vodIntent(app, request)).use { scenario ->
+                assertTrue("Film startet nicht", waitFor(40_000) { scenario.read { it.player?.playbackState } == Player.STATE_READY })
+                scenario.onActivity { it.loadSubtitles("id") }
+                var right = 0
+                var seen = 0
+                var english = 0
+                val end = System.currentTimeMillis() + 60_000
+                while (System.currentTimeMillis() < end) {
+                    val (at, cue) = scenario.read { (it.player?.currentPosition ?: 0L) to it.translatedCue }
+                    if (cue?.startsWith("Line") == true) english++
+                    val now = truth.indexOfFirst { at in it.start + 700..it.end - 500 }
+                    if (now >= 0) {
+                        seen++
+                        if (cue?.replace('\n', ' ') == "TR:Line ${now + 1}: where is my brother?") right++
+                        else Log.i(TAG, "falsch-eingetragen: bei $at ms „$cue“ statt Zeile ${now + 1}")
+                    }
+                    Thread.sleep(200)
+                }
+                Log.i(TAG, "falsch-eingetragen: im Bild richtig $right von $seen, englisch $english, geladen $downloads, ${server.requests} Anfragen, " +
+                    "Verlauf ${scenario.read { it.statusHistory.toList() }.takeLast(6)}")
+                de.ayutv.data.repo.SubtitleJournal.excerpt(20, 10).forEach { Log.i(TAG, "falsch-eingetragen Protokoll: $it") }
+                assertEquals("Englische Zeilen im Bild", 0, english)
+                assertTrue("Falsche Zeilen im Bild ($right von $seen richtig)", seen >= 5 && right * 10 >= seen * 9)
+                assertTrue("OpenSubtitles nicht gefragt", downloads >= 1)
+            }
+        }
+    }
+
+    @Test
     fun withoutOwnSubtitlesTheVoiceDecides() {
         val ms = play("ton-versatz", "gesprochen.mkv", listOf("versatz"), 150_000)
         // Der Ton der nächsten Minuten liegt nach wenigen Sekunden im Speicher. Länger dauert es nur, wenn die Auswertung hinterherhinkt.

@@ -135,6 +135,12 @@ class FixedRateGuard {
 
     /** App nicht mehr vorn: Das System darf umschalten, die Zeit zählt nicht. */
     fun noteHidden(now: Long) {
+        // Android meldet das erst 700 ms, nachdem die Startseite vorn ist – da hat der Fernseher schon umgeschaltet. Das ist kein
+        // Verlassen der festen Rate; im Kurzbericht vom 25.12. standen so zwei, die keine waren.
+        if (leftSince != 0L && now - leftSince <= LEAVING_MS) {
+            lefts--
+            leftSince = 0L
+        }
         closeLeft(now)
         offSince = 0L
         heldSince = 0L
@@ -206,6 +212,8 @@ class FixedRateGuard {
         const val CROWDED_GAP_MS = 3 * 60_000L
         /** Ab so vielen Umstellungen ohne jede Wirkung hält die App die Wiedergabe dafür nicht mehr an. */
         const val QUIET_MISSES = 2
+        /** So kurz vor [noteHidden] verlassen: Da war die App schon nicht mehr vorn. */
+        const val LEAVING_MS = 1_500L
         /** Solange HDMI getrennt ist: so oft nachsehen, höchstens so lange nach der Trennung. */
         const val HDMI_CHECK_MS = 10_000L
         const val HDMI_DOWN_MAX_MS = 2 * 60_000L

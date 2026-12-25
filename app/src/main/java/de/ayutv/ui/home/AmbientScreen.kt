@@ -30,14 +30,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.tv.material3.Text
 import de.ayutv.ui.LocalContainer
 import de.ayutv.ui.components.formatTime
 import de.ayutv.ui.theme.AyuColors
 import kotlinx.coroutines.delay
 
-/** Letzte Bedienung (Fernbedienung) und ob der Ruhebildschirm gerade zu sehen ist. */
-class Idle {
+/** Letzte Bedienung (Fernbedienung) und ob der Ruhebildschirm gerade zu sehen ist. [waitMs]: so lange ohne Taste, bis er erscheint. */
+class Idle(@Volatile var waitMs: Long = IDLE_MS) {
     /**
      * Zeit der letzten Taste. Bewusst kein Compose-Zustand: Jede Taste (gedrückt, losgelassen, gehalten) setzte ihn neu, der
      * Ruhebildschirm wurde neu aufgebaut und begann seine Wartezeit von vorn – bei jedem Fokuswechsel in den Menüs.
@@ -57,6 +58,11 @@ class Idle {
         showing = false
         return true
     }
+
+    internal companion object {
+        /** Nur für Tests: Der Emulator meldet einen Touchscreen, dort gibt es sonst keinen Ruhebildschirm. */
+        @Volatile var onTouchForTest = false
+    }
 }
 
 /** Nach so langer Zeit ohne Taste erscheint der Ruhebildschirm. */
@@ -72,16 +78,22 @@ fun AmbientScreen(idle: Idle) {
     val container = LocalContainer.current
     val settings by container.settings.settings.collectAsStateWithLifecycle(initialValue = null)
     val enabled = settings?.ambient == true
-    LaunchedEffect(enabled, idle.showing) {
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(enabled, idle.showing, lifecycle) {
         if (!enabled) { idle.showing = false; return@LaunchedEffect }
         if (idle.showing) return@LaunchedEffect
-        // Warten, bis [IDLE_MS] lang keine Taste kam; jede Taste dazwischen schiebt das Ende hinaus.
-        while (true) {
-            val left = idle.lastInput + IDLE_MS - android.os.SystemClock.elapsedRealtime()
-            if (left <= 0) break
-            delay(left)
+        // Nur, solange die Menüs vorn sind: Hinter dem Player lief die Zeit weiter, und nach drei Minuten Film ging er dort unsichtbar an.
+        // Mit Zurück sah man ihn dann, bis die Menüs vorn waren („kurz der Sperrbildschirm“, Meldung vom 25.12.), und der Stick baute
+        // die Oberfläche zweimal auf.
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            // Warten, bis [Idle.waitMs] lang keine Taste kam; jede Taste dazwischen schiebt das Ende hinaus.
+            while (true) {
+                val left = idle.lastInput + idle.waitMs - android.os.SystemClock.elapsedRealtime()
+                if (left <= 0) break
+                delay(left)
+            }
+            idle.showing = true
         }
-        idle.showing = true
     }
     if (!idle.showing) return
 

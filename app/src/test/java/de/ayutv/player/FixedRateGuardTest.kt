@@ -126,6 +126,28 @@ class FixedRateGuardTest {
 
     private fun Tv.on50() = FrameRatePolicy.fits(mode.refreshRate, 50f)
 
+    /** Startseite des Geräts: Der Fernseher schaltet sofort um, die App erfährt erst 700 ms später, dass sie nicht mehr vorn ist. */
+    @Test
+    fun leavingTheAppIsNotCounted() {
+        val tv = Tv()
+        tv.open()
+        tv.run(90_000)
+        repeat(2) {
+            tv.jump()
+            tv.run(700)
+            tv.leave()
+            tv.run(20_000)
+            tv.open()
+            tv.run(60_000)
+            assertTrue(tv.on50())
+        }
+        assertEquals("feste Rate nie verlassen", tv.guard.summary(tv.now))
+        // Wirklich verlassen zählt weiter.
+        tv.jump()
+        tv.run(60_000)
+        assertTrue(tv.guard.summary(tv.now), tv.guard.summary(tv.now).startsWith("feste Rate 1× verlassen"))
+    }
+
     @Test
     fun openingTheAppSwitchesOnce() {
         val tv = Tv()

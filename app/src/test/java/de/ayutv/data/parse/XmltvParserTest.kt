@@ -85,4 +85,11 @@ class XmltvParserTest {
         assertEquals(1, calls[0])
         assertEquals(0, runCatching { titles("<html><body>Wartung</body></html>".toByteArray()) }.getOrDefault(emptyList()).size)
     }
+
+    @Test
+    fun charactersEncodedTwiceAreReadable() {
+        val names = listOf("Let&amp;#039;s go", "&amp;quot;Hallo&amp;quot; &amp;amp; Tsch&#252;ss", "Tom &amp; Jerry", "A &amp;#x263A; B", "5 &lt; 6 &amp; &amp;fantasie;")
+        val result = titles(guide(names.size) { names[it] }.toByteArray())
+        assertEquals(listOf("Let's go", "\"Hallo\" & Tschüss", "Tom & Jerry", "A ☺ B", "5 < 6 & &fantasie;"), result)
+    }
 }

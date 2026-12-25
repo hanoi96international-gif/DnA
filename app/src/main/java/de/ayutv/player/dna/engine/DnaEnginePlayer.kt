@@ -665,6 +665,11 @@ class DnaEnginePlayer(
         if (textureSurface != null) dropTextureSurface() else core.detachSurface()
     }
 
+    /** Der Player ist ausgeblendet und schließt gleich, siehe [DnaEngineCore.letGoOfPicture]. */
+    fun letGoOfPicture() {
+        if (textureSurface == null) core.letGoOfPicture()
+    }
+
     /** Eigene Bildfläche erst freigeben, wenn der Decoder nicht mehr hineinschreibt (das geschieht auf dem Bild-Thread). */
     private fun dropTextureSurface() {
         val old = textureSurface ?: return

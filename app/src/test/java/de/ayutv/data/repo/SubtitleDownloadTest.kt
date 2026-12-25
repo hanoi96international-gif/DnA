@@ -36,9 +36,12 @@ class SubtitleDownloadTest {
     private val loaded = ArrayList<Pair<Int, String?>>()
     private var searches = 0
 
+    /** Diese Dateien sind in Wirklichkeit englisch. */
+    private var english = setOf<Int>()
+
     private fun subtitles(id: Int, minutes: Int) = (1..minutes * 6).joinToString("\n") { i ->
         val s = i * 10
-        "$i\n%02d:%02d:%02d,000 --> %02d:%02d:%02d,500\nDatei $id Zeile $i\n".format(s / 3600, s / 60 % 60, s % 60, s / 3600, s / 60 % 60, s % 60)
+        "$i\n%02d:%02d:%02d,000 --> %02d:%02d:%02d,500\nDatei $id Zeile $i${if (id in english) ", this is what you have to do and it is not that bad" else ""}\n".format(s / 3600, s / 60 % 60, s % 60, s / 3600, s / 60 % 60, s % 60)
     }
 
     private val server = Interceptor { chain ->
@@ -173,5 +176,49 @@ class SubtitleDownloadTest {
         assertEquals(1, before)
         assertNull(repo.find("k", film, "Film (2020)", "de", account, info))
         assertEquals("fragt in der Sperrzeit weiter", before, searches)
+    }
+
+    @Test
+    fun filesInAnotherLanguageAreNotTaken() = runBlocking {
+        files = linkedMapOf(1 to 60, 2 to 60, 3 to 60)
+        english = setOf(1, 2)
+        val repo = repository()
+        assertTrue(repo.find("k", film, "Film (2020)", "de", account, info)!!.file.readText().contains("Datei 3 Zeile 1"))
+        assertEquals(listOf(1, 2, 3), loaded.map { it.first })
+        assertNull(repo.mislabelledNote("k", "de"))
+        // Auch die einzige oder letzte nicht: Lieber übersetzt die App die Spur des Films.
+        english = setOf(1, 2, 3)
+        assertNull(repo.find("k2", film, "Film (2020)", "de", account, info))
+        assertTrue(repo.cachedAll("k2").isEmpty())
+        assertEquals("OpenSubtitles: Die Dateien für Deutsch sind falsch eingetragen (in Wirklichkeit Englisch)", repo.mislabelledNote("k2", "de"))
+        // Als Vorlage zum Übersetzen aus dem Englischen taugen sie: dort unter der richtigen Sprache.
+        val template = repo.findSource("k3", film, "Film (2020)", "id", account, info)
+        assertEquals("en", template!!.language)
+    }
+
+    @Test
+    fun anotherLanguageIsNoAlternativeEither() = runBlocking {
+        files = linkedMapOf(1 to 60, 2 to 60, 3 to 60)
+        english = setOf(2)
+        val repo = repository()
+        repo.find("k", film, "Film (2020)", "de", account, info)
+        assertEquals(listOf(3L), repo.downloadAlternatives("k", "de", account, info, 2).map { it.fileId })
+    }
+
+    @Test
+    fun aStoredFileInAnotherLanguageIsReplaced() = runBlocking {
+        files = linkedMapOf(1 to 60, 2 to 60)
+        val repo = repository()
+        repo.find("k", film, "Film (2020)", "de", account, info)
+        repo.find("k2", film, "Film (2020)", "de", account, info)
+        // So lag sie seit 0.74.8 auf dem Gerät: englischer Text unter „Deutsch“.
+        english = setOf(1)
+        repo.cached("k", "de")!!.writeText(subtitles(1, 60))
+        assertTrue(repo.find("k", film, "Film (2020)", "de", account, info)!!.file.readText().contains("Datei 2 Zeile 1"))
+        // Nach dem Update einmal alles durchsehen: Sonst böte das Menü sie weiter an.
+        repo.cached("k", "de")!!.writeText(subtitles(1, 60))
+        repo.purgeOtherLanguages()
+        assertNull(repo.cached("k", "de"))
+        assertNotNull("die richtige bleibt", repo.cached("k2", "de"))
     }
 }

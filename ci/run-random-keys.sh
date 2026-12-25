@@ -41,6 +41,13 @@ adb logcat -d -v time > ci-keys/logcat_quellen.txt 2>&1 || true
 grep -E "AyuQuellen|EPG-Quelle" ci-keys/logcat_quellen.txt | cut -c1-900
 grep -q "^OK (" ci-keys/quellen.txt || { echo "::error::Sender bekommen ein falsches Programm"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/quellen.txt | tail -40; status=1; }
 adb shell am force-stop de.ayutv
+# Ruhebildschirm: nur über den Menüs, nie hinter dem Player (IdleScreenTest).
+adb logcat -c
+timeout 300 adb shell am instrument -w -e class de.ayutv.IdleScreenTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/ruhe.txt
+adb logcat -d -v time > ci-keys/logcat_ruhe.txt 2>&1 || true
+grep -E "AyuRuhe|Seitenwechsel: Player schließt" ci-keys/logcat_ruhe.txt | cut -c1-300
+grep -q "^OK (" ci-keys/ruhe.txt || { echo "::error::Ruhebildschirm kommt hinter dem Player oder gar nicht"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/ruhe.txt | tail -40; status=1; }
+adb shell am force-stop de.ayutv
 # Bildausgabe mitschreiben: Steht sie, liest der Test dort den Grund ab (RandomKeysTest.lookAtDisplay).
 adb root > /dev/null 2>&1 && adb wait-for-device
 adb shell atrace --async_start -c -b 4096 gfx view
