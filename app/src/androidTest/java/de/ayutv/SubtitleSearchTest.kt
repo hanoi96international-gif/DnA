@@ -170,7 +170,10 @@ class SubtitleSearchTest {
         // Der Film hat eine eigene englische Spur. Schon vor der ersten gesprochenen Zeile (20 s) muss die Lage für den ganzen Film stehen.
         for (file in listOf("versatz", "schnitt")) {
             val ms = play("spur-$file", "gesprochen_spur.mkv", listOf(file), 60_000) { scenario ->
-                assertTrue("Nicht der ganze Film ausgerichtet", scenario.read { it.alignedLines } >= truth.size * 8 / 10)
+                // Der Gesamtversatz steht zuerst, der Abgleich Zeile für Zeile einen Augenblick später (zusammen vor der ersten Zeile).
+                assertTrue("Nicht der ganze Film ausgerichtet", waitFor(5_000) { scenario.read { it.alignedLines } >= truth.size * 8 / 10 })
+                Log.i(TAG, "spur-$file: ${scenario.read { it.alignedLines }} Zeilen zugeordnet, Film bei ${scenario.read { it.player?.currentPosition }} ms")
+                assertTrue("Ausgerichtet erst nach der ersten Zeile", scenario.read { it.player?.currentPosition ?: 0L } < 20_000)
             }
             assertTrue("$file: erst nach $ms ms", ms < 15_000)
         }
