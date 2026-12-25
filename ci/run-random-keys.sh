@@ -27,6 +27,13 @@ adb logcat -d -v time > ci-keys/logcat_frueh.txt 2>&1 || true
 grep -E "AyuFrueh" ci-keys/logcat_frueh.txt | cut -c1-400
 grep -q "^OK (" ci-keys/frueh.txt || { echo "::error::Tasten gleich nach dem Start gehen ins Leere"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/frueh.txt | tail -40; status=1; }
 adb shell am force-stop de.ayutv
+# Neue Seiten und Favoriten, während der TV-Guide eingelesen wird (ImportWaitTest).
+adb logcat -c
+timeout 600 adb shell am instrument -w -e class de.ayutv.ImportWaitTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/warten.txt
+adb logcat -d -v time > ci-keys/logcat_warten.txt 2>&1 || true
+grep -E "AyuWarten|unable to grant|EPG-Quelle" ci-keys/logcat_warten.txt | cut -c1-400
+grep -q "^OK (" ci-keys/warten.txt || { echo "::error::App wartet, während der TV-Guide eingelesen wird"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/warten.txt | tail -40; status=1; }
+adb shell am force-stop de.ayutv
 # Jeder Lauf beginnt mit der App frisch gestartet, aber mit dem Stand (Einstellungen, Verlauf) des vorigen.
 for run in "1" "2 -e schwach 1" "3" "4 -e schwach 1"; do
   seed=${run%% *}

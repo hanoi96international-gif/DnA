@@ -150,7 +150,8 @@ class PlayerActivity : ComponentActivity() {
     var listTitle by mutableStateOf(""); private set
     var current by mutableStateOf<ChannelEntity?>(null); private set
     var nowNext by mutableStateOf<List<ProgrammeEntity>>(emptyList()); private set
-    var nowPlayingMap by mutableStateOf<Map<String, ProgrammeEntity>>(emptyMap()); private set
+    /** Laufende Sendung je Kennung; mit null eingetragen = gelesen, aber gerade nichts im TV-Guide. */
+    var nowPlayingMap by mutableStateOf<Map<String, ProgrammeEntity?>>(emptyMap()); private set
     var numberInput by mutableStateOf(""); private set
     var message by mutableStateOf<String?>(null); private set
     var buffering by mutableStateOf(true); private set
@@ -2241,11 +2242,11 @@ class PlayerActivity : ComponentActivity() {
     }
 
     /** Laufende Sendungen; die Texte rund um den laufenden Sender (dort öffnet sich die Liste) sind schon fertig. */
-    private suspend fun nowPlayingOf(list: List<ChannelEntity>): Map<String, ProgrammeEntity> {
+    private suspend fun nowPlayingOf(list: List<ChannelEntity>): Map<String, ProgrammeEntity?> {
         val running = container.content.nowPlaying(list)
         val at = list.indexOfFirst { it.key == current?.key }.coerceAtLeast(0)
         de.ayutv.data.parse.ProgrammeLabels.prepare(list.subList((at - 8).coerceAtLeast(0), (at + 16).coerceAtMost(list.size)).mapNotNull { running[it.epgId] })
-        return running
+        return withContext(Dispatchers.Default) { list.mapNotNull { it.epgId }.associateWith { running[it] } }
     }
 
     fun openChannelList() {

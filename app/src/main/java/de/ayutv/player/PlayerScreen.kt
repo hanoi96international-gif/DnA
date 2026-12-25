@@ -29,6 +29,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.scrollBy
 import kotlin.math.abs
 import de.ayutv.ui.components.isTouchDevice
 import de.ayutv.ui.components.usingTouch
@@ -62,6 +63,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -859,6 +861,26 @@ private fun ChannelListOverlay(activity: PlayerActivity) {
     val focusRequester = remember { FocusRequester() }
     var inList by remember { mutableStateOf(false) }
     val touchOnly = usingTouch && !isTvDevice
+    // Wo die Markierung steht (vor der ersten Markierung und auf dem Handy: der laufende Sender).
+    val focusedKey = remember(channels) { arrayOfNulls<String>(1) }
+
+    // Kommt das laufende Programm, werden Zeilen höher: Am Ende der Liste rutschte der markierte Sender dabei unten aus dem Bild –
+    // die Liste ging auf, und kein Sender war markiert (Test 25.12.). Bewegt sich die Liste gerade, folgt sie der Markierung selbst.
+    LaunchedEffect(activity.nowPlayingMap, channels) {
+        if (channels.isEmpty()) return@LaunchedEffect
+        repeat(2) { withFrameNanos {} }
+        if (activity.groupMode || listState.isScrollInProgress) return@LaunchedEffect
+        // Auf dem Handy schon selbst geblättert: dort bleiben.
+        if (touchOnly && (listState.lastScrolledForward || listState.lastScrolledBackward)) return@LaunchedEffect
+        val index = focusedKey[0]?.let { key -> channels.indexOfFirst { it.key == key }.takeIf { it >= 0 } } ?: currentIndex
+        val view = listState.layoutInfo
+        val row = view.visibleItemsInfo.firstOrNull { it.index == index }
+        when {
+            row == null -> listState.scrollToItem((index - 4).coerceAtLeast(0))
+            row.offset < view.viewportStartOffset -> listState.scrollBy((row.offset - view.viewportStartOffset).toFloat())
+            row.offset + row.size > view.viewportEndOffset -> listState.scrollBy((row.offset + row.size - view.viewportEndOffset).toFloat())
+        }
+    }
 
     Column(
         Modifier.onFocusChanged { inList = it.hasFocus }
@@ -909,6 +931,8 @@ private fun ChannelListOverlay(activity: PlayerActivity) {
                 ChannelListItem(
                     channel = channel,
                     now = channel.epgId?.let { activity.nowPlayingMap[it] },
+                    awaitsNow = !channel.epgId.isNullOrEmpty() && channel.epgId !in activity.nowPlayingMap,
+                    onFocused = { focusedKey[0] = channel.key },
                     selected = channel.key == activity.current?.key,
                     modifier = Modifier.padding(horizontal = 12.dp)
                         .then(if (index == currentIndex) Modifier.focusRequester(focusRequester) else Modifier),

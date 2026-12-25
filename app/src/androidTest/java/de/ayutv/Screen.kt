@@ -21,6 +21,9 @@ internal fun Instrumentation.focusedText(): String {
         return node.takeIf { it.isFocused && area.width() < screen * 9 / 10 }
     }
     waitForIdleSync()
+    // Neu setzen leert, was sich die Testseite von der Oberfläche gemerkt hat: Compose meldet ihr Änderungen nicht (sie zählt dort
+    // nicht als Bedienungshilfe). Nach ▲ kam sonst sekundenlang noch der vorige Sender zurück (Versuch 25.12.).
+    uiAutomation.serviceInfo = uiAutomation.serviceInfo
     val root = uiAutomation.rootInActiveWindow ?: return ""
     val node = focused(root) ?: return ""
     return LinkedHashSet<String>().also { texts(node, it) }.joinToString(" ").take(80)

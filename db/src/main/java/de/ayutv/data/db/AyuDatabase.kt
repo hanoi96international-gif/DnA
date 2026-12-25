@@ -70,8 +70,21 @@ abstract class AyuDatabase : RoomDatabase() {
         launch { keep(60_000, "history") }
     }
 
+    /**
+     * Beobachtet alles, was Seiten anzeigen, solange die App läuft. Öffnet sich sonst eine Seite, deren Tabelle gerade niemand
+     * beobachtet, richtet Room die Beobachtung erst ein – mit einem Schreibzugriff. Trägt gerade ein Abgleich Sender oder Filme
+     * ein, wartet die Seite auf dessen Ende und bleibt so lange leer.
+     */
+    suspend fun keepObserved() = invalidationTracker.createFlow(*OBSERVED, emitInitialState = false).collect {}
+
     companion object {
         const val VERSION = 5
+
+        /** Alle Tabellen außer dem Programm: Das beobachtet keine Seite, und es bekommt beim Einlesen Zehntausende Zeilen. */
+        private val OBSERVED = arrayOf(
+            "playlists", "channels", "vod", "series", "favorites", "history", "hidden_groups", "locked_groups",
+            "custom_groups", "custom_group_items", "group_order",
+        )
 
         /** 1 → 2: Playlists ein-/ausschaltbar. Views neu anlegen, damit sie ausgeschaltete Playlists ausblenden. */
         val MIGRATION_1_2 = object : Migration(1, 2) {
