@@ -236,6 +236,10 @@ class SpeechActivity(maxMinutes: Int = 300, private val detector: (() -> SpeechN
         synchronized(this) { return level.copyOfRange(from, to) }
     }
 
+    /** Ist der Ton an dieser Stelle des Films schon ausgewertet? */
+    @Synchronized
+    fun heardAt(ms: Long): Boolean = (ms / 100).let { it in 0 until bins && !level[it.toInt()].isNaN() }
+
     /** Wie viele Sekunden Ton insgesamt ausgewertet sind. */
     fun seconds(): Int = heardBins / 10
 
@@ -387,6 +391,10 @@ object SpeechSync {
      * erkannt, weil sie als ausgerichtet galt.
      */
     fun confirmed(percent: Int?): Boolean = percent != null && percent >= MIN_MATCH_PERCENT
+
+    /** Treffer an dieser Stelle, der ohne weitere Prüfung gelten darf: nicht fraglich oder durch die Satzanfänge bestätigt. */
+    fun trusted(local: Local, cues: List<Pair<Long, Long>>): SubtitleSync.Fit? =
+        local.fit?.takeIf { !suspect(it.timing) || confirmed(matchPercent(local.signal, cues, it.timing)) }
 
     /** [signal] aus [SpeechActivity.signal], [cues] Start/Ende der geladenen Untertitel (Dateizeit, ms). */
     fun estimate(signal: SpeechSignal, cues: List<Pair<Long, Long>>): SubtitleSync.Fit? = estimate(signal, cues, evaluate(signal, cues))
@@ -667,6 +675,19 @@ object SpeechSync {
     }
 
     /**
+     * Wie oben, mit denselben Bedingungen wie für die geladene Datei allein: Eine fragliche Lage ([suspect]) gilt nur, wenn auch die
+     * Satzanfänge passen, und ohne weitere Datei zum Vergleich liegt keine „vorn“. Gerätetest 25.12.: Die Datei eines anderen Films
+     * wurde bei −188 s mit anderer Bildrate übernommen (Güte 5,9), bevor die passende überhaupt geladen war.
+     */
+    fun pickBest(signal: SpeechSignal, files: List<List<Pair<Long, Long>>>, evaluations: List<Evaluation?>): Int? {
+        if (files.size < 2 || files.size != evaluations.size) return null
+        return pickBest(evaluations)?.takeIf { best ->
+            val timing = evaluations[best]!!.timing
+            !suspect(timing) || confirmed(matchPercent(signal, files[best], timing))
+        }
+    }
+
+    /**
      * Keine Datei liegt vor allen anderen ([pickBest]), aber eine passt für sich eindeutig – mit derselben Grenze, mit der
      * eine geladene Datei übernommen wird ([estimate], fragliche Lagen nur mit [confirmed]). Mehrere Dateien desselben Films
      * liegen am Ton gleich gut und nahmen sich in [pickBest] gegenseitig den Vorsprung: Kurzbericht 22.12.: vier Runden „keine
@@ -894,6 +915,32 @@ object SpeechRecheck {
             return if (before != null && abs(before - offMs) <= HASH_SAME_MS) Verdict.WRONG else Verdict.OPEN
         }
     }
+
+    /**
+     * Hält eine am Ton gefundene Lage auch mit mehr Ton? Die Datei eines anderen Films kann mit einer Dreiviertelminute Ton zufällig
+     * passen. Früher galt sie danach für den ganzen Film als ausgerichtet, und keine andere Datei wurde mehr versucht.
+     */
+    class Doubt {
+        private var rounds = 0
+
+        /** Eine Runde: [confirmed] = der Ton zeigt gerade eine eindeutige Lage, [percent] = so gut passt die jetzige. true = verwerfen. */
+        fun judge(timing: SubtitleTiming, confirmed: Boolean, percent: Int?, seconds: Int): Boolean {
+            val suspect = SpeechSync.suspect(timing)
+            if (confirmed || percent != null && percent >= if (suspect) SpeechSync.MIN_MATCH_PERCENT else NEAR_DOUBT_PERCENT) {
+                rounds = 0
+                return false
+            }
+            if (percent == null || seconds < if (suspect) SUSPECT_DOUBT_SECONDS else NEAR_DOUBT_SECONDS) return false
+            return ++rounds >= if (suspect) SUSPECT_DOUBT_ROUNDS else NEAR_DOUBT_ROUNDS
+        }
+    }
+
+    private const val SUSPECT_DOUBT_SECONDS = 90
+    private const val SUSPECT_DOUBT_ROUNDS = 2
+    /** Nahe Lagen sind viel seltener falsch: Dort braucht es mehr Ton, mehr Runden und eine klar schlechtere Übereinstimmung. */
+    private const val NEAR_DOUBT_SECONDS = 240
+    private const val NEAR_DOUBT_ROUNDS = 4
+    private const val NEAR_DOUBT_PERCENT = 35
 
     /** Sicher genug für die [HashCheck] (gemessen: fremde Dateien höchstens 5,6). */
     private const val HASH_VOTES = 60

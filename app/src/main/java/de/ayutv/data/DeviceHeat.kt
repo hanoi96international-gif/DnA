@@ -11,29 +11,38 @@ import android.os.PowerManager
 class DeviceHeat {
     private var manager: PowerManager? = null
     private var listener: PowerManager.OnThermalStatusChangedListener? = null
+    @Volatile private var onChange: ((level: Int, text: String) -> Unit)? = null
     @Volatile private var last = 0
     /** Drosselt das System gerade? Dann ruht, was nicht zum Abspielen gehört. */
     val hot: Boolean get() = last >= HOT
 
-    /** Meldet jede Änderung (auf dem Hauptthread), beim Start nur, wenn das Gerät schon warm ist. */
+    /**
+     * Meldet jede Änderung (auf dem Hauptthread), beim Start nur, wenn das Gerät schon warm ist.
+     *
+     * Android gibt den angemeldeten Empfänger auch nach dem Abmelden erst frei, wenn der Systemdienst selbst aufräumt. Er darf
+     * deshalb weder die Seite noch [onChange] festhalten: Sonst blieb jeder geschlossene Player so lange ganz im Speicher.
+     */
     fun start(context: Context, onChange: (level: Int, text: String) -> Unit) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || listener != null) return
-        val power = context.getSystemService(PowerManager::class.java) ?: return
+        val app = context.applicationContext
+        val power = app.getSystemService(PowerManager::class.java) ?: return
         val l = PowerManager.OnThermalStatusChangedListener { level ->
             if (level != last) {
                 last = level
-                onChange(level, label(level))
+                this.onChange?.invoke(level, label(level))
             }
         }
+        this.onChange = onChange
         // Manche Geräte bieten das nicht an: dann eben ohne.
         runCatching {
-            power.addThermalStatusListener(context.mainExecutor, l)
+            power.addThermalStatusListener(app.mainExecutor, l)
             manager = power
             listener = l
         }
     }
 
     fun stop() {
+        onChange = null
         val l = listener ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) runCatching { manager?.removeThermalStatusListener(l) }
         listener = null

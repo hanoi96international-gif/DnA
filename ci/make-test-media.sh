@@ -217,3 +217,6 @@ with gzip.open("epg_big.xml.gz", "wt") as f:
     f.write("\n".join(out))
 PY
 ls -la playlist_big.m3u epg_big.xml.gz
+
+# Film mit gesprochener Sprache für den Untertitel-Test (SubtitleSearchTest). espeak-ng installiert der Aufrufer, wenn er ihn braucht.
+if command -v espeak-ng > /dev/null; then python3 "$here/make-spoken.py" 600; fi

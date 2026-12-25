@@ -28,6 +28,8 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
         fun alive(gen: Int): Boolean
         fun onPrepared(durationUs: Long, seekable: Boolean, live: Boolean)
         fun onTracks(tracks: List<Track>)
+        /** Film: Einblendungen seiner Untertitelspuren laut Verzeichnis der Datei, gleich beim Öffnen. */
+        fun onTextIndex(texts: List<TextIndex>) {}
         /** Probe in Medienzeit. */
         fun onSample(sample: Sample, gen: Int)
         fun onEnded(gen: Int)
@@ -308,6 +310,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
     }
 
     private fun Session.readContainer(gen: Int, startUs: Long, first: Boolean) {
+        var announced = container != null
         try {
             var demuxer = container
             if (demuxer == null) {
@@ -325,17 +328,36 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 val remote = byteSource as? HttpByteSource
                 remote?.skipLimit = HEADER_SKIP_LIMIT
                 val info = try { demuxer.init() } finally { remote?.skipLimit = Long.MAX_VALUE }
-                val canJump = info.seekable && remote?.rangeSupported != false
+                var canJump = info.seekable && remote?.rangeSupported != false
                 if (!sink.alive(gen)) return
                 container = demuxer
                 durationUs = info.durationUs
-                seekable = canJump
                 live = false
                 sink.onTracks(info.tracks)
-                sink.onPrepared(info.durationUs, canJump, false)
-                if (startUs > 0) {
-                    if (canJump) demuxer.seek(startUs) else sink.onInfo("Server kann nicht springen – Film beginnt von vorn")
+                if (info.texts.isNotEmpty()) sink.onTextIndex(info.texts)
+                var resumed: Sample? = null
+                if (startUs > 0 && canJump) {
+                    demuxer.seek(startUs)
+                    // Stand das Verzeichnis vorn, zeigt erst dieser Sprung, ob der Server ihn kann. Sonst lüde die App den Film bis
+                    // zur gemerkten Stelle ganz herunter, bevor sie anfängt.
+                    if (remote != null && !remote.rangeConfirmed) {
+                        remote.skipLimit = HEADER_SKIP_LIMIT
+                        try {
+                            resumed = demuxer.read()
+                        } catch (_: HttpByteSource.NoRangeException) {
+                            canJump = false
+                            demuxer.seek(0)
+                        } finally {
+                            remote.skipLimit = Long.MAX_VALUE
+                        }
+                        if (!sink.alive(gen)) return
+                    }
                 }
+                seekable = canJump
+                sink.onPrepared(info.durationUs, canJump, false)
+                announced = true
+                if (startUs > 0 && !canJump) sink.onInfo(STARTS_OVER)
+                resumed?.let { sink.onSample(it, gen) }
             } else {
                 demuxer.seek(startUs)
             }
@@ -359,6 +381,9 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 // Früher galt das als Ende des Films: Er schloss sich mittendrin bzw. die nächste Folge begann.
                 else -> sink.onBroken("Verbindung zum Film abgebrochen (${e.message})", gen)
             }
+        } finally {
+            // Unterbrochen, bevor der Film gemeldet war (gespult, neu gestartet): Der nächste Anlauf meldet ihn.
+            if (!announced) container = null
         }
     }
 
@@ -367,16 +392,21 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
             val source = openByteSource()
             val reader = SourceReader(source)
             if (tsFileBaseUs == Long.MIN_VALUE) {
-                val (firstUs, lastUs) = tsTimes(reader)
+                // Die Dauer steht nur am Dateiende. Kann der Server nicht springen, lüde die App dafür den ganzen Film, bevor er
+                // anfängt: dann lieber ohne Dauer und ohne Spulen sofort loslegen.
+                val remote = source as? HttpByteSource
+                remote?.skipLimit = TS_END_SKIP_LIMIT
+                val (firstUs, lastUs) = try { tsTimes(reader) } finally { remote?.skipLimit = Long.MAX_VALUE }
                 if (!sink.alive(gen)) return
                 tsFileBaseUs = firstUs
                 durationUs = if (lastUs > firstUs) lastUs - firstUs else -1
-                seekable = source.length > 0 && durationUs > 0
+                seekable = source.length > 0 && durationUs > 0 && remote?.rangeSupported != false
                 live = false
                 sink.onPrepared(durationUs, seekable, false)
+                if (startUs > 0 && !seekable) sink.onInfo(STARTS_OVER)
             }
             val length = source.length
-            val startByte = if (startUs > 0 && durationUs > 0 && length > 0) {
+            val startByte = if (startUs > 0 && seekable && length > 0) {
                 ((length * (startUs.toDouble() / durationUs)).toLong() / 188) * 188
             } else 0L
             reader.seek(startByte)
@@ -435,7 +465,14 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
         val length = reader.length
         if (length > 4 * 1024 * 1024) {
             lastUs = Long.MIN_VALUE
-            scan(((length - 3 * 1024 * 1024) / 188) * 188, 3 * 1024 * 1024, keepFirst = false)
+            try {
+                scan(((length - 3 * 1024 * 1024) / 188) * 188, 3 * 1024 * 1024, keepFirst = false)
+            } catch (_: HttpByteSource.NoRangeException) {
+                // Dauer unbekannt.
+            } catch (e: HttpByteSource.FinalHttpException) {
+                // Nur das Ende gibt es dort nicht (Datei unvollständig): Der Anfang läuft trotzdem.
+                DnaLog.i(TAG, "TS-Datei: Ende nicht lesbar (${e.message}) – Dauer unbekannt")
+            }
         }
         return (if (firstUs == Long.MIN_VALUE) 0 else firstUs) to lastUs
     }
@@ -565,6 +602,9 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
         private val GONE = listOf("HTTP 404", "HTTP 410")
         /** Kopf einer Datei lesen: kann der Server nicht springen, höchstens so weit überlesen (Anfang größer Kopfdaten). */
         private const val HEADER_SKIP_LIMIT = 32L * 1024 * 1024
+        /** Nur für die Dauer einer TS-Datei: kleine Dateien ruhig überlesen, sonst ohne Dauer anfangen. */
+        private const val TS_END_SKIP_LIMIT = 4L * 1024 * 1024
+        private const val STARTS_OVER = "Server kann nicht springen – Film beginnt von vorn"
         private const val REACH_MARGIN_US = 8_000_000L
         private val WINDOWS_PATH = Regex("""[A-Za-z]:[\\/]""")
     }

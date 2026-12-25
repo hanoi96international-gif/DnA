@@ -107,16 +107,26 @@ class DnaEnginePlayer(
     private fun audioFormat(sample: Sample): Format {
         val key = sample.track to sample.audio
         lastAudioFormat?.let { if (lastAudioKey == key) return it }
-        val a = sample.track
-        val info = sample.audio
-        val csd = if (a.codec == Codec.AAC_ADTS || a.codec == Codec.AAC_LATM) listOfNotNull(info?.config) else a.csd.ifEmpty { listOfNotNull(info?.config) }
-        val format = Format.Builder().setId("$AUDIO_PREFIX${a.id}").setSampleMimeType(DnaEngineCore.mimeFor(a.codec, DnaEngineCore.mpegLayer(a.codec, sample.data)))
-            .setSampleRate(info?.sampleRate?.takeIf { it > 0 } ?: a.sampleRate.takeIf { it > 0 } ?: 48_000)
-            .setChannelCount(info?.channels?.takeIf { it > 0 } ?: a.channels.takeIf { it > 0 } ?: 2)
-            .setInitializationData(csd).setLanguage(a.language).build()
+        val format = buildAudioFormat(sample)
         lastAudioKey = key
         lastAudioFormat = format
         return format
+    }
+
+    /** Der schon geladene Ton, im selben Format wie über [audioSink]. Der Zwischenspeicher von [audioFormat] gehört dem Lade-Thread. */
+    fun bufferedAudio(): List<de.ayutv.player.AudioAhead.Loaded> {
+        val formats = HashMap<Any, Format>()
+        return core.bufferedAudio().map { s -> de.ayutv.player.AudioAhead.Loaded(formats.getOrPut(s.track to s.audio) { buildAudioFormat(s) }, s.timeUs, s.data) }
+    }
+
+    private fun buildAudioFormat(sample: Sample): Format {
+        val a = sample.track
+        val info = sample.audio
+        val csd = if (a.codec == Codec.AAC_ADTS || a.codec == Codec.AAC_LATM) listOfNotNull(info?.config) else a.csd.ifEmpty { listOfNotNull(info?.config) }
+        return Format.Builder().setId("$AUDIO_PREFIX${a.id}").setSampleMimeType(DnaEngineCore.mimeFor(a.codec, DnaEngineCore.mpegLayer(a.codec, sample.data)))
+            .setSampleRate(info?.sampleRate?.takeIf { it > 0 } ?: a.sampleRate.takeIf { it > 0 } ?: 48_000)
+            .setChannelCount(info?.channels?.takeIf { it > 0 } ?: a.channels.takeIf { it > 0 } ?: 2)
+            .setInitializationData(csd).setLanguage(a.language).build()
     }
 
     /** Name des laufenden Ton-Decoders. */
@@ -140,6 +150,8 @@ class DnaEnginePlayer(
 
     /** Eingebettete Untertitel für die App (Übersetzung mit Vorlauf): Format der Spur, Zeit, Dauer, Einblendungen. */
     var textSink: ((format: Format, timeUs: Long, durationUs: Long, cues: List<Cue>) -> Unit)? = null
+    /** Einblendungen einer eingebetteten Spur im ganzen Film, gleich beim Öffnen (siehe [TextIndex]). */
+    var textIndexSink: ((format: Format, startsUs: LongArray, sure: Boolean) -> Unit)? = null
 
     private val core: DnaEngineCore = DnaEngineCore(http, object : DnaEngineCore.Listener {
         override fun onPrepared(durationUs: Long, seekable: Boolean, live: Boolean) = onMain {
@@ -178,6 +190,17 @@ class DnaEnginePlayer(
         }
 
         override fun onText(sample: Sample) = handleText(sample)
+
+        override fun onTextIndex(texts: List<TextIndex>) {
+            val token = streamToken
+            main.post {
+                if (released || token != streamToken) return@post
+                for (text in texts) {
+                    DnaLog.i("DnaEngine", "Untertitelspur ${text.track.id} (${text.track.language ?: "?"}): ${text.startsUs.size} Einblendungen laut Verzeichnis${if (text.sure) "" else " (erschlossen)"}")
+                    textIndexSink?.invoke(textFormat(text.track), text.startsUs, text.sure)
+                }
+            }
+        }
 
         override fun onEnded() = onMain {
             if (!live) playbackState = Player.STATE_ENDED
@@ -392,6 +415,9 @@ class DnaEnginePlayer(
 
     // ---------------------------------------------------------------- Zustand
 
+    /** Stelle im zuletzt gemeldeten Zustand (siehe [ReportedPosition]). */
+    private var position = ReportedPosition { core.positionUs / 1000 }
+
     override fun getState(): State {
         val builder = State.Builder()
             .setAvailableCommands(COMMANDS)
@@ -405,6 +431,7 @@ class DnaEnginePlayer(
             .setCurrentCues(cues)
             .setNewlyRenderedFirstFrame(firstFrame.also { firstFrame = false })
         val current = item
+        val at = position
         if (current != null) {
             builder.setPlaylist(
                 listOf(
@@ -416,7 +443,7 @@ class DnaEnginePlayer(
                 ),
             )
                 .setCurrentMediaItemIndex(0)
-                .setContentPositionMs { core.positionUs / 1000 }
+                .setContentPositionMs { at.get() }
                 .setContentBufferedPositionMs { (core.positionUs + core.bufferedUs) / 1000 }
                 .setTotalBufferedDurationMs { core.bufferedUs / 1000 }
         }
@@ -533,6 +560,8 @@ class DnaEnginePlayer(
     /** Film: an die Stelle springen. Live: „an den Rand“ = ab dem Neuesten lesen (Zeitversatz-Speicher bzw. Anbieter neu). */
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
         if (item == null) return Futures.immediateVoidFuture()
+        position.leave()
+        position = ReportedPosition { core.positionUs / 1000 }
         if (playbackState == Player.STATE_IDLE) {
             // Angehalten (nach stop() oder Fehler): Die Stelle gilt für das nächste prepare().
             if (!live && positionMs != C.TIME_UNSET) startPositionMs = positionMs.coerceAtLeast(0)

@@ -22,6 +22,8 @@ object SubtitleSync {
 
     const val MIN_REFERENCES = 6
     private const val WINDOW_MS = 90_000L
+    private const val MANY_REFERENCES = 100
+    private const val WIDE_WINDOW_MS = 300_000L
     private const val BIN_MS = 100L
     private const val MATCH_MS = 250L
     private val RATIOS = listOf(1.0, 25.0 / 23.976, 23.976 / 25.0, 24.0 / 23.976, 23.976 / 24.0, 25.0 / 24.0, 24.0 / 25.0)
@@ -56,12 +58,23 @@ object SubtitleSync {
         // 24 ↔ 23,976 fps verschiebt erst nach vielen Minuten merklich: nur mit genug Film dazwischen prüfen.
         val span = references.max() - references.min()
         val ratios = RATIOS.filter { abs(it - 1.0) > 0.01 || it == 1.0 || span > 20 * 60_000L }
+        // Viele Einblendungen (Verzeichnis des ganzen Films): Dann ist auch ein größerer Versatz eindeutig.
+        val windowMs = if (references.size >= MANY_REFERENCES) WIDE_WINDOW_MS else WINDOW_MS
+        val half = (windowMs / BIN_MS).toInt() + 2
         val candidates = ratios.mapNotNull { ratio ->
-            val bins = votes(references, sorted, ratio)
-            val top = bins.keys.maxByOrNull { score(bins, it) } ?: return@mapNotNull null
+            val bins = votes(references, sorted, ratio, windowMs, half)
+            // Bei gleicher Summe das Fach mit mehr eigenen Stimmen.
+            var top = -1
+            for (bin in 1 until bins.size - 1) {
+                if (bins[bin] == 0) continue
+                val more = if (top < 0) 1 else score(bins, bin) - score(bins, top)
+                if (more > 0 || more == 0 && bins[bin] > bins[top]) top = bin
+            }
+            if (top < 0) return@mapNotNull null
             // Zweitbester Versatz derselben Bildrate, mindestens 1 s entfernt: Maß für Eindeutigkeit.
-            val second = bins.keys.filter { abs(it - top) * BIN_MS > 1_000 }.maxOfOrNull { score(bins, it) } ?: 0
-            Candidate(ratio, top, score(bins, top), second)
+            var second = 0
+            for (bin in 1 until bins.size - 1) if (bins[bin] > 0 && abs(bin - top) * BIN_MS > 1_000) second = maxOf(second, score(bins, bin))
+            Candidate(ratio, (top - half).toLong(), score(bins, top), second)
         }
         // Bildratenkorrektur nur, wenn sie klar mehr erklärt als "gleiche Bildrate".
         var winner = candidates.firstOrNull() ?: return null
@@ -80,17 +93,21 @@ object SubtitleSync {
 
     private class Candidate(val ratio: Double, val bin: Long, val score: Int, val second: Int)
 
-    /** Stimmen je 100-ms-Fach; jede Einblendung zählt pro Fach höchstens einmal. */
-    private fun votes(references: List<Long>, sorted: LongArray, ratio: Double): Map<Long, Int> {
-        val bins = HashMap<Long, Int>()
-        val seen = HashSet<Long>()
+    /**
+     * Stimmen je 100-ms-Fach (Fach i = Versatz (i − [half]) × 100 ms); jede Einblendung zählt pro Fach höchstens einmal. Als Feld:
+     * Mit den Zeiten des ganzen Films kommen mehrere Hunderttausend Stimmen zusammen, das wären lauter eingepackte Zahlen.
+     */
+    private fun votes(references: List<Long>, sorted: LongArray, ratio: Double, windowMs: Long, half: Int): IntArray {
+        val bins = IntArray(2 * half + 1)
         for (r in references) {
-            seen.clear()
-            var i = lowerBound(sorted, ((r - WINDOW_MS) / ratio).toLong())
-            val last = ((r + WINDOW_MS) / ratio).toLong()
+            var i = lowerBound(sorted, ((r - windowMs) / ratio).toLong())
+            val last = ((r + windowMs) / ratio).toLong()
+            // Zeilen aufsteigend, Versätze also absteigend: Gleiche Fächer liegen hintereinander.
+            var previous = -1
             while (i < sorted.size && sorted[i] <= last) {
-                val bin = Math.floorDiv(r - (sorted[i] * ratio).toLong(), BIN_MS)
-                if (seen.add(bin)) bins[bin] = (bins[bin] ?: 0) + 1
+                val bin = Math.floorDiv(r - (sorted[i] * ratio).toLong(), BIN_MS).toInt() + half
+                if (bin != previous && bin > 0 && bin < bins.size - 1) bins[bin]++
+                previous = bin
                 i++
             }
         }
@@ -98,7 +115,7 @@ object SubtitleSync {
     }
 
     /** Drei Fächer (300 ms) zusammen: Einblendungen beginnen nie auf die Millisekunde gleich. */
-    private fun score(bins: Map<Long, Int>, bin: Long) = (bins[bin - 1] ?: 0) + (bins[bin] ?: 0) + (bins[bin + 1] ?: 0)
+    private fun score(bins: IntArray, bin: Int) = bins[bin - 1] + bins[bin] + bins[bin + 1]
 
     private fun nearest(reference: Long, sorted: LongArray, ratio: Double, center: Long): Long? {
         val i = lowerBound(sorted, ((reference - center - MATCH_MS) / ratio).toLong())

@@ -6,12 +6,34 @@ adb wait-for-device
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 status=0
+adb logcat -G 16M
 # Zuerst: Beschädigte Datenbank – die App muss starten, Playlists und Favoriten müssen zurückkommen (DatabaseDamageTest).
 adb logcat -c
 timeout 300 adb shell am instrument -w -e class de.ayutv.DatabaseDamageTest,de.ayutv.GuideDamageTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/schaden.txt
 adb logcat -d -v time > ci-keys/logcat_schaden.txt 2>&1 || true
 grep -E "AyuSchaden" ci-keys/logcat_schaden.txt | cut -c1-500
 grep -q "^OK (" ci-keys/schaden.txt || { echo "::error::Beschädigte Datenbank: App erholt sich nicht"; tail -30 ci-keys/schaden.txt; status=1; }
+# Untertitel aus dem Internet: suchen, laden, an der Spur des Films bzw. am gesprochenen Ton ausrichten (SubtitleSearchTest).
+adb logcat -c
+timeout 1200 adb shell am instrument -w -e class de.ayutv.SubtitleSearchTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/untertitel.txt
+adb logcat -d -v time > ci-keys/logcat_untertitel.txt 2>&1 || true
+grep -E "AyuUntertitel|AyuSubtitles|DnAAudioAhead|Einblendungen laut" ci-keys/logcat_untertitel.txt | cut -c1-600
+grep -q "^OK (" ci-keys/untertitel.txt || { echo "::error::Untertitel werden nicht richtig ausgerichtet"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/untertitel.txt | tail -40; status=1; }
+adb shell am force-stop de.ayutv
+# Tasten gleich nach dem Start eines Senders, während 3000 Sender noch laden (EarlyKeysTest).
+adb logcat -c
+timeout 600 adb shell am instrument -w -e class de.ayutv.EarlyKeysTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/frueh.txt
+adb logcat -d -v time > ci-keys/logcat_frueh.txt 2>&1 || true
+grep -E "AyuFrueh" ci-keys/logcat_frueh.txt | cut -c1-400
+grep -q "^OK (" ci-keys/frueh.txt || { echo "::error::Tasten gleich nach dem Start gehen ins Leere"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/frueh.txt | tail -40; status=1; }
+adb shell am force-stop de.ayutv
+# Neue Seiten und Favoriten, während der TV-Guide eingelesen wird (ImportWaitTest).
+adb logcat -c
+timeout 600 adb shell am instrument -w -e class de.ayutv.ImportWaitTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/warten.txt
+adb logcat -d -v time > ci-keys/logcat_warten.txt 2>&1 || true
+grep -E "AyuWarten|unable to grant|EPG-Quelle" ci-keys/logcat_warten.txt | cut -c1-400
+grep -q "^OK (" ci-keys/warten.txt || { echo "::error::App wartet, während der TV-Guide eingelesen wird"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/warten.txt | tail -40; status=1; }
+adb shell am force-stop de.ayutv
 # Jeder Lauf beginnt mit der App frisch gestartet, aber mit dem Stand (Einstellungen, Verlauf) des vorigen.
 for run in "1" "2 -e schwach 1" "3" "4 -e schwach 1"; do
   seed=${run%% *}
@@ -20,11 +42,29 @@ for run in "1" "2 -e schwach 1" "3" "4 -e schwach 1"; do
   adb logcat -d -v time > "ci-keys/logcat_$seed.txt" 2>&1 || true
   { set +x; } 2>/dev/null
   echo "== Lauf $seed"
-  grep -E "AyuKeys" "ci-keys/logcat_$seed.txt" | cut -c1-400 | tail -40
+  grep -E "AyuKeys" "ci-keys/logcat_$seed.txt" | cut -c1-400 | tail -140
+  if grep -q "accessed on the wrong thread" "ci-keys/logcat_$seed.txt"; then
+    echo "::error::Zufällige Tasten, Lauf $seed: Player im falschen Thread gefragt"
+    grep -B1 -A12 "accessed on the wrong thread" "ci-keys/logcat_$seed.txt" | cut -c1-220 | head -40
+    status=1
+  fi
   if ! grep -q "^OK (" "ci-keys/lauf_$seed.txt"; then
     echo "::error::Zufällige Tasten, Lauf $seed: Absturz oder Hänger"
     tail -20 "ci-keys/lauf_$seed.txt"
     grep -E "AndroidRuntime|ANR in|Fatal signal|DEBUG  " "ci-keys/logcat_$seed.txt" | tail -60
+    # Was das System dazu sagt: Am 24.12. stand der Hauptthread 4 s, weil die Bildausgabe des Emulators keinen Speicher hergab
+    # („dequeueBuffer failed“), und der nächste Lauf bekam nie den Fokus. Ohne diese Zeilen war das nur mühsam zu finden.
+    echo "-- Bildausgabe und Fenster"
+    grep -E "dequeueBuffer|Davey! duration=[0-9]{4,}|Skipped [0-9]{3,} frames|notifyANR|Input event dispatching timed out|SurfaceFlinger" "ci-keys/logcat_$seed.txt" | cut -c1-200 | tail -20
+    # Die zehn Sekunden vor dem Stillstand: welcher Seitenwechsel lief, was tat der Player?
+    stop=$(grep -m1 -nE "AyuKeys.*seit [0-9]+ ms" "ci-keys/logcat_$seed.txt" | cut -d: -f1)
+    [ -n "$stop" ] && head -n "$stop" "ci-keys/logcat_$seed.txt" | grep -vE "OMX|gralloc|goldfish|InputReader|AudioFlinger|APM::|audio.service|ACodec|SurfaceUtils|chatty" | tail -120 | cut -c1-220
+    adb shell dumpsys window | grep -E "mCurrentFocus|mFocusedApp|mFocusedWindow|mTopFullscreen" | head -8
+    adb root > /dev/null 2>&1 && adb wait-for-device
+    for trace in $(adb shell ls -t /data/anr 2>/dev/null | head -1 | tr -d '\r'); do
+      adb pull "/data/anr/$trace" "ci-keys/faeden_$seed.txt" > /dev/null 2>&1
+      grep -E -A14 '^"(main|RenderThread)"' "ci-keys/faeden_$seed.txt" | head -60
+    done
     status=1
   fi
   set -x

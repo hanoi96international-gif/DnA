@@ -1,6 +1,7 @@
 package de.ayutv.player.dna.engine
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -160,6 +161,82 @@ class ContainerDemuxerTest {
                         e is IndexOutOfBoundsException || e is NegativeArraySizeException || e is OutOfMemoryError)
                 }
             }
+        }
+    }
+
+    /** Einblendungen der Spur, wie sie beim Lesen kommen (Proben bis [minBytes] sind Pausen). */
+    private fun Result.shown(track: Track, minBytes: Int) = samples.filter { it.track.id == track.id && it.data.size > minBytes }.map { it.timeUs }
+
+    @Test
+    fun trackWithOnlyAFewSignsCountsAsForced() {
+        // 25 Minuten; die deutsche Spur hat 8 Einblendungen und ist in der Datei nicht gekennzeichnet, die englische ist vollständig.
+        for (name in listOf("schilder.mkv", "schilder.mp4")) {
+            val texts = open(name).init().tracks.filter { it.codec.kind == Kind.TEXT }
+            assertEquals(name, listOf(true, false), texts.map { it.forced })
+            assertEquals(name, listOf("de", "en"), texts.map { it.language?.take(2)?.replace("ge", "de") })
+        }
+        // Kurze Clips sagen nichts, ein ruhiger Film hat trotzdem mehr als eine Zeile in anderthalb Minuten.
+        assertFalse(TextIndex.signsOnly(3, 10 * 60_000_000L))
+        assertFalse(TextIndex.signsOnly(90, 120 * 60_000_000L))
+        assertTrue(TextIndex.signsOnly(80, 120 * 60_000_000L))
+    }
+
+    @Test
+    fun trackNameTellsTheLanguageWhenTheFileDoesNot() {
+        val whole = resource("namen.mkv")
+        fun languages(file: ByteArray) = MkvDemuxer(SourceReader(ArrayByteSource(file), bufferSize = 4096)).init().tracks
+            .filter { it.codec.kind == Kind.TEXT }.map { it.language }
+        assertEquals(listOf("de", "en", "en", null), languages(whole))
+        // Ganz ohne Kürzel gilt nach Matroska Englisch, außer der Name nennt genau eine andere Sprache.
+        val bare = whole.copyOf()
+        for (i in 0 until bare.size - 6) {
+            if (String(bare, i, 6, Charsets.ISO_8859_1) == "\u0022\u00B5\u009D\u0082en") {
+                bare[i] = 0xEC.toByte()
+                bare[i + 1] = 0x84.toByte()
+            }
+        }
+        assertEquals(listOf("de", "de", "en", null), languages(bare))
+        assertEquals("de", languageFromName("GER SDH"))
+        assertEquals("fr", languageFromName("Français [Forced]"))
+        assertEquals(null, languageFromName("Untertitel 1"))
+        assertEquals(null, languageFromName(null))
+    }
+
+    @Test
+    fun indexNamesEveryTextLineOfTheFilm() {
+        for (name in listOf("texts_mkvmerge.mkv", "texts_ffmpeg.mkv", "texts.mp4")) {
+            val r = read(name)
+            val index = r.info.texts.single { it.track.language == "en" || name.endsWith("mp4") }
+            val lines = r.shown(index.track, if (name.endsWith("mp4")) 2 else 0)
+            assertTrue("$name: ${lines.size} Zeilen", lines.size > 30)
+            assertEquals(name, lines, index.startsUs.toList())
+            assertTrue(name, index.sure)
+        }
+    }
+
+    @Test
+    fun indexFindsImageSubtitlesBetweenTheirPauses() {
+        for (name in listOf("texts_mkvmerge.mkv", "texts_ffmpeg.mkv")) {
+            val r = read(name)
+            val index = r.info.texts.single { it.track.codec == Codec.PGS }
+            // Bilder sind groß, das Löschen danach ist winzig.
+            val lines = r.shown(index.track, 60)
+            val right = index.startsUs.count { it in lines }
+            assertTrue("$name: $right von ${index.startsUs.size} richtig, ${lines.size} Einblendungen", index.startsUs.size >= 6 && right * 10 >= index.startsUs.size * 9)
+        }
+    }
+
+    @Test
+    fun seekingStillLandsOnAKeyframe() {
+        // Einträge der Untertitel stehen im selben Verzeichnis, sind aber keine Stellen zum Spulen.
+        for (name in listOf("texts_mkvmerge.mkv", "texts_ffmpeg.mkv")) {
+            val d = open(name)
+            d.init()
+            val at = d.seek(123_000_000)
+            var key: Sample? = null
+            // Davor können im selben Cluster noch Bilder des vorigen Abschnitts stehen.
+            while (key == null) key = (d.read() ?: break).takeIf { it.track.codec.kind == Kind.VIDEO && it.keyframe }
+            assertTrue("$name: Ziel $at, Schlüsselbild ${key?.timeUs}", key!!.timeUs == at && at in 110_000_000..123_000_000)
         }
     }
 }

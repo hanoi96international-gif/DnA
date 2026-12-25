@@ -1,6 +1,7 @@
 package de.ayutv.desktop.player
 
 import de.ayutv.data.parse.Srt
+import de.ayutv.player.ElasticTiming
 import de.ayutv.player.SubtitleTiming
 
 /** SRT-Zeiten lesen und mit einer Ausrichtung ([SubtitleTiming]: Versatz und Bildraten-Faktor) neu schreiben. */
@@ -29,5 +30,16 @@ object SubtitleFiles {
             val end = parseMs(c.end)?.let(timing::toVideo) ?: return@mapNotNull null
             if (end <= 0) null else c.copy(start = formatMs(start), end = formatMs(end))
         },
+    )
+
+    /** Dieselbe Datei, jede Zeile an ihrer eigenen Stelle im Film (Fassung mit fehlenden Szenen). */
+    fun aligned(srt: String, timing: ElasticTiming): String = Srt.write(
+        Srt.parse(srt).mapNotNull { c ->
+            val from = parseMs(c.start) ?: return@mapNotNull null
+            val length = ((parseMs(c.end) ?: from) - from) * timing.ratio
+            val start = timing.toVideo(from)
+            val end = start + length.toLong()
+            if (end <= 0) null else start to c.copy(start = formatMs(start), end = formatMs(end))
+        }.sortedBy { it.first }.map { it.second },
     )
 }

@@ -95,6 +95,7 @@ sourceSets {
             "de/ayutv/player/dna/engine/Media.kt",
             "de/ayutv/player/dna/engine/ByteSource.kt",
             "de/ayutv/player/dna/engine/Container.kt",
+            "de/ayutv/player/dna/engine/TextIndex.kt",
             "de/ayutv/player/dna/engine/MkvDemuxer.kt",
             "de/ayutv/player/dna/engine/Mp4Demuxer.kt",
             "de/ayutv/player/dna/engine/AviDemuxer.kt",
@@ -123,6 +124,7 @@ sourceSets {
             "de/ayutv/player/dna/engine/DvbDecoder.kt",
             "de/ayutv/player/dna/engine/PgsImages.kt",
             "de/ayutv/player/SubtitleSync.kt",
+            "de/ayutv/player/SubtitleAlign.kt",
             "de/ayutv/data/setup/BackupCrypto.kt",
             "de/ayutv/ui/live/BlockMove.kt",
         )

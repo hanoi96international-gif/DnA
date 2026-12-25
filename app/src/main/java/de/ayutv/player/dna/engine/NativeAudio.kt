@@ -39,12 +39,26 @@ internal object NativeAudio {
         // Synchronisiert: Freigeben auf einem Thread, während ein anderer noch dekodiert, gab den Speicher frei, den
         // FFmpeg gerade benutzte (Absturz statt Fehler). So wartet release, und danach liefert decode nur noch null.
         @Synchronized fun decode(data: ByteArray): ByteArray? = if (handle == 0L) null else nativeDecode(handle, data, data.size)
+        /** Wie [decode], aber immer in dasselbe Feld ([Pcm.bytes]): Wer viele Minuten Ton am Stück liest, erzeugt so keinen Speichermüll. */
+        @Synchronized fun decode(data: ByteArray, into: Pcm): Boolean {
+            into.length = if (handle == 0L) 0 else nativeDecodeLength(handle, data, data.size)
+            if (into.length <= 0) return false
+            if (into.bytes.size < into.length) into.bytes = ByteArray(into.length)
+            nativeCopy(handle, into.bytes, into.length)
+            return true
+        }
         val sampleRate: Int @Synchronized get() = if (handle == 0L) 0 else nativeRate(handle)
         val channels: Int @Synchronized get() = if (handle == 0L) 0 else nativeChannels(handle)
         @Synchronized fun release() {
             if (handle != 0L) nativeClose(handle)
             handle = 0
         }
+    }
+
+    /** Dekodierter Ton in einem wiederverwendeten Feld; gültig sind die ersten [length] Bytes. */
+    class Pcm {
+        var bytes = ByteArray(0)
+        var length = 0
     }
 
     fun open(codec: Codec, sampleRate: Int, channels: Int, extra: ByteArray?, mpegLayer: Int = 3): Decoder? {
@@ -57,6 +71,8 @@ internal object NativeAudio {
     @JvmStatic private external fun nativeVersion(): Int
     @JvmStatic private external fun nativeOpen(codec: String, rate: Int, channels: Int, extra: ByteArray?): Long
     @JvmStatic private external fun nativeDecode(handle: Long, data: ByteArray, len: Int): ByteArray?
+    @JvmStatic private external fun nativeDecodeLength(handle: Long, data: ByteArray, len: Int): Int
+    @JvmStatic private external fun nativeCopy(handle: Long, out: ByteArray, len: Int)
     @JvmStatic private external fun nativeRate(handle: Long): Int
     @JvmStatic private external fun nativeChannels(handle: Long): Int
     @JvmStatic private external fun nativeClose(handle: Long)

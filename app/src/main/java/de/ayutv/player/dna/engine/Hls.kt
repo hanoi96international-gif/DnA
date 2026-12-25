@@ -69,7 +69,7 @@ object HlsPlaylist {
                 line.startsWith("#EXT-X-MEDIA:") -> {
                     val a = attributes(line.substringAfter(':'))
                     renditions += Rendition(
-                        a["TYPE"] ?: "", a["GROUP-ID"], a["LANGUAGE"], a["NAME"], a["URI"]?.let { resolve(base, it) }, a["DEFAULT"] == "YES",
+                        a["TYPE"] ?: "", a["GROUP-ID"], a["LANGUAGE"] ?: languageFromName(a["NAME"]), a["NAME"], a["URI"]?.let { resolve(base, it) }, a["DEFAULT"] == "YES",
                         described = a["CHARACTERISTICS"].orEmpty().contains("describes-video"),
                     )
                 }

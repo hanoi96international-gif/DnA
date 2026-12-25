@@ -21,7 +21,7 @@ class SubtitleReferenceTest {
     @get:Rule val folder = TemporaryFolder()
 
     private val film = "http://anbieter.example/movie/u/p/1.mkv"
-    private val settings = AppSettings(openSubtitlesKey = "test")
+    private val settings = AppSettings(openSubtitlesKey = "test", openSubtitlesUser = "ich", openSubtitlesPassword = "x")
     /** Treffer je Sprache per Datei-Hash; „*“ = Suche ohne Sprache. */
     private var hashHits = emptyList<String>()
     private var srt = subtitles(60)
@@ -83,6 +83,17 @@ class SubtitleReferenceTest {
         repo.rejectTimingReference("k")
         assertNull(repository().timingReference("k", film, "id", settings, info))
         assertEquals(before, downloads)
+    }
+
+    @Test
+    fun spendsNoDownloadOnAReferenceWithoutAnAccount() = runBlocking {
+        // Ohne Konto gibt es 5 Dateien am Tag: Die sind für die Untertitel selbst da.
+        hashHits = listOf("en", "es")
+        val repo = repository()
+        repo.prepareHash(film, "test")
+        assertNull(repo.timingReference("k", film, "id", AppSettings(openSubtitlesKey = "test"), info))
+        assertEquals(0, downloads)
+        assertTrue(searches.isEmpty())
     }
 
     @Test

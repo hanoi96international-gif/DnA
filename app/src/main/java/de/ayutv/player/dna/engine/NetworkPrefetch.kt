@@ -13,15 +13,21 @@ import java.io.InterruptedIOException
  * Proxy, kam danach stoßweise, und manche Server trennen Abnehmer, die nicht mitlesen („vom Anbieter beendet“).
  *
  * [capacity] Bytes höchstens; ist der Ring voll, wartet auch der Netz-Thread (nie unbegrenzt Speicher).
+ *
+ * Der Ring beginnt klein und wächst nur, wenn der Leser nicht nachkommt. Bisher war er sofort so groß wie erlaubt, auf dem Fire TV
+ * mit Puffer „Stabil“ 48 MB: Jeder Senderwechsel (auch jedes Zurückspulen im Zwischenspeicher) verlangte 48 MB am Stück, dafür musste
+ * erst aufgeräumt werden, und weil der Strom reihum schrieb, waren nach einer Minute alle 48 MB belegt – für meist unter 1 MB Inhalt.
  */
 class NetworkPrefetch(
     private val source: InputStream,
-    capacity: Int,
+    private val capacity: Int,
     name: String = "dna-net-prefetch",
     /** Bytes für [NetRate] zählen (nur bei einer Verbindung ins Netz, nicht beim Lesen vom Gerät selbst). */
     private val countRate: Boolean = false,
 ) : InputStream() {
-    private val ring = ByteArray(capacity.coerceAtLeast(64 * 1024))
+    private var ring = ByteArray(capacity.coerceIn(MIN_BYTES, START_BYTES))
+    /** Mehr geht nicht: so groß wie erlaubt, oder der Speicher des Geräts gibt nicht mehr her. */
+    private var full = ring.size >= capacity
     private val lock = Object()
     private var readPos = 0L
     private var writePos = 0L
@@ -32,9 +38,34 @@ class NetworkPrefetch(
     /** Bytes, die schon da, aber noch nicht abgeholt sind. */
     val buffered: Int get() = synchronized(lock) { (writePos - readPos).toInt() }
 
+    /** So viel Speicher belegt der Ring gerade. */
+    internal val size: Int get() = synchronized(lock) { ring.size }
+
     private val thread = Thread({ pump() }, name).apply {
         isDaemon = true
         start()
+    }
+
+    /** Der Ring ist voll: doppelt so groß weiter, solange das erlaubt ist. Nur unter [lock]. */
+    private fun grow(): Boolean {
+        if (full) return false
+        val larger = try {
+            ByteArray(minOf(ring.size * 2L, capacity.toLong()).toInt())
+        } catch (e: OutOfMemoryError) {
+            // Kein Fehler des Stroms: Mit dem, was da ist, läuft er weiter.
+            full = true
+            return false
+        }
+        val count = (writePos - readPos).toInt()
+        val at = (readPos % ring.size).toInt()
+        val first = minOf(count, ring.size - at)
+        System.arraycopy(ring, at, larger, 0, first)
+        System.arraycopy(ring, 0, larger, first, count - first)
+        ring = larger
+        readPos = 0
+        writePos = count.toLong()
+        full = ring.size >= capacity
+        return true
     }
 
     private fun pump() {
@@ -47,7 +78,7 @@ class NetworkPrefetch(
                 var done = 0
                 while (done < n && !closed) {
                     synchronized(lock) {
-                        while (!closed && writePos - readPos >= ring.size) lock.wait(50)
+                        while (!closed && writePos - readPos >= ring.size && !grow()) lock.wait(50)
                         if (closed) return@synchronized
                         val free = ring.size - (writePos - readPos).toInt()
                         val at = (writePos % ring.size).toInt()
@@ -101,6 +132,11 @@ class NetworkPrefetch(
             val count = minOf(len, available, ring.size - at)
             System.arraycopy(ring, at, b, off, count)
             readPos += count
+            // Alles abgeholt: vorn weiter, statt nach und nach den ganzen Ring zu belegen.
+            if (readPos == writePos) {
+                readPos = 0
+                writePos = 0
+            }
             lock.notifyAll()
             return count
         }
@@ -113,5 +149,10 @@ class NetworkPrefetch(
         synchronized(lock) { lock.notifyAll() }
         runCatching { source.close() }
         thread.interrupt()
+    }
+
+    private companion object {
+        const val MIN_BYTES = 64 * 1024
+        const val START_BYTES = 1024 * 1024
     }
 }

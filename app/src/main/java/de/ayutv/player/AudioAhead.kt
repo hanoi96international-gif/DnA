@@ -11,8 +11,6 @@ import androidx.media3.common.Format
 import androidx.media3.common.util.MediaFormatUtil
 import androidx.media3.common.util.UnstableApi
 import java.nio.ByteOrder
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 /**
@@ -29,7 +27,7 @@ class AudioAhead(val levels: SpeechActivity) {
     /** Nur Ton aus diesem Abschnitt des Films auswerten (ms). */
     @Volatile var untilMs = Long.MAX_VALUE
 
-    private val queue = LinkedBlockingQueue<Sample>(QUEUE)
+    private val queue = SoundQueue<Sample>(QUEUE_BYTES, QUEUE_ITEMS, { it.timeUs }, { it.data.size })
     @Volatile private var trackId: String? = null
     @Volatile private var generation = 0
     @Volatile private var thread: Thread? = null
@@ -43,8 +41,13 @@ class AudioAhead(val levels: SpeechActivity) {
 
     // Nur unter [decodeLock] benutzt.
     private var codec: MediaCodec? = null
-    /** Eigener Decoder der DNA Engine, wenn das Gerät für das Format keinen hat (DTS, TrueHD, oft auch Dolby). */
+    /** Eigener Decoder der DNA Engine: erste Wahl, siehe [decode]. */
     private var native: de.ayutv.player.dna.engine.NativeAudio.Decoder? = null
+    private val nativePcm = de.ayutv.player.dna.engine.NativeAudio.Pcm()
+    /** Dieses Format hat der eigene Decoder nicht geschafft: dafür den des Geräts nehmen. */
+    private var nativeFailed: String? = null
+    /** Seit dieser Stelle im Film kam aus dem eigenen Decoder kein Ton. */
+    private var silentSinceUs = Long.MIN_VALUE
     private var codecFormat: Format? = null
     private var unsupported: String? = null
     private var expectedUs = Long.MIN_VALUE
@@ -62,12 +65,27 @@ class AudioAhead(val levels: SpeechActivity) {
         return id == key(format)
     }
 
-    /** Vom Lade-Thread des Players: Sample (fertige Bytes) übergeben. Ist der Thread im Rückstand, wird verworfen. */
+    /** Vom Lade-Thread des Players: Sample (fertige Bytes) übergeben. Wartet nie; ist der Thread weit im Rückstand, wird verworfen. */
     fun offer(format: Format, timeUs: Long, data: ByteArray) {
         if (trackId == null) trackId = key(format)
-        // Kurz warten statt verwerfen: Beim weiten Vorausladen (Untertitel-Ausrichtung) kommt der Ton schneller, als er
-        // ausgewertet wird; Lücken kosten dort Treffsicherheit. Der Lade-Thread ist ohnehin weit voraus.
-        if (!queue.offer(Sample(format, timeUs, data), OFFER_WAIT_MS, TimeUnit.MILLISECONDS)) return
+        if (!queue.offer(Sample(format, timeUs, data))) return
+        ensureThread()
+    }
+
+    /** Ein Paket, das der Player schon geladen, aber noch nicht gespielt hat. */
+    class Loaded(val format: Format, val timeUs: Long, val data: ByteArray)
+
+    /**
+     * Beim Einschalten: den schon geladenen Ton zuerst auswerten. Früher zählte nur, was danach gelesen wurde – bei vollem Vorrat
+     * also ein Paket je gespieltem Paket: Die Lage der Untertitel stand erst nach einer Dreiviertelminute fest, obwohl
+     * anderthalb Minuten Ton längst im Speicher lagen. Schon ausgewerteter Ton am Anfang wird übersprungen.
+     */
+    fun catchUp(loaded: List<Loaded>) {
+        val id = trackId ?: loaded.firstOrNull()?.let { key(it.format) } ?: return
+        val fresh = loaded.filter { key(it.format) == id }.dropWhile { levels.heardAt(it.timeUs / 1000) }
+        if (fresh.isEmpty()) return
+        trackId = id
+        queue.catchUp(fresh.map { Sample(it.format, it.timeUs, it.data) })
         ensureThread()
     }
 
@@ -103,7 +121,7 @@ class AudioAhead(val levels: SpeechActivity) {
     private fun loop() {
         try {
             while (!Thread.currentThread().isInterrupted) {
-                val sample = queue.poll(30, TimeUnit.SECONDS) ?: break
+                val sample = queue.take(IDLE_MS) ?: break
                 // Inzwischen ersetzt (release, neuer Thread): nichts mehr anfassen.
                 if (thread !== Thread.currentThread()) break
                 synchronized(decodeLock) {
@@ -111,13 +129,13 @@ class AudioAhead(val levels: SpeechActivity) {
                         seenGeneration = generation
                         closeCodec()
                         unsupported = null
+                        nativeFailed = null
                     }
                     runCatching { decode(sample) }.onFailure {
                         Log.w(TAG, "Ton nicht auswertbar: ${it.message}")
-                        val hadNative = native != null
+                        // Eigener Decoder versagt: der des Geräts; versagt auch der, bleibt es ohne Auswertung.
+                        if (native != null) nativeFailed = sample.format.sampleMimeType else unsupported = sample.format.sampleMimeType
                         closeCodec()
-                        // Decoder des Geräts versagt: einmal der eigene; versagt auch der, bleibt es ohne Auswertung.
-                        if (hadNative || runCatching { openNative(sample.format) }.getOrNull() == null) unsupported = sample.format.sampleMimeType
                     }
                 }
             }
@@ -127,13 +145,21 @@ class AudioAhead(val levels: SpeechActivity) {
         }
     }
 
+    /**
+     * Zuerst mit dem eigenen Decoder (FFmpeg in der App): Er rechnet jedes Paket sofort durch. Der Decoder des Geräts läuft in einem
+     * anderen Prozess und gab den Ton in manchen Testläufen nur so schnell heraus, wie der Film läuft – vier Minuten Ton lagen im
+     * Speicher, die Untertitel saßen trotzdem erst nach 40 s (25.12.). Außerdem belegt die Auswertung so keinen zweiten Decoder
+     * des Geräts neben dem der Wiedergabe.
+     */
     private fun decode(sample: Sample) {
         if (sample.format.sampleMimeType == unsupported) return
-        native?.takeIf { codecFormat?.sampleMimeType == sample.format.sampleMimeType }?.let { return decodeNative(it, sample) }
+        native?.takeIf { codecFormat?.sampleMimeType == sample.format.sampleMimeType && codecFormat?.sampleRate == sample.format.sampleRate }
+            ?.let { return decodeNative(it, sample) }
         val current = codec?.takeIf { codecFormat?.sampleMimeType == sample.format.sampleMimeType && codecFormat?.sampleRate == sample.format.sampleRate }
-            ?: open(sample.format) ?: run {
-                native?.let { decodeNative(it, sample) }
-                return
+            ?: run {
+                closeCodec()
+                if (sample.format.sampleMimeType != nativeFailed) openNative(sample.format)?.let { return decodeNative(it, sample) }
+                open(sample.format) ?: return
             }
         // Sprung im Film (Spulen): Decoder leeren, die Lautstärke beginnt an der neuen Stelle.
         if (expectedUs != Long.MIN_VALUE && abs(sample.timeUs - expectedUs) > JUMP_US) {
@@ -142,11 +168,15 @@ class AudioAhead(val levels: SpeechActivity) {
         }
         expectedUs = sample.timeUs + FRAME_GUESS_US
         var input = -1
-        repeat(INPUT_TRIES) {
-            if (input < 0) {
-                input = current.dequeueInputBuffer(TIMEOUT_US)
-                if (input < 0) drain(current)
-            }
+        // Nie auf einen Eingang warten, solange fertiger Ton abzuholen ist: Der Decoder gibt den nächsten Eingang erst frei, wenn seine
+        // Ausgänge geleert sind. Früher vergingen so bei fast jedem Paket 20 ms (so lang wie das Paket selbst) – die Auswertung kam
+        // kaum schneller voran als der Film (Gerätetest 25.12.: 11 s Ton in 10 s, die Spracherkennung brauchte davon 0,1 s).
+        val giveUp = System.nanoTime() + INPUT_GIVE_UP_NS
+        while (input < 0) {
+            input = current.dequeueInputBuffer(0)
+            if (input >= 0) break
+            drain(current, WAIT_US)
+            if (System.nanoTime() > giveUp) break
         }
         if (input >= 0) {
             val buffer = current.getInputBuffer(input) ?: return
@@ -158,10 +188,13 @@ class AudioAhead(val levels: SpeechActivity) {
         drain(current)
     }
 
-    private fun drain(current: MediaCodec) {
+    /** Fertigen Ton abholen, bis keiner mehr da ist; auf den ersten höchstens [waitUs] warten. */
+    private fun drain(current: MediaCodec, waitUs: Long = 0) {
         val info = MediaCodec.BufferInfo()
+        var wait = waitUs
         while (true) {
-            val index = current.dequeueOutputBuffer(info, 0)
+            val index = current.dequeueOutputBuffer(info, wait)
+            wait = 0
             when {
                 index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     val out = current.outputFormat
@@ -207,13 +240,11 @@ class AudioAhead(val levels: SpeechActivity) {
     }
 
     private fun open(format: Format): MediaCodec? {
-        closeCodec()
         val mediaFormat = MediaFormatUtil.createMediaFormatFromFormat(format)
         // Ausgabe als 16-Bit-PCM, höchstens Stereo + Center genügt; manche Decoder mischen auf Wunsch herunter.
         mediaFormat.setInteger(MediaFormat.KEY_PCM_ENCODING, android.media.AudioFormat.ENCODING_PCM_16BIT)
         val name = MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(mediaFormat)
         if (name == null) {
-            openNative(format)?.let { return null }
             Log.i(TAG, "Kein Decoder für ${format.sampleMimeType}: Auswertung nur mit Ton im Gerät")
             unsupported = format.sampleMimeType
             return null
@@ -233,7 +264,7 @@ class AudioAhead(val levels: SpeechActivity) {
         return created
     }
 
-    /** Ohne Decoder im Gerät: der eigene der DNA Engine (FFmpeg). */
+    /** Der eigene Decoder der DNA Engine (FFmpeg), null = kann das Format nicht. */
     private fun openNative(format: Format): de.ayutv.player.dna.engine.NativeAudio.Decoder? {
         val engineCodec = when (format.sampleMimeType) {
             "audio/eac3", "audio/eac3-joc" -> de.ayutv.player.dna.engine.Codec.EAC3
@@ -241,14 +272,14 @@ class AudioAhead(val levels: SpeechActivity) {
             "audio/vnd.dts", "audio/vnd.dts.hd" -> de.ayutv.player.dna.engine.Codec.DTS
             "audio/true-hd" -> de.ayutv.player.dna.engine.Codec.TRUEHD
             "audio/mp4a-latm" -> de.ayutv.player.dna.engine.Codec.AAC
-            "audio/mpeg" -> de.ayutv.player.dna.engine.Codec.MPEG_AUDIO
+            "audio/mpeg", "audio/mpeg-L1", "audio/mpeg-L2" -> de.ayutv.player.dna.engine.Codec.MPEG_AUDIO
             "audio/flac" -> de.ayutv.player.dna.engine.Codec.FLAC
             "audio/opus" -> de.ayutv.player.dna.engine.Codec.OPUS
             else -> return null
         }
         val decoder = runCatching {
             de.ayutv.player.dna.engine.NativeAudio.open(engineCodec, format.sampleRate.coerceAtLeast(0), format.channelCount.coerceAtLeast(0),
-                format.initializationData.firstOrNull())
+                format.initializationData.firstOrNull(), if (format.sampleMimeType == "audio/mpeg") 3 else 2)
         }.getOrNull() ?: return null
         native = decoder
         codecFormat = format
@@ -259,16 +290,21 @@ class AudioAhead(val levels: SpeechActivity) {
     }
 
     private fun decodeNative(decoder: de.ayutv.player.dna.engine.NativeAudio.Decoder, sample: Sample) {
-        val pcm = decoder.decode(sample.data) ?: return
+        val heard = decoder.decode(sample.data, nativePcm)
         val rate = decoder.sampleRate
         val channels = decoder.channels
-        if (pcm.isEmpty() || rate <= 0 || channels <= 0) return
-        val frames = pcm.size / (2 * channels)
+        if (!heard || rate <= 0 || channels <= 0) {
+            if (silentSinceUs == Long.MIN_VALUE || sample.timeUs < silentSinceUs) silentSinceUs = sample.timeUs
+            else if (sample.timeUs - silentSinceUs > SILENT_US) error("eigener Decoder liefert keinen Ton")
+            return
+        }
+        silentSinceUs = Long.MIN_VALUE
+        val frames = nativePcm.length / (2 * channels)
         // Lücke oder Sprung (Spulen): an der Zeit des Pakets neu ansetzen.
         if (nextOutUs == Long.MIN_VALUE || abs(sample.timeUs - nextOutUs) > JUMP_US) levels.restart(sample.timeUs / 1000, rate)
         nextOutUs = sample.timeUs + frames * 1_000_000L / rate
         if (mono.size < frames) mono = FloatArray(frames)
-        val data = java.nio.ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN)
+        val data = java.nio.ByteBuffer.wrap(nativePcm.bytes).order(ByteOrder.LITTLE_ENDIAN)
         val center = channels == 3 || channels >= 6
         fun at(frame: Int, channel: Int): Float = data.getShort((frame * channels + channel) * 2) / 32768f
         for (i in 0 until frames) {
@@ -286,6 +322,7 @@ class AudioAhead(val levels: SpeechActivity) {
         codec = null
         native?.let { runCatching { it.release() } }
         native = null
+        silentSinceUs = Long.MIN_VALUE
         codecFormat = null
     }
 
@@ -293,11 +330,16 @@ class AudioAhead(val levels: SpeechActivity) {
 
     private companion object {
         const val TAG = "DnAAudioAhead"
-        const val QUEUE = 3_000
-        const val OFFER_WAIT_MS = 100L
-        const val TIMEOUT_US = 20_000L
-        const val INPUT_TRIES = 10
+        /** Meist dieselben Daten, die auch der Player noch im Vorrat hat: AAC für viele Minuten, TrueHD für eine halbe. */
+        const val QUEUE_BYTES = 16L * 1024 * 1024
+        const val QUEUE_ITEMS = 40_000
+        const val IDLE_MS = 30_000L
+        const val WAIT_US = 5_000L
+        /** Nimmt der Decoder so lange nichts an, fällt das Paket aus. */
+        const val INPUT_GIVE_UP_NS = 300_000_000L
         const val JUMP_US = 500_000L
+        /** So viel Film ohne einen einzigen Ton aus dem eigenen Decoder: Er kann das Format nicht. */
+        const val SILENT_US = 3_000_000L
         /** Grobe Länge eines Ton-Pakets (Dolby: 32 ms); nur um Sprünge zu erkennen. */
         const val FRAME_GUESS_US = 32_000L
     }

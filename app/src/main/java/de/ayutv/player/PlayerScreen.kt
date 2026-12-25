@@ -3,6 +3,7 @@
 package de.ayutv.player
 
 import de.ayutv.ui.components.focusNow
+import de.ayutv.ui.components.focusSoon
 import de.ayutv.data.parse.headline
 import android.graphics.Color as AndroidColor
 import android.view.View
@@ -28,6 +29,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.scrollBy
 import kotlin.math.abs
 import de.ayutv.ui.components.isTouchDevice
 import de.ayutv.ui.components.usingTouch
@@ -60,6 +62,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -101,6 +105,7 @@ import de.ayutv.ui.components.formatDuration
 import de.ayutv.ui.components.formatTime
 import de.ayutv.ui.theme.AyuColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import java.util.Locale
 
 @Composable
@@ -243,7 +248,9 @@ fun PlayerScreen(activity: PlayerActivity) {
             )
         }
 
-        if (activity.buffering && activity.message == null) {
+        // Nicht über einem angehaltenen Bild: Wer anhielt und dann spulte, sah „lädt …“ bis zum Weiterschauen, obwohl das Bild der
+        // neuen Stelle längst stand – ebenso im Vorlauf der Übersetzung, der an derselben Stelle seinen eigenen Hinweis zeigt.
+        if (activity.buffering && activity.message == null && !activity.pausedPicture && activity.prerollProgress == null) {
             Text(
                 "DNA Player  ·  lädt …",
                 modifier = Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(8.dp)).padding(16.dp),
@@ -852,9 +859,32 @@ private fun ChannelListOverlay(activity: PlayerActivity) {
     val currentIndex = remember(channels) { channels.indexOfFirst { it.key == activity.current?.key }.coerceAtLeast(0) }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = (currentIndex - 4).coerceAtLeast(0))
     val focusRequester = remember { FocusRequester() }
+    var inList by remember { mutableStateOf(false) }
+    val touchOnly = usingTouch && !isTvDevice
+    // Wo die Markierung steht (vor der ersten Markierung und auf dem Handy: der laufende Sender).
+    val focusedKey = remember(channels) { arrayOfNulls<String>(1) }
+
+    // Kommt das laufende Programm, werden Zeilen höher: Am Ende der Liste rutschte der markierte Sender dabei unten aus dem Bild –
+    // die Liste ging auf, und kein Sender war markiert (Test 25.12.). Bewegt sich die Liste gerade, folgt sie der Markierung selbst.
+    LaunchedEffect(activity.nowPlayingMap, channels) {
+        if (channels.isEmpty()) return@LaunchedEffect
+        repeat(2) { withFrameNanos {} }
+        if (activity.groupMode || listState.isScrollInProgress) return@LaunchedEffect
+        // Auf dem Handy schon selbst geblättert: dort bleiben.
+        if (touchOnly && (listState.lastScrolledForward || listState.lastScrolledBackward)) return@LaunchedEffect
+        val index = focusedKey[0]?.let { key -> channels.indexOfFirst { it.key == key }.takeIf { it >= 0 } } ?: currentIndex
+        val view = listState.layoutInfo
+        val row = view.visibleItemsInfo.firstOrNull { it.index == index }
+        when {
+            row == null -> listState.scrollToItem((index - 4).coerceAtLeast(0))
+            row.offset < view.viewportStartOffset -> listState.scrollBy((row.offset - view.viewportStartOffset).toFloat())
+            row.offset + row.size > view.viewportEndOffset -> listState.scrollBy((row.offset + row.size - view.viewportEndOffset).toFloat())
+        }
+    }
 
     Column(
-        Modifier.fillMaxHeight().width(460.dp).background(Color.Black.copy(alpha = 0.88f)).padding(vertical = 24.dp)
+        Modifier.onFocusChanged { inList = it.hasFocus }
+            .fillMaxHeight().width(460.dp).background(Color.Black.copy(alpha = 0.88f)).padding(vertical = 24.dp)
     ) {
         // Kopfzeile: ‹ führt zu den Kategorien (antippen oder OK), wie in den anderen Listen.
         Row(
@@ -892,10 +922,7 @@ private fun ChannelListOverlay(activity: PlayerActivity) {
                 }
             }
             LaunchedEffect(activity.groupChoices.size) {
-                repeat(20) {
-                    if (groupFocus.focusNow()) return@LaunchedEffect
-                    delay(16)
-                }
+                groupFocus.focusSoon()
             }
             return@Column
         }
@@ -904,6 +931,8 @@ private fun ChannelListOverlay(activity: PlayerActivity) {
                 ChannelListItem(
                     channel = channel,
                     now = channel.epgId?.let { activity.nowPlayingMap[it] },
+                    awaitsNow = !channel.epgId.isNullOrEmpty() && channel.epgId !in activity.nowPlayingMap,
+                    onFocused = { focusedKey[0] = channel.key },
                     selected = channel.key == activity.current?.key,
                     modifier = Modifier.padding(horizontal = 12.dp)
                         .then(if (index == currentIndex) Modifier.focusRequester(focusRequester) else Modifier),
@@ -917,11 +946,24 @@ private fun ChannelListOverlay(activity: PlayerActivity) {
     }
 
     LaunchedEffect(channels, activity.groupMode) {
-        if (activity.groupMode) return@LaunchedEffect
+        if (activity.groupMode || channels.isEmpty()) return@LaunchedEffect
+        // Liste erst nach dem Öffnen geladen oder andere Kategorie: zum laufenden Sender springen. Sonst blieb sie an der alten
+        // Stelle stehen, und kein Sender war markiert.
+        if (listState.layoutInfo.visibleItemsInfo.none { it.index == currentIndex }) listState.scrollToItem((currentIndex - 4).coerceAtLeast(0))
         // Warten, bis die Zeile komponiert ist, dann den aktuellen Sender fokussieren.
-        repeat(20) {
-            if (focusRequester.focusNow()) return@LaunchedEffect
-            delay(16)
+        focusRequester.focusSoon()
+        if (touchOnly) return@LaunchedEffect
+        // Solange die Liste offen ist, gehört ihr der Fokus. Ging sie auf, während der Player noch startete, war kein Sender markiert
+        // (Rundgang 25.12.), und ▲▼ begannen irgendwo.
+        snapshotFlow { inList }.collectLatest { inside ->
+            if (inside) return@collectLatest
+            // Beim Wechsel von Zeile zu Zeile liegt er einen Augenblick nirgends.
+            delay(150)
+            while (activity.overlay == Overlay.CHANNELS) {
+                if (listState.layoutInfo.visibleItemsInfo.none { it.index == currentIndex }) listState.scrollToItem((currentIndex - 4).coerceAtLeast(0))
+                focusRequester.focusNow()
+                delay(100)
+            }
         }
     }
 }
@@ -1044,12 +1086,7 @@ internal fun FocusOnOpen(requester: FocusRequester) {
     // Per Touch keine Markierung: Die hervorgehobene erste Zeile sähe aus wie die gewählte Einstellung. Mit
     // Fernbedienung/Tasten (auch auf Geräten mit Touchscreen) braucht es den Fokus, sonst gehen die Tasten ins Leere.
     if (usingTouch && !isTvDevice) return
-    LaunchedEffect(requester) {
-        repeat(20) {
-            if (requester.focusNow()) return@LaunchedEffect
-            delay(16)
-        }
-    }
+    LaunchedEffect(requester) { requester.focusSoon() }
 }
 
 @Composable
@@ -1349,10 +1386,7 @@ private fun LanguagePicker(activity: PlayerActivity) {
         }
     }
     LaunchedEffect(Unit) {
-        repeat(20) {
-            if (firstItem.focusNow()) return@LaunchedEffect
-            delay(16)
-        }
+        firstItem.focusSoon()
     }
 }
 
@@ -1399,10 +1433,7 @@ private fun EpgPicker(activity: PlayerActivity) {
         }
     }
     LaunchedEffect(choices.isNotEmpty()) {
-        repeat(20) {
-            if (firstItem.focusNow()) return@LaunchedEffect
-            delay(16)
-        }
+        firstItem.focusSoon()
     }
 }
 
@@ -1427,10 +1458,7 @@ private fun PipPicker(activity: PlayerActivity, choices: List<Pair<de.ayutv.data
         }
     }
     LaunchedEffect(choices.isNotEmpty()) {
-        repeat(20) {
-            if (firstItem.focusNow()) return@LaunchedEffect
-            delay(16)
-        }
+        firstItem.focusSoon()
     }
 }
 

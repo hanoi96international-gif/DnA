@@ -12,7 +12,7 @@ import java.io.IOException
  */
 class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
     private class TrackState(
-        val track: Track,
+        var track: Track,
         val stripPrefix: ByteArray?,
         val zlib: Boolean,
         /** Dauer eines Rahmens (ns), 0 = unbekannt. */
@@ -21,7 +21,7 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         val vfw: VfwFrames? = null,
     )
 
-    private class Cue(val timeUs: Long, val clusterPosition: Long, val track: Int)
+    private class Cue(val timeUs: Long, val clusterPosition: Long, val track: Int, val durationUs: Long)
 
     private var segmentStart = 0L
     private var segmentEnd = Long.MAX_VALUE
@@ -82,7 +82,8 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
             }
             reader.seek(firstClusterPosition)
         }
-        // Nur Einträge des Bildes zählen (ffmpeg setzt auch welche für Untertitel – dort ist kein Schlüsselbild).
+        val texts = textIndexes()
+        // Zum Spulen zählen nur Einträge des Bildes (ffmpeg setzt auch welche für Untertitel – dort ist kein Schlüsselbild).
         tracks.values.firstOrNull { it.track.codec.kind == Kind.VIDEO }?.track?.id?.let { videoId ->
             val videoCues = cues.filter { it.track == videoId || it.track < 0 }
             if (videoCues.isNotEmpty()) {
@@ -95,7 +96,21 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
             reader.seek(firstClusterPosition)
         }
         val list = tracks.values.map { it.track }
-        return ContainerDemuxer.Info(list, durationUs, cues.isNotEmpty() || reader.length > 0 && durationUs > 0)
+        return ContainerDemuxer.Info(list, durationUs, cues.isNotEmpty() || reader.length > 0 && durationUs > 0, texts)
+    }
+
+    /** Alle Einträge der Untertitelspuren (siehe [TextIndex]). */
+    private fun textIndexes(): List<TextIndex> {
+        val byTrack = cues.groupBy { it.track }
+        // Vorsicht: Nennt ein Verzeichnis nur die Einblendungen an den Schlüsselbildern, sagt ihre Zahl nichts.
+        val pictures = cues.filter { tracks[it.track]?.track?.codec?.kind == Kind.VIDEO }.mapTo(HashSet()) { it.timeUs }
+        return tracks.values.filter { it.track.codec.kind == Kind.TEXT }.mapNotNull { state ->
+            val own = byTrack[state.track.id] ?: return@mapNotNull null
+            val pictureTrack = state.track.codec == Codec.PGS || state.track.codec == Codec.DVBSUB
+            val shows = if (pictureTrack && own.none { it.durationUs > 0 }) own.size / 2 else own.size
+            if (TextIndex.signsOnly(shows, durationUs) && own.count { it.timeUs in pictures } * 2 < own.size) state.track = state.track.asForced()
+            TextIndex.of(state.track, LongArray(own.size) { own[it].timeUs }, LongArray(own.size) { own[it].durationUs }, durationUs)
+        }
     }
 
     override fun read(): Sample? {
@@ -259,7 +274,7 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         var type = 0
         var codecId = ""
         var private: ByteArray? = null
-        var language: String? = "eng" // Matroska-Standard, wenn nichts angegeben ist
+        var language: String? = null
         var bcp47: String? = null
         var name: String? = null
         var isDefault = true
@@ -366,7 +381,8 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
             }
         }
         if (number < 0) return null
-        val lang = normalizeLanguage(bcp47 ?: language)
+        // Ohne Angabe gilt nach Matroska Englisch. Heißt die Spur aber „Deutsch“, stimmt der Name.
+        val lang = normalizeLanguage(bcp47 ?: language) ?: languageFromName(name) ?: "en".takeIf { bcp47 == null && language == null }
         val track = buildTrack(
             number, type, codecId, private, lang, name, isDefault, forced, width, height, rate.toInt(), channels, bitDepth,
             hdr, codecDelayNs, seekPreRollNs, if (defaultDurationNs > 0) 1e9f / defaultDurationNs else 0f,
@@ -469,8 +485,8 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
             if (id != ID_CUE_POINT) { reader.skip(size); continue }
             val pEnd = reader.position + size
             var time = -1L
-            var cluster = -1L
-            var cueTrack = -1
+            // Ein Zeitpunkt kann mehrere Spuren nennen (Bild und Untertitel zugleich): jede zählt.
+            val found = ArrayList<LongArray>(1)
             while (reader.position < pEnd) {
                 val cid = readId()
                 val csize = readSize()
@@ -478,20 +494,26 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
                     ID_CUE_TIME -> time = readUInt(csize.toInt())
                     ID_CUE_TRACK_POSITIONS -> {
                         val tEnd = reader.position + csize
+                        var cluster = -1L
+                        var cueTrack = -1L
+                        var duration = 0L
                         while (reader.position < tEnd) {
                             val tid = readId()
                             val tsize = readSize().toInt()
                             when {
                                 tid == ID_CUE_CLUSTER_POSITION && cluster < 0 -> cluster = readUInt(tsize)
-                                tid == ID_CUE_TRACK && cueTrack < 0 -> cueTrack = readUInt(tsize).toInt()
+                                tid == ID_CUE_TRACK && cueTrack < 0 -> cueTrack = readUInt(tsize)
+                                tid == ID_CUE_DURATION -> duration = readUInt(tsize)
                                 else -> reader.skip(tsize.toLong())
                             }
                         }
+                        if (cluster >= 0) found += longArrayOf(cluster, cueTrack, duration)
                     }
                     else -> reader.skip(csize)
                 }
             }
-            if (time >= 0 && cluster >= 0) cues += Cue(time * timecodeScale / 1000, cluster, cueTrack)
+            if (time >= 0) for ((cluster, cueTrack, duration) in found)
+                cues += Cue(time * timecodeScale / 1000, cluster, cueTrack.toInt(), duration * timecodeScale / 1000)
         }
         cues.sortBy { it.timeUs }
     }
@@ -748,6 +770,7 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         private const val ID_CUE_TRACK_POSITIONS = 0xB7
         private const val ID_CUE_CLUSTER_POSITION = 0xF1
         private const val ID_CUE_TRACK = 0xF7
+        private const val ID_CUE_DURATION = 0xB2
         private const val ID_CLUSTER = 0x1F43B675
         private const val ID_TIMECODE = 0xE7
         private const val ID_SIMPLE_BLOCK = 0xA3

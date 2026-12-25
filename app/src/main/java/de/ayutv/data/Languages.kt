@@ -96,12 +96,30 @@ object Languages {
      * Zählt typische kurze Wörter; null, wenn der Text zu kurz oder nicht eindeutig ist.
      */
     fun guess(texts: List<String>): String? {
-        val words = texts.joinToString(" ").lowercase()
-            .split(Regex("[^\\p{L}']+")).filter { it.isNotEmpty() }
+        val words = words(texts)
         if (words.size < 3) return null
         val scores = HINTS.mapValues { (_, hints) -> words.count { it in hints } }
         val best = scores.maxByOrNull { it.value } ?: return null
         val second = scores.values.sortedDescending().getOrElse(1) { 0 }
         return best.key.takeIf { best.value >= 2 && best.value > second }
     }
+
+    /**
+     * Wie [guess], aber nur, wenn es sicher ist: Danach wird eine Spur ohne Angabe gleich angezeigt. Verwandte Sprachen, die hier
+     * fehlen (Niederländisch, Dänisch, Portugiesisch), treffen nur einzelne der Wörter und bleiben unerkannt. Ist fast jedes dritte
+     * Wort eins davon, genügen zwei Zeilen, sonst fünf.
+     */
+    fun recognize(texts: List<String>): String? {
+        val words = words(texts)
+        if (texts.size < 2 || words.size < 12) return null
+        val scores = HINTS.mapValues { (_, hints) -> words.count { it in hints } }
+        val best = scores.maxByOrNull { it.value } ?: return null
+        val second = scores.values.sortedDescending()[1]
+        val obvious = best.value * 100 >= words.size * 30 && best.value >= second * 3 && words.toSet().count { it in HINTS.getValue(best.key) } >= 4
+        val enough = texts.size >= 5 && words.size >= 20 && best.value * 100 >= words.size * 15 && best.value * 2 >= second * 3
+        return best.key.takeIf { obvious || enough }
+    }
+
+    private fun words(texts: List<String>): List<String> =
+        texts.joinToString(" ").lowercase().split(Regex("[^\\p{L}']+")).filter { it.isNotEmpty() }
 }

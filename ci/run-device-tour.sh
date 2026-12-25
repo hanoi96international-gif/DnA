@@ -25,6 +25,8 @@ fi
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell dumpsys gfxinfo de.ayutv reset >/dev/null 2>&1 || true
+# Groß genug für den ganzen Rundgang: Bisher reichte das Protokoll nur für die letzten Minuten, stille Fehler davor sah niemand.
+adb logcat -G 32M
 adb logcat -c
 # Meldet der Rundgang einen Hänger (HangWatch), zusätzlich festhalten, wo die Threads in nativem Code und im System stehen.
 ( adb logcat -v time AyuHaenger:W '*:S' | grep -m1 "HÄNGT in" > ci-out/haenger_wann.txt
@@ -36,6 +38,15 @@ timeout 3000 adb shell am instrument -w -e class de.ayutv.DeviceTourTest -e upgr
 pkill -P $HANG_WATCH 2>/dev/null; kill $HANG_WATCH 2>/dev/null || true
 adb shell dumpsys gfxinfo de.ayutv > ci-out/gfxinfo.txt 2>&1 || true
 adb logcat -d -v time '*:W' AyuSubtitles:I AyuTour:I DnaEngine:I DnaReader:I DnaHls:I DnaEnginePlayer:I AyuPlayer:I > ci-out/logcat_warnings.txt 2>&1 || true
+# Alles, was die App selbst schrieb (auch ihr Übersetzer), ohne den Rest des Systems.
+adb logcat -d -v time > /tmp/voll.txt 2>&1 || true
+APP_PIDS=$(grep -oE "Start proc [0-9]+:de\.ayutv(:mt)?/" /tmp/voll.txt | grep -oE "[0-9]+" | sort -u | paste -sd'|')
+grep -E "\( *(${APP_PIDS:-0})\):" /tmp/voll.txt | grep -vE "/(SurfaceUtils|MediaCodec|ACodec|CCodec|BufferPool|Codec2|OMXClient|AudioTrack|EGL_emulation|HostConnection|OpenGLRenderer|FMQ|Choreographer|InputMethod)" | gzip > ci-out/logcat_app.txt.gz
+{ set +x; } 2>/dev/null
+echo "== Warnungen der App im Rundgang (je einmal, Zahlen als N)"
+gzip -dc ci-out/logcat_app.txt.gz | grep -E "^[0-9-]+ [0-9:.]+ [WE]/(Ayu|Dna|DnA|DNA|Playlist|Subtit|Epg|EPG|Record|Translat|Remote|Setup)" | grep -vE "[WE]/[^:]*:[[:space:]]+at " |
+  sed -E 's/^[0-9-]+ [0-9:.]+ //; s/\( *[0-9]+\)//; s/[0-9]+/N/g' | cut -c1-220 | sort | uniq -c | sort -rn | head -60 | tee ci-out/app_warnungen.txt
+set -x
 adb exec-out run-as de.ayutv tar c -C files ci | tar x -C ci-out --strip-components=1 || true
 adb logcat -d -v time AyuTour:I ActivityTaskManager:I ActivityManager:I PlayerActivity:I ExoPlayerImpl:W MediaCodec:W AndroidRuntime:E PlaylistRepository:W Subtitles:I '*:E' > ci-out/logcat.txt 2>&1 || true
 
@@ -88,15 +99,28 @@ for i in $(seq 1 30); do
   grep -q "de.ayutv/.MainActivity" ci-out/update_reopened.txt && break
   sleep 1
 done
-# Danach übersetzt sich die App selbst, sobald sie eine Minute nicht zu sehen ist (SelfCompile): Home drücken und zusehen.
-sleep 15
-adb shell input keyevent KEYCODE_HOME
+# Gleich nach dem Installieren übersetzt sich die App selbst (SelfCompile), auch wenn sie schon wieder offen ist: Niemand muss sie dafür
+# verlassen. Erst danach Home drücken: Nach wenigen Sekunden endet der alte Prozess, damit der schnelle Code gilt.
 for i in $(seq 1 90); do
   adb logcat -d -v time DnASelfCompile:I '*:S' > ci-out/update_compiled.txt 2>&1 || true
   grep -q "angefragt" ci-out/update_compiled.txt && break
-  sleep 5
+  sleep 2
 done
-cat ci-out/update_compiled.txt
+adb shell dumpsys activity activities | grep -m3 -i "ResumedActivity" > ci-out/update_still_open.txt || true
+OLD_CODE_PID=$(adb shell pidof de.ayutv | tr -d '\r')
+sleep 3
+adb shell input keyevent KEYCODE_HOME
+# Lädt gerade noch eine Playlist, wartet die App damit, bis sie fertig ist.
+for i in $(seq 1 60); do
+  adb logcat -d -v time DnASelfCompile:I '*:S' > ci-out/update_compiled.txt 2>&1 || true
+  grep -q "Neustart im Hintergrund" ci-out/update_compiled.txt && break
+  sleep 1
+done
+sleep 2
+adb shell am start -W -n de.ayutv/.MainActivity > ci-out/update_fast_start.txt 2>&1 || true
+NEW_CODE_PID=$(adb shell pidof de.ayutv | tr -d '\r')
+echo "Prozess nach dem Update $OLD_CODE_PID, nach dem Verlassen $NEW_CODE_PID" >> ci-out/update_compiled.txt
+cat ci-out/update_compiled.txt ci-out/update_still_open.txt
 adb logcat -d -v time DnASelfCompile:I DnAUpdate:I PackageManager:I PackageInstaller:I PackageInstallerSession:I dex2oat:I ActivityTaskManager:W AndroidRuntime:E '*:S' > ci-out/update_log.txt 2>&1 || true
 timeout 120 adb shell am instrument -w -e class de.ayutv.UpdateInstallTest#reportsCompilation de.ayutv.test/androidx.test.runner.AndroidJUnitRunner | tee ci-out/update_status.txt
 
@@ -140,6 +164,8 @@ adb logcat -d -v time AndroidRuntime:E '*:S' > ci-out/release_crash.txt 2>&1 || 
 # Job nur grün, wenn wirklich alles stimmt: jeder Abschnitt des Rundgangs bestanden und die
 # Release-APK ohne Absturz gestartet (vorher stand ein Fehler nur in results.txt).
 status=0
+# Den Player darf nur der Hauptthread fragen. Woanders bricht die Funktion still ab (so nie eine Zeitvorlage für Untertitel, bis 0.74.7).
+if gzip -dc ci-out/logcat_app.txt.gz | grep -q "accessed on the wrong thread"; then echo "::error::Player im falschen Thread gefragt (siehe logcat_app.txt.gz)"; status=1; fi
 grep -q "^OK (" ci-out/instrument.txt || { echo "::error::Rundgang im Emulator fehlgeschlagen (siehe results.txt)"; status=1; }
 [ -n "$OLD_PID" ] && [ -n "$NEW_PID" ] && [ "$OLD_PID" != "$NEW_PID" ] && grep -q "ResumedActivity.*PlayerActivity" ci-out/restart.txt && \
   grep "erstes Bild gezeigt" ci-out/restart_log.txt | grep -q " $NEW_PID " && ! grep -q "FATAL EXCEPTION" ci-out/restart_log.txt && \
@@ -148,6 +174,9 @@ grep -q "^OK (" ci-out/instrument.txt || { echo "::error::Rundgang im Emulator f
 grep -qi 'text="open"' ci-out/update_window.xml || { echo "::error::Update aus der App: nicht installiert oder kein Knopf „Öffnen“ (siehe update_window.xml, update_open.png, update_log.txt)"; status=1; }
 grep -q "de.ayutv/.MainActivity" ci-out/update_reopened.txt || { echo "::error::Update aus der App: „Öffnen“ führt nicht zurück in die App (siehe update_reopened.txt)"; status=1; }
 grep -q "übersetzt: true" ci-out/update_compiled.txt || { echo "::error::Nach dem Update übersetzt sich die App nicht selbst (siehe update_compiled.txt, update_log.txt)"; status=1; }
+grep -q "de.ayutv/.MainActivity" ci-out/update_still_open.txt || { echo "::error::Die App ging beim Übersetzen zu (siehe update_still_open.txt, update_log.txt)"; status=1; }
+grep -q "Neustart im Hintergrund" ci-out/update_compiled.txt && [ -n "$NEW_CODE_PID" ] && [ "$OLD_CODE_PID" != "$NEW_CODE_PID" ] || \
+  { echo "::error::Nach dem Übersetzen gilt der schnelle Code nicht beim nächsten Öffnen (siehe update_compiled.txt)"; status=1; }
 grep -q "^OK (" ci-out/update_status.txt || { echo "::error::Kurzbericht erkennt die Übersetzung nicht (siehe update_status.txt)"; status=1; }
 grep -q "FATAL EXCEPTION" ci-out/release_crash.txt && { echo "::error::Release-APK abgestürzt"; status=1; }
 grep -qE "FATAL EXCEPTION|Fatal signal" ci-out/release_play.txt && { echo "::error::Release-APK beim Abspielen abgestürzt"; status=1; }

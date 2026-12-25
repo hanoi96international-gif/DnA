@@ -2,7 +2,9 @@ package de.ayutv
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
 
 /**
  * Stößt die Verteilung der Hintergrund-Aufträge regelmäßig an.
@@ -17,7 +19,8 @@ import java.util.concurrent.Executor
 object DispatcherNudge {
     /** So viele Arbeiter weckt jeder Anstoß. Einer reicht nicht: Seine eigene Schlange übersieht ein geweckter Arbeiter, andere nehmen sie ihm ab. */
     private const val WAKE = 3
-    private val nothing = Runnable { }
+    /** So lange wartet ein geweckter Arbeiter höchstens auf den zweiten. */
+    private const val MEET_MS = 20L
 
     /** [pauseMs] wird vor jeder Pause neu gefragt. */
     fun start(pauseMs: () -> Long) {
@@ -35,5 +38,17 @@ object DispatcherNudge {
         }, "DnA-Anstoss").apply { isDaemon = true }.start()
     }
 
-    internal fun nudge(target: Executor) = repeat(WAKE) { target.execute(nothing) }
+    /**
+     * Zwei Arbeiter müssen gleichzeitig wach sein. Mit leeren Aufträgen war unter Last oft der erste schon fertig und schlief wieder,
+     * bevor der zweite Auftrag kam: Alle Anstöße weckten denselben – und wartete der Auftrag bei ihm, half kein Anstoß.
+     */
+    internal fun nudge(target: Executor) {
+        val met = CountDownLatch(2)
+        repeat(WAKE) {
+            target.execute {
+                met.countDown()
+                met.await(MEET_MS, TimeUnit.MILLISECONDS)
+            }
+        }
+    }
 }

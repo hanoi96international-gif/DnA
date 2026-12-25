@@ -6,6 +6,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import kotlinx.coroutines.delay
 
 /**
  * ▲/▼ am Anfang oder Ende einer Liste bleiben in ihr. Ohne das sucht Compose den nächsten Eintrag schräg
@@ -28,3 +29,20 @@ fun Modifier.keepVerticalFocus(): Modifier = this
  * klappt“-Schleifen hielten deshalb schon den ersten Versuch für gelungen, und der Fokus blieb irgendwo anders.
  */
 fun FocusRequester.focusNow(): Boolean = runCatching { requestFocus(FocusDirection.Enter) }.getOrDefault(false)
+
+/**
+ * Fokus setzen, sobald das Element da ist: erst im Takt der Bilder, danach noch einige Sekunden in größeren Abständen. Für Fenster
+ * über dem laufenden Bild (Senderliste, Menü): Gehen sie auf, während der Player noch startet, kommt die Zeile später als nach
+ * einer Drittelsekunde – ohne Fokus gingen alle Tasten ins Leere.
+ */
+suspend fun FocusRequester.focusSoon(): Boolean {
+    repeat(20) {
+        if (focusNow()) return true
+        delay(16)
+    }
+    repeat(50) {
+        if (focusNow()) return true
+        delay(100)
+    }
+    return false
+}

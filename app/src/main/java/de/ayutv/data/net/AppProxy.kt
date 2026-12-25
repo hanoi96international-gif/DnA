@@ -219,7 +219,10 @@ object AppProxy {
             // dann nachweislich da, und der Server dahinter schweigt – im Kurzbericht 23.12. stand trotzdem „Proxy 1 nicht
             // erreichbar (timeout)“, und im Player hieß es, man solle die Proxy-Einstellungen prüfen.
             val name = config?.label ?: "Proxy"
-            if (ioe is java.net.SocketTimeoutException && text.equals("timeout", ignoreCase = true) || text.startsWith("unexpected end of stream")) {
+            // Beim Lesen laufen zwei gleich lange Uhren: OkHttp sagt „timeout“, die Verbindung selbst „Read timed out“ – wer zuerst
+            // kommt, ist Zufall. Ein stummer Proxy meldet sich schon beim Verbinden („Connect timed out“).
+            val silent = ioe is java.net.SocketTimeoutException && (text.equals("timeout", ignoreCase = true) || text.equals("Read timed out", ignoreCase = true))
+            if (silent || text.startsWith("unexpected end of stream")) {
                 if (config?.chained == true || config?.single?.type == ProxyType.SOCKS5) fail("${target ?: "Das Ziel"} antwortet nicht ($name ist erreichbar)", byProxy = false)
                 else fail("keine Antwort über $name" + (target?.let { " · Ziel $it" } ?: ""))
                 return

@@ -173,7 +173,8 @@ interface ChannelDao {
     )
     suspend fun visibleIds(playlistId: Long): List<Long>
 
-    @Query("UPDATE channels SET epgId = :epgId WHERE id = :id")
+    /** Nur wenn sich etwas ändert: Jeder Schreibvorgang lässt die offenen Senderlisten neu laden. */
+    @Query("UPDATE channels SET epgId = :epgId WHERE id = :id AND epgId IS NOT :epgId")
     fun setEpgId(id: Long, epgId: String)
 
     /** Logo aus dem TV-Guide, nur wenn der Anbieter keines liefert. */
@@ -201,6 +202,24 @@ interface ProgrammeDao {
 
     @Query("DELETE FROM programmes WHERE playlistId = :playlistId")
     fun deleteForPlaylist(playlistId: Long)
+
+    /** Höchste vergebene Nummer: Alles bis dahin ist der bisherige TV-Guide, alles danach kommt vom laufenden Einlesen. */
+    @Query("SELECT COALESCE(MAX(id), 0) FROM programmes")
+    fun lastId(): Long
+
+    /*
+     * Neuer TV-Guide: zuerst unter der negativen Nummer der Playlist (die keine Abfrage zeigt), dann Sender für Sender mit dem
+     * bisherigen getauscht. Das „+“ hält SQLite davon ab, für jeden Schritt alle Zeilen der Playlist durchzugehen.
+     */
+    @Query("DELETE FROM programmes WHERE channelEpgId IN (:epgIds) AND +playlistId = :playlistId")
+    fun deleteFor(playlistId: Long, epgIds: List<String>)
+
+    @Query("UPDATE programmes SET playlistId = :playlistId WHERE channelEpgId IN (:epgIds) AND +playlistId = -:playlistId")
+    fun publish(playlistId: Long, epgIds: List<String>)
+
+    /** Rest des bisherigen TV-Guides, in kurzen Schritten; liefert, wie viele Zeilen es noch waren. */
+    @Query("DELETE FROM programmes WHERE id IN (SELECT id FROM programmes WHERE playlistId = :playlistId AND id <= :lastId LIMIT :limit)")
+    fun deleteOldRest(playlistId: Long, lastId: Long, limit: Int): Int
 
     /** Einträge einer Playlist (Abgleich: Ist der gespeicherte Stand noch da?). */
     @Query("SELECT COUNT(*) FROM programmes WHERE playlistId = :playlistId")
@@ -239,7 +258,7 @@ interface ProgrammeDao {
     suspend fun inRange(epgIds: List<String>, from: Long, to: Long): List<ProgrammeEntity>
 
     /** EPG-Kennungen mit Programm ab jetzt (für die Wahl der Fassung doppelter Sender: TV-Guide nicht verlieren). */
-    @Query("SELECT DISTINCT channelEpgId FROM programmes WHERE stop > :now")
+    @Query("SELECT DISTINCT channelEpgId FROM programmes WHERE stop > :now AND +playlistId > 0")
     suspend fun epgIdsFrom(now: Long): List<String>
 
     /** Alles, was gerade läuft: eine Abfrage statt vieler IN-Listen bei großen Senderlisten. */
@@ -562,7 +581,7 @@ interface LockedGroupDao {
 suspend fun ProgrammeDao.sportBetween(from: Long, to: Long, limit: Int): List<ProgrammeEntity> =
     rawProgrammes(SimpleSQLiteQuery(SPORT_BETWEEN_SQL, arrayOf<Any>(from, to, limit)))
 
-private const val SPORT_BETWEEN_SQL = """SELECT * FROM programmes WHERE stop > ? AND start < ? AND (
+private const val SPORT_BETWEEN_SQL = """SELECT * FROM programmes WHERE stop > ? AND start < ? AND +playlistId > 0 AND (
            category LIKE '%ball%' OR category LIKE '%sport%' OR category LIKE '%tennis%' OR category LIKE '%darts%'
            OR category LIKE '%hockey%' OR category LIKE '%formel%' OR category LIKE '%box%' OR category LIKE '%golf%'
            OR title LIKE '%ball%' OR title LIKE '%liga%' OR title LIKE '%league%' OR title LIKE '%sport%' OR title LIKE '%live%'

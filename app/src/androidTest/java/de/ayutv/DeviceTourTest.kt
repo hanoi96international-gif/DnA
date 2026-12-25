@@ -118,26 +118,7 @@ class DeviceTourTest {
         return false
     }
 
-    /** Beschriftung dessen, was gerade ausgewählt ist (Fokus der Fernbedienung), leer = nichts. */
-    private fun focusedText(): String {
-        fun texts(node: android.view.accessibility.AccessibilityNodeInfo?, into: LinkedHashSet<String>) {
-            node ?: return
-            node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { into += it }
-            node.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { into += it }
-            for (i in 0 until node.childCount) texts(node.getChild(i), into)
-        }
-        fun focused(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
-            node ?: return null
-            // Das innerste ausgewählte Element; die Ansicht, die den ganzen Bildschirm füllt, zählt nicht.
-            for (i in 0 until node.childCount) focused(node.getChild(i))?.let { return it }
-            val area = android.graphics.Rect().also { node.getBoundsInScreen(it) }
-            return node.takeIf { it.isFocused && area.width() < app.resources.displayMetrics.widthPixels * 9 / 10 }
-        }
-        instrumentation.waitForIdleSync()
-        val root = instrumentation.uiAutomation.rootInActiveWindow ?: return ""
-        val node = focused(root) ?: return ""
-        return LinkedHashSet<String>().also { texts(node, it) }.joinToString(" ").take(80)
-    }
+    private fun focusedText(): String = instrumentation.focusedText()
 
     @Test
     fun tour() {
@@ -547,6 +528,24 @@ class DeviceTourTest {
                         assertTrue("Player nach $stayMs ms verlassen: schließt nicht", closed)
                         assertTrue("Player nach $stayMs ms verlassen: schließt erst nach $ms ms", ms < 9_000)
                     }
+                    // Zweimal schnell OK: nur ein Player, und nach „Zurück“ sind wieder die Menüs vorn.
+                    fun players(): Int {
+                        var count = 0
+                        instrumentation.runOnMainSync {
+                            val monitor = androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
+                            count = androidx.test.runner.lifecycle.Stage.entries.filter { it != androidx.test.runner.lifecycle.Stage.DESTROYED }
+                                .flatMap { monitor.getActivitiesInStage(it) }.filterIsInstance<PlayerActivity>().count { !it.isFinishing }
+                        }
+                        return count
+                    }
+                    instrumentation.runOnMainSync { repeat(3) { PlayerActivity.startLive(menus, channel.key, null) } }
+                    assertTrue("Player öffnet nicht", waitFor(10_000) { container.foreground?.get() is PlayerActivity })
+                    Thread.sleep(3_000)
+                    val open = players()
+                    instrumentation.runOnMainSync { (container.foreground?.get() as? PlayerActivity)?.finish() }
+                    val menusBack = waitFor(12_000) { container.foreground?.get() === menus }
+                    log("player_handover: dreimal OK, offene Player=$open danach Menüs=$menusBack")
+                    assertTrue("Mehrere Player offen: $open, Menüs danach vorn: $menusBack", open == 1 && menusBack)
                     // Und die Menüs lassen sich danach bedienen.
                     key(KeyEvent.KEYCODE_DPAD_LEFT, 4); key(KeyEvent.KEYCODE_DPAD_DOWN); key(KeyEvent.KEYCODE_DPAD_CENTER); Thread.sleep(1_500)
                     shot("08_after_handover")
@@ -893,6 +892,18 @@ class DeviceTourTest {
                     log("deepl_batch: shown=$shown ms=$ms requests=${server.requests} lines=${lines.size} preroll=$preroll originals=${originals.size} cue=${scenario.read { it.translatedCue }?.replace('\n', '/')}")
                     assertTrue("DeepL-Übersetzung nicht angezeigt", shown)
                     assertTrue("Zeilen nicht gebündelt (${server.requests} Anfragen für ${lines.size} Texte)", lines.size > server.requests)
+                    // Weit gespult: Die Zeilen dort sind noch nicht gelesen – kurz anhalten, übersetzen, von selbst weiter. Das griff lange
+                    // nicht, weil der Player beim Sprung die neue Stelle auch als alte meldete.
+                    assertTrue("DeepL-Vorlauf endet nicht", waitFor(15_000) { scenario.read { it.player?.isPlaying == true && it.prerollProgress == null } })
+                    val jumped = System.currentTimeMillis()
+                    scenario.onActivity { it.player?.seekTo(600_000) }
+                    val held = waitFor(5_000) { scenario.read { it.prerollProgress } != null }
+                    val runs = waitFor(20_000) { scenario.read { it.player?.isPlaying == true && it.prerollProgress == null } }
+                    val again = System.currentTimeMillis() - jumped
+                    val cueThere = waitFor(20_000) { scenario.read { it.translatedCue }?.startsWith("TR:") == true }
+                    val at = scenario.read { it.player?.currentPosition } ?: -1L
+                    log("deepl_seek: held=$held runs=$runs ms=$again cue=$cueThere at=$at")
+                    assertTrue("DeepL nach dem Spulen: angehalten=$held läuft=$runs nach $again ms, Zeile=$cueThere, Stelle $at", held && runs && again < 15_000 && cueThere && at >= 599_000)
                 }
             } finally {
                 de.ayutv.data.repo.Translators.deeplBase = null
@@ -957,7 +968,10 @@ class DeviceTourTest {
                         "subtitle_source miss: switched=$switched ms=${System.currentTimeMillis() - started} auto=${scenario.read { it.autoSwitched }} " +
                             "status=${scenario.read { it.statusHistory.toList() }.takeLast(2)}"
                     )
+                    val missMs = System.currentTimeMillis() - started
                     assertTrue("Unpassende Datei nicht gegen die Übersetzung getauscht", switched)
+                    // Das Verzeichnis des Films nennt alle Einblendungen: Die Entscheidung fällt sofort (vorher nach gut einer Minute).
+                    assertTrue("Unpassende Datei erst nach $missMs ms erkannt", missMs < 30_000)
                 }
                 // Beim nächsten Mal gleich die Übersetzung (für diesen Film entschieden).
                 open(movie.key + "#quelle-falsch") { scenario ->
@@ -1017,16 +1031,22 @@ class DeviceTourTest {
             launchPlayer(PlayerActivity.vodIntent(app, request)).use { scenario ->
                 waitFor(25_000) { scenario.read { it.player?.playbackState } == Player.STATE_READY }
                 scenario.onActivity { it.showLoaded("fr") }
+                val started = System.currentTimeMillis()
                 val synced = waitFor(180_000) {
                     scenario.read { it.subtitleAutoSynced && it.subtitleTiming.offsetMs in -2_800L..-2_200L }
                 }
+                val syncMs = System.currentTimeMillis() - started
+                val whole = waitFor(5_000) { scenario.read { it.alignedLines } >= 200 }
                 Thread.sleep(1_000)
                 shot("24_subtitle_sync")
                 log(
-                    "subtitle_sync: ok=$synced timing=${scenario.read { it.subtitleTiming }} " +
+                    "subtitle_sync: ok=$synced ms=$syncMs zeilen=${scenario.read { it.alignedLines }} timing=${scenario.read { it.subtitleTiming }} " +
                         "cue=${scenario.read { it.translatedCue }} statuses=${scenario.read { it.statusHistory.toList() }.takeLast(3)}"
                 )
                 assertTrue("Untertitel nicht automatisch ausgerichtet", synced)
+                // Am Verzeichnis der Filmdatei: sofort und für den ganzen Film, nicht erst Zeile um Zeile beim Weiterlesen.
+                assertTrue("Ausgerichtet erst nach $syncMs ms", syncMs < 10_000)
+                assertTrue("Nur ${scenario.read { it.alignedLines }} Zeilen ausgerichtet statt des ganzen Films", whole)
 
                 // Von Hand: Leiste öffnen, mit ▶ eine spätere Zeile wählen, OK „jetzt gesprochen“. Die Zeile muss sofort zu sehen sein.
                 scenario.onActivity { it.openTracks(); it.openSyncPanel() }
@@ -1114,9 +1134,9 @@ class DeviceTourTest {
                     ok
                 }
                 assertTrue("Gespeicherte Untertitel nicht geladen", shown)
-                // Verworfen wird nach Filmzeit: 60 Einblendungen der eigenen Spur ohne gemeinsamen Takt (die 60. kommt hier
-                // bei 236 s). Gewartet wird darum bis 330 s Film, nicht 7 min Uhrzeit: Der Emulator spielt unter Last nur mit
-                // gut 2/3 Tempo – in den roten Läufen 21.–30.11. waren nach 7 min erst ~4 min Film gelaufen, statuses=[].
+                val started = System.currentTimeMillis()
+                // Verworfen wird sofort, denn das Verzeichnis des Films nennt alle Einblendungen seiner Spur. Ohne Verzeichnis nach
+                // Filmzeit: 60 Einblendungen ohne gemeinsamen Takt (die 60. kommt hier bei 236 s). Gewartet wird darum bis 330 s Film.
                 var filmMs = 0L
                 val rejected = waitFor(900_000) {
                     scenario.read { a ->
@@ -1124,16 +1144,47 @@ class DeviceTourTest {
                         a.statusHistory.any { PlayerActivity.SUBTITLES_REJECTED in it }
                     } || filmMs >= 330_000
                 } && scenario.read { a -> a.statusHistory.any { PlayerActivity.SUBTITLES_REJECTED in it } }
-                log("wrong_subtitles: rejected=$rejected film_ms=$filmMs synced=${scenario.read { it.subtitleAutoSynced }} statuses=${scenario.read { it.statusHistory.toList() }.takeLast(3)}")
+                val rejectedMs = System.currentTimeMillis() - started
+                log("wrong_subtitles: rejected=$rejected ms=$rejectedMs film_ms=$filmMs synced=${scenario.read { it.subtitleAutoSynced }} statuses=${scenario.read { it.statusHistory.toList() }.takeLast(3)}")
                 // CI 29.11. (0.61.42): rejected=false, statuses=[] – woran es hing, stand nirgends (nur Warnungen im Logcat).
                 if (!rejected) de.ayutv.data.repo.SubtitleJournal.excerpt(40, 10).forEach { log("wrong_subtitles journal: $it") }
                 assertTrue("Falsche Untertitel nicht erkannt", rejected)
+                assertTrue("Falsche Untertitel erst nach $rejectedMs ms erkannt", rejectedMs < 30_000)
                 // Nur die falsche Datei darf nicht ausgerichtet worden sein. Was danach an ihre Stelle tritt (etwa eine
                 // übersetzte Vorlage mit anderem Vorspann), wird zu Recht ausgerichtet – das ist kein Fehler.
                 val history = scenario.read { it.statusHistory.toList() }
                 val rejectedAt = history.indexOfFirst { PlayerActivity.SUBTITLES_REJECTED in it }
                 val alignedBefore = history.take(rejectedAt.coerceAtLeast(0)).any { "angepasst" in it || "ausgerichtet" in it }
                 assertTrue("Falsche Untertitel wurden 'ausgerichtet': $history", !alignedBefore)
+            }
+        }
+        // 4e2. Spulen, während die Übersetzung den Film kurz anhält: Er läuft an der neuen Stelle weiter. Am 24.12. stand er nach einem
+        // Sprung zurück bis zu 40 s – der Vorlauf wartete auf Zeilen der alten Stelle, die nicht mehr geladen wurden.
+        if (movie != null) section("seek_in_preroll") {
+            // Eigener Schlüssel: keine früher übersetzten Zeilen, sonst gibt es keinen Vorlauf.
+            val request = VodRequest(movie.key + "#vorlauf", HistoryKind.VOD, movie.name, movie.category, movie.poster, movie.url)
+            launchPlayer(PlayerActivity.vodIntent(app, request)).use { scenario ->
+                assertTrue("Film startet nicht", waitFor(25_000) { scenario.read { it.player?.playbackState } == Player.STATE_READY })
+                scenario.onActivity { it.player?.seekTo(120_000) }
+                assertTrue("Film läuft nach dem Spulen nicht", waitFor(20_000) { scenario.read { it.player?.isPlaying } == true })
+                scenario.onActivity { it.loadSubtitles("de") }
+                assertTrue("Übersetzung hält den Film nicht an: ${scenario.read { it.statusHistory.toList() }}",
+                    waitFor(60_000) { scenario.read { it.prerollProgress != null && it.player?.playWhenReady == false } })
+                val held = System.currentTimeMillis()
+                scenario.onActivity { it.player?.seekTo(5_000) }
+                val runs = waitFor(30_000) { scenario.read { it.player?.isPlaying == true && it.prerollProgress == null } }
+                val ms = System.currentTimeMillis() - held
+                val state = scenario.read { "zustand=${it.player?.playbackState} spielt=${it.player?.isPlaying} vorlauf=${it.prerollProgress} stelle=${it.player?.currentPosition}" }
+                log("seek_in_preroll: runs=$runs nach_ms=$ms $state")
+                assertTrue("Film steht nach dem Spulen im Vorlauf der Übersetzung ($ms ms, $state)", runs && ms < 15_000)
+                // Angehalten und gespult: Das Bild der neuen Stelle steht, „lädt …“ darf nicht darüber liegen.
+                scenario.onActivity { it.player?.playWhenReady = false }
+                Thread.sleep(500)
+                scenario.onActivity { it.player?.seekTo(60_000) }
+                val picture = waitFor(20_000) { scenario.read { it.pausedPicture } == true }
+                shot("23d_paused_seek")
+                log("seek_paused: picture=$picture")
+                assertTrue("Angehalten gespult: Das Bild der neuen Stelle fehlt", picture)
             }
         }
         // 4f. Schnell hin und her spulen: Bild und Ton müssen danach an derselben Stelle weiterlaufen. Am 23.12. lagen sie nach einem
@@ -1154,10 +1205,13 @@ class DeviceTourTest {
                     var apart = Long.MAX_VALUE
                     val together = waitFor(20_000) {
                         scenario.read { a ->
+                            // Hier geht es um Bild und Ton: Hält die Übersetzung den Film erst nach dem letzten Sprung an (bis 40 s),
+                            // weiter wie mit OK. Das Spulen mitten im Vorlauf prüft „seek_in_preroll“.
+                            if (a.prerollProgress != null) { log("seek_storm: Vorlauf nach dem Spulen übersprungen"); a.endPreroll() }
                             val dna = a.player as? de.ayutv.player.dna.engine.DnaEnginePlayer
                             val shown = dna?.shownMs ?: -1L
                             val position = dna?.currentPosition ?: -1L
-                            state = "ziel=$target bild=$shown uhr=$position zustand=${dna?.playbackState}"
+                            state = "ziel=$target bild=$shown uhr=$position zustand=${dna?.playbackState} angehalten=${dna?.playWhenReady == false} vorlauf=${a.prerollProgress}"
                             apart = kotlin.math.abs(shown - position)
                             shown >= 0 && dna?.playbackState == Player.STATE_READY && dna.isPlaying && apart < 3_000 && position - target in -2_500L..30_000L
                         }
@@ -1415,6 +1469,7 @@ class DeviceTourTest {
                     "now_playing_all_ms=${System.currentTimeMillis() - nowStart} now_found=${now.size} sync=${container.playlists.state.value}"
             )
         }
+        // Tasten, während so viele Sender noch laden: EarlyKeysTest (läuft bei den zufälligen Tasten).
         // Einrichtung per Handy: Seite erreichbar, Formular speichert Werte
         section("phone_setup") {
             val server = de.ayutv.data.setup.PhoneSetupServer(container)
@@ -1863,17 +1918,19 @@ class DeviceTourTest {
         // des Nutzers hing er nach dem Verlassen, der nächste Sender war grün, dann das ganze Gerät (Kurzbericht 23.12. 23:20).
         liveChannels.firstOrNull { it.name == "HD Test 50fps" }?.let { hd -> section("dna_leave") {
             var slowest = 0L
+            val left = ArrayList<java.lang.ref.WeakReference<PlayerActivity>>()
             for (round in 1..6) {
                 val scenario = launchPlayer(PlayerActivity.liveIntent(app, hd.key, null))
+                scenario.onActivity { left += java.lang.ref.WeakReference(it) }
                 val picture = try {
                     waitFor(20_000) { dnaPicture() }.also { Thread.sleep(300L * round) }
                 } finally {
                     runCatching { scenario.close() }
                 }
                 assertTrue("Runde $round: kein Bild", picture)
-                val left = System.nanoTime()
+                val leftAt = System.nanoTime()
                 val free = waitFor(3_000) { de.ayutv.player.dna.engine.DnaEngineCore.decoderReleaseMs() == 0L }
-                slowest = maxOf(slowest, (System.nanoTime() - left) / 1_000_000)
+                slowest = maxOf(slowest, (System.nanoTime() - leftAt) / 1_000_000)
                 assertTrue("Runde $round: Bild-Decoder nach dem Verlassen nicht frei", free)
             }
             val journal = de.ayutv.player.dna.engine.DnaEngineCore.journal()
@@ -1881,6 +1938,13 @@ class DeviceTourTest {
             val waits = journal.filter { "Bildfläche nach" in it }
             log("dna_leave: 6 Runden, Decoder frei spätestens $slowest ms danach, gewartet: ${waits.ifEmpty { listOf("nie über 200 ms") }}")
             assertTrue("Decoder ließ die Bildfläche nicht los: $stuck", stuck.isEmpty())
+            // Geschlossene Player dürfen nicht im Speicher bleiben (bis 0.74.7 hielt sie der Wärme-Wächter fest). Die letzte Seite
+            // darf Android noch eine Weile selbst halten.
+            fun kept(): Int { Runtime.getRuntime().gc(); System.runFinalization(); return left.count { it.get() != null } }
+            waitFor(30_000) { Thread.sleep(1_000); kept() <= 1 }
+            val kept = kept()
+            log("dna_leave: noch im Speicher $kept von ${left.size} geschlossenen Playern")
+            assertTrue("$kept von ${left.size} geschlossenen Playern bleiben im Speicher", kept <= 1)
         } }
         // Hängt der Bild-Decoder in der Freigabe: erst die App neu starten und denselben Sender wieder öffnen. Hängt er dann wieder,
         // den Decoder sperren und selbst dekodieren – mit Bild, ohne je wieder einen Decoder des Geräts anzulegen. Den Prozess
@@ -2038,6 +2102,21 @@ class DeviceTourTest {
                 val resumed = waitFor(10_000) { dnaPicture() && onMain { dna()?.player?.isPlaying == true } }
                 Thread.sleep(2_000)
                 val behindPlaying = dnaBehind()
+                // Zurück gedrückt halten: Der Zwischenspeicher darf nicht für jede Wiederholung der Taste neu geöffnet werden (jedes Mal
+                // ein neuer Bild-Decoder), sondern höchstens einmal sofort und einmal nach dem Loslassen.
+                fun streams() = de.ayutv.player.dna.engine.DnaEngineCore.journal().filter { "Neuer Stream" in it }.toSet()
+                val streamsBefore = streams()
+                val downAt = android.os.SystemClock.uptimeMillis()
+                for (n in 0..25) {
+                    instrumentation.sendKeySync(KeyEvent(downAt, android.os.SystemClock.uptimeMillis(), KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_REWIND, n))
+                    Thread.sleep(50)
+                }
+                instrumentation.sendKeySync(KeyEvent(downAt, android.os.SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_REWIND, 0))
+                Thread.sleep(1_500)
+                val heldStreams = (streams() - streamsBefore).size
+                val heldPicture = waitFor(10_000) { dnaPicture() && onMain { dna()?.player?.isPlaying == true } }
+                val behindHeld = dnaBehind()
+                log("dna_timeshift_hold: streams=$heldStreams picture=$heldPicture behind=$behindHeld rewindable=${dnaRewindable()}")
                 // Wieder live.
                 key(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)
                 val live = waitFor(10_000) { dnaPicture() && dnaBehind() < 2_000 }
@@ -2046,6 +2125,8 @@ class DeviceTourTest {
                 assertTrue("Zeitversatz der DNA Engine nimmt nichts auf", dnaRewindable() > 3_000)
                 assertTrue("Nach dem Anhalten nicht weiter", resumed)
                 assertTrue("Weiter nach Pause nicht dort, wo angehalten ($behindPlaying ms hinter Live)", behindPlaying >= 2_500)
+                assertTrue("Zurück gedrückt gehalten öffnete den Zwischenspeicher $heldStreams-mal neu", heldStreams in 1..3)
+                assertTrue("Kein Bild nach gehaltenem Zurückspulen ($behindHeld ms hinter Live)", heldPicture && behindHeld > behindPlaying)
                 assertTrue("Nicht zurück zu Live", live)
             } finally {
                 runCatching { scenario.close() }
@@ -2398,7 +2479,7 @@ private class TestProxy(private val user: String, private val password: String) 
 }
 
 /** Antwortet wie DeepL: jede Zeile wird zu „TR:<Zeile>“. Zählt Anfragen und Texte. */
-private class FakeDeepL : AutoCloseable {
+internal class FakeDeepL : AutoCloseable {
     private val socket = java.net.ServerSocket(0)
     val url get() = "http://127.0.0.1:${socket.localPort}"
     @Volatile var requests = 0

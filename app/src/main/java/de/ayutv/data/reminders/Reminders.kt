@@ -151,6 +151,7 @@ class ReminderReceiver : BroadcastReceiver() {
         val app = context.applicationContext as AyuApp
         when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) app.onUpdated()
                 // Nicht von Android zugestellt (direkt aufgerufen): dann gibt es nichts abzumelden.
                 val pending: PendingResult? = goAsync()
                 app.container.scope.launch {

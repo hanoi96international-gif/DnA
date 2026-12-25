@@ -119,13 +119,34 @@ class RandomKeysTest {
     /** Steht eine Taste länger an, den Hauptthread zeigen: Damit ist klar, wer ihn aufhält. */
     private fun watchHangs() = Thread {
         val main = Looper.getMainLooper().thread
+        var looked = 0L
         while (true) {
             Thread.sleep(250)
             val since = pressedAt.takeIf { it != 0L } ?: continue
             val ms = (System.nanoTime() - since) / 1_000_000
             if (ms > SLOW_MS) log("seit $ms ms: " + main.stackTrace.filter { "de.ayutv" in it.className }.take(6).joinToString(" < ") { "${it.fileName}:${it.lineNumber}" }.ifEmpty { main.stackTrace.take(4).toString() })
+            if (ms > LOOK_MS && looked != since) {
+                looked = since
+                Thread { lookAtDisplay() }.start()
+            }
         }
     }.apply { isDaemon = true }.start()
+
+    /**
+     * Steht die Bildausgabe („dequeueBuffer failed“, 24. und 25.12. je einmal beim Seitenwechsel)? Während des Stillstands nachsehen: Antwortet
+     * die Bildausgabe des Systems noch, und welches Fenster hält seine Bilder fest?
+     */
+    private fun lookAtDisplay() {
+        for ((command, keep) in listOf(
+            "dumpsys SurfaceFlinger" to Regex("de\\.ayutv|queued-frames|refresh-rate|Transaction|Hwc|timed out"),
+            "dumpsys activity activities" to Regex("de\\.ayutv.*(state=|t\\d+)|mResumedActivity|mFocusedApp"),
+        )) runCatching {
+            val started = System.nanoTime()
+            val out = android.os.ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand(command)).bufferedReader().readLines()
+            log("$command: ${out.size} Zeilen nach ${(System.nanoTime() - started) / 1_000_000} ms")
+            out.filter { keep.containsMatchIn(it) }.take(60).forEach { log("  " + it.trim().take(200)) }
+        }.onFailure { log("$command: $it") }
+    }
 
     /** Wächst hier etwas ohne Ende, wird irgendwo nicht aufgeräumt. */
     private fun usage(): String {
@@ -146,6 +167,8 @@ class RandomKeysTest {
     private companion object {
         const val TAG = "AyuKeys"
         const val SLOW_MS = 1_500L
+        /** Nach 4 s gibt Android das Warten auf ein freies Bild auf: vorher nachsehen. */
+        const val LOOK_MS = 2_000L
         /** Ab 5 s bietet Android an, die App zu schließen; der Emulator darf etwas langsamer sein. */
         const val HANG_MS = 8_000L
         val KEYS = listOf(

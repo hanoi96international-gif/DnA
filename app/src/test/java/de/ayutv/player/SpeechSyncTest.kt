@@ -321,6 +321,52 @@ class SpeechSyncTest {
     }
 
     @Test
+    fun aFarAwayFitNeedsMatchingSentencesInTheComparisonToo() {
+        // Gerätetest 25.12.: Die Datei eines anderen Films lag im Vergleich mit Güte 5,9 bei −188 s „vorn“ – die passende war noch gar nicht
+        // geladen. So eine Lage gilt nur mit passenden Satzanfängen und nie ohne eine andere Datei daneben.
+        val signal = listen(film, fromMinute = 2, minutes = 3).signal()
+        val wrong = film(51, 20).cues
+        val far = SpeechSync.Evaluation(SubtitleTiming(23.976 / 25.0, -188_500), 5.9, 5.1, 180)
+        val weak = SpeechSync.Evaluation(SubtitleTiming(), 3.0, 2.9, 180)
+        assertEquals("allein nach Güte", 0, SpeechSync.pickBest(listOf(far, weak)))
+        assertNull("Satzanfänge passen nicht", SpeechSync.pickBest(signal, listOf(wrong, film(52, 20).cues), listOf(far, weak)))
+        assertNull("nichts zum Vergleich", SpeechSync.pickBest(signal, listOf(film.cues), listOf(SpeechSync.evaluate(signal, film.cues))))
+        assertNull("eine Datei noch nicht bewertet", SpeechSync.pickBest(signal, listOf(film.cues, wrong), listOf(SpeechSync.evaluate(signal, film.cues))))
+        // Die passende Datei kommt weiter durch, auch weit verschoben.
+        val files = listOf(wrong, shifted(film.cues, 1.0, -75_000))
+        assertEquals(1, SpeechSync.pickBest(signal, files, files.map { SpeechSync.evaluate(signal, it) }))
+    }
+
+    @Test
+    fun aWrongPositionIsGivenUpWithMoreSound() {
+        val signal = listen(film, fromMinute = 2, minutes = 6).signal()
+        val wrong = film(51, 20).cues
+        val far = SubtitleTiming(23.976 / 25.0, -188_500)
+        val doubt = SpeechRecheck.Doubt()
+        val percent = SpeechSync.matchPercent(signal, wrong, far)
+        assertNotNull(percent)
+        assertTrue("$percent %", percent!! < SpeechSync.MIN_MATCH_PERCENT)
+        assertTrue("schon nach einer Runde", !doubt.judge(far, confirmed = false, percent, signal.seconds))
+        assertTrue("bleibt stehen", doubt.judge(far, confirmed = false, percent, signal.seconds))
+        // Zu wenig Ton oder nichts messbar: nicht zweifeln. Eine Bestätigung löscht den Zweifel.
+        val fresh = SpeechRecheck.Doubt()
+        repeat(5) { assertTrue(!fresh.judge(far, confirmed = false, 10, 60)) }
+        repeat(5) { assertTrue(!fresh.judge(far, confirmed = false, null, 600)) }
+        assertTrue(!fresh.judge(far, confirmed = false, 10, 600))
+        assertTrue(!fresh.judge(far, confirmed = true, null, 600))
+        assertTrue(!fresh.judge(far, confirmed = false, 10, 600))
+        // Die richtige Lage bleibt, auch wenn eine Weile kein eindeutiger Takt zu finden ist.
+        val right = SubtitleTiming(1.0, -75_000)
+        val good = SpeechSync.matchPercent(signal, shifted(film.cues, 1.0, -75_000), right)
+        val steady = SpeechRecheck.Doubt()
+        repeat(10) { assertTrue("$good %", !steady.judge(right, confirmed = false, good, signal.seconds)) }
+        // Eine nahe Lage erst nach vier Runden mit viel Ton und klar schlechter Übereinstimmung.
+        val near = SpeechRecheck.Doubt()
+        repeat(3) { assertTrue(!near.judge(SubtitleTiming(1.0, 4_000), confirmed = false, 20, 300)) }
+        assertTrue(near.judge(SubtitleTiming(1.0, 4_000), confirmed = false, 20, 300))
+    }
+
+    @Test
     fun suspectFitNeedsMeasuredMatch() {
         // Rundgang 02.12. (rot): fremde Datei am Dauerton des Testfilms mit Faktor 0,959, −29,9 s und „passt ? %“ übernommen.
         assertTrue(SpeechSync.suspect(SubtitleTiming(0.95904, -29_900)))

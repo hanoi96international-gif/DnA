@@ -90,6 +90,8 @@ object SubtitleJournal {
 class SubtitleRepository(
     private val http: OkHttpClient,
     private val cacheDir: File,
+    /** So lange nach einer gestörten Anmeldung (Netz weg, „zu viele Anfragen“) bis zum nächsten Versuch. */
+    private val loginPauseMs: Long = 30_000,
 ) {
     private val tokenLock = Mutex()
     private var token: String? = null
@@ -443,14 +445,15 @@ class SubtitleRepository(
         cachedAll(key).entries.firstOrNull { (other, _) -> other != language && timing(key, other)?.exact == true }?.let { return@withContext it.value }
         val apiKey = settings.openSubtitlesApiKey
         val hash = hashCache[videoUrl].orEmpty()
-        if (!settings.onlineSubtitlesEnabled || apiKey.isEmpty() || hash.isEmpty() || !referenceSearched.add(videoUrl)) return@withContext null
+        val downloads = OpenSubtitlesQuota.timingReferences(settings.openSubtitlesUser.isNotBlank() && settings.openSubtitlesPassword.isNotEmpty())
+        if (!settings.onlineSubtitlesEnabled || apiKey.isEmpty() || hash.isEmpty() || downloads == 0 || !referenceSearched.add(videoUrl)) return@withContext null
         val found = search(apiKey, mapOf("moviehash" to hash, "moviehash_match" to "only"))
             .filter { it.hashMatch && it.language != language }.let(OpenSubtitlesParsing::byQuality)
         if (found.isEmpty()) {
             SubtitleJournal.add("Zeitvorlage: auch in keiner anderen Sprache eine Datei zum Datei-Hash")
             return@withContext null
         }
-        for (candidate in found.take(2)) {
+        for (candidate in found.take(downloads)) {
             val link = downloadLink(apiKey, candidate.fileId, settings) ?: return@withContext null
             val text = http.newCall(Request.Builder().url(link).build()).execute().use { response ->
                 if (!response.isSuccessful) throw IOException("Untertitel-Download: HTTP ${response.code}")
@@ -922,9 +925,13 @@ class SubtitleRepository(
         }.toString()
         val request = apiRequest(apiKey).url("$API/login").post(payload.toRequestBody(JSON)).build()
         var api = API
+        // Abgelehnt sind nur falsche Zugangsdaten. Ein Aussetzer der Leitung oder „zu viele Anfragen“ sperrte das Konto bisher genauso
+        // 10 Minuten lang, und geladen wurde ohne Konto (5 Dateien am Tag statt 20 oder mehr).
+        var refused = false
         return runCatching {
             http.newCall(request).execute().use { response ->
                 val body = response.body.string()
+                refused = !response.isSuccessful && response.code != 429 && response.code < 500
                 if (!response.isSuccessful) Log.w(TAG, "Anmeldung bei OpenSubtitles fehlgeschlagen: HTTP ${response.code} ${OpenSubtitlesParsing.message(body)}")
                 // VIP-Konten: Das Token gilt nur am eigenen Server (sonst „invalid token“).
                 OpenSubtitlesParsing.loginApi(body)?.let { api = it }
@@ -937,7 +944,7 @@ class SubtitleRepository(
             token = it
             tokenApi = api
             tokenFor = account
-            tokenAt = now
+            tokenAt = if (it != null || refused) now else now - LOGIN_RETRY + loginPauseMs
         }
     }
 

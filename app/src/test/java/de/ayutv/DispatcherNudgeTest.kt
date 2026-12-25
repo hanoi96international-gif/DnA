@@ -76,4 +76,22 @@ class DispatcherNudgeTest {
             assertTrue("Auftrag bei Arbeiter $i blieb liegen", rounds != null)
         }
     }
+
+    @Test fun holtAuchDenAuftragDesArbeitersDerAlsErsterGewecktWird() {
+        warmUp()
+        repeat(12) {
+            // Wer zuletzt gearbeitet hat, wird als Erster wieder geweckt. Liegt der Auftrag gerade bei ihm, muss der Anstoß einen anderen wecken.
+            var last: Thread? = null
+            val ran = CountDownLatch(1)
+            scheduler.execute { last = Thread.currentThread(); ran.countDown() }
+            assertTrue(ran.await(2, TimeUnit.SECONDS))
+            Thread.sleep(10)
+            val done = CountDownLatch(1)
+            val queue = field(last!!, "localQueue")
+            queue.javaClass.methods.first { it.name == "add" }.invoke(queue, task { done.countDown() }, false)
+            Thread.sleep(5)
+            DispatcherNudge.nudge(scheduler)
+            assertTrue("Runde $it: Auftrag blieb nach dem Anstoß liegen", done.await(500, TimeUnit.MILLISECONDS))
+        }
+    }
 }

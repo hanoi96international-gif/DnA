@@ -149,6 +149,7 @@ class AppContainer(val context: Context) {
             // ohne Proxy hinaus. Nie hängen lassen: Gibt es auch die nicht, ist es „kein Proxy“.
             if (!AppProxy.configured) applyProxy(runCatching { settings.fromBackup()?.proxyConfig }.getOrNull() ?: ProxyConfig())
         }
+        scope.launch { runCatching { db.keepObserved() }.onFailure { android.util.Log.w("AyuDatabase", "Beobachten", it) } }
         scope.launch { db.keepSafeCopy() }
         scope.launch { runCatching { settings.keepBackup() }.onFailure { android.util.Log.w("AyuSettings", "Zweite Fassung", it) } }
         Translators.onDevice = OnDeviceTranslator(context.filesDir, http)
