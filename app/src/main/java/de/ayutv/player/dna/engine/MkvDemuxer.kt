@@ -12,7 +12,7 @@ import java.io.IOException
  */
 class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
     private class TrackState(
-        val track: Track,
+        var track: Track,
         val stripPrefix: ByteArray?,
         val zlib: Boolean,
         /** Dauer eines Rahmens (ns), 0 = unbekannt. */
@@ -102,9 +102,14 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
     /** Alle Einträge der Untertitelspuren (siehe [TextIndex]). */
     private fun textIndexes(): List<TextIndex> {
         val byTrack = cues.groupBy { it.track }
-        return tracks.values.map { it.track }.filter { it.codec.kind == Kind.TEXT }.mapNotNull { track ->
-            val own = byTrack[track.id] ?: return@mapNotNull null
-            TextIndex.of(track, LongArray(own.size) { own[it].timeUs }, LongArray(own.size) { own[it].durationUs })
+        // Vorsicht: Nennt ein Verzeichnis nur die Einblendungen an den Schlüsselbildern, sagt ihre Zahl nichts.
+        val pictures = cues.filter { tracks[it.track]?.track?.codec?.kind == Kind.VIDEO }.mapTo(HashSet()) { it.timeUs }
+        return tracks.values.filter { it.track.codec.kind == Kind.TEXT }.mapNotNull { state ->
+            val own = byTrack[state.track.id] ?: return@mapNotNull null
+            val pictureTrack = state.track.codec == Codec.PGS || state.track.codec == Codec.DVBSUB
+            val shows = if (pictureTrack && own.none { it.durationUs > 0 }) own.size / 2 else own.size
+            if (TextIndex.signsOnly(shows, durationUs) && own.count { it.timeUs in pictures } * 2 < own.size) state.track = state.track.asForced()
+            TextIndex.of(state.track, LongArray(own.size) { own[it].timeUs }, LongArray(own.size) { own[it].durationUs }, durationUs)
         }
     }
 

@@ -332,7 +332,14 @@ class PlayerActivity : ComponentActivity() {
     private var hashReferenceJob: Job? = null
     private val hasHashReference: Boolean get() = hashReference.isNotEmpty() && hashReferenceKey == vod?.key
     /** Taktgeber für geladene Untertitel: die Zeitvorlage, sonst die Einblendungen der eingebetteten Spur. */
-    private fun timingReferences(): List<Long> = if (hasHashReference) hashReference else embedded?.referenceStarts().orEmpty()
+    private fun timingReferences(): List<Long> =
+        if (hasHashReference) hashReference else embedded?.referenceStarts().orEmpty().let { if (isSideTrack(it.size, externalCues.size)) emptyList() else it }
+
+    /**
+     * Die Spur des Films hat im ganzen Film nur [starts] Einblendungen, die geladene Datei ein Vielfaches davon ([lines]): Sie zeigt nur
+     * Schilder oder Liedtexte. Als Takt taugt sie nicht (eine richtige Datei gälte als falsch) und zum Übersetzen auch nicht.
+     */
+    private fun isSideTrack(starts: Int, lines: Int): Boolean = starts * 3 < lines && embedded?.knowsWholeFilm() == true
     private val referenceName: String get() = if (hasHashReference) "an einer zeitgenauen Datei zum Film" else "an der Spur des Films"
     /** Was die Ausrichtung am Ton gerade tut, in Worten (steht im Untertitel-Menü). */
     var speechSyncInfo by mutableStateOf<String?>(null); private set
@@ -2540,6 +2547,11 @@ class PlayerActivity : ComponentActivity() {
                     // Kennt die App schon die Zeiten der Spur im ganzen Film (Verzeichnis der Datei), steht sofort fest, ob die
                     // gefundene Datei passt: Dann gleich diese (menschlich übersetzt) zeigen, Zeile für Zeile ausgerichtet.
                     if (cues.isNotEmpty() && adoptIfFitting(language, cues)) return@launch
+                    if (isSideTrack(embedded?.referenceStarts().orEmpty().size, cues.size)) {
+                        subLog("Die Spur des Films zeigt nur Schilder oder Lieder – nehme die Datei von OpenSubtitles")
+                        attachLoaded(language, found)
+                        return@launch
+                    }
                     subLog("OpenSubtitles nur nach Titel gefunden – übersetze sofort die Spur des Films (zeitgenau)")
                     startLiveTranslation(language, embeddedSource, preroll = true)
                     // Die Datei im Hintergrund an der Spur prüfen: Passt sie doch noch, wird gewechselt.

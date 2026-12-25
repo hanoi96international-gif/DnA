@@ -84,6 +84,10 @@ class Track(
     override fun equals(other: Any?) = other is Track && id == other.id && codec == other.codec && language == other.language
     override fun hashCode() = (id * 31 + codec.hashCode()) * 31 + (language?.hashCode() ?: 0)
     override fun toString() = "Track($id, $codec, $language)"
+
+    /** Dieselbe Spur, als „erzwungen“ gekennzeichnet (nur Schilder und fremdsprachige Stellen), siehe [TextIndex.signsOnly]. */
+    fun asForced() = Track(id, codec, language, label, csd, width, height, sampleRate, channels, nalLengthSize, isDefault, forced = true,
+        extra, hdr, frameRate, pixelAspect)
 }
 
 /** Tonformat eines Rahmens; [config] = AudioSpecificConfig bei AAC (csd-0). */

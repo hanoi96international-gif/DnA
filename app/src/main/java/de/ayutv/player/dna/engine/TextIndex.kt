@@ -18,8 +18,22 @@ class TextIndex private constructor(
         /** So lange steht keine Einblendung: Kommt nach einem Eintrag länger nichts, war er ein Ausblenden. */
         private const val MAX_SHOWN_US = 8_000_000L
 
-        /** [timesUs] und [durationsUs] (≤ 0 = unbekannt) aller Einträge der Spur [track]. */
-        fun of(track: Track, timesUs: LongArray, durationsUs: LongArray): TextIndex? {
+        /** Kürzer ist es kein Film und keine Folge: Dort sagt die Zahl der Einblendungen nichts. */
+        private const val MIN_FILM_US = 20 * 60_000_000L
+
+        /**
+         * Nur Schilder und fremdsprachige Stellen? Erkannt an der Zahl der Einblendungen im ganzen Film: Gesprochen wird selbst in ruhigen
+         * Filmen mehr. Viele Dateien kennzeichnen diese Spur nicht – sie galt dann als vollständige Untertitel, zeigte fast nichts, und
+         * geladene Dateien wurden vergeblich an ihr gemessen.
+         */
+        fun signsOnly(count: Int, durationUs: Long): Boolean = durationUs >= MIN_FILM_US && count * 60_000_000L * 10 < durationUs * 7
+
+        /** Mehr Einträge, als gesprochen werden kann (animierte Schrift in Anime): als Takt unbrauchbar. */
+        private fun effects(count: Int, durationUs: Long): Boolean = durationUs >= MIN_FILM_US && count * 60_000_000L > durationUs * 40
+
+        /** [timesUs] und [durationsUs] (≤ 0 = unbekannt) aller Einträge der Spur [track]; [filmUs]: Länge des Films (≤ 0 = unbekannt). */
+        fun of(track: Track, timesUs: LongArray, durationsUs: LongArray, filmUs: Long = 0L): TextIndex? {
+            if (effects(timesUs.size, filmUs)) return null
             val order = timesUs.indices.sortedBy { timesUs[it] }
             val times = LongArray(order.size) { timesUs[order[it]] }
             val withHiding = track.codec == Codec.PGS || track.codec == Codec.DVBSUB

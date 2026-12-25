@@ -1,6 +1,7 @@
 package de.ayutv.player.dna.engine
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -165,6 +166,20 @@ class ContainerDemuxerTest {
 
     /** Einblendungen der Spur, wie sie beim Lesen kommen (Proben bis [minBytes] sind Pausen). */
     private fun Result.shown(track: Track, minBytes: Int) = samples.filter { it.track.id == track.id && it.data.size > minBytes }.map { it.timeUs }
+
+    @Test
+    fun trackWithOnlyAFewSignsCountsAsForced() {
+        // 25 Minuten; die deutsche Spur hat 8 Einblendungen und ist in der Datei nicht gekennzeichnet, die englische ist vollständig.
+        for (name in listOf("schilder.mkv", "schilder.mp4")) {
+            val texts = open(name).init().tracks.filter { it.codec.kind == Kind.TEXT }
+            assertEquals(name, listOf(true, false), texts.map { it.forced })
+            assertEquals(name, listOf("de", "en"), texts.map { it.language?.take(2)?.replace("ge", "de") })
+        }
+        // Kurze Clips sagen nichts, ein ruhiger Film hat trotzdem mehr als eine Zeile in anderthalb Minuten.
+        assertFalse(TextIndex.signsOnly(3, 10 * 60_000_000L))
+        assertFalse(TextIndex.signsOnly(90, 120 * 60_000_000L))
+        assertTrue(TextIndex.signsOnly(80, 120 * 60_000_000L))
+    }
 
     @Test
     fun indexNamesEveryTextLineOfTheFilm() {
