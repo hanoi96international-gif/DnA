@@ -1591,7 +1591,8 @@ class PlayerActivity : ComponentActivity() {
         message = GATE_CLOSED_TEXT
         presenceNote("VPN weg, Wiedergabe wartet")
         lifecycleScope.launch {
-            while (generation == streamGeneration && !withContext(Dispatchers.IO) { de.ayutv.data.net.AppProxy.gateOpen() }) delay(1_000)
+            // Immer mit Pause: Geht eine Verbindung trotz VPN an ihm vorbei, scheitert sie sofort wieder.
+            do delay(1_000) while (generation == streamGeneration && !withContext(Dispatchers.IO) { de.ayutv.data.net.AppProxy.gateOpen() })
             if (generation != streamGeneration) return@launch
             presenceNote("VPN wieder da, Wiedergabe geht weiter")
             if (message == GATE_CLOSED_TEXT) message = null

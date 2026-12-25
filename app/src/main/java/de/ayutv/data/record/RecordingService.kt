@@ -351,7 +351,8 @@ class RecordingService : Service() {
     private suspend fun waitedForGate(url: String, wanted: () -> Boolean): Boolean {
         if (!de.ayutv.data.net.AppProxy.stoppedByGate(url)) return false
         Log.w(TAG, "VPN weg, warte darauf")
-        while (scope.isActive && wanted() && !de.ayutv.data.net.AppProxy.gateOpen()) delay(1_000)
+        // Immer mit Pause: Geht eine Verbindung trotz VPN an ihm vorbei, scheitert sie sofort wieder.
+        do delay(1_000) while (scope.isActive && wanted() && !de.ayutv.data.net.AppProxy.gateOpen())
         return true
     }
 

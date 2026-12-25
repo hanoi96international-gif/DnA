@@ -57,6 +57,9 @@ class VpnWatchTest {
         assertTrue(!AppProxy.gateOpen())
         AppProxy.gate = Gate(required = true, up = true, own = "10.9.0.2")
         assertTrue(AppProxy.gateOpen())
+        // Wieder da, und der Anbieter lehnt ab: Das ist ein gewöhnlicher Fehler mit Pausen, sonst fragte die App ohne Pause nach.
+        AppProxy.requireGate("anbieter.example")
+        assertTrue(!AppProxy.stoppedByGate("http://anbieter.example/1") && AppProxy.recentFailure() == null)
         AppProxy.gate = null
         assertTrue("ohne Sperre", AppProxy.gateOpen() && !AppProxy.stoppedByGate("http://anbieter.example/1"))
     }

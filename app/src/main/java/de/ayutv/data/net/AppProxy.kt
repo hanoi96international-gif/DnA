@@ -206,7 +206,12 @@ object AppProxy {
     /** Vor dem Verbinden: ohne Tunnel gar nicht erst versuchen. */
     internal fun requireGate(host: String) {
         val g = gate?.takeIf { it.required } ?: return
-        if (isLocal(host) || g.awaitUp(GATE_WAIT_MS)) return
+        if (isLocal(host)) return
+        if (g.awaitUp(GATE_WAIT_MS)) {
+            // Es ist wieder da: Was jetzt noch scheitert, liegt nicht mehr daran.
+            if (lastFailure?.byGate == true) lastFailure = null
+            return
+        }
         fail(g.problem, byGate = true)
         throw IOException(g.problem)
     }

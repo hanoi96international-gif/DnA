@@ -72,13 +72,27 @@ public class TestVpn extends VpnService {
                 else if (data > 0) {
                     Log.i("TestVpn", "Anfrage " + (packet[16] & 255) + "." + (packet[17] & 255) + "." + (packet[18] & 255) + "." + (packet[19] & 255));
                     String who = (from >>> 24) + "." + (from >> 16 & 255) + "." + (from >> 8 & 255) + "." + (from & 255);
-                    String text = "HTTP/1.1 200 OK\r\nContent-Length: " + who.length() + "\r\nConnection: close\r\n\r\n" + who;
-                    out.write(reply(to, from, toPort, fromPort, ack, seq + data, 0x19, text.getBytes(StandardCharsets.US_ASCII)));
+                    boolean channel = new String(packet, ip + tcp, data, StandardCharsets.US_ASCII).contains(".ts HTTP");
+                    byte[] body = channel ? channel() : who.getBytes(StandardCharsets.US_ASCII);
+                    byte[] head = ("HTTP/1.1 200 OK\r\nContent-Length: " + body.length + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII);
+                    out.write(reply(to, from, toPort, fromPort, ack, seq + data, 0x19, ByteBuffer.allocate(head.length + body.length).put(head).put(body).array()));
                 } else if ((flags & 1) != 0) out.write(reply(to, from, toPort, fromPort, ack, seq + 1, 0x10, new byte[0]));
             }
         } catch (IOException e) {
             Log.i("TestVpn", "aus");
         }
+    }
+
+    /** Ein Sender: sechs leere Pakete eines Fernsehstroms (mehr passt nicht in ein Netzpaket). */
+    private static byte[] channel() {
+        byte[] ts = new byte[6 * 188];
+        for (int i = 0; i < ts.length; i += 188) {
+            ts[i] = 0x47;
+            ts[i + 1] = 0x1f;
+            ts[i + 2] = (byte) 0xff;
+            ts[i + 3] = 0x10;
+        }
+        return ts;
     }
 
     private static byte[] reply(int from, int to, short fromPort, short toPort, int seq, int ack, int flags, byte[] body) {

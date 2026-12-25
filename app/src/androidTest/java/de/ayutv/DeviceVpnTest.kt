@@ -9,6 +9,8 @@ import de.ayutv.data.db.PlaylistType
 import de.ayutv.data.net.AppProxy
 import de.ayutv.data.net.DeviceVpn
 import de.ayutv.data.net.VpnGuard
+import de.ayutv.data.record.Recording
+import de.ayutv.data.security.SealedMedia
 import de.ayutv.player.PlayerActivity
 import de.ayutv.player.VodRequest
 import kotlinx.coroutines.runBlocking
@@ -135,6 +137,35 @@ class DeviceVpnTest {
             }
         } finally {
             runBlocking { container.db.history().clear() }
+        }
+    }
+
+    /** Ohne VPN geben Aufnahme und Download nicht auf, und danach holen beide sofort Daten. */
+    @Test
+    fun recordingAndDownloadWaitForTheVpn() {
+        change { it.copy(vpnGuard = VpnGuard.ON) }
+        waitFor("Sperre") { DeviceVpn.required }
+        val recordings = container.recordings
+        fun mine() = recordings.all.value.filter { it.title == "VPN-Test" }
+        fun film() = mine().single { it.kind == Recording.Kind.DOWNLOAD }
+        fun show() = mine().single { it.kind == Recording.Kind.RECORDING }
+        fun waiting() = shell("logcat -d -v pid").lines().count { "VPN weg, warte darauf" in it }
+        try {
+            val before = waiting()
+            runBlocking {
+                recordings.download("vpn-test", "VPN-Test", null, null, outside + "film.mkv", "Test")
+                recordings.toggleRecording("vpn-sender", "Sender", "VPN-Test", outside + "sender.ts", "Test", System.currentTimeMillis(), System.currentTimeMillis() + 600_000, null)
+            }
+            waitFor("beide warten: ${mine()}", 100) { waiting() >= before + 2 }
+            assertEquals("${mine()}", listOf(Recording.State.RUNNING, Recording.State.RUNNING), listOf(film().state, show().state))
+            vpn("AN")
+            waitFor("wieder da") { DeviceVpn.active.value }
+            waitFor("Download fertig", 10) { film().state == Recording.State.DONE }
+            assertEquals("10.9.0.2".length.toLong(), film().bytes)
+            waitFor("Aufnahme bekommt Daten", 10) { SealedMedia.length(recordings.file(show())) > 0 }
+            assertEquals(Recording.State.RUNNING, show().state)
+        } finally {
+            runBlocking { mine().forEach { recordings.delete(it) } }
         }
     }
 
