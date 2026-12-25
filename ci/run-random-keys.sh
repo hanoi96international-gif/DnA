@@ -13,6 +13,13 @@ timeout 300 adb shell am instrument -w -e class de.ayutv.DatabaseDamageTest,de.a
 adb logcat -d -v time > ci-keys/logcat_schaden.txt 2>&1 || true
 grep -E "AyuSchaden" ci-keys/logcat_schaden.txt | cut -c1-500
 grep -q "^OK (" ci-keys/schaden.txt || { echo "::error::Beschädigte Datenbank: App erholt sich nicht"; tail -30 ci-keys/schaden.txt; status=1; }
+# Untertitel aus dem Internet: suchen, laden, an der Spur des Films bzw. am gesprochenen Ton ausrichten (SubtitleSearchTest).
+adb logcat -c
+timeout 1200 adb shell am instrument -w -e class de.ayutv.SubtitleSearchTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/untertitel.txt
+adb logcat -d -v time > ci-keys/logcat_untertitel.txt 2>&1 || true
+grep -E "AyuUntertitel|AyuSubtitles|Einblendungen laut" ci-keys/logcat_untertitel.txt | cut -c1-600
+grep -q "^OK (" ci-keys/untertitel.txt || { echo "::error::Untertitel werden nicht richtig ausgerichtet"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/untertitel.txt | tail -40; status=1; }
+adb shell am force-stop de.ayutv
 # Jeder Lauf beginnt mit der App frisch gestartet, aber mit dem Stand (Einstellungen, Verlauf) des vorigen.
 for run in "1" "2 -e schwach 1" "3" "4 -e schwach 1"; do
   seed=${run%% *}

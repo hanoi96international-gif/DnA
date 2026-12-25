@@ -73,4 +73,29 @@ class SubtitleAlignTest {
         assertTrue(result.timing.distanceTo(2 * 60_000L) < 10_000)
         assertTrue("Nach dem Sprung dürfen die frühen Anker nicht als passend gelten", result.timing.distanceTo(60 * 60_000L) > 90_000)
     }
+
+    /** Wie die App misst: erst grob (Versatz und Bildrate), dann Zeile für Zeile. */
+    private fun percent(references: List<Long>, file: List<Long>): Int {
+        val global = SubtitleSync.estimate(references, file)?.timing
+        return SubtitleAlign.align(references, file, global?.ratio ?: 1.0, global?.offsetMs ?: 0L)?.percent ?: 0
+    }
+
+    /**
+     * Mit den Zeiten des ganzen Films (Verzeichnis der Datei) entscheidet die App sofort: ab 75 % passt die Datei. Übersetzungen
+     * teilen Zeilen anders auf als das Original – die richtige Datei liegt trotzdem klar darüber, jede fremde weit darunter.
+     */
+    @Test
+    fun wholeFilmSeparatesRightFromWrongFiles() {
+        val right = (1..12).map { seed ->
+            val random = Random(seed)
+            val spoken = lines(seed, minutes = if (seed % 3 == 0) 25 else 95)
+            // Übersetzung: jede siebte Zeile mit der vorigen zusammengezogen, jede zehnte zusätzlich geteilt, Beginn leicht anders.
+            fun version() = spoken.filter { random.nextInt(7) != 0 }.flatMap { listOfNotNull(it, (it + 900).takeIf { random.nextInt(10) == 0 }) }
+                .map { it + random.nextInt(-120, 120) }.sorted()
+            val cutAt = spoken[spoken.size / 2]
+            percent(version(), version().map { it + 3_300 + if (it > cutAt) 8_000 else 0 })
+        }
+        val wrong = (1..12).map { seed -> percent(lines(seed), lines(seed + 100)) }
+        assertTrue("richtige Dateien $right, falsche $wrong", right.min() >= 75 && wrong.max() < 30)
+    }
 }

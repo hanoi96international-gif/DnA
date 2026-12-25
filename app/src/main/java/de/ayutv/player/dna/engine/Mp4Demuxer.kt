@@ -102,7 +102,20 @@ class Mp4Demuxer(
             if (segments.isEmpty() && !tablesCoverFilm) runCatching { readFragmentIndex() }.onFailure { DnaLog.i(TAG, "Fragmentverzeichnis: ${it.message}") }
         }
         val tracks = if (fragmented) fragmentTracks.values.map { it.track } else tables.map { it.track }
-        return ContainerDemuxer.Info(tracks, durationUs, !fragmented || segments.isNotEmpty() || tablesCoverFilm)
+        // Folgen Fragmente, nennt das Verzeichnis nur die Einblendungen am Anfang.
+        val texts = if (tablesCoverFilm) tables.mapNotNull(::textIndex) else emptyList()
+        return ContainerDemuxer.Info(tracks, durationUs, !fragmented || segments.isNotEmpty() || tablesCoverFilm, texts)
+    }
+
+    /** Einblendungen einer Untertitelspur aus ihrer Probentabelle; winzige Proben sind Pausen dazwischen. */
+    private fun textIndex(table: Table): TextIndex? {
+        val empty = when (table.track.codec) {
+            Codec.TX3G -> 2
+            Codec.WEBVTT -> 8
+            else -> if (table.track.codec.kind == Kind.TEXT) 0 else return null
+        }
+        val shown = table.timesUs.indices.filter { table.sizes[it] > empty }
+        return TextIndex.of(table.track, LongArray(shown.size) { table.timesUs[shown[it]] }, LongArray(shown.size))
     }
 
     /**

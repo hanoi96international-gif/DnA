@@ -969,7 +969,10 @@ class DeviceTourTest {
                         "subtitle_source miss: switched=$switched ms=${System.currentTimeMillis() - started} auto=${scenario.read { it.autoSwitched }} " +
                             "status=${scenario.read { it.statusHistory.toList() }.takeLast(2)}"
                     )
+                    val missMs = System.currentTimeMillis() - started
                     assertTrue("Unpassende Datei nicht gegen die Übersetzung getauscht", switched)
+                    // Das Verzeichnis des Films nennt alle Einblendungen: Die Entscheidung fällt sofort (vorher nach gut einer Minute).
+                    assertTrue("Unpassende Datei erst nach $missMs ms erkannt", missMs < 30_000)
                 }
                 // Beim nächsten Mal gleich die Übersetzung (für diesen Film entschieden).
                 open(movie.key + "#quelle-falsch") { scenario ->
@@ -1029,16 +1032,22 @@ class DeviceTourTest {
             launchPlayer(PlayerActivity.vodIntent(app, request)).use { scenario ->
                 waitFor(25_000) { scenario.read { it.player?.playbackState } == Player.STATE_READY }
                 scenario.onActivity { it.showLoaded("fr") }
+                val started = System.currentTimeMillis()
                 val synced = waitFor(180_000) {
                     scenario.read { it.subtitleAutoSynced && it.subtitleTiming.offsetMs in -2_800L..-2_200L }
                 }
+                val syncMs = System.currentTimeMillis() - started
+                val whole = waitFor(5_000) { scenario.read { it.alignedLines } >= 200 }
                 Thread.sleep(1_000)
                 shot("24_subtitle_sync")
                 log(
-                    "subtitle_sync: ok=$synced timing=${scenario.read { it.subtitleTiming }} " +
+                    "subtitle_sync: ok=$synced ms=$syncMs zeilen=${scenario.read { it.alignedLines }} timing=${scenario.read { it.subtitleTiming }} " +
                         "cue=${scenario.read { it.translatedCue }} statuses=${scenario.read { it.statusHistory.toList() }.takeLast(3)}"
                 )
                 assertTrue("Untertitel nicht automatisch ausgerichtet", synced)
+                // Am Verzeichnis der Filmdatei: sofort und für den ganzen Film, nicht erst Zeile um Zeile beim Weiterlesen.
+                assertTrue("Ausgerichtet erst nach $syncMs ms", syncMs < 10_000)
+                assertTrue("Nur ${scenario.read { it.alignedLines }} Zeilen ausgerichtet statt des ganzen Films", whole)
 
                 // Von Hand: Leiste öffnen, mit ▶ eine spätere Zeile wählen, OK „jetzt gesprochen“. Die Zeile muss sofort zu sehen sein.
                 scenario.onActivity { it.openTracks(); it.openSyncPanel() }
@@ -1126,9 +1135,9 @@ class DeviceTourTest {
                     ok
                 }
                 assertTrue("Gespeicherte Untertitel nicht geladen", shown)
-                // Verworfen wird nach Filmzeit: 60 Einblendungen der eigenen Spur ohne gemeinsamen Takt (die 60. kommt hier
-                // bei 236 s). Gewartet wird darum bis 330 s Film, nicht 7 min Uhrzeit: Der Emulator spielt unter Last nur mit
-                // gut 2/3 Tempo – in den roten Läufen 21.–30.11. waren nach 7 min erst ~4 min Film gelaufen, statuses=[].
+                val started = System.currentTimeMillis()
+                // Verworfen wird sofort, denn das Verzeichnis des Films nennt alle Einblendungen seiner Spur. Ohne Verzeichnis nach
+                // Filmzeit: 60 Einblendungen ohne gemeinsamen Takt (die 60. kommt hier bei 236 s). Gewartet wird darum bis 330 s Film.
                 var filmMs = 0L
                 val rejected = waitFor(900_000) {
                     scenario.read { a ->
@@ -1136,10 +1145,12 @@ class DeviceTourTest {
                         a.statusHistory.any { PlayerActivity.SUBTITLES_REJECTED in it }
                     } || filmMs >= 330_000
                 } && scenario.read { a -> a.statusHistory.any { PlayerActivity.SUBTITLES_REJECTED in it } }
-                log("wrong_subtitles: rejected=$rejected film_ms=$filmMs synced=${scenario.read { it.subtitleAutoSynced }} statuses=${scenario.read { it.statusHistory.toList() }.takeLast(3)}")
+                val rejectedMs = System.currentTimeMillis() - started
+                log("wrong_subtitles: rejected=$rejected ms=$rejectedMs film_ms=$filmMs synced=${scenario.read { it.subtitleAutoSynced }} statuses=${scenario.read { it.statusHistory.toList() }.takeLast(3)}")
                 // CI 29.11. (0.61.42): rejected=false, statuses=[] – woran es hing, stand nirgends (nur Warnungen im Logcat).
                 if (!rejected) de.ayutv.data.repo.SubtitleJournal.excerpt(40, 10).forEach { log("wrong_subtitles journal: $it") }
                 assertTrue("Falsche Untertitel nicht erkannt", rejected)
+                assertTrue("Falsche Untertitel erst nach $rejectedMs ms erkannt", rejectedMs < 30_000)
                 // Nur die falsche Datei darf nicht ausgerichtet worden sein. Was danach an ihre Stelle tritt (etwa eine
                 // übersetzte Vorlage mit anderem Vorspann), wird zu Recht ausgerichtet – das ist kein Fehler.
                 val history = scenario.read { it.statusHistory.toList() }

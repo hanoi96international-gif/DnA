@@ -91,4 +91,29 @@ class SubtitleSyncTest {
         assertNotNull("kein eindeutiges Ergebnis", fit)
         return fit!!
     }
+
+    /** Zeiten aller Einblendungen aus dem Verzeichnis der Datei: Die Lage steht vor der ersten Zeile fest. */
+    @Test
+    fun wholeFilmAtOnce() {
+        val all = references(0, speech.last())
+        for (offset in listOf(-240_000L, -40_000L, 700L, 2_400L, 180_000L)) {
+            val fit = requireFit(SubtitleSync.estimate(all, speech.map { it + offset }))
+            assertEquals("Versatz $offset", 1.0, fit.timing.ratio, 0.0)
+            assertTrue("Versatz $offset: ${fit.timing.offsetMs}", abs(fit.timing.offsetMs + offset) < 150)
+        }
+        // 24 statt 23,976 Bilder je Sekunde: über den ganzen Film 5 s Unterschied.
+        val ratio = 24.0 / 23.976
+        assertEquals(ratio, requireFit(SubtitleSync.estimate(all, speech.map { (it / ratio).toLong() })).timing.ratio, 0.0001)
+        val other = Random(99).let { r -> var t = 0L; List(1_200) { t += r.nextLong(1_500, 7_000); t } }
+        assertNull("Datei eines anderen Films", SubtitleSync.estimate(all, other))
+    }
+
+    /** Bild-Untertitel, deren Zeigen und Löschen nicht unterschieden werden konnten: Die Hälfte der Zeiten ist falsch. */
+    @Test
+    fun wholeFilmSurvivesWrongTimes() {
+        val all = references(0, speech.last())
+        val mixed = (all + all.map { it + random.nextLong(900, 4_500) }).sorted()
+        val fit = requireFit(SubtitleSync.estimate(mixed, speech.map { it + 2_400 }))
+        assertTrue("Versatz ${fit.timing.offsetMs}", abs(fit.timing.offsetMs + 2_400) < 150)
+    }
 }

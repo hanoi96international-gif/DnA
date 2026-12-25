@@ -140,6 +140,8 @@ class DnaEnginePlayer(
 
     /** Eingebettete Untertitel für die App (Übersetzung mit Vorlauf): Format der Spur, Zeit, Dauer, Einblendungen. */
     var textSink: ((format: Format, timeUs: Long, durationUs: Long, cues: List<Cue>) -> Unit)? = null
+    /** Einblendungen einer eingebetteten Spur im ganzen Film, gleich beim Öffnen (siehe [TextIndex]). */
+    var textIndexSink: ((format: Format, startsUs: LongArray, sure: Boolean) -> Unit)? = null
 
     private val core: DnaEngineCore = DnaEngineCore(http, object : DnaEngineCore.Listener {
         override fun onPrepared(durationUs: Long, seekable: Boolean, live: Boolean) = onMain {
@@ -178,6 +180,17 @@ class DnaEnginePlayer(
         }
 
         override fun onText(sample: Sample) = handleText(sample)
+
+        override fun onTextIndex(texts: List<TextIndex>) {
+            val token = streamToken
+            main.post {
+                if (released || token != streamToken) return@post
+                for (text in texts) {
+                    DnaLog.i("DnaEngine", "Untertitelspur ${text.track.id} (${text.track.language ?: "?"}): ${text.startsUs.size} Einblendungen laut Verzeichnis${if (text.sure) "" else " (erschlossen)"}")
+                    textIndexSink?.invoke(textFormat(text.track), text.startsUs, text.sure)
+                }
+            }
+        }
 
         override fun onEnded() = onMain {
             if (!live) playbackState = Player.STATE_ENDED

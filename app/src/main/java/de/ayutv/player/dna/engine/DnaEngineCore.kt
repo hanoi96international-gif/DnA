@@ -90,6 +90,8 @@ class DnaEngineCore(
         fun onFirstFrame()
         /** Untertitel-Probe (alle Spuren), Medienzeit; kommt beim Lesen, also vor der Einblendung. */
         fun onText(sample: Sample)
+        /** Einblendungen der Untertitelspuren im ganzen Film (Verzeichnis der Datei), gleich beim Öffnen. */
+        fun onTextIndex(texts: List<TextIndex>) {}
         fun onEnded()
         fun onError(message: String, fatal: Boolean)
         fun onInfo(text: String)
@@ -129,6 +131,7 @@ class DnaEngineCore(
                 listener.onPrepared(durationUs, seekable, live)
             }
             override fun onTracks(tracks: List<Track>) = handleTracks(tracks)
+            override fun onTextIndex(texts: List<TextIndex>) = listener.onTextIndex(texts)
             override fun onSample(sample: Sample, gen: Int) = handleSample(sample, gen)
             override fun onEnded(gen: Int) = markEnded(gen)
             override fun onBroken(message: String, gen: Int) = markEnded(gen, message)
@@ -397,6 +400,7 @@ class DnaEngineCore(
         clockJumps = 0
         worstClockJumpMs = 0L
         clock.distrusts = 0
+        runaway.reset()
         jumpLoop.reset()
         start(startUs.coerceAtLeast(0), first = true)
     }
@@ -641,10 +645,32 @@ class DnaEngineCore(
                     logged = true
                     DnaLog.w(TAG, "Hängt seit ${SystemClock.elapsedRealtime() - since} ms im Puffern: ${stateLine()}")
                 }
+                if (clockRanAway(gen)) return
                 videoHandler?.postDelayed(this, 1_000)
             }
         }
         videoHandler?.postDelayed(check, 1_000)
+    }
+
+    private val runaway = ClockRunaway()
+
+    /** Läuft die Uhr ohne Ton allen Daten davon (siehe [ClockRunaway]), an der letzten geladenen Stelle neu ansetzen. */
+    private fun clockRanAway(gen: Int): Boolean {
+        val at = synchronized(lock) {
+            if (gen != generation) return false
+            val clockUs = if (clock.started) clock.nowUs() else return false
+            val alone = !paused && !buffering && !inputEnded && clock.audio != null && !clock.followsAudio && !tunnelActive &&
+                videoTrack != null && videoEnabled && surface != null && videoQueue.isEmpty()
+            if (!runaway.check(alone, clockUs, lastMediaUs, SystemClock.elapsedRealtime())) return false
+            DnaLog.w(TAG, "Uhr ohne Ton lief den Daten ${(clockUs - lastMediaUs) / 1000} ms davon – neu angesetzt: ${stateLineLocked(clockUs)}")
+            lastMediaUs
+        }
+        main.post {
+            if (gen != generation || !running.get()) return@post
+            stop()
+            start(if (live) 0 else at, first = false)
+        }
+        return true
     }
 
     /**

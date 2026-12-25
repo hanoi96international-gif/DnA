@@ -49,6 +49,29 @@ class EmbeddedSubtitles(
 
     private class Track(val format: Format) {
         val entries = TreeMap<Long, Entry>()
+        /** Startzeiten aller Einblendungen im Film laut Verzeichnis der Datei (leer = keins), siehe [setIndex]. */
+        var indexed = LongArray(0)
+        var indexSure = true
+        /** Zusammengeführt aus beidem, bei so vielen gelesenen Einblendungen. */
+        var merged: List<Long> = emptyList()
+        var mergedAt = -1
+
+        /** Alle bekannten Startzeiten: die aus dem Verzeichnis und die gelesenen. */
+        fun starts(): List<Long> {
+            if (indexed.isEmpty()) return entries.keys.toList()
+            if (mergedAt != entries.size) {
+                val all = LongArray(indexed.size + entries.size)
+                indexed.copyInto(all)
+                var n = indexed.size
+                for (start in entries.keys) all[n++] = start
+                all.sort()
+                val out = ArrayList<Long>(all.size)
+                for (start in all) if (out.isEmpty() || start - out[out.size - 1] >= SAME_MS) out += start
+                merged = out
+                mergedAt = entries.size
+            }
+            return merged
+        }
     }
 
     private val tracks = ConcurrentHashMap<String, Track>()
@@ -75,14 +98,45 @@ class EmbeddedSubtitles(
     fun hasEntries(format: Format): Boolean = find(format)?.let { synchronized(it) { it.entries.isNotEmpty() } } == true
 
     /**
+     * Startzeiten aller Einblendungen der Spur im ganzen Film, aus dem Verzeichnis der Datei: gleich beim Öffnen da, ohne dass etwas
+     * gelesen wurde. [sure] = false: bei Bild-Untertiteln nur erschlossen (siehe [dropUnsureIndex]).
+     */
+    fun setIndex(format: Format, startsUs: LongArray, sure: Boolean) {
+        val track = tracks.getOrPut(key(format)) { Track(format) }
+        synchronized(track) {
+            track.indexed = LongArray(startsUs.size) { startsUs[it] / 1000 }
+            track.indexSure = sure
+            track.mergedAt = -1
+        }
+    }
+
+    /** Mit den erschlossenen Zeiten passte nichts: nur noch die gelesenen nehmen. true = es gab welche. */
+    fun dropUnsureIndex(): Boolean {
+        var dropped = false
+        for (track in tracks.values) synchronized(track) {
+            if (track.indexed.isNotEmpty() && !track.indexSure) {
+                track.indexed = LongArray(0)
+                dropped = true
+            }
+        }
+        return dropped
+    }
+
+    /**
      * Startzeiten der vollständigsten Spur (keine erzwungene), egal welche Sprache und ob Text oder Bild: Taktgeber,
-     * an dem geladene Untertitel Zeile für Zeile ausgerichtet werden ([SubtitleAlign]).
+     * an dem geladene Untertitel Zeile für Zeile ausgerichtet werden ([SubtitleAlign]). Eine Spur für Hörgeschädigte nur, wenn es
+     * keine andere gibt: Sie blendet auch Geräusche ein, zu denen die geladene Datei keine Zeile hat.
      */
     fun referenceStarts(): List<Long> {
-        val track = tracks.values.filter { !it.format.isForcedSubtitle() }
-            .maxByOrNull { synchronized(it) { it.entries.size } } ?: return emptyList()
-        synchronized(track) { return track.entries.keys.toList() }
+        val track = referenceTrack() ?: return emptyList()
+        synchronized(track) { return track.starts() }
     }
+
+    /** Nennt [referenceStarts] sicher alle Einblendungen des ganzen Films, nicht nur die schon gelesenen? */
+    fun knowsWholeFilm(): Boolean = referenceTrack()?.let { synchronized(it) { it.indexed.isNotEmpty() && it.indexSure } } == true
+
+    private fun referenceTrack(): Track? = tracks.values.filter { !it.format.isForcedSubtitle() }
+        .maxByOrNull { track -> synchronized(track) { maxOf(track.entries.size, track.indexed.size) } * if (track.format.isSdhSubtitle()) 1 else 2 }
 
     /**
      * Bild-Untertitel, deren Bilder niemand braucht: nur die Zeit merken (Taktgeber), ohne das Bild zu dekodieren.
@@ -198,6 +252,8 @@ class EmbeddedSubtitles(
         fun trackKey(format: Format): String = format.id ?: format.language ?: "spur"
 
         private const val MAX_ENTRIES = 3_000
+        /** Näher beieinander: dieselbe Einblendung, einmal aus dem Verzeichnis und einmal gelesen. */
+        private const val SAME_MS = 20L
         private const val OPEN_END_MS = 6_000L
         /** Kleinere Bild-Samples sind „ausblenden“ (kein Bild). */
         private const val TIMING_MIN_BYTES = 256

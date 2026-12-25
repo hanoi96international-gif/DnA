@@ -28,6 +28,8 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
         fun alive(gen: Int): Boolean
         fun onPrepared(durationUs: Long, seekable: Boolean, live: Boolean)
         fun onTracks(tracks: List<Track>)
+        /** Film: Einblendungen seiner Untertitelspuren laut Verzeichnis der Datei, gleich beim Öffnen. */
+        fun onTextIndex(texts: List<TextIndex>) {}
         /** Probe in Medienzeit. */
         fun onSample(sample: Sample, gen: Int)
         fun onEnded(gen: Int)
@@ -332,6 +334,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 durationUs = info.durationUs
                 live = false
                 sink.onTracks(info.tracks)
+                if (info.texts.isNotEmpty()) sink.onTextIndex(info.texts)
                 var resumed: Sample? = null
                 if (startUs > 0 && canJump) {
                     demuxer.seek(startUs)

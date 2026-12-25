@@ -5,7 +5,13 @@ package de.ayutv.player.dna.engine
  * Dateireihenfolge; Spulen ([seek]) springt zum Schlüsselbild an oder vor der Zeit.
  */
 interface ContainerDemuxer {
-    class Info(val tracks: List<Track>, val durationUs: Long, val seekable: Boolean)
+    class Info(
+        val tracks: List<Track>,
+        val durationUs: Long,
+        val seekable: Boolean,
+        /** Einblendungen der Untertitelspuren im ganzen Film, soweit das Verzeichnis der Datei sie nennt. */
+        val texts: List<TextIndex> = emptyList(),
+    )
 
     fun init(): Info
 

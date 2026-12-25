@@ -77,6 +77,7 @@ import de.ayutv.data.parse.pairing
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.yield
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
@@ -298,6 +299,8 @@ class PlayerActivity : ComponentActivity() {
     private var syncedByReference = false
     /** Zeile für Zeile an den eingebetteten Untertiteln ausgerichtet (null = noch nicht oder nicht möglich). */
     private var elasticTiming: ElasticTiming? = null
+    /** So viele Zeilen der geladenen Untertitel sind sicher Einblendungen der Spur des Films zugeordnet (für den Gerätetest). */
+    val alignedLines: Int get() = elasticTiming?.size ?: 0
     /** Geladene Datei automatisch gegen die Übersetzung der Spur tauschen, wenn sie zu schlecht passt. */
     private var autoSwitch = false
     private var autoSwitchNext = false
@@ -622,6 +625,7 @@ class PlayerActivity : ComponentActivity() {
             processors = processors,
         )
         dna.textSink = { format, timeUs, durationUs, cues -> store.add(format, timeUs, durationUs, cues) }
+        dna.textIndexSink = { format, startsUs, sure -> store.setIndex(format, startsUs, sure) }
         dna.onDrop = { reason -> liveDrops.add(reason) }
         dna.onStreamService = ::onStreamService
         dna.onReplay = { text ->
@@ -2471,6 +2475,8 @@ class PlayerActivity : ComponentActivity() {
         val request = vod
         if (request != null) memoryKey()?.let { key -> container.playerMemory.update(key) { it.copy(text = null, load = language) } }
         if (request != null && via != null) memoryKey()?.let { container.playerMemory.setSubtitleSource(it, via) }
+        // Von Hand geholt, bevor die Automatik an der Reihe war: Sie finge sonst mitten in der Suche noch einmal von vorn an.
+        if (request != null) autoSubtitleTried = true
         backgroundCheck = null
         val chosen = via ?: memoryKey()?.let { container.playerMemory.subtitleSource(it) }
         val decided = request?.let { container.playerMemory.subtitleSource(PlayerMemory.autoKey(it.key)) }
@@ -2530,10 +2536,13 @@ class PlayerActivity : ComponentActivity() {
                 ) {
                     subtitleFiles[language] = found.file
                     loadedLanguages = subtitleFiles.keys.toList()
+                    val cues = withContext(Dispatchers.IO) { parseCues(found.file) }
+                    // Kennt die App schon die Zeiten der Spur im ganzen Film (Verzeichnis der Datei), steht sofort fest, ob die
+                    // gefundene Datei passt: Dann gleich diese (menschlich übersetzt) zeigen, Zeile für Zeile ausgerichtet.
+                    if (cues.isNotEmpty() && adoptIfFitting(language, cues)) return@launch
                     subLog("OpenSubtitles nur nach Titel gefunden – übersetze sofort die Spur des Films (zeitgenau)")
                     startLiveTranslation(language, embeddedSource, preroll = true)
-                    // Die Datei im Hintergrund an der Spur prüfen: Passt sie (menschlich übersetzt), wird gewechselt.
-                    val cues = withContext(Dispatchers.IO) { parseCues(found.file) }
+                    // Die Datei im Hintergrund an der Spur prüfen: Passt sie doch noch, wird gewechselt.
                     if (cues.isNotEmpty()) startBackgroundCheck(BackgroundCheck(language, cues))
                     subtitleStatus = "Übersetze die Untertitel des Films (zeitgenau) – Datei von OpenSubtitles im Menü wählbar"
                     return@launch
@@ -3565,14 +3574,20 @@ class PlayerActivity : ComponentActivity() {
     private fun elasticCovers(position: Long): Boolean =
         elasticFromSpeech || hasHashReference || elasticTiming?.let { it.distanceTo(position - subtitleDelayMs) <= ELASTIC_COVER_MS } ?: true
 
+    /** Filmzeit, zu der die geladene Zeile [text] eingeblendet wird (für den Gerätetest). */
+    fun shownAt(text: String): Long? = externalCues.firstOrNull { it.text.replace('\n', ' ') == text }
+        ?.let { (elasticTiming?.toVideo(it.start) ?: subtitleTiming.toVideo(it.start)) + subtitleDelayMs }
+
     /** Filmposition → Zeit in der geladenen Datei (automatische und manuelle Verschiebung eingerechnet). */
     private fun subtitleTimeAt(position: Long): Long =
         elasticTiming?.toSubtitle(position - subtitleDelayMs) ?: subtitleTiming.toSubtitle(position - subtitleDelayMs)
 
     /**
-     * Zeile für Zeile ausrichten: Die eingebetteten Untertitel des Films (jede Sprache, auch Bild-Untertitel) liest der
-     * Player 30–60 s voraus mit. Jede Zeile der geladenen Datei bekommt den Versatz ihrer Umgebung, so passt eine andere
-     * Fassung auch nach fehlenden Szenen oder Werbepausen. Passt die Datei nur mäßig, werden einmal bis zu zwei weitere
+     * Zeile für Zeile ausrichten: Die eingebetteten Untertitel des Films (jede Sprache, auch Bild-Untertitel) geben den Takt.
+     * Meist nennt das Verzeichnis der Datei die Zeiten aller Einblendungen gleich beim Öffnen ([EmbeddedSubtitles.setIndex]) –
+     * dann steht die Lage für den ganzen Film sofort nach dem Laden fest. Sonst liest der Player sie 30–60 s voraus mit.
+     * Jede Zeile der geladenen Datei bekommt den Versatz ihrer Umgebung, so passt eine andere Fassung auch nach fehlenden Szenen
+     * oder Werbepausen. Passt die Datei nur mäßig, werden einmal bis zu zwei weitere
      * Dateien derselben Suche verglichen und die beste genommen.
      */
     private fun startElasticSync(language: String, cues: List<TimedCue>) {
@@ -3583,7 +3598,8 @@ class PlayerActivity : ComponentActivity() {
             // Hat schon eine Messung ein Urteil ergeben (Gesamtlage oder Zeilen-Abgleich)? Vorher heißt „0 %“ nur
             // „noch zu wenig Einblendungen“ – nicht „passt nicht“.
             var verdict = false
-            delay(500)
+            // Erst den Aufrufer fertig werden lassen (er setzt nach [beginExternal] noch die bekannte Lage), dann sofort los.
+            yield()
             while (isActive && externalLanguage == language) {
                 val references = timingReferences()
                 // Schnell: Der Player liest 20–30 s voraus. Schon mit den ersten Einblendungen dort den Versatz bestimmen und
@@ -3604,6 +3620,15 @@ class PlayerActivity : ComponentActivity() {
                     if (externalLanguage != language) break
                     // Zeilen-Abgleich noch ohne Ergebnis (zu wenige sichere Zuordnungen): die Schnellprüfung gilt weiter.
                     result?.let { matchPercent = it.percent; verdict = true }
+                    // Nur erschlossene Zeiten (Bild-Untertitel ohne Dauer im Verzeichnis) dürfen keine Datei verwerfen: Passt es damit
+                    // nicht klar, zählen allein die gelesenen Einblendungen.
+                    if ((result?.percent ?: 0) < fitPercent(references.size) && !hasHashReference && embedded?.dropUnsureIndex() == true) {
+                        if (result == null) {
+                            delay(100)
+                            continue
+                        }
+                        verdict = false
+                    }
                     if (result != null && result.percent >= ELASTIC_MIN_PERCENT && !manualSync) {
                         val first = elasticTiming == null
                         elasticTiming = result.timing
@@ -3613,6 +3638,8 @@ class PlayerActivity : ComponentActivity() {
                         syncedByReference = true
                         syncedBySpeech = false
                         subtitleAutoSynced = true
+                        // Die eigene Spur des Films bestätigt auch eine per Datei-Hash gefundene Datei: keine Gegenprobe am Ton nötig.
+                        if (!hasHashReference) hashProven = true
                         saveTiming()
                         if (first) {
                             subLog("Zeile für Zeile $referenceName ausgerichtet: ${result.matched} von ${result.references} Einblendungen, ${result.percent} %")
@@ -3624,6 +3651,14 @@ class PlayerActivity : ComponentActivity() {
                         if (decideSource(language, references, verdict)) return@launch
                         delay(1_000)
                         continue
+                    }
+                    // Die Zeiten des ganzen Films sind bekannt, und die Datei hat damit keinen gemeinsamen Takt: Sie gehört zu einem
+                    // anderen Film. Gleich die nächste holen – früher fiel das erst nach 60 gezeigten Einblendungen auf.
+                    if ((result?.percent ?: 0) < WRONG_FILE_PERCENT && references.size >= WHOLE_FILM_MIN && embedded?.knowsWholeFilm() == true &&
+                        !hasHashReference && !subtitleAutoSynced && !externalExact && !manualSync && externalTexts == null
+                    ) {
+                        subLog("Datei passt zu keiner Stelle des Films (${references.size} Einblendungen der Spur, ${result?.percent ?: 0} %)")
+                        if (replaceWrongSubtitles()) return@launch
                     }
                     // Passt mäßig (oder gar nicht): einmal weitere Dateien vergleichen und die beste nehmen.
                     if (language !in comparedLanguages && references.size >= COMPARE_REFERENCES &&
@@ -3663,7 +3698,7 @@ class PlayerActivity : ComponentActivity() {
         if (!verdict && references.size < DECIDE_REFERENCES * 2) return false
         val clearMiss = percent < EARLY_MISS_PERCENT
         if (!clearMiss && references.size < DECIDE_REFERENCES) return false
-        if (percent >= FIT_PERCENT) {
+        if (percent >= fitPercent(references.size)) {
             sourceDecided = true
             subLog("OpenSubtitles passt ($percent % nach ${references.size} Einblendungen) – bleibt")
             return false
@@ -3984,7 +4019,7 @@ class PlayerActivity : ComponentActivity() {
                 // Nach vielen Einblendungen immer noch kein gemeinsamer Takt: Die Datei gehört zu einem
                 // anderen Film (oder einer ganz anderen Fassung). Verwerfen und den nächsten Treffer laden.
                 // Der Zeilen-Abgleich hat noch nicht entschieden oder findet einen Teil wieder: nicht verwerfen.
-                if (references.size >= WRONG_FILE_REFERENCES && !subtitleAutoSynced && externalTexts == null && (matchPercent ?: 0) < 30) replaceWrongSubtitles()
+                if (references.size >= WRONG_FILE_REFERENCES && !subtitleAutoSynced && externalTexts == null && (matchPercent ?: 0) < WRONG_FILE_PERCENT) replaceWrongSubtitles()
                 return@launch
             }
             syncedByReference = true
@@ -4583,9 +4618,15 @@ class PlayerActivity : ComponentActivity() {
             check.checking = false
             if (backgroundCheck !== check || liveTranslateTarget != check.language) return@launch
             val percent = result?.percent ?: 0
+            // Nur erschlossene Zeiten verwerfen keine Datei (siehe [startElasticSync]).
+            val needed = fitPercent(n)
+            if (percent < needed && embedded?.dropUnsureIndex() == true) {
+                check.lastChecked = 0
+                return@launch
+            }
             val seconds = (SystemClock.elapsedRealtime() - check.startedAt) / 1000
             subLog("OpenSubtitles-Datei im Hintergrund: passt $percent % nach $n Einblendungen ($seconds s)")
-            if (result == null || percent < FIT_PERCENT) {
+            if (result == null || percent < needed) {
                 // Nach 60 Einblendungen ohne klares Passen aufgeben (die Übersetzung bleibt).
                 if (n >= BACKGROUND_GIVE_UP) {
                     subLog("OpenSubtitles-Datei passt nach $n Einblendungen nicht klar – Übersetzung bleibt")
@@ -4597,18 +4638,48 @@ class PlayerActivity : ComponentActivity() {
             }
             backgroundCheck = null
             stopLiveTranslation()
-            beginExternal(check.language, check.cues, null)
-            elasticTiming = result.timing
-            global?.let { subtitleTiming = it }
-            matchPercent = percent
-            syncedByReference = true
-            subtitleAutoSynced = true
-            sourceDecided = true
-            subtitleStatus = "OpenSubtitles-Datei passt ($percent %) – menschlich übersetzte Untertitel übernommen"
-            saveTiming()
-            vod?.let { container.playerMemory.setSubtitleSource(PlayerMemory.autoKey(it.key), PlayerMemory.SOURCE_FILE) }
+            adoptAligned(check.language, check.cues, global, result, percent)
         }
     }
+
+    /**
+     * Passt die gefundene Datei zur Spur des Films, soweit deren Einblendungen schon bekannt sind (mit dem Verzeichnis der Datei:
+     * alle)? Dann zeigen, gleich Zeile für Zeile ausgerichtet. false = zu wenige bekannt oder sie passt nicht klar.
+     */
+    private suspend fun adoptIfFitting(language: String, cues: List<TimedCue>): Boolean {
+        val key = vod?.key
+        val references = embedded?.referenceStarts().orEmpty()
+        if (references.size < DECIDE_REFERENCES) return false
+        val (global, result) = withContext(SideWork.dispatcher) { alignTo(references, cues.map { it.start }) }
+        if (vod?.key != key) return false
+        val percent = result?.percent ?: 0
+        subLog("OpenSubtitles-Datei an den ${references.size} bekannten Einblendungen der Spur geprüft: passt $percent %")
+        if (result == null || percent < fitPercent(references.size)) return false
+        adoptAligned(language, cues, global, result, percent)
+        return true
+    }
+
+    /** Datei zeigen, die nachweislich zur Spur des Films passt, mit ihrer Lage Zeile für Zeile; für diesen Film gemerkt. */
+    private fun adoptAligned(language: String, cues: List<TimedCue>, global: SubtitleTiming?, result: SubtitleAlign.Result, percent: Int) {
+        beginExternal(language, cues, null)
+        elasticTiming = result.timing
+        global?.let { subtitleTiming = it }
+        matchPercent = percent
+        syncedByReference = true
+        subtitleAutoSynced = true
+        sourceDecided = true
+        subtitleStatus = "OpenSubtitles-Datei passt ($percent %) – menschlich übersetzte Untertitel übernommen"
+        saveTiming()
+        vod?.let { container.playerMemory.setSubtitleSource(PlayerMemory.autoKey(it.key), PlayerMemory.SOURCE_FILE) }
+    }
+
+    /**
+     * Ab so viel Prozent zugeordneter Zeilen gilt eine Datei als passend. Bei wenigen Einblendungen streng, am ganzen Film gemessen
+     * genügt weniger: Zufall scheidet dort aus (die Datei eines anderen Films erreicht keine 30 %), und die übrigen Zeilen sind nur
+     * anders aufgeteilt, nicht falsch getaktet.
+     */
+    private fun fitPercent(references: Int): Int =
+        if (references >= WHOLE_FILM_MIN && embedded?.knowsWholeFilm() == true || references >= MANY_REFERENCES) WHOLE_FILM_FIT_PERCENT else FIT_PERCENT
 
     private fun onCuesChanged(cueGroup: CueGroup) {
         if (externalLanguage != null) {
@@ -8065,6 +8136,12 @@ class PlayerActivity : ComponentActivity() {
         private const val WRONG_FILE_REFERENCES = 60
         /** OpenSubtitles bleibt ab so viel Prozent Übereinstimmung, darunter wird zur Übersetzung der Spur gewechselt. */
         private const val FIT_PERCENT = 90
+        /** Darunter hat die Datei keinen gemeinsamen Takt mit dem Film. */
+        private const val WRONG_FILE_PERCENT = 30
+        /** Am ganzen Film (mindestens so viele Einblendungen) oder an sehr vielen gemessen, siehe [fitPercent]. */
+        private const val WHOLE_FILM_MIN = 100
+        private const val MANY_REFERENCES = 200
+        private const val WHOLE_FILM_FIT_PERCENT = 75
         /** Hintergrundprüfung einer OpenSubtitles-Datei neben der Übersetzung: nach so vielen Einblendungen aufgeben. */
         private const val BACKGROUND_GIVE_UP = 60
         /** Im Hintergrund nach je so vielen neuen Einblendungen wieder prüfen. */

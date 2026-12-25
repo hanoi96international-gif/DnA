@@ -162,4 +162,45 @@ class ContainerDemuxerTest {
             }
         }
     }
+
+    /** Einblendungen der Spur, wie sie beim Lesen kommen (Proben bis [minBytes] sind Pausen). */
+    private fun Result.shown(track: Track, minBytes: Int) = samples.filter { it.track.id == track.id && it.data.size > minBytes }.map { it.timeUs }
+
+    @Test
+    fun indexNamesEveryTextLineOfTheFilm() {
+        for (name in listOf("texts_mkvmerge.mkv", "texts_ffmpeg.mkv", "texts.mp4")) {
+            val r = read(name)
+            val index = r.info.texts.single { it.track.language == "en" || name.endsWith("mp4") }
+            val lines = r.shown(index.track, if (name.endsWith("mp4")) 2 else 0)
+            assertTrue("$name: ${lines.size} Zeilen", lines.size > 30)
+            assertEquals(name, lines, index.startsUs.toList())
+            assertTrue(name, index.sure)
+        }
+    }
+
+    @Test
+    fun indexFindsImageSubtitlesBetweenTheirPauses() {
+        for (name in listOf("texts_mkvmerge.mkv", "texts_ffmpeg.mkv")) {
+            val r = read(name)
+            val index = r.info.texts.single { it.track.codec == Codec.PGS }
+            // Bilder sind groß, das Löschen danach ist winzig.
+            val lines = r.shown(index.track, 60)
+            val right = index.startsUs.count { it in lines }
+            assertTrue("$name: $right von ${index.startsUs.size} richtig, ${lines.size} Einblendungen", index.startsUs.size >= 6 && right * 10 >= index.startsUs.size * 9)
+        }
+    }
+
+    @Test
+    fun seekingStillLandsOnAKeyframe() {
+        // Einträge der Untertitel stehen im selben Verzeichnis, sind aber keine Stellen zum Spulen.
+        for (name in listOf("texts_mkvmerge.mkv", "texts_ffmpeg.mkv")) {
+            val d = open(name)
+            d.init()
+            val at = d.seek(123_000_000)
+            var key: Sample? = null
+            // Davor können im selben Cluster noch Bilder des vorigen Abschnitts stehen.
+            while (key == null) key = (d.read() ?: break).takeIf { it.track.codec.kind == Kind.VIDEO && it.keyframe }
+            assertTrue("$name: Ziel $at, Schlüsselbild ${key?.timeUs}", key!!.timeUs == at && at in 110_000_000..123_000_000)
+        }
+    }
 }
