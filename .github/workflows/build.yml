@@ -157,6 +157,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
         if: steps.reuse.outcome != 'success'
 
+      # Nur eine Warnung im Lauf, falls ein Dienst seine Dateien umbenannt hat (TV-Guide, Übersetzer, Spielstände).
+      - name: Adressen der App prüfen
+        continue-on-error: true
+        timeout-minutes: 3
+        run: python3 ci/check-addresses.py
+
       - name: Tests und Debug-APKs bauen
         if: steps.reuse.outcome != 'success'
         # Auch die Test-APK: Gerätetest, Handy-Test und ARM-Test nehmen diese APKs, statt neu zu bauen.
