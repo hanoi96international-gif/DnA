@@ -547,6 +547,24 @@ class DeviceTourTest {
                         assertTrue("Player nach $stayMs ms verlassen: schließt nicht", closed)
                         assertTrue("Player nach $stayMs ms verlassen: schließt erst nach $ms ms", ms < 9_000)
                     }
+                    // Zweimal schnell OK: nur ein Player, und nach „Zurück“ sind wieder die Menüs vorn.
+                    fun players(): Int {
+                        var count = 0
+                        instrumentation.runOnMainSync {
+                            val monitor = androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
+                            count = androidx.test.runner.lifecycle.Stage.entries.filter { it != androidx.test.runner.lifecycle.Stage.DESTROYED }
+                                .flatMap { monitor.getActivitiesInStage(it) }.filterIsInstance<PlayerActivity>().count { !it.isFinishing }
+                        }
+                        return count
+                    }
+                    instrumentation.runOnMainSync { repeat(3) { PlayerActivity.startLive(menus, channel.key, null) } }
+                    assertTrue("Player öffnet nicht", waitFor(10_000) { container.foreground?.get() is PlayerActivity })
+                    Thread.sleep(3_000)
+                    val open = players()
+                    instrumentation.runOnMainSync { (container.foreground?.get() as? PlayerActivity)?.finish() }
+                    val menusBack = waitFor(12_000) { container.foreground?.get() === menus }
+                    log("player_handover: dreimal OK, offene Player=$open danach Menüs=$menusBack")
+                    assertTrue("Mehrere Player offen: $open, Menüs danach vorn: $menusBack", open == 1 && menusBack)
                     // Und die Menüs lassen sich danach bedienen.
                     key(KeyEvent.KEYCODE_DPAD_LEFT, 4); key(KeyEvent.KEYCODE_DPAD_DOWN); key(KeyEvent.KEYCODE_DPAD_CENTER); Thread.sleep(1_500)
                     shot("08_after_handover")

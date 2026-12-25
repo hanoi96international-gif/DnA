@@ -121,6 +121,7 @@ class MainActivity : ComponentActivity() {
      */
     override fun onResume() {
         super.onResume()
+        de.ayutv.player.PlayerActivity.menusInFront()
         // Zurück aus dem Player: Ruhebildschirm aus, die Zeit läuft neu.
         idle.touch()
         idle.showing = false

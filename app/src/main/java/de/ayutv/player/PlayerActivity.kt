@@ -8315,6 +8315,8 @@ class PlayerActivity : ComponentActivity() {
         private const val NO_FIT_LOG_MS = 60_000L
         private const val SPEECH_FIRST_CHECK_MS = 2_000L
         private const val SPEECH_START_MS = 600L
+        /** So lange zählt ein weiteres OK in den Menüs als derselbe Start (auf dem Stick dauert das Öffnen teils über eine Sekunde). */
+        private const val OPEN_HOLD_MS = 5_000L
         /** So weit lädt der Player voraus, solange geladene Untertitel am Ton ausgerichtet werden (µs). */
         private const val SUBTITLE_READ_AHEAD_US = 240_000_000L
         /** Zeitvorlage mit weniger Zeilen (nur einzelne Stellen, kaputte Datei) taugt nicht als Taktgeber. */
@@ -8466,13 +8468,27 @@ class PlayerActivity : ComponentActivity() {
         @androidx.annotation.VisibleForTesting
         internal var handoverForTest = false
 
+        private val openOnce = OpenOnce(OPEN_HOLD_MS) { SystemClock.elapsedRealtime() }
+
+        /** Aus den Menüs heraus öffnen (siehe [OpenOnce]). */
+        private fun open(context: Context, intent: Intent) {
+            if (!openOnce.begin()) {
+                Log.i(TAG, "Player öffnet sich schon – weiteres OK übergangen")
+                return
+            }
+            runCatching { context.startActivity(intent) }.onFailure { openOnce.done(); throw it }
+        }
+
+        /** Die Menüs sind vorn: Das nächste OK öffnet wieder einen Player. */
+        fun menusInFront() = openOnce.done()
+
         fun startLive(
             context: Context, channelKey: String, group: String?, favoritesOnly: Boolean = false, alternatives: List<String> = emptyList(),
             fromGuide: Boolean = false,
-        ) = context.startActivity(liveIntent(context, channelKey, group, favoritesOnly, alternatives, fromGuide))
+        ) = open(context, liveIntent(context, channelKey, group, favoritesOnly, alternatives, fromGuide))
 
         fun startVod(context: Context, request: VodRequest, fromStart: Boolean = false) =
-            context.startActivity(vodIntent(context, request).putExtra(EXTRA_FROM_START, fromStart))
+            open(context, vodIntent(context, request).putExtra(EXTRA_FROM_START, fromStart))
 
         /** Vergangene Sendung aus dem Archiv des Anbieters: läuft wie ein Film (spulbar). */
         fun startCatchup(context: Context, channel: ChannelEntity, programme: ProgrammeEntity, url: String) = startVod(
