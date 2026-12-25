@@ -70,9 +70,11 @@ public class TestVpn extends VpnService {
                 if ((flags & 4) != 0) continue;
                 if ((flags & 2) != 0) out.write(reply(to, from, toPort, fromPort, 1000, seq + 1, 0x12, new byte[0]));
                 else if (data > 0) {
-                    Log.i("TestVpn", "Anfrage " + (packet[16] & 255) + "." + (packet[17] & 255) + "." + (packet[18] & 255) + "." + (packet[19] & 255));
+                    String asked = new String(packet, ip + tcp, data, StandardCharsets.US_ASCII);
+                    Log.i("TestVpn", "Anfrage " + (packet[16] & 255) + "." + (packet[17] & 255) + "." + (packet[18] & 255) + "." + (packet[19] & 255) + " " +
+                            (asked.startsWith("GET ") ? asked.substring(4, Math.max(4, asked.indexOf(" HTTP"))) : "(kein GET)"));
                     String who = (from >>> 24) + "." + (from >> 16 & 255) + "." + (from >> 8 & 255) + "." + (from & 255);
-                    boolean channel = new String(packet, ip + tcp, data, StandardCharsets.US_ASCII).contains(".ts HTTP");
+                    boolean channel = asked.contains(".ts HTTP");
                     byte[] body = channel ? channel() : who.getBytes(StandardCharsets.US_ASCII);
                     byte[] head = ("HTTP/1.1 200 OK\r\nContent-Length: " + body.length + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII);
                     out.write(reply(to, from, toPort, fromPort, ack, seq + data, 0x19, ByteBuffer.allocate(head.length + body.length).put(head).put(body).array()));

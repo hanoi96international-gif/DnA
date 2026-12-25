@@ -122,7 +122,8 @@ class DeviceVpnTest {
         waitFor("Sperre") { DeviceVpn.required }
         val film = VodRequest("vpn-test", de.ayutv.data.db.HistoryKind.VOD, "VPN-Test", null, null, outside + "film.mkv")
         var text: String? = null
-        fun asked() = shell("logcat -d -s TestVpn").lines().count { "Anfrage 203.0.113.50" in it }
+        // Nur der Film zählt: Nach der Rückkehr des VPN fragt auch der Abgleich der Playlist nach.
+        fun asked() = shell("logcat -d -s TestVpn").lines().count { "Anfrage 203.0.113.50 /film.mkv" in it }
         try {
             ActivityScenario.launch<PlayerActivity>(PlayerActivity.vodIntent(app, film)).use { player ->
                 // Auch nach langem Warten kein Aufgeben. Gleich nach dem Start der App wartet sie bis zu 60 s auf das VPN.
