@@ -234,8 +234,7 @@ class DnaEngineCore(
 
     /** Wiedergabestelle, ohne die Tonausgabe zu fragen (für alle Threads, siehe [positionUs]). */
     private fun quietPositionUs(): Long =
-        (clock.recentUs(maxAgeMs = MAIN_CLOCK_MAX_AGE_MS, stopped = paused || buffering || catchUpHold)
-            ?: clock.lastKnownUs() ?: clock.withoutAudioUs()).coerceAtLeast(0)
+        (clock.recentUs() ?: clock.lastKnownUs() ?: clock.withoutAudioUs()).coerceAtLeast(0)
 
     /** Wie [bufferedUs], aber von jedem Thread ohne Abfrage der Tonausgabe (Aufzeichnung: lohnt sich das Warten auf den Sender?). */
     fun reserveUs(): Long {
@@ -534,8 +533,20 @@ class DnaEngineCore(
     fun setPaused(paused: Boolean) {
         this.paused = paused
         applyClockPause()
-        currentAudioTrack?.let { runCatching { if (paused || buffering || catchUpHold) it.pause() else it.play() } }
+        currentAudioTrack?.let { steer(it) { this.paused || buffering || catchUpHold } }
         synchronized(lock) { lock.notifyAll() }
+    }
+
+    private val outputLock = Any()
+
+    /**
+     * Tonausgabe anhalten oder spielen lassen – die einzige Stelle dafür, unter einer Sperre: [held] wird erst darin gefragt. Der
+     * Ton-Thread prüfte „angehalten?“ sonst kurz bevor der Hauptthread anhielt und startete danach. Der Ton lief dann in der Pause
+     * weiter, bis sein Puffer leer war, und die Uhr mit ihm bis zum Ende der Pause: Weiter ging es nicht dort, wo angehalten wurde
+     * (gebremster Rundgang 26.12.).
+     */
+    private inline fun steer(track: AudioTrack, held: () -> Boolean) {
+        synchronized(outputLock) { runCatching { if (held()) track.pause() else track.play() } }
     }
 
     private fun setBuffering(value: Boolean) {
@@ -545,7 +556,7 @@ class DnaEngineCore(
         applyClockPause()
         // Puffern beginnt: ein laufender Halt zum Aufholen endet (das Puffern hält Uhr und Ton ohnehin an).
         if (value) catchUpHold = false
-        currentAudioTrack?.let { runCatching { if (paused || value || catchUpHold) it.pause() else it.play() } }
+        currentAudioTrack?.let { steer(it) { paused || buffering || catchUpHold } }
         listener.onBuffering(value)
     }
 
@@ -589,7 +600,7 @@ class DnaEngineCore(
         catchUpHold = true
         catchUpHoldSinceMs = now
         applyClockPause()
-        currentAudioTrack?.let { runCatching { it.pause() } }
+        currentAudioTrack?.let { steer(it) { paused || buffering || catchUpHold } }
         DnaLog.w(TAG, "Bild ${behindUs / 1000} ms hinter dem Ton – Ton kurz angehalten, bis das Bild aufgeholt hat")
         return true
     }
@@ -606,7 +617,7 @@ class DnaEngineCore(
         if (!catchUpHold) return
         catchUpHold = false
         applyClockPause()
-        currentAudioTrack?.let { runCatching { if (!paused && !buffering) it.play() } }
+        currentAudioTrack?.let { steer(it) { paused || buffering || catchUpHold } }
         DnaLog.i(TAG, "Bild hat aufgeholt nach ${SystemClock.elapsedRealtime() - catchUpHoldSinceMs} ms ($reason)")
     }
 
@@ -3438,8 +3449,9 @@ class DnaEngineCore(
          * gestartet): Der Start zählt, sobald der Ton tatsächlich schreibt.
          */
         fun ensurePlaying(t: AudioTrack) {
-            if (paused || (buffering && started) || (catchUpHold && started)) return
-            if (t.playState != AudioTrack.PLAYSTATE_PLAYING) runCatching { t.play() }
+            fun held() = paused || (buffering && started) || (catchUpHold && started)
+            if (held()) return
+            if (t.playState != AudioTrack.PLAYSTATE_PLAYING) steer(t) { held() }
             if (playingSinceMs == 0L) playingSinceMs = SystemClock.elapsedRealtime()
             if (!started) {
                 started = true
@@ -4076,8 +4088,10 @@ class DnaEngineCore(
         private var lastPollNanos = 0L
         // Anhalten/Weiter: angehalten an der Stelle, an der der Ton weiterspielen wird (siehe AudioPause); bis ein frischer
         // Zeitstempel kommt, von dort weiterzählen.
-        private var wasPaused = false
         private val pause = AudioPause().apply { preset(outputDrainUs[track.audioFormat] ?: emptyList()) }
+
+        /** Die Engine hält an bzw. spielt weiter (ohne Sperre und ohne Systemaufruf, vom Hauptthread). */
+        fun setHeld(held: Boolean, nowNanos: Long) = if (held) pause.hold(nowNanos) else pause.release(nowNanos)
 
         private fun underruns(): Int =
             if (android.os.Build.VERSION.SDK_INT >= 24) runCatching { track.underrunCount }.getOrDefault(-1) else -1
@@ -4092,19 +4106,11 @@ class DnaEngineCore(
             if (rate <= 0) return null
             val now = System.nanoTime()
             val playing = track.playState == AudioTrack.PLAYSTATE_PLAYING
-            if (!playing) {
-                if (!wasPaused) {
-                    wasPaused = true
-                    // Stelle beim Anhalten: so weit, wie die Uhr eben lief (hochgerechnet; gerade erst weiter und noch ohne
-                    // frischen Zeitstempel: der fortgezählte Wert). Früher der letzte Zeitstempel ohne die Zeit seitdem – die
-                    // Uhr stand ein Stück vor der Stelle, an der der Ton angehalten wurde.
-                    pause.pause(pause.bridgeUs(now, speed) ?: current(now, playing = true), now)
-                }
+            // Stelle beim Anhalten: so weit, wie die Uhr da lief (hochgerechnet; gerade erst weiter und noch ohne frischen
+            // Zeitstempel: der fortgezählte Wert). Früher der letzte Zeitstempel ohne die Zeit seitdem – die Uhr stand ein
+            // Stück vor der Stelle, an der der Ton angehalten wurde.
+            if (!pause.follow(playing, now, speed, ::underruns) { at -> current(at, playing = true) }) {
                 return pause.pausedUs { current(now, playing = false) }
-            }
-            if (wasPaused) {
-                wasPaused = false
-                pause.resume(now, underruns())
             }
             if (!hadStamp || now - lastPollNanos >= 10_000_000L) {
                 lastPollNanos = now
@@ -4163,11 +4169,10 @@ class DnaEngineCore(
                     // Tonweg gelöst (Wechsel des Decoders, neue Tonausgabe, Ton aufgegeben): ohne Ton nahtlos von der
                     // letzten Stelle weiterzählen. Sonst fiel die Uhr auf ihren Anker vom Start des Stroms zurück – lief
                     // der Ton bis dahin langsam, sprang sie um die ganze Abweichung nach vorn.
-                    val last = lastUs
-                    if (detached && started && last != Long.MIN_VALUE) {
-                        val stopped = pausedAt > 0
-                        anchorUs = last + if (!stopped && lastRunning) ((System.nanoTime() - lastNanos) / 1000 * lastSpeed).toLong() else 0L
-                        anchorRealtime = if (stopped) pausedAt else realtimeUs()
+                    val here = last.at(System.nanoTime())
+                    if (detached && started && here != null) {
+                        anchorUs = here
+                        anchorRealtime = if (pausedAt > 0) pausedAt else realtimeUs()
                     }
                     checkAudioUs = Long.MIN_VALUE
                     audioDistrusted = false
@@ -4191,21 +4196,23 @@ class DnaEngineCore(
         @Volatile var epoch = 0
         private var anchorUs = 0L
         private var anchorRealtime = 0L
-        private var pausedAt = 0L
+        @Volatile private var pausedAt = 0L
         @Volatile private var speed = 1f
+        /** Zuletzt berechnete Uhrzeit (die Bild-/Ton-Threads fragen ständig): für den Hauptthread, ohne Sperre und ohne Systemaufruf. */
+        private val last = LastPosition()
 
         @Synchronized fun reset() {
             epoch++
             started = false
             firstUs = Long.MIN_VALUE
             audio = null
-            lastUs = Long.MIN_VALUE
+            last.clear()
         }
 
         private fun realtimeUs() = SystemClock.elapsedRealtimeNanos() / 1000
 
         @Synchronized fun startFromVideo(ptsUs: Long, hasAudio: Boolean) {
-            lastUs = Long.MIN_VALUE
+            last.clear()
             if (started) return
             // Mit Ton etwas Vorlauf lassen, bis der Ton anläuft.
             anchorUs = ptsUs - if (hasAudio) 150_000 else 0
@@ -4216,7 +4223,7 @@ class DnaEngineCore(
         }
 
         @Synchronized fun startFromAudio(ptsUs: Long) {
-            lastUs = Long.MIN_VALUE
+            last.clear()
             if (started) return
             anchorUs = ptsUs
             anchorRealtime = realtimeUs()
@@ -4229,12 +4236,18 @@ class DnaEngineCore(
             checkAudioUs = Long.MIN_VALUE
             smoothUs = Long.MIN_VALUE
             val now = realtimeUs()
+            val nanos = System.nanoTime()
             if (paused) {
-                if (pausedAt == 0L) pausedAt = now
+                if (pausedAt == 0L) {
+                    pausedAt = now
+                    last.stop(nanos, MAIN_CLOCK_MAX_AGE_NS)
+                }
             } else if (pausedAt > 0) {
                 anchorRealtime += now - pausedAt
                 pausedAt = 0
+                last.go(nanos)
             }
+            audio?.setHeld(paused, nanos)
         }
 
         @Synchronized fun setSpeed(s: Float) {
@@ -4248,15 +4261,11 @@ class DnaEngineCore(
 
         fun nowUs(): Long {
             val before = epoch
+            val pausedBefore = pausedAt
             val us = computeNowUs()
             synchronized(this) {
-                // Dazwischen neu angefangen (gespult): Der Wert gehört noch zur alten Stelle.
-                if (before == epoch) {
-                    lastUs = us
-                    lastNanos = System.nanoTime()
-                    lastRunning = pausedAt == 0L
-                    lastSpeed = speed
-                }
+                // Dazwischen neu angefangen (gespult) oder angehalten: Der Wert gehört noch zu vorher.
+                if (before == epoch && pausedBefore == pausedAt) last.note(us, System.nanoTime(), running = pausedAt == 0L, speed = speed)
             }
             return us
         }
@@ -4271,15 +4280,8 @@ class DnaEngineCore(
             return anchorUs + ((now - anchorRealtime) * speed).toLong()
         }
 
-        // Zuletzt berechnete Uhrzeit (die Bild-/Ton-Threads fragen ständig): für den Hauptthread, ohne Sperre und ohne
-        // Systemaufruf an die Tonausgabe.
-        @Volatile private var lastUs = Long.MIN_VALUE
-        @Volatile private var lastNanos = 0L
-        @Volatile private var lastRunning = false
-        @Volatile private var lastSpeed = 1f
-
         /** Letzter berechneter Wert ohne Weiterrechnen (null = noch keiner). */
-        fun lastKnownUs(): Long? = lastUs.takeIf { it != Long.MIN_VALUE }
+        fun lastKnownUs(): Long? = last.known()
 
         /** Uhr aus dem Anker, ohne die Tonausgabe zu fragen (Hauptthread, solange noch kein Wert berechnet ist). */
         @Synchronized fun withoutAudioUs(): Long {
@@ -4287,16 +4289,8 @@ class DnaEngineCore(
             return anchorUs + ((now - anchorRealtime) * speed).toLong()
         }
 
-        /** Aus dem letzten Wert weitergerechnet; null, wenn er älter als [maxAgeMs] ist. */
-        fun recentUs(maxAgeMs: Long = 250, stopped: Boolean = false): Long? {
-            val us = lastUs
-            if (us == Long.MIN_VALUE) return null
-            // Uhr steht: Der letzte Wert stimmt, egal wie alt.
-            if (stopped) return us
-            val ageNs = System.nanoTime() - lastNanos
-            if (ageNs > maxAgeMs * 1_000_000) return null
-            return if (lastRunning) us + (ageNs / 1000 * lastSpeed).toLong() else us
-        }
+        /** Aus dem letzten Wert weitergerechnet (steht die Uhr: genau er); null, wenn er älter als [MAIN_CLOCK_MAX_AGE_NS] ist. */
+        fun recentUs(): Long? = last.at(System.nanoTime(), MAIN_CLOCK_MAX_AGE_NS)
 
         // Geglättete Ton-Uhr: läuft im Takt der echten Zeit und wird sanft an die Messwerte der Tonausgabe herangeführt.
         private var smoothUs = Long.MIN_VALUE
@@ -4381,7 +4375,7 @@ class DnaEngineCore(
         private const val DECODER_RETRY_MS = 600L
 
         /** Hauptthread: so alt darf der zuletzt berechnete Uhrwert sein, um ohne Abfrage der Tonausgabe weiterzurechnen. */
-        private const val MAIN_CLOCK_MAX_AGE_MS = 2_000L
+        private const val MAIN_CLOCK_MAX_AGE_NS = 2_000_000_000L
 
         /** Gesammelte Dekodierung für winzige Ton-Pakete (siehe gatherSmall). */
         private const val GATHER_US = 20_000L

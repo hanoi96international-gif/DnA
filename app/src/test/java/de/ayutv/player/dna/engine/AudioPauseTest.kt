@@ -184,4 +184,71 @@ class AudioPauseTest {
         // Halbes Tempo: In 100 ms Wandzeit läuft die Uhr 50 ms weiter.
         assertEquals(1_050_000L, p.bridgeUs(3 * s + 100 * ms, 0.5f))
     }
+
+    /** Uhr wie in der Engine: [plays] = die Tonausgabe spielt, sie steht bei [startUs] + vergangene Zeit. */
+    private class Asked(val p: AudioPause, val startUs: Long) {
+        fun at(nowNanos: Long, plays: Boolean): Long? {
+            fun position(nanos: Long) = startUs + nanos / 1000
+            if (!p.follow(plays, nowNanos, 1f, { 0 }, ::position)) return p.pausedUs { null }
+            return p.bridgeUs(nowNanos, 1f) ?: position(nowNanos)
+        }
+    }
+
+    /** Gebremster Rundgang 26.12.: Die Uhr wurde erst 700 ms nach dem Anhalten gefragt und stand dann 700 ms zu weit. */
+    @Test
+    fun theClockStopsWhenPausedNotWhenAsked() {
+        val clock = Asked(AudioPause(), startUs = 0)
+        assertEquals(10_000_000L, clock.at(10 * s, plays = true))
+        clock.p.hold(10 * s + 100 * ms)
+        assertEquals(10_100_000L, clock.at(10 * s + 800 * ms, plays = false))
+        assertEquals(10_100_000L, clock.at(14 * s, plays = false))
+        // Weiter: ab genau dort.
+        clock.p.release(15 * s)
+        assertEquals(10_100_000L, clock.at(15 * s, plays = false))
+        assertEquals(10_100_000L, clock.at(15 * s + 5 * ms, plays = true))
+        assertEquals(10_120_000L, clock.at(15 * s + 25 * ms, plays = true))
+    }
+
+    /** Ebenfalls am 26.12.: Die Tonausgabe lief in der Pause weiter, und mit ihr die Stelle – die ganze Pause lang. */
+    @Test
+    fun anOutputThatPlaysOnDoesNotMoveThePausedClock() {
+        val clock = Asked(AudioPause(), startUs = 0)
+        clock.at(10 * s, plays = true)
+        clock.p.hold(10 * s)
+        for (later in 1L..40L) assertEquals(10_000_000L, clock.at(10 * s + later * 100 * ms, plays = true))
+    }
+
+    /** Ein ganzer Halt zwischen zwei Abfragen: Die Uhr überspringt ihn nicht, sie zählt ab der alten Stelle weiter. */
+    @Test
+    fun aPauseNobodyAskedAboutStillCounts() {
+        val clock = Asked(AudioPause(), startUs = 0)
+        clock.at(10 * s, plays = true)
+        clock.p.hold(10 * s + 50 * ms)
+        clock.p.release(12 * s)
+        assertEquals(10_080_000L, clock.at(12 * s + 30 * ms, plays = true))
+        assertEquals(12 * s, clock.p.stampsAfterNanos)
+    }
+
+    /** Hält etwas anderes die Tonausgabe an (System, andere App), steht die Uhr wie bisher ab der Abfrage. */
+    @Test
+    fun anOutputStoppedFromOutsideStopsTheClock() {
+        val clock = Asked(AudioPause(), startUs = 0)
+        assertEquals(10_000_000L, clock.at(10 * s, plays = false))
+        assertEquals(10_000_000L, clock.at(11 * s, plays = false))
+        assertEquals(10_000_000L, clock.at(12 * s, plays = true))
+    }
+
+    /** Zweimal „anhalten“ (Pause, dann leerer Vorrat) bleibt ein Halt ab dem ersten Mal. */
+    @Test
+    fun aSecondReasonToWaitDoesNotMoveTheHold() {
+        val clock = Asked(AudioPause(), startUs = 0)
+        clock.at(10 * s, plays = true)
+        clock.p.hold(10 * s)
+        clock.p.hold(11 * s)
+        assertEquals(10_000_000L, clock.at(11 * s, plays = false))
+        clock.p.release(12 * s)
+        clock.p.release(13 * s)
+        clock.p.hold(14 * s)
+        assertEquals(10_000_000L, clock.at(14 * s + 100 * ms, plays = false))
+    }
 }

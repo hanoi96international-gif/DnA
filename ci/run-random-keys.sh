@@ -35,6 +35,13 @@ adb logcat -d -v time > ci-keys/logcat_frueh.txt 2>&1 || true
 grep -E "AyuFrueh" ci-keys/logcat_frueh.txt | cut -c1-400
 grep -q "^OK (" ci-keys/frueh.txt || { echo "::error::Tasten gleich nach dem Start gehen ins Leere"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/frueh.txt | tail -40; status=1; }
 adb shell am force-stop de.ayutv
+# Live anhalten: Die Stelle bleibt stehen, weiter geht es genau dort (PausePositionTest).
+adb logcat -c
+timeout 600 adb shell am instrument -w -e class de.ayutv.PausePositionTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/pause.txt
+adb logcat -d -v time > ci-keys/logcat_pause.txt 2>&1 || true
+grep -E "AyuPause" ci-keys/logcat_pause.txt | grep -v " Pause: " | cut -c1-400
+grep -q "^OK (" ci-keys/pause.txt || { echo "::error::Die Stelle wandert in der Pause"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/pause.txt | tail -40; grep -E "AyuPause|DnaEngine" ci-keys/logcat_pause.txt | cut -c1-420 | tail -120; status=1; }
+adb shell am force-stop de.ayutv
 # Neue Seiten und Favoriten, während der TV-Guide eingelesen wird (ImportWaitTest).
 adb logcat -c
 timeout 600 adb shell am instrument -w -e class de.ayutv.ImportWaitTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/warten.txt
