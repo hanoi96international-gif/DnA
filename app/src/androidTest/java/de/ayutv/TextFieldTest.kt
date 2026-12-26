@@ -4,6 +4,7 @@ import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.width
@@ -24,6 +25,7 @@ import de.ayutv.ui.components.Button
 import de.ayutv.ui.components.TvTextField
 import de.ayutv.ui.components.entersAtTop
 import de.ayutv.ui.components.focusNow
+import de.ayutv.ui.components.rememberFocusRescue
 import de.ayutv.ui.theme.AyuTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -83,12 +85,17 @@ class TextFieldTest {
     @Test
     fun backAndEnterOnlyEndTheTyping() = typing { Column { Above(); Field() } }
 
-    /** Wie auf jeder Seite der Einstellungen. */
+    /** Wie auf jeder Seite der Einstellungen: in einer Liste, und verschwindet das gewählte Element, hält FocusRescue die Seite. */
     @Test
     fun theSameInsideAList() = typing {
-        LazyColumn(Modifier.entersAtTop()) {
-            item { Above() }
-            item { Field() }
+        val rescue = rememberFocusRescue("Seite") {}
+        Box(rescue.window) {
+            Box(rescue.content) {
+                LazyColumn(Modifier.entersAtTop()) {
+                    item { Above() }
+                    item { Field() }
+                }
+            }
         }
     }
 
