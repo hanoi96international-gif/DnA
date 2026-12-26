@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import de.ayutv.data.net.AppProxy
 import de.ayutv.data.parse.XtreamEpisode
 import de.ayutv.desktop.data.BackupImport
 import de.ayutv.desktop.data.Channel
@@ -20,6 +21,7 @@ import de.ayutv.desktop.data.Series
 import de.ayutv.desktop.data.Store
 import de.ayutv.desktop.data.Sync
 import de.ayutv.desktop.data.TimingMark
+import de.ayutv.desktop.data.VpnSwitch
 import de.ayutv.desktop.input.RemoteInput
 import de.ayutv.desktop.player.BufferProfile
 import de.ayutv.desktop.player.SubtitleFiles
@@ -87,6 +89,10 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
 
     /** Text, den die Suche übernehmen soll (vom Handy, wenn gerade kein Feld ausgewählt war). */
     var phoneSearch by mutableStateOf<String?>(null)
+    /** Tabelle auf der Sport-Seite (Kürzel der Liga), null = die Spiele. */
+    var sportLeague by mutableStateOf<String?>(null)
+    /** Womit die Einstellungen aufgehen (für den Foto-Rundgang). */
+    internal var settingsStart = 0
 
     /**
      * Text von der Handy-Fernbedienung: ins ausgewählte Feld; ist keins ausgewählt und läuft nichts, in die Suche.
@@ -108,7 +114,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     val fireTv = de.ayutv.desktop.data.FireTvLink(store, sync.http)
     val deviceSync = de.ayutv.desktop.data.DeviceSync(store)
     val recorder = de.ayutv.desktop.player.Recorder()
-    val channelCheck = de.ayutv.desktop.player.ChannelCheck(store)
+    val channelCheck = de.ayutv.desktop.player.ChannelCheck(store) { sync.userAgent }
     /** Zuletzt etwas abgespielt (der Sender-Check wartet danach 5 Minuten). */
     @Volatile private var lastPlaybackAt = System.currentTimeMillis()
     /** Ergebnis des letzten Abgleichs mit dem Fire TV (für die Einstellungen). */
@@ -200,7 +206,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         scope.launch {
             delay(5 * 60_000L)
             while (true) {
-                fun idle() = playing == null && System.currentTimeMillis() - lastPlaybackAt > 5 * 60_000L &&
+                fun idle() = playing == null && !VpnSwitch.blocking.value && System.currentTimeMillis() - lastPlaybackAt > 5 * 60_000L &&
                     store.user.value.recordings.none { it.state == de.ayutv.desktop.data.Recording.RUNNING }
                 if (idle() && System.currentTimeMillis() - channelCheck.lastRun > de.ayutv.desktop.player.ChannelCheck.EVERY_MS) {
                     runCatching { channelCheck.run(::idle) }.onFailure { de.ayutv.desktop.Log.warn("Sender-Check", it) }
@@ -209,6 +215,17 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             }
         }
         scope.launch(Dispatchers.IO) { updater.tidy() }
+        // VPN auf dem PC: Fällt es aus, geht nichts mehr hinaus; ist es wieder da, gleich nachholen, was in der Zeit nicht ging.
+        scope.launch {
+            while (true) {
+                val event = withContext(Dispatchers.IO) {
+                    // Offene Verbindungen liefen noch über den bisherigen Weg.
+                    VpnSwitch.look().also { if (it != VpnSwitch.Event.NONE) Network.http.connectionPool.evictAll() }
+                }
+                if (event == VpnSwitch.Event.BACK) launch { refresh() }
+                delay(1_000)
+            }
+        }
         // Abgleich mit dem Fire TV alle 30 Minuten (wenn eingeschaltet).
         scope.launch {
             delay(30_000)
@@ -223,9 +240,9 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             var lastTeams = 0L
             while (true) {
                 val now = System.currentTimeMillis()
-                if (now - lastTeams > 30 * 60_000L && store.user.value.followedTeams.isNotEmpty()) {
+                if (now - lastTeams > 30 * 60_000L) {
                     lastTeams = now
-                    runCatching { planTeamReminders(now) }.onFailure { de.ayutv.desktop.Log.warn("Vereins-Erinnerungen", it) }
+                    planReminders(now)
                 }
                 val due = store.user.value.reminders.firstOrNull { r ->
                     r.start - REMINDER_AHEAD_MS <= now && now < r.start + 10 * 60_000L && "${r.channelKey}@${r.start}" !in shownReminders
@@ -246,17 +263,48 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         scope.launch {
             delay(1_500)
             while (true) {
-                val first = store.playlists.value.any { it.enabled && it.lastSync == 0L }
-                val problems = runCatching { sync.refreshDue() }.getOrElse { listOf(it.message ?: "Fehler") }
-                applyProxy()
-                if (problems.isNotEmpty()) {
-                    problems.forEach { de.ayutv.desktop.Log.warn("Aktualisieren: $it") }
-                    toast("Aktualisieren: ${problems.first()}")
-                }
-                if (first && !store.user.value.countriesAsked && store.countries().size > 1) askCountries = true
+                refresh()
                 delay(REFRESH_CHECK_MS)
             }
         }
+    }
+
+    private val refreshing = kotlinx.coroutines.sync.Mutex()
+
+    /** Fällige Playlists und den TV-Guide nachladen. Ohne das verlangte VPN erst, wenn es wieder läuft. */
+    private suspend fun refresh() {
+        if (!refreshing.tryLock()) return
+        try {
+            if (withContext(Dispatchers.IO) { AppProxy.gateClosed }) return
+            val first = store.playlists.value.any { it.enabled && it.lastSync == 0L }
+            val problems = runCatching { sync.refreshDue() }.getOrElse { listOf(it.message ?: "Fehler") }
+            applyProxy()
+            if (problems.isNotEmpty()) {
+                problems.forEach { de.ayutv.desktop.Log.warn("Aktualisieren: $it") }
+                toast("Aktualisieren: ${problems.first()}")
+            }
+            if (first && !store.user.value.countriesAsked && store.countries().size > 1) askCountries = true
+        } finally {
+            refreshing.unlock()
+        }
+    }
+
+    private var guideJob: Job? = null
+
+    /** TV-Guide nach einem Wechsel der Quelle neu laden, sobald eine Weile nichts mehr umgeschaltet wurde. */
+    fun reloadGuideSoon() {
+        guideJob?.cancel()
+        guideJob = scope.launch {
+            delay(2_500)
+            guideJob = null
+            launch { runCatching { sync.syncGuide() }.onFailure { toast("TV-Guide: ${it.message}") } }
+        }
+    }
+
+    /** Dieses Mal ohne VPN weitermachen (Hinweis auf jeder Seite). */
+    fun withoutVpn() {
+        VpnSwitch.waive()
+        toast("Weiter ohne VPN, bis es wieder läuft oder DnA-TV neu startet")
     }
 
     /** Proxy geändert (Einstellungen, Sicherung) oder neue Sender geladen: Wege neu festlegen. */
@@ -456,7 +504,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             }
             val error = when (target) {
                 is de.ayutv.desktop.remote.CastTarget.FireTv -> tvCast.playOnFireTv(
-                    live, url, playback.title, keyOf(playback), position, Sync.USER_AGENT,
+                    live, url, playback.title, keyOf(playback), position, sync.userAgent,
                 )
                 is de.ayutv.desktop.remote.CastTarget.Dlna -> castDlna(target.renderer, url, playback.title, live)
             }
@@ -491,7 +539,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         runCatching { de.ayutv.data.net.DlnaCast.stop(http, renderer) }
         val local = withContext(Dispatchers.IO) { de.ayutv.data.net.DlnaCast.localAddressFor(renderer.host) }
             ?: return "PC ist nicht im selben Netz wie ${renderer.name}"
-        val relay = runCatching { de.ayutv.data.net.DlnaRelay(http, source, Sync.USER_AGENT, live, local) }.getOrElse {
+        val relay = runCatching { de.ayutv.data.net.DlnaRelay(http, source, sync.userAgent, live, local) }.getOrElse {
             return "Weiterleiten nicht möglich (${it.message})"
         }
         castStatus = "Leite über diesen PC zu ${renderer.name} weiter …"
@@ -600,7 +648,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         }
         p.muted = mv.audio != index
         tile.channel = channel
-        p.play(channel.url, Sync.USER_AGENT, 0)
+        p.play(sync.liveUrl(channel), sync.userAgent, 0)
         lastPlaybackAt = System.currentTimeMillis()
     }
 
@@ -654,7 +702,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             preview = created
         }
         previewKey = channel.key
-        p.play(channel.url, Sync.USER_AGENT, 0)
+        p.play(sync.liveUrl(channel), sync.userAgent, 0)
     }
 
     fun stopPreview() {
@@ -681,9 +729,9 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                 // Neu verbunden heißt wieder live, nicht mehr zeitversetzt.
                 liveDelayMs = 0
                 pausedAt = 0
-                player.play(playback.channel.url, Sync.USER_AGENT, 0)
+                player.play(sync.liveUrl(playback.channel), sync.userAgent, 0)
             }
-            is Playback.Vod -> player.play(playback.url, Sync.USER_AGENT, atMs ?: playback.startMs, live = false)
+            is Playback.Vod -> player.play(playback.url, sync.userAgent, atMs ?: playback.startMs, live = false)
         }
     }
 
@@ -709,6 +757,18 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                     continue
                 }
                 healthySince = now
+                // Am Sender oder Film ist nichts: Es fehlt nur das VPN. Warten, dann an derselben Stelle weiter.
+                if (withContext(Dispatchers.IO) { needsVpn(playback) }) {
+                    val at = (playback as? Playback.Vod)?.let { player.positionMs }
+                    playerStatus = VpnSwitch.PROBLEM + " Es geht dann von selbst weiter."
+                    while (playing === playback && withContext(Dispatchers.IO) { AppProxy.gateClosed }) delay(1_000)
+                    if (playing !== playback) break
+                    playerStatus = "VPN läuft wieder – verbinde neu …"
+                    attempts = 0
+                    healthySince = System.currentTimeMillis()
+                    start(playback, atMs = at)
+                    continue
+                }
                 de.ayutv.desktop.Log.warn("Watchdog: ${playback.title}: ${player.error ?: "Bild steht"} (Versuch ${attempts + 1})")
                 if (attempts < MAX_RETRIES) {
                     attempts++
@@ -737,6 +797,15 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                 break
             }
         }
+    }
+
+    /** Steht die Wiedergabe nur, weil das verlangte VPN fehlt? Dateien auf dem PC und Geräte im Heimnetz brauchen keines. */
+    private fun needsVpn(playback: Playback): Boolean {
+        val url = when (playback) {
+            is Playback.Live -> playback.channel.url
+            is Playback.Vod -> playback.url
+        }
+        return url.startsWith("http", ignoreCase = true) && AppProxy.hostOf(url)?.let { !AppProxy.isLocal(it) } == true && AppProxy.gateClosed
     }
 
     /** Ziel beim schnellen Umschalten (wird erst nach kurzer Pause gestartet). */
@@ -770,6 +839,34 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         }
     }
 
+    /** Erinnerungen, die niemand von Hand setzt: Spiele gefolgter Vereine und Sendungen mit einem Stichwort. */
+    private suspend fun planReminders(now: Long) {
+        if (store.user.value.followedTeams.isNotEmpty()) runCatching { planTeamReminders(now) }.onFailure { de.ayutv.desktop.Log.warn("Vereins-Erinnerungen", it) }
+        if (store.user.value.alertKeywords.isNotEmpty()) runCatching { planKeywordReminders(now) }.onFailure { de.ayutv.desktop.Log.warn("Stichwort-Alarm", it) }
+    }
+
+    private suspend fun planKeywordReminders(now: Long) {
+        val words = store.user.value.alertKeywords
+        val found = withContext(Dispatchers.Default) { de.ayutv.desktop.data.KeywordAlarm.find(words, store.listedChannels(), store.guide.value, now) }
+        store.addReminders(found)
+    }
+
+    /** Einem Verein folgen: Was schon im TV-Guide steht, bekommt gleich seine Erinnerung. */
+    fun follow(team: String) {
+        if (!store.toggleTeam(team)) return
+        toast("Du folgst $team: vor jedem Spiel kommt eine Erinnerung")
+        scope.launch { runCatching { planTeamReminders(System.currentTimeMillis()) }.onFailure { de.ayutv.desktop.Log.warn("Vereins-Erinnerungen", it) } }
+    }
+
+    /** Stichwörter ändern; was dazu schon im TV-Guide steht, bekommt gleich seine Erinnerung. */
+    fun setAlertKeywords(words: Set<String>) {
+        store.updateUser { it.copy(alertKeywords = words) }
+        if (words.isEmpty()) return
+        scope.launch {
+            runCatching { planKeywordReminders(System.currentTimeMillis()) }.onFailure { de.ayutv.desktop.Log.warn("Stichwort-Alarm", it) }
+        }
+    }
+
     /** Spiele der gefolgten Vereine in den nächsten 7 Tagen als Erinnerungen eintragen (wie auf dem Fire TV). */
     private suspend fun planTeamReminders(now: Long) {
         val teams = store.user.value.followedTeams
@@ -780,11 +877,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             val pairing = e.pairing ?: return@filter false
             e.programme.start > now && teams.any { de.ayutv.data.parse.Teams.plays(it, pairing, e.programme.title + " " + e.programme.subtitle.orEmpty()) }
         }.map { de.ayutv.desktop.data.Reminder(it.channel.key, it.channel.name, it.headline, it.programme.start, team = true) }
-        if (fresh.isEmpty()) return
-        store.updateUser { u ->
-            val known = u.reminders.map { it.channelKey to it.start }.toSet()
-            u.copy(reminders = u.reminders + fresh.filter { (it.channelKey to it.start) !in known })
-        }
+        store.addReminders(fresh)
     }
 
     /** Mit dem Fire TV abgleichen (Favoriten, Verlauf). */
@@ -851,7 +944,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             when (r.state) {
                 de.ayutv.desktop.data.Recording.PLANNED -> if (r.start - 60_000 <= now && now < r.stop) {
                     val channel = store.channel(r.channelKey)
-                    val ok = channel != null && recorder.start(r, channel.url, Sync.USER_AGENT)
+                    val ok = channel != null && recorder.start(r, sync.liveUrl(channel), sync.userAgent)
                     changes[r.id] = if (ok) de.ayutv.desktop.data.Recording.RUNNING else de.ayutv.desktop.data.Recording.FAILED
                     if (!ok) toast("Aufnahme „${r.title}“ ließ sich nicht starten" + if (recorder.full(java.io.File(r.file))) ": kein Platz auf dem Laufwerk" else "")
                 } else if (now >= r.stop) changes[r.id] = de.ayutv.desktop.data.Recording.FAILED
@@ -865,7 +958,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                         // Nach einem Neustart von DnA-TV weiter aufnehmen, in dieselbe Datei (der Recorder hängt an). Eine
                         // zweite Datei stand nirgends in der Liste, und „fertig“ richtete sich nach der ersten.
                         val channel = store.channel(r.channelKey)
-                        if (channel != null && !recorder.start(r, channel.url, Sync.USER_AGENT) && toldFull.add(r.id)) {
+                        if (channel != null && !recorder.start(r, sync.liveUrl(channel), sync.userAgent) && toldFull.add(r.id)) {
                             toast("Aufnahme „${r.title}“ angehalten: kein Platz mehr auf dem Laufwerk")
                         }
                     }
@@ -1222,7 +1315,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             if (!player.tapAudio) {
                 player.tapAudio = true
                 val position = player.positionMs
-                player.play(vod.url, Sync.USER_AGENT, position, live = false)
+                player.play(vod.url, sync.userAgent, position, live = false)
                 delay(1_500)
                 showFile(language, file, text)
             }

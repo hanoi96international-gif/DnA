@@ -32,14 +32,6 @@ import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
 
-/** „Nur mit VPN senden“. */
-enum class VpnGuard(val label: String) {
-    /** Sobald hier einmal ein VPN lief, geht ohne VPN nichts mehr hinaus. */
-    AUTO("Automatisch"),
-    ON("Immer"),
-    OFF("Aus"),
-}
-
 /**
  * Läuft die App gerade durch ein VPN des Geräts, und kommt eine Verbindung wirklich aus ihm? Android sagt das jeder App für sich: Nimmt die
  * VPN-App DnA-TV aus (Split-Tunneling), zählt es hier als „kein VPN“. Ein VPN im Router ist von hier aus nicht zu sehen.

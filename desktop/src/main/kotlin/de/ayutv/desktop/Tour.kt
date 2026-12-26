@@ -81,6 +81,31 @@ object Tour {
                             app.screen = screen
                             shot(name)
                         }
+                        // Tabelle (von OpenLigaDB) und Stichwort-Alarm in der Suche.
+                        app.sportLeague = "bl1"
+                        app.screen = Screen.SPORT
+                        shot("04b_table", 6_000)
+                        app.sportLeague = null
+                        app.phoneSearch = "Sendung"
+                        app.screen = Screen.SEARCH
+                        shot("07b_search", 2_500)
+                        // Die Einstellungen weiter unten: Wiedergabe, Sicherheit, TV-Guide, Erinnerungen.
+                        app.setAlertKeywords(setOf("Sendung 5"))
+                        for (at in listOf(9, 12, 14, 16, 22, 30)) {
+                            app.screen = Screen.HOME
+                            delay(700)
+                            app.settingsStart = at
+                            app.screen = Screen.SETTINGS
+                            shot("08_settings_$at")
+                        }
+                        app.settingsStart = 0
+                        // Der Notschalter: Auf diesem Rechner läuft kein VPN.
+                        store.updateUser { it.copy(vpnGuard = de.ayutv.data.net.VpnGuard.ON) }
+                        app.applyProxy()
+                        app.screen = Screen.LIVE
+                        shot("02b_no_vpn", 7_500)
+                        store.updateUser { it.copy(vpnGuard = de.ayutv.data.net.VpnGuard.OFF) }
+                        app.applyProxy()
                         // Mitten im Bereichswechsel (zeigt, dass der Übergang läuft).
                         app.screen = Screen.LIVE
                         shot("09_transition", 90)

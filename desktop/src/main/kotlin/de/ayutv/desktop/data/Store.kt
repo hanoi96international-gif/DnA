@@ -1,5 +1,7 @@
 package de.ayutv.desktop.data
 
+import de.ayutv.data.parse.ChannelQuality
+import de.ayutv.data.reminders.Declined
 import de.ayutv.data.parse.ChannelVariants
 import de.ayutv.data.parse.Countries
 import de.ayutv.data.security.Seal
@@ -148,8 +150,15 @@ class Store(val dir: File) {
     private fun visible(channel: Channel, hidden: Set<String>) = "${channel.playlistId}|${channel.group}" !in hidden && !lockedChannel(channel)
 
     /** Doppelte Fassungen zusammenfassen (wenn eingeschaltet): jeder Sender einmal, in der besten Fassung. */
-    private fun merged(list: List<Channel>): List<Channel> =
-        if (_user.value.mergeVariants) ChannelVariants.merge(list, { it.name }, { it.playlistId }, { de.ayutv.data.parse.ChannelQuality.score(it.key, it.name) }) else list
+    private fun merged(list: List<Channel>): List<Channel> {
+        judge()
+        // Erst die Mindestqualität (und ausgefallene, falls gewünscht), dann je Sender die beste Fassung.
+        val passing = list.filter { ChannelQuality.passes(it.key, it.name) }
+        return if (_user.value.mergeVariants) ChannelVariants.merge(passing, { it.name }, { it.playlistId }, { ChannelQuality.score(it.key, it.name) }) else passing
+    }
+
+    /** Nach welchen Wünschen Fassungen bewertet werden (gilt je Profil). */
+    private fun judge() = _user.value.let { ChannelQuality.configure(it.minQuality.height, it.preferUhd, it.hideBrokenChannels) }
 
     /** Gruppen des Anbieters (Live), die nicht ausgeblendet sind, mit Anzahl, in der Reihenfolge der Playlist. */
     fun liveGroups(): List<Pair<String, Int>> {
@@ -187,11 +196,13 @@ class Store(val dir: File) {
      * Andere Fassungen desselben Senders (beste zuerst), auf die der Player ausweicht, wenn [channel] nicht läuft.
      * Auch Fassungen aus ausgeblendeten Gruppen zählen (sie sind nur in den Listen verborgen).
      */
-    fun alternatives(channel: Channel): List<Channel> =
-        ChannelVariants.alternatives(
+    fun alternatives(channel: Channel): List<Channel> {
+        judge()
+        return ChannelVariants.alternatives(
             channel, _content.value[channel.playlistId]?.channels.orEmpty(), { it.name }, { it.playlistId }, { a, b -> a.key == b.key || a.url == b.url },
-            score = { de.ayutv.data.parse.ChannelQuality.score(it.key, it.name) },
+            score = { ChannelQuality.score(it.key, it.name) },
         )
+    }
 
     /** Archiv-Adresse (Catch-up) für eine vergangene oder laufende Sendung; null = kein Archiv. */
     fun archiveUrl(channel: Channel, start: Long, stop: Long, now: Long = System.currentTimeMillis()): String? {
@@ -389,9 +400,27 @@ class Store(val dir: File) {
         updateUser { u ->
             val existing = u.reminders.firstOrNull { it.channelKey == channel.key && it.start == programme.start }
             set = existing == null
-            u.copy(reminders = if (existing != null) u.reminders - existing else u.reminders + Reminder(channel.key, channel.name, programme.title, programme.start))
+            if (existing != null) u.without(existing) else Reminder(channel.key, channel.name, programme.title, programme.start).let {
+                // Wieder gewollt: auch unter dem Titel, unter dem sie von selbst käme.
+                u.copy(reminders = u.reminders + it, declinedReminders = u.declinedReminders - Declined.mark(it.start, it.title) - Declined.mark(it.start, programme.display()))
+            }
         }
         return set
+    }
+
+    fun removeReminder(reminder: Reminder) = updateUser { it.without(reminder) }
+
+    private fun UserData.without(reminder: Reminder) =
+        copy(reminders = reminders - reminder, declinedReminders = Declined.upcoming(declinedReminders) + Declined.mark(reminder.start, reminder.title))
+
+    /** Mehrere auf einmal eintragen, die niemand von Hand gesetzt hat: Was schon da ist oder gelöscht wurde, bleibt so. */
+    fun addReminders(found: List<Reminder>) {
+        val u = _user.value
+        val known = u.reminders.mapTo(HashSet()) { it.channelKey to it.start }
+        // Zur selben Zeit nur eine Erinnerung (gleiche Sendung auf mehreren Sendern).
+        val marks = u.reminders.mapTo(HashSet(u.declinedReminders)) { Declined.mark(it.start, it.title) }
+        val fresh = found.filter { (it.channelKey to it.start) !in known && marks.add(Declined.mark(it.start, it.title)) }
+        if (fresh.isNotEmpty()) updateUser { u -> u.copy(reminders = u.reminders + fresh) }
     }
 
     fun toggleTeam(team: String): Boolean {
@@ -541,8 +570,8 @@ class Store(val dir: File) {
         val profile = Profile(id, name.trim().ifEmpty { "Profil $id" }, pin)
         val base = _user.value.copy(
             favorites = emptyList(), customGroups = emptyList(), groupOrder = emptyMap(), recent = emptyList(),
-            positions = emptyMap(), durations = emptyMap(), watchedAt = emptyMap(), reminders = emptyList(),
-            followedTeams = emptySet(), recordings = emptyList(), subtitleTimings = emptyMap(), intros = emptyMap(),
+            positions = emptyMap(), durations = emptyMap(), watchedAt = emptyMap(), reminders = emptyList(), declinedReminders = emptySet(),
+            followedTeams = emptySet(), alertKeywords = emptySet(), recordings = emptyList(), subtitleTimings = emptyMap(), intros = emptyMap(),
             parentalUnlocked = false,
         )
         save(userFile(id), UserData.serializer(), base)

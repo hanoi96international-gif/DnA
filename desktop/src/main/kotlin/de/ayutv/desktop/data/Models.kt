@@ -1,5 +1,8 @@
 package de.ayutv.desktop.data
 
+import de.ayutv.data.MinQuality
+import de.ayutv.data.net.OnlyEncrypted
+import de.ayutv.data.net.VpnGuard
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 
@@ -183,6 +186,20 @@ data class UserData(
     val mergeVariants: Boolean = true,
     /** Fehlendes Programm aus dem freien EPG (epgshare01, DE/AT/CH) ergänzen. */
     val publicEpg: Boolean = true,
+    /** Woher der TV-Guide kommt; null = noch nie gewählt (dann nach [publicEpg]). */
+    val guideSource: GuideSource? = null,
+    /** Mindestqualität der Sender (bekannt schlechtere erscheinen nicht). */
+    val minQuality: MinQuality = MinQuality.ALL,
+    /** Bei doppelt geführten Sendern 4K statt Full HD bevorzugen. */
+    val preferUhd: Boolean = false,
+    /** Fassungen, die wiederholt nicht liefen, ausblenden. */
+    val hideBrokenChannels: Boolean = false,
+    /** Stichwort-Alarm: Sendungen mit diesen Begriffen bekommen von selbst eine Erinnerung. */
+    val alertKeywords: Set<String> = emptySet(),
+    /** Name, mit dem sich DnA-TV beim Anbieter meldet (leer = der übliche); manche Anbieter verlangen einen bestimmten. */
+    val userAgent: String = "",
+    /** Xtream-Sender als HLS (m3u8) statt MPEG-TS holen. */
+    val liveHls: Boolean = false,
     /** Länderauswahl nach dem ersten Laden schon gezeigt. */
     val countriesAsked: Boolean = false,
     /** Fenster zuletzt im Vollbild (beim nächsten Start wieder). */
@@ -211,6 +228,8 @@ data class UserData(
     /** Erinnerungen an Sendungen (aus TV-Guide und Sport) und gefolgte Vereine. */
     val reminders: List<Reminder> = emptyList(),
     val followedTeams: Set<String> = emptySet(),
+    /** Von Hand gelöschte Erinnerungen: kommen nicht von selbst wieder ([de.ayutv.data.reminders.Declined]). */
+    val declinedReminders: Set<String> = emptySet(),
     /** HDR-Anpassung: AUTO (HEVC/AV1 10 Bit in 4K = HDR10), PQ (HDR10), HLG, OFF. */
     val hdrMode: String = "AUTO",
     /** Videoweg: AUTO (NV12, bei 10 Bit P010) oder I420 (kompatibel wie bis 0.42). */
@@ -228,6 +247,10 @@ data class UserData(
     val secureDns: Boolean = true,
     /** Unverschlüsselte Verbindungen ganz verbieten (außer über einen HTTPS-Proxy). */
     val onlyEncrypted: Boolean = false,
+    /** „Durchgehend“: auch durch ein VPN nichts ohne HTTPS ([encryption]). */
+    val encryptedThroughout: Boolean = false,
+    /** Läuft auf dem PC ein VPN: ohne es nichts senden ([VpnSwitch]). */
+    val vpnGuard: VpnGuard = VpnGuard.AUTO,
     /** Protokoll und Absturzberichte bei jedem Schließen löschen. */
     val wipeOnClose: Boolean = true,
     /** Design (STANDARD, OLED) und Akzentfarbe (Palette.ACCENTS). */
@@ -263,3 +286,9 @@ data class UserData(
 /** Nummer eines Senders: eigene Nummer, sonst die der Playlist, sonst die Position in der Liste ([fallback]). */
 fun UserData.numberOf(channel: Channel, fallback: Int): Int =
     channelNumbers[channel.key] ?: channel.number.takeIf { it > 0 } ?: fallback
+
+val UserData.encryption: OnlyEncrypted get() = OnlyEncrypted.of(onlyEncrypted, encryptedThroughout)
+fun UserData.withEncryption(next: OnlyEncrypted): UserData = copy(onlyEncrypted = next != OnlyEncrypted.OFF, encryptedThroughout = next == OnlyEncrypted.THROUGHOUT)
+
+/** Die gewählte Quelle des TV-Guides. */
+val UserData.guideFrom: GuideSource get() = guideSource ?: if (publicEpg) GuideSource.PROVIDER_FIRST else GuideSource.PROVIDER

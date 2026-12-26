@@ -960,10 +960,15 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                         item {
                             SettingRow(
                                 "Nur verschlüsselt",
-                                onOff(settings.onlyEncrypted),
-                                "An: Unverschlüsselt geht nichts mehr hinaus. Läuft ein VPN, spielt auch ein Anbieter ohne HTTPS weiter, denn bis zum " +
-                                    "VPN-Server ist dann alles verschlüsselt. Aus: HTTPS, wo es geht, sonst wie bisher.",
-                            ) { update { it.copy(onlyEncrypted = !it.onlyEncrypted) } }
+                                settings.encryption.label,
+                                when (settings.encryption) {
+                                    de.ayutv.data.net.OnlyEncrypted.OFF -> "Aus: HTTPS, wo es geht, sonst wie bisher."
+                                    de.ayutv.data.net.OnlyEncrypted.ON -> "An: Unverschlüsselt geht nichts mehr hinaus. Läuft ein VPN, spielt auch ein Anbieter ohne HTTPS weiter, " +
+                                        "denn bis zum VPN-Server ist dann alles verschlüsselt."
+                                    de.ayutv.data.net.OnlyEncrypted.THROUGHOUT -> "Durchgehend: Auch hinter dem VPN geht nichts ohne HTTPS hinaus. Kann der Server eines Senders oder Films " +
+                                        "es nicht, spielt er nicht."
+                                },
+                            ) { update { it.withEncryption(it.encryption.next()) } }
                         }
                     }
                     item(key = Sections.keyOf("proxy")) {

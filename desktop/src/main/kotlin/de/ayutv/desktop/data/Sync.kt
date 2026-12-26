@@ -215,12 +215,7 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
                 val now = System.currentTimeMillis()
                 val from = now - DAY
                 val until = now + 7 * DAY
-                val sources = store.playlists.value.filter { it.enabled }.flatMap { p ->
-                    when (p.type) {
-                        PlaylistType.XTREAM -> EpgSources.forXtream(p.epgUrl, Xtream(p).guide())
-                        PlaylistType.M3U -> EpgSources.forM3u(p.epgUrl, p.url)
-                    }
-                }.distinct() + if (store.user.value.publicEpg) EpgSources.PUBLIC else emptyList()
+                val sources = guideSources()
                 // Sender, deren TV-Guide eine spätere freie Quelle noch verbessern darf – wie auf dem Fire TV (siehe [GuideChoice]).
                 val grades = HashMap<String, GuideChoice.Grade>()
                 for (url in sources) {
@@ -273,6 +268,29 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
             _status.value = null
         }
     }
+
+    /** Alle Quellen des TV-Guides in der gewählten Reihenfolge: Eine spätere füllt nur, was noch fehlt. */
+    internal fun guideSources(): List<String> {
+        val provider = store.playlists.value.filter { it.enabled }.flatMap { p ->
+            when (p.type) {
+                PlaylistType.XTREAM -> EpgSources.forXtream(p.epgUrl, Xtream(p).guide())
+                PlaylistType.M3U -> EpgSources.forM3u(p.epgUrl, p.url)
+            }
+        }
+        return when (store.user.value.guideFrom) {
+            GuideSource.OWN -> EpgSources.PUBLIC
+            GuideSource.OWN_FIRST -> EpgSources.PUBLIC + provider
+            GuideSource.PROVIDER_FIRST -> provider + EpgSources.PUBLIC
+            GuideSource.PROVIDER -> provider
+        }.distinct()
+    }
+
+    /** Womit sich DnA-TV beim Anbieter meldet. */
+    val userAgent: String get() = store.user.value.userAgent.ifBlank { USER_AGENT }
+
+    /** Adresse eines Senders im gewählten Format (HLS gibt es so nur bei Xtream). */
+    fun liveUrl(channel: Channel): String =
+        if (store.user.value.liveHls && "/live/" in channel.url && channel.url.endsWith(".ts")) channel.url.removeSuffix(".ts") + ".m3u8" else channel.url
 
     /**
      * Event-Sender (PPV) ohne TV-Guide: das Spiel aus dem Sendernamen („NEXT | HSV II VS HANNOVER 96 II | Sun 01 Nov 14:00 CET“),
@@ -344,7 +362,7 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
     }
 
     private fun open(url: String): InputStream {
-        val response = http.newCall(Request.Builder().url(url).header("User-Agent", USER_AGENT).build()).execute()
+        val response = http.newCall(Request.Builder().url(url).header("User-Agent", userAgent).build()).execute()
         if (!response.isSuccessful) {
             response.close()
             throw IOException("Server antwortet mit HTTP ${response.code}")

@@ -6,6 +6,8 @@ on:
   push:
     paths:
       - "desktop/**"
+      - "app/src/main/java/de/ayutv/data/*.kt"
+      - "app/src/main/java/de/ayutv/data/reminders/Declined.kt"
       - "app/src/main/java/de/ayutv/data/parse/**"
       - "app/src/main/java/de/ayutv/data/setup/BackupCrypto.kt"
       - "app/src/main/java/de/ayutv/ui/live/BlockMove.kt"
@@ -18,6 +20,8 @@ on:
   pull_request:
     paths:
       - "desktop/**"
+      - "app/src/main/java/de/ayutv/data/*.kt"
+      - "app/src/main/java/de/ayutv/data/reminders/Declined.kt"
       - "app/src/main/java/de/ayutv/data/parse/**"
       - "app/src/main/java/de/ayutv/data/setup/BackupCrypto.kt"
       - "app/src/main/java/de/ayutv/ui/live/BlockMove.kt"

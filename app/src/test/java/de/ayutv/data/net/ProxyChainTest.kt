@@ -135,13 +135,18 @@ class ProxyChainTest {
         // Heimnetz bleibt direkt.
         assertEquals(listOf(Proxy.NO_PROXY), AppProxy.selector.select(URI("http://192.168.1.5:8096/play")))
 
-        val client = client()
+        // Unter Windows zeigt die eigene Adresse, ob eine Verbindung durch das VPN geht. Hinter dem Eingang zählt die nach draußen.
+        val own = java.util.Collections.synchronizedList(ArrayList<java.net.InetAddress?>())
+        val client = client().newBuilder().addNetworkInterceptor { chain -> own += AppProxy.ownAddress(chain.connection()!!.socket()); chain.proceed(chain.request()) }.build()
         repeat(2) {
             client.newCall(Request.Builder().url("http://provider.example/live/u/p/1.ts").build()).execute().use { response ->
                 assertEquals(200, response.code)
                 assertEquals("stream", response.body.string())
             }
         }
+        assertEquals(List(2) { "127.0.0.1" }, own.map { it?.hostAddress })
+        // Ein anderes Programm auf diesem Gerät: Wohin es von dort geht, weiß die App nicht.
+        java.net.Socket("127.0.0.1", target.port).use { assertNull(AppProxy.ownAddress(it)) }
         assertTrue(p1.targets.all { it == "203.0.113.7:8080" })
         assertTrue(p2.targets.all { it == "provider.example:80" })
         assertEquals(2, target.requests.size)

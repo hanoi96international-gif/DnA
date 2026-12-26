@@ -1,5 +1,8 @@
 package de.ayutv.desktop.data
 
+import de.ayutv.data.MinQuality
+import de.ayutv.data.USUAL_USER_AGENT
+import de.ayutv.data.net.VpnGuard
 import de.ayutv.data.setup.BackupCrypto
 import de.ayutv.data.setup.LocalLink
 import kotlinx.coroutines.Dispatchers
@@ -128,6 +131,19 @@ class BackupImport(private val store: Store) {
         val settings = (root["settings"] as? JsonObject)?.values?.mapNotNull { it as? JsonObject }.orEmpty()
         fun setting(key: String) = settings.firstNotNullOfOrNull { it[key]?.jsonPrimitive?.contentOrNull?.takeIf { v -> v.isNotBlank() } }
 
+        fun <T : Enum<T>> choice(key: String, values: List<T>): T? = setting(key)?.let { name -> values.firstOrNull { it.name == name } }
+        val keywords = settings.firstNotNullOfOrNull { it["alert_keywords"] as? JsonArray }.orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull }
+
+        // TV-Guide-Quelle: auf dem Fire TV drei Schalter, hier eine Auswahl.
+        fun on(key: String) = setting(key) == "true"
+        val guide = when {
+            setting("internet_guide") == null && setting("own_guide_only") == null -> null
+            on("own_guide_only") -> GuideSource.OWN
+            !on("internet_guide") -> GuideSource.PROVIDER
+            on("prefer_internet_guide") -> GuideSource.OWN_FIRST
+            else -> GuideSource.PROVIDER_FIRST
+        }
+
         // Proxy (Fire TV: Einstellungen → Proxy). Das Passwort steht nur in Sicherungen mit Passwort.
         val proxyIds = settings.firstNotNullOfOrNull { it["proxy_playlists"] as? JsonArray }.orEmpty()
             .mapNotNull { it.jsonPrimitive.contentOrNull?.toLongOrNull()?.let(ids::get) }.toSet()
@@ -159,6 +175,17 @@ class BackupImport(private val store: Store) {
                 hiddenMovieGroups = u.hiddenMovieGroups + hiddenByKind["VOD"].orEmpty(),
                 hiddenSeriesGroups = u.hiddenSeriesGroups + hiddenByKind["SERIES"].orEmpty(),
                 onlyEncrypted = setting("only_encrypted")?.toBooleanStrictOrNull() ?: u.onlyEncrypted,
+                encryptedThroughout = setting("encrypted_throughout")?.toBooleanStrictOrNull() ?: u.encryptedThroughout,
+                vpnGuard = choice("vpn_guard", VpnGuard.entries) ?: u.vpnGuard,
+                minQuality = choice("min_quality", MinQuality.entries) ?: u.minQuality,
+                preferUhd = setting("prefer_uhd")?.toBooleanStrictOrNull() ?: u.preferUhd,
+                hideBrokenChannels = setting("hide_broken_channels")?.toBooleanStrictOrNull() ?: u.hideBrokenChannels,
+                alertKeywords = u.alertKeywords + keywords,
+                // Der übliche steht in jeder Sicherung; nur ein eigener zählt.
+                userAgent = setting("user_agent")?.takeIf { it != USUAL_USER_AGENT } ?: u.userAgent,
+                guideSource = guide ?: u.guideSource,
+                publicEpg = if (guide == null) u.publicEpg else guide != GuideSource.PROVIDER,
+                liveHls = setting("live_format")?.let { it == "HLS" } ?: u.liveHls,
                 wipeOnClose = setting("wipe_on_close")?.toBooleanStrictOrNull() ?: u.wipeOnClose,
                 openSubtitlesKey = setting("opensubtitles_key") ?: u.openSubtitlesKey,
                 openSubtitlesUser = setting("opensubtitles_user") ?: u.openSubtitlesUser,

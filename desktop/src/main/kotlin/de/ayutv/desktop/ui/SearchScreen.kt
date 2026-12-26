@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.unit.dp
 import de.ayutv.desktop.data.Channel
+import de.ayutv.desktop.data.KeywordAlarm
 import de.ayutv.desktop.data.Movie
 import de.ayutv.desktop.data.Programme
 import de.ayutv.desktop.data.Series
@@ -72,6 +73,16 @@ fun SearchScreen(app: AppState) {
                 if (r.channels.isNotEmpty()) item { Header("Sender") }
                 items(r.channels, key = { "c" + it.key }) { c ->
                     ListRow(c.name, { app.play(Playback.Live(c, r.channels)) }, trailing = c.group, leading = { Logo(c.logo) })
+                }
+                val term = query.trim()
+                if (r.programmes.isNotEmpty() && term.length >= KeywordAlarm.MIN_LENGTH && ',' !in term) item(key = "alarm") {
+                    // Stichwort-Alarm: künftig an jede Sendung mit diesem Begriff erinnern (wie auf dem Fire TV).
+                    val words = app.store.user.collectAsState().value.alertKeywords
+                    val following = words.any { it.equals(term, ignoreCase = true) }
+                    TextButton(if (following) "🔔 „$term“: Erinnerung an" else "🔔 An Sendungen mit „$term“ erinnern", {
+                        val rest = words.filterNot { it.equals(term, ignoreCase = true) }.toSet()
+                        app.setAlertKeywords(if (following) rest else rest + term)
+                    }, Modifier.padding(vertical = 6.dp))
                 }
                 if (r.programmes.isNotEmpty()) item { Header("Im TV-Guide") }
                 items(r.programmes, key = { "p" + it.first.key + it.second.start }) { (c, p) ->

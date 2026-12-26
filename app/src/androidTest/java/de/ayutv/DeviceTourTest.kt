@@ -712,7 +712,10 @@ class DeviceTourTest {
                 )
             }
             val removed = !runBlocking { container.reminders.toggle(reminder) }
-            log("reminder: set=$set stored=$stored removed=$removed")
+            // Von Hand gelöscht: Der Stichwort-Alarm trägt sie beim nächsten Laden nicht wieder ein.
+            val back = runBlocking { container.reminders.ensure(listOf(reminder)) }.size
+            log("reminder: set=$set stored=$stored removed=$removed back=$back")
+            assertEquals("Eine gelöschte Erinnerung kam zurück", 0, back)
             assertTrue("Erinnerung funktioniert nicht", set && stored && removed)
         }
 

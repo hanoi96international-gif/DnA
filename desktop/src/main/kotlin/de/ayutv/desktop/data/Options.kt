@@ -55,6 +55,15 @@ enum class SubtitlePosition(override val label: String, val margin: Int) : Choic
     HIGH("Etwas höher", 120),
 }
 
+/** Woher der TV-Guide kommt (wie auf dem Fire TV). „Eigener“ = freies EPG für Deutschland, Österreich und die Schweiz. */
+@Serializable
+enum class GuideSource(override val label: String) : Choice {
+    OWN("Nur eigener"),
+    OWN_FIRST("Eigener zuerst"),
+    PROVIDER_FIRST("Anbieter zuerst"),
+    PROVIDER("Nur Anbieter"),
+}
+
 /** Nächster Wert (für Einstellungen, die man durchschaltet). */
 inline fun <reified T : Enum<T>> T.next(): T = enumValues<T>().let { it[(ordinal + 1) % it.size] }
 

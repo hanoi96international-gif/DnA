@@ -12,27 +12,38 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import de.ayutv.data.MinQuality
 import de.ayutv.data.net.AppProxy
+import de.ayutv.data.net.OnlyEncrypted
 import de.ayutv.data.net.ProviderTls
 import de.ayutv.data.net.ProxyCheck
+import de.ayutv.data.net.VpnGuard
+import de.ayutv.desktop.data.KeywordAlarm
 import de.ayutv.desktop.data.Network
 import de.ayutv.desktop.data.Playlist
 import de.ayutv.desktop.data.ProxySettings
+import de.ayutv.desktop.data.VpnPath
 import de.ayutv.desktop.data.config
+import de.ayutv.desktop.data.encryption
+import de.ayutv.desktop.data.withEncryption
+import de.ayutv.desktop.data.guideFrom
 import de.ayutv.desktop.data.PlaylistType
 import kotlinx.coroutines.Dispatchers
 import de.ayutv.desktop.player.BufferProfile
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.awt.FileDialog
@@ -57,7 +68,7 @@ fun SettingsScreen(app: AppState) {
     val dialogState = remember { mutableStateOf<(@Composable () -> Unit)?>(null) }
     var dialog by dialogState
 
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize(), rememberLazyListState(app.settingsStart)) {
         item { ScreenHeader("Einstellungen", "OK ändert · ☰ Menü einer Playlist") }
 
         item { Section("Update") }
@@ -129,6 +140,11 @@ fun SettingsScreen(app: AppState) {
             }
             Label(BufferProfile.of(user.bufferProfile).hint, Type.small)
             Spacer(Modifier.height(8.dp))
+            Toggle("Sender als HLS holen (aus: MPEG-TS, startet schneller; hilft, wenn Sender eines Xtream-Anbieters stocken)", user.liveHls) {
+                app.store.updateUser { u -> u.copy(liveHls = !u.liveHls) }
+            }
+            Field("User-Agent (leer lassen; nur manche Anbieter verlangen einen bestimmten)", user.userAgent, { v -> app.store.updateUser { it.copy(userAgent = v.filter { c -> c in ' '..'~' }.take(200)) } }, Modifier.width(520.dp))
+            Spacer(Modifier.height(8.dp))
             Label("HDR-Anpassung (HDR10/HLG auf normalem Bildschirm)", Type.body)
             Row(Modifier.padding(vertical = 4.dp)) {
                 HDR_MODES.forEach { (value, label) ->
@@ -162,6 +178,14 @@ fun SettingsScreen(app: AppState) {
             Spacer(Modifier.height(8.dp))
             Toggle("Doppelte Sender zusammenfassen („Sender HD“, „Sender 4K“, „Sender (Backup)“ einmal, in der besten Fassung; fällt sie aus, nimmt der Player die nächste)", user.mergeVariants) {
                 app.store.updateUser { u -> u.copy(mergeVariants = !u.mergeVariants) }
+            }
+            Chips("Mindestqualität der Sender", MinQuality.entries, user.minQuality, { it.label }) { v -> app.store.updateUser { it.copy(minQuality = v) } }
+            Label("Sender, deren Auflösung bekanntermaßen darunter liegt (gemessen oder laut Name wie „SD“), erscheinen nicht. Gibt es den Sender auch besser, bleibt die bessere Fassung. Unbekannte bleiben sichtbar.", Type.small, maxLines = 2)
+            Toggle("Bei doppelten Sendern 4K bevorzugen (aus: Full HD, stabiler)", user.preferUhd) {
+                app.store.updateUser { u -> u.copy(preferUhd = !u.preferUhd) }
+            }
+            Toggle("Nicht laufende Fassungen ausblenden (im Sender-Check oder beim Schauen zweimal ausgefallen)", user.hideBrokenChannels) {
+                app.store.updateUser { u -> u.copy(hideBrokenChannels = !u.hideBrokenChannels) }
             }
             Toggle("Mini-Vorschau in der Senderliste (ausgewählter Sender läuft stumm im Infofeld)", user.livePreview) {
                 app.store.updateUser { u -> u.copy(livePreview = !u.livePreview) }
@@ -244,16 +268,32 @@ fun SettingsScreen(app: AppState) {
                         "nicht erreichbar, gilt automatisch die normale Namensauflösung. Der Abgleich mit dem Fire TV ist immer verschlüsselt.",
                     Type.small, maxLines = 3,
                 )
-                Toggle("Nur verschlüsselt", user.onlyEncrypted) {
-                    app.store.updateUser { u -> u.copy(onlyEncrypted = !u.onlyEncrypted) }
+                Chips("Nur verschlüsselt", OnlyEncrypted.entries, user.encryption, { it.label }) { choice ->
+                    app.store.updateUser { it.withEncryption(choice) }
                     app.applyProxy()
                 }
                 Label(
-                    "Zum Anbieter nimmt DnA-TV HTTPS, sobald er es kann. An: Kann er es nicht, wird gesperrt statt unverschlüsselt gesendet. " +
-                        "Für den ganzen Weg hilft ein VPN: Die kostenlose WireGuard-App für Windows nimmt dieselbe Datei wie der VPN-Tunnel " +
-                        "auf dem Fire TV.",
-                    Type.small, maxLines = 4,
+                    "Zum Anbieter nimmt DnA-TV HTTPS, sobald er es kann. " + when (user.encryption) {
+                        OnlyEncrypted.OFF -> "Aus: Kann er es nicht, geht es wie bisher ohne."
+                        OnlyEncrypted.ON -> "An: Kann er es nicht, wird gesperrt statt unverschlüsselt gesendet. Läuft auf dem PC ein VPN, spielt er trotzdem, denn bis zum " +
+                            "VPN-Server ist dann alles verschlüsselt."
+                        OnlyEncrypted.THROUGHOUT -> "Durchgehend: Auch hinter dem VPN geht nichts ohne HTTPS hinaus. Kann der Server eines Senders oder Films es nicht, spielt er nicht."
+                    } + " Die kostenlose WireGuard-App für Windows nimmt dieselbe Datei wie der VPN-Tunnel auf dem Fire TV.",
+                    Type.small, maxLines = 5,
                 )
+                Chips("Nur mit VPN senden", VpnGuard.entries, user.vpnGuard, { it.label }) { choice ->
+                    app.store.updateUser { it.copy(vpnGuard = choice) }
+                    app.applyProxy()
+                }
+                Label(
+                    when (user.vpnGuard) {
+                        VpnGuard.AUTO -> "Automatisch: Lief hier einmal ein VPN, etwa NordVPN oder WireGuard, sendet DnA-TV nur noch mit VPN. Fällt es aus, wartet die App, statt offen mit deiner eigenen Adresse weiterzumachen."
+                        VpnGuard.ON -> "Immer: Ohne VPN auf diesem PC sendet DnA-TV nichts."
+                        VpnGuard.OFF -> "Aus: Fällt dein VPN aus, macht DnA-TV offen mit deiner eigenen Adresse weiter."
+                    },
+                    Type.small, maxLines = 3,
+                )
+                VpnLine()
                 val playlists by app.store.playlists.collectAsState()
                 for (p in playlists) ProviderConnection(app, p)
             }
@@ -320,9 +360,15 @@ fun SettingsScreen(app: AppState) {
             Spacer(Modifier.height(6.dp))
             TextButton("TV-Guide neu laden", { app.scope.launch { runCatching { app.sync.syncGuide() }.onFailure { app.toast("TV-Guide: ${it.message}") } } })
             Spacer(Modifier.height(8.dp))
-            Toggle("Fehlendes Programm (oft Pay-TV- und Sport-Sender) aus freien Quellen ergänzen (epgshare01 DE/AT/CH, open-epg, kostenlose 24/7-Dienste)", user.publicEpg) {
-                app.store.updateUser { u -> u.copy(publicEpg = !u.publicEpg) }
+            Chips("Quelle", de.ayutv.desktop.data.GuideSource.entries, user.guideFrom) { v ->
+                app.store.updateUser { it.copy(guideSource = v, publicEpg = v != de.ayutv.desktop.data.GuideSource.PROVIDER) }
+                app.reloadGuideSoon()
             }
+            Label(
+                "Eigener TV-Guide: freies EPG für Deutschland, Österreich und die Schweiz (epgshare01, open-epg, kostenlose 24/7-Dienste), richtige Zeiten auch nach der " +
+                    "Zeitumstellung. Der des Anbieters liegt manchmal daneben; „Nur eigener“ lädt ihn gar nicht. Nach dem Umschalten lädt der TV-Guide neu.",
+                Type.small, maxLines = 3,
+            )
             Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Label("Zeitverschiebung: ${if (user.epgShiftHours > 0) "+" else ""}${user.epgShiftHours} Std.", Type.body, Modifier.width(220.dp))
                 TextButton("−1", { app.store.setEpgShift(user.epgShiftHours - 1) })
@@ -367,6 +413,17 @@ fun SettingsScreen(app: AppState) {
                 else "${upcoming.size} Erinnerungen, die nächste: ${upcoming.first().title} (${clock(upcoming.first().start)}, ${upcoming.first().channelName})",
                 Type.small, maxLines = 2,
             )
+            upcoming.take(SHOWN_REMINDERS).forEach { r ->
+                ListRow("⏰  ${r.title}", { app.store.removeReminder(r) }, Modifier.width(760.dp), subtitle = "${DATE_TIME.format(Instant.ofEpochMilli(r.start))} · ${r.channelName}", trailing = "OK = löschen")
+            }
+            var words by remember(user.alertKeywords) { mutableStateOf(user.alertKeywords.sorted().joinToString(", ")) }
+            Spacer(Modifier.height(8.dp))
+            Field("Stichwort-Alarm: Begriffe mit Komma, z. B. Krimi, Finale (Erinnerung an jede neue Sendung damit)", words, { words = it }, Modifier.width(760.dp))
+            val typed = KeywordAlarm.words(words)
+            if (typed != user.alertKeywords) TextButton("Übernehmen", {
+                app.setAlertKeywords(typed)
+                app.toast(if (typed.isEmpty()) "Stichwort-Alarm aus" else "Stichwort-Alarm: ${typed.joinToString(", ")}")
+            }, primary = true)
             user.followedTeams.sorted().forEach { team ->
                 ListRow("⚽  $team", { app.store.toggleTeam(team) }, Modifier.width(760.dp), trailing = "OK = nicht mehr folgen")
             }
@@ -440,13 +497,20 @@ fun SettingsScreen(app: AppState) {
     dialog?.invoke()
 }
 
+/** So viele kommende Erinnerungen stehen einzeln da. */
+private const val SHOWN_REMINDERS = 15
+
 /** Auswahl aus festen Werten als Reihe (gewählter Wert hervorgehoben). */
 @Composable
-private fun <T : de.ayutv.desktop.data.Choice> Chips(title: String, options: List<T>, current: T, onPick: (T) -> Unit) {
+private fun <T : de.ayutv.desktop.data.Choice> Chips(title: String, options: List<T>, current: T, onPick: (T) -> Unit) =
+    Chips(title, options, current, { it.label }, onPick)
+
+@Composable
+private fun <T> Chips(title: String, options: List<T>, current: T, label: (T) -> String, onPick: (T) -> Unit) {
     Label(title, Type.body, Modifier.padding(top = 6.dp))
     Row(Modifier.padding(vertical = 4.dp)) {
         options.forEach { option ->
-            Selectable({ onPick(option) }, selected = option == current) { Label(option.label) }
+            Selectable({ onPick(option) }, selected = option == current) { Label(label(option)) }
             Spacer(Modifier.width(6.dp))
         }
     }
@@ -487,6 +551,27 @@ internal fun SubtitlePreview(user: de.ayutv.desktop.data.UserData, modifier: Mod
                 .padding(horizontal = 8.dp, vertical = 2.dp),
         ) { Label("So sehen die Untertitel aus.", style) }
     }
+}
+
+/** Erkennt die App das VPN auf dem PC? Sonst nennt die Zeile den Netzwerkadapter, dann sieht man, warum nicht ([VpnPath]). */
+@Composable
+private fun VpnLine() {
+    // Wer das VPN einschaltet, während die Seite offen ist, sieht es gleich.
+    val text by produceState("") {
+        while (true) {
+            value = withContext(Dispatchers.IO) {
+                val way = VpnPath.way()
+                val vpn = VpnPath.vpn()
+                when {
+                    vpn != null -> "VPN: läuft ($vpn)."
+                    way == null -> "VPN: nicht erkannt."
+                    else -> "VPN: nicht erkannt, die Verbindung geht über „$way“."
+                }
+            }
+            delay(3_000)
+        }
+    }
+    Label(text, Type.small, maxLines = 2)
 }
 
 /** Wie verschlüsselt der Anbieter einer Playlist sendet. Was noch offen ist, prüft die Zeile selbst, etwa nach einem Wechsel des Proxys. */

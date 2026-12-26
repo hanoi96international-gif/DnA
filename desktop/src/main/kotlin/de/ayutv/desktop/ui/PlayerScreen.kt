@@ -438,7 +438,7 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
 
         if (tech) {
             val url = when (playback) {
-                is Playback.Live -> playback.channel.url
+                is Playback.Live -> app.sync.liveUrl(playback.channel)
                 is Playback.Vod -> playback.url
             }
             TechPanel(info, routeOf(url), Modifier.align(Alignment.TopStart).padding(24.dp))

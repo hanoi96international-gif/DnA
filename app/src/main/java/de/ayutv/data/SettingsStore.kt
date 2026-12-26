@@ -51,16 +51,6 @@ enum class TranslationProvider(val label: String) {
     NONE("Aus"),
 }
 
-/** Mindestqualität der Senderliste. */
-enum class MinQuality(val label: String, val height: Int) {
-    ALL("Alle", 0),
-    HD("ab HD (720p)", 720),
-    FHD("ab Full HD (1080p)", 1080),
-    UHD("nur 4K", 2160);
-
-    fun next(): MinQuality = entries[(ordinal + 1) % entries.size]
-}
-
 enum class SubtitleSize(val label: String, val scale: Float) {
     NORMAL("Normal", 1.0f),
     LARGE("Groß", 1.3f),
@@ -288,6 +278,8 @@ data class AppSettings(
     val vpnGuard: de.ayutv.data.net.VpnGuard = de.ayutv.data.net.VpnGuard.AUTO,
     /** Unverschlüsselte Verbindungen ganz verbieten (außer durch den Tunnel). */
     val onlyEncrypted: Boolean = false,
+    /** „Durchgehend“: auch durch ein VPN nichts ohne HTTPS, siehe [encryption]. */
+    val encryptedThroughout: Boolean = false,
     /** Eigener DeepL-API-Schlüssel (Free endet auf „:fx“). */
     val deeplKey: String = "",
 ) {
@@ -323,11 +315,14 @@ data class AppSettings(
 
     /** Nur der eigene Schlüssel des Nutzers (die App bringt keinen mit). */
     val openSubtitlesApiKey: String get() = openSubtitlesKey.trim()
+    val encryption: de.ayutv.data.net.OnlyEncrypted get() = de.ayutv.data.net.OnlyEncrypted.of(onlyEncrypted, encryptedThroughout)
+    fun withEncryption(next: de.ayutv.data.net.OnlyEncrypted): AppSettings =
+        copy(onlyEncrypted = next != de.ayutv.data.net.OnlyEncrypted.OFF, encryptedThroughout = next == de.ayutv.data.net.OnlyEncrypted.THROUGHOUT)
     val onlineSubtitlesEnabled: Boolean get() = onlineSubtitles && openSubtitlesApiKey.isNotBlank()
     val translationEnabled: Boolean get() = translationProvider != TranslationProvider.NONE
 
     companion object {
-        const val DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        const val DEFAULT_USER_AGENT = USUAL_USER_AGENT
     }
 }
 
@@ -432,6 +427,7 @@ class SettingsStore(private val context: Context) {
         val tunnelConfig = stringPreferencesKey("tunnel_config")
         val vpnGuard = stringPreferencesKey("vpn_guard")
         val onlyEncrypted = booleanPreferencesKey("only_encrypted")
+        val encryptedThroughout = booleanPreferencesKey("encrypted_throughout")
 
         /** Verschlüsselt gespeicherte Werte (in Sicherungen im Klartext, der Schlüssel gilt nur auf diesem Gerät). */
         val secrets = setOf(osPassword, proxyPassword, proxy2Password, deeplKey, tunnelConfig)
@@ -623,6 +619,7 @@ class SettingsStore(private val context: Context) {
             secret(Keys.tunnelConfig, before.tunnelConfig, next.tunnelConfig)
             prefs[Keys.vpnGuard] = next.vpnGuard.name
             prefs[Keys.onlyEncrypted] = next.onlyEncrypted
+            prefs[Keys.encryptedThroughout] = next.encryptedThroughout
             secret(Keys.deeplKey, before.deeplKey, next.deeplKey.trim())
         }
     }
@@ -719,6 +716,7 @@ class SettingsStore(private val context: Context) {
         tunnelConfig = Credentials.reveal(this[Keys.tunnelConfig]).orEmpty(),
         vpnGuard = enumOrDefault(this[Keys.vpnGuard], de.ayutv.data.net.VpnGuard.AUTO),
         onlyEncrypted = this[Keys.onlyEncrypted] ?: false,
+        encryptedThroughout = this[Keys.encryptedThroughout] ?: false,
         deeplKey = Credentials.reveal(this[Keys.deeplKey]).orEmpty(),
     )
 

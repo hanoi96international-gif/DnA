@@ -338,6 +338,13 @@ object AppProxy {
         }
     }
 
+    /**
+     * Mit welcher eigenen Adresse verlässt diese Verbindung das Gerät? Geht sie über den eigenen Eingang ([ProxyChain.Relay]), zählt dessen
+     * Verbindung zum ersten Proxy. null: Das weiß die App nicht, etwa bei einem Proxy-Programm auf demselben Gerät.
+     */
+    internal fun ownAddress(socket: java.net.Socket): java.net.InetAddress? =
+        socket.localAddress?.let { if (it.isLoopbackAddress) relay?.outside(socket.localPort) else it }
+
     /** UDP zum Namensdienst [server], nur durch das VPN, auch wenn dessen Adresse nach Heimnetz aussieht (das ist meistens so). */
     internal fun datagrams(server: InetSocketAddress): java.net.DatagramSocket {
         val g = gate ?: throw IOException("Kein VPN")

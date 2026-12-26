@@ -1,5 +1,6 @@
 package de.ayutv.desktop.player
 
+import de.ayutv.data.net.AppProxy
 import de.ayutv.data.parse.ChannelQuality
 import de.ayutv.data.parse.ChannelVariants
 import de.ayutv.desktop.Log
@@ -16,7 +17,7 @@ import java.io.File
  * Danach zeigt die Liste je Sender die wirklich beste Fassung, und ausgefallene Fassungen landen hinten.
  * Läuft nur, wenn nichts abgespielt wird (Verbindungslimit beim Anbieter), höchstens alle 12 Stunden.
  */
-class ChannelCheck(private val store: Store) {
+class ChannelCheck(private val store: Store, private val agent: () -> String = { Sync.USER_AGENT }) {
     val file = File(store.dir, "channel-quality.txt")
     @Volatile var lastRun = 0L; private set
     @Volatile var running = false; private set
@@ -52,11 +53,12 @@ class ChannelCheck(private val store: Store) {
                 val started = System.currentTimeMillis()
                 // Bis zu 10 Sekunden auf das erste Schlüsselbild warten.
                 val height = runCatching {
-                    de.ayutv.player.dna.engine.DnaProbe.videoHeight(Network.http, channel.url, Sync.USER_AGENT) {
+                    de.ayutv.player.dna.engine.DnaProbe.videoHeight(Network.http, channel.url, agent()) {
                         !idle() || System.currentTimeMillis() - started > 10_000
                     }
                 }.getOrDefault(0).coerceAtLeast(0)
-                if (!idle()) break
+                // Fehlt gerade das verlangte VPN, liegt es nicht am Sender.
+                if (!idle() || AppProxy.gateClosed) break
                 ChannelQuality.recordCheck(channel.key, height, if (height > 0) System.currentTimeMillis() - started else 0)
                 checked++
                 delay(1_500)

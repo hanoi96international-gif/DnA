@@ -20,6 +20,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import de.ayutv.data.parse.Teams
+import de.ayutv.data.sport.LeagueTable
 import de.ayutv.data.sport.LiveScores
 import de.ayutv.desktop.data.SportEvent
 import de.ayutv.desktop.data.SportEvents
@@ -81,18 +83,29 @@ fun SportScreen(app: AppState) {
     val list = androidx.compose.runtime.remember(events, assigned) {
         events?.filterNot { assigned[it] == null && scores.isReplay(matches, it.pairing, it.programme.start) }
     }
-    when {
-        guide.isEmpty() -> Empty("Noch kein TV-Guide. Unter „Einstellungen“ den TV-Guide laden.")
-        list == null -> Empty("Sport wird gesucht …")
-        list.isEmpty() -> Empty("Im TV-Guide steht in den nächsten 36 Stunden kein Live-Sport.")
-        else -> {
-            val zone = ZoneId.systemDefault()
-            val today = LocalDate.now(zone)
-            val running = list.filter { it.programme.start <= now }
-            val later = list.filter { it.programme.start > now }
-            val (todayList, tomorrow) = later.partition { Instant.ofEpochMilli(it.programme.start).atZone(zone).toLocalDate() == today }
-            Column(Modifier.fillMaxSize()) {
-                ScreenHeader("Sport", "OK einschalten · ☰ / Rechtsklick: erinnern, Verein folgen, anderer Sender")
+    // Tabelle der 1., 2. oder 3. Liga statt der Spiele (wie „📊 Tabellen“ auf dem Fire TV).
+    Column(Modifier.fillMaxSize()) {
+        ScreenHeader("Sport", "OK einschalten · ☰ / Rechtsklick: erinnern, Verein folgen, anderer Sender")
+        androidx.compose.foundation.layout.Row(Modifier.padding(bottom = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Selectable({ app.sportLeague = null }, selected = app.sportLeague == null) { Label("Spiele") }
+            Label("📊  Tabellen", Type.small, Modifier.padding(start = 18.dp, end = 8.dp))
+            LeagueTable.LEAGUES.forEach { (id, name) ->
+                Selectable({ app.sportLeague = id }, selected = app.sportLeague == id) { Label(name) }
+                androidx.compose.foundation.layout.Spacer(Modifier.width(6.dp))
+            }
+        }
+        val shown = app.sportLeague
+        when {
+            shown != null -> LeagueView(app, shown, user.followedTeams)
+            guide.isEmpty() -> Empty("Noch kein TV-Guide. Unter „Einstellungen“ den TV-Guide laden.")
+            list == null -> Empty("Sport wird gesucht …")
+            list.isEmpty() -> Empty("Im TV-Guide steht in den nächsten 36 Stunden kein Live-Sport.")
+            else -> {
+                val zone = ZoneId.systemDefault()
+                val today = LocalDate.now(zone)
+                val running = list.filter { it.programme.start <= now }
+                val later = list.filter { it.programme.start > now }
+                val (todayList, tomorrow) = later.partition { Instant.ofEpochMilli(it.programme.start).atZone(zone).toLocalDate() == today }
                 LazyColumn(Modifier.fillMaxSize()) {
                     section("Jetzt live", running, app, assigned, now, ::eventMenu)
                     section("Heute", todayList, app, assigned, now, ::eventMenu)
@@ -191,12 +204,12 @@ private fun MatchRow(app: AppState, e: SportEvent, match: LiveScores.Match?, now
 
 /** Vereinswappen: aus dem Spielplan, sonst gemerkt oder (einmal je Verein) nachgeschlagen; ohne Bild bleibt der Platz leer. */
 @androidx.compose.runtime.Composable
-private fun Crest(app: AppState, fromSchedule: String?, team: String) {
+private fun Crest(app: AppState, fromSchedule: String?, team: String, size: Int = 44) {
     val url by androidx.compose.runtime.produceState(fromSchedule ?: app.crests.cached(team), fromSchedule, team) {
         if (value == null) value = runCatching { app.crests.of(team) }.getOrNull()
     }
-    androidx.compose.foundation.layout.Box(Modifier.size(44.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
-        rememberImage(url)?.let { androidx.compose.foundation.Image(it, null, Modifier.size(44.dp), contentScale = androidx.compose.ui.layout.ContentScale.Fit) }
+    androidx.compose.foundation.layout.Box(Modifier.size(size.dp), contentAlignment = androidx.compose.ui.Alignment.Center) {
+        rememberImage(url)?.let { androidx.compose.foundation.Image(it, null, Modifier.size(size.dp), contentScale = androidx.compose.ui.layout.ContentScale.Fit) }
     }
 }
 
@@ -212,3 +225,52 @@ private fun assign(scores: LiveScores, matches: List<LiveScores.Match>, events: 
     de.ayutv.data.sport.MatchHints.learn(shows)
     return events.indices.associate { events[it] to result[it] }
 }
+
+/** Tabelle: Platz, Wappen, Verein, Spiele, S/U/N, Tore, Differenz, Punkte; gefolgte Vereine hervorgehoben. OK folgt einem Verein. */
+@Composable
+private fun LeagueView(app: AppState, league: String, followed: Set<String>) {
+    val rows by androidx.compose.runtime.produceState<List<LeagueTable.Row>?>(null, league) {
+        value = null
+        value = LeagueTable.load(app.sync.http, league)
+    }
+    val table = rows
+    when {
+        table == null -> Empty("Tabelle wird geladen …")
+        table.isEmpty() -> Empty("Keine Tabelle: OpenLigaDB ist gerade nicht erreichbar. Gleich noch einmal versuchen.")
+        else -> LazyColumn(Modifier.fillMaxSize()) {
+            item(key = "head") {
+                androidx.compose.foundation.layout.Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    Label("Verein", Type.small, Modifier.padding(start = 96.dp).weight(1f))
+                    for ((text, width) in COLUMNS) Cell(text, width, Type.small)
+                }
+            }
+            items(table, key = { it.team }) { r ->
+                val mine = followed.filter { Teams.plays(it, r.team, r.short) }
+                val zone = when (LeagueTable.zone(league, r.rank, table.size)) {
+                    LeagueTable.Zone.TOP -> androidx.compose.ui.graphics.Color(0xFF2ECC71)
+                    LeagueTable.Zone.PLAYOFF -> androidx.compose.ui.graphics.Color(0xFFF39C12)
+                    LeagueTable.Zone.DOWN -> androidx.compose.ui.graphics.Color(0xFFE74C3C)
+                    null -> androidx.compose.ui.graphics.Color.Transparent
+                }
+                Selectable({
+                    if (mine.isEmpty()) app.follow(r.team) else mine.forEach { app.store.toggleTeam(it) }
+                }, Modifier.fillMaxWidth(), selected = mine.isNotEmpty()) {
+                    androidx.compose.foundation.layout.Box(Modifier.width(4.dp).height(24.dp).background(zone, androidx.compose.foundation.shape.RoundedCornerShape(2.dp)))
+                    Cell("${r.rank}", 34, Type.body)
+                    androidx.compose.foundation.layout.Spacer(Modifier.width(8.dp))
+                    Crest(app, null, r.team, 26)
+                    androidx.compose.foundation.layout.Spacer(Modifier.width(10.dp))
+                    Label((if (mine.isNotEmpty()) "★ " else "") + r.team, Type.body, Modifier.weight(1f))
+                    val values = listOf(r.matches, r.won, r.draw, r.lost).map { "$it" } + listOf("${r.goals}:${r.against}", if (r.diff > 0) "+${r.diff}" else "${r.diff}", "${r.points}")
+                    values.zip(COLUMNS).forEach { (text, column) -> Cell(text, column.second, if (column == COLUMNS.last()) Type.heading else Type.body) }
+                }
+            }
+        }
+    }
+}
+
+private val COLUMNS = listOf("Sp" to 44, "S" to 40, "U" to 40, "N" to 40, "Tore" to 76, "+/-" to 56, "Pkt" to 56)
+
+@Composable
+private fun Cell(text: String, width: Int, style: androidx.compose.ui.text.TextStyle) =
+    Label(text, style.copy(textAlign = androidx.compose.ui.text.style.TextAlign.End), Modifier.width(width.dp))

@@ -242,9 +242,11 @@ fun App(app: AppState, window: WindowState) {
             Row(Modifier.fillMaxSize().appear(Unit, 0.dp, 260, scaleFrom = 1.04f)) {
                 Sidebar(app)
                 // Seitenwechsel: neue Seite blendet weich ein und rückt ein Stück herauf, die alte blendet schnell aus.
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                de.ayutv.desktop.ui.VpnBanner(app)
                 AnimatedContent(
                     targetState = app.screen,
-                    modifier = Modifier.weight(1f).fillMaxHeight().padding(start = 22.dp, end = 22.dp, top = 18.dp, bottom = 12.dp),
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 18.dp, bottom = 12.dp),
                     transitionSpec = {
                         // Richtung wie in der Seitenleiste: ein Bereich weiter unten kommt von unten, weiter oben von oben.
                         val down = targetState.ordinal >= initialState.ordinal
@@ -265,6 +267,7 @@ fun App(app: AppState, window: WindowState) {
                         Screen.APPS -> de.ayutv.desktop.ui.AppsScreen(app)
                         Screen.SETTINGS -> SettingsScreen(app)
                     }
+                }
                 }
             }
             if (app.askCountries) CountryDialog(app, first = true, onDismiss = { app.askCountries = false })

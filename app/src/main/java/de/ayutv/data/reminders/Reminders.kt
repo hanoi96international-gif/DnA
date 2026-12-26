@@ -11,6 +11,7 @@ import android.content.Intent
 import android.os.Build
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import de.ayutv.AyuApp
 import de.ayutv.R
 import de.ayutv.data.settingsDataStore
@@ -38,6 +39,8 @@ data class Reminder(
 
 class Reminders(private val context: Context) {
     private val key = stringPreferencesKey("reminders")
+    /** Von Hand gelöscht: kommt nicht von selbst wieder ([Declined]). */
+    private val declined = stringSetPreferencesKey("reminders_declined")
     private val json = Json { ignoreUnknownKeys = true }
 
     /** Alle künftigen Erinnerungen, nach Startzeit. Abgelaufene fallen automatisch weg. */
@@ -50,10 +53,14 @@ class Reminders(private val context: Context) {
         var nowSet = false
         context.settingsDataStore.edit { prefs ->
             val list = decode(prefs[key])
-            val next = if (list.any { it.id == reminder.id }) {
+            val off = Declined.upcoming(prefs[declined].orEmpty())
+            val existing = list.firstOrNull { it.id == reminder.id }
+            val next = if (existing != null) {
+                prefs[declined] = off + Declined.mark(existing.start, existing.title)
                 list.filterNot { it.id == reminder.id }
             } else {
                 nowSet = true
+                prefs[declined] = off - Declined.mark(reminder.start, reminder.title)
                 (list + reminder).sortedBy { it.start }
             }
             prefs[key] = json.encodeToString(LIST, next)
@@ -62,7 +69,7 @@ class Reminders(private val context: Context) {
         nowSet
     }
 
-    /** Fehlende Erinnerungen setzen (bestehende bleiben, nichts wird entfernt). Liefert die neu gesetzten. */
+    /** Fehlende Erinnerungen setzen (bestehende bleiben, von Hand gelöschte kommen nicht wieder). Liefert die neu gesetzten. */
     suspend fun ensure(wanted: List<Reminder>): List<Reminder> {
         if (wanted.isEmpty()) return emptyList()
         val added = ArrayList<Reminder>()
@@ -71,7 +78,8 @@ class Reminders(private val context: Context) {
             val ids = list.mapTo(HashSet()) { it.id }
             // Zur selben Zeit nur eine Erinnerung (gleiche Sendung auf mehreren Sendern).
             val starts = list.mapTo(HashSet()) { it.start to it.title }
-            for (r in wanted) if (r.id !in ids && (r.start to r.title) !in starts) { added += r; ids += r.id; starts += r.start to r.title }
+            val off = prefs[declined].orEmpty()
+            for (r in wanted) if (Declined.mark(r.start, r.title) !in off && r.id !in ids && (r.start to r.title) !in starts) { added += r; ids += r.id; starts += r.start to r.title }
             if (added.isNotEmpty()) prefs[key] = json.encodeToString(LIST, (list + added).sortedBy { it.start })
         }
         added.forEach(::schedule)

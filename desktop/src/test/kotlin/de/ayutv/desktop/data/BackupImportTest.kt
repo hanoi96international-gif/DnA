@@ -53,6 +53,34 @@ class BackupImportTest {
         assertEquals(ProxySettings("SELECTED", "SOCKS5", "proxy.example", 1080, "u", "p", setOf(xtream)), user.proxy)
     }
 
+    /** Was es seit 0.80 auch unter Windows gibt, kommt aus der Sicherung mit. */
+    @Test
+    fun takesOverTheNewSettings() {
+        fun user(settings: String): UserData {
+            val store = Store(Files.createTempDirectory("dna-import").toFile())
+            BackupImport(store).import("""{ "format": "dna-tv-backup", "version": 1, "settings": $settings }""", null)
+            return store.user.value
+        }
+        val all = user(
+            """{ "strings": { "vpn_guard": "ON", "min_quality": "FHD", "user_agent": "Eigener/1", "live_format": "HLS" },
+                 "booleans": { "only_encrypted": true, "encrypted_throughout": true, "prefer_uhd": true, "hide_broken_channels": true, "internet_guide": true, "prefer_internet_guide": true, "own_guide_only": false },
+                 "stringSets": { "alert_keywords": ["Krimi", "Finale"] } }""",
+        )
+        assertEquals(de.ayutv.data.net.VpnGuard.ON, all.vpnGuard)
+        assertEquals(de.ayutv.data.MinQuality.FHD, all.minQuality)
+        assertEquals(de.ayutv.data.net.OnlyEncrypted.THROUGHOUT, all.encryption)
+        assertTrue(all.preferUhd && all.hideBrokenChannels && all.liveHls)
+        assertEquals("Eigener/1", all.userAgent)
+        assertEquals(setOf("Krimi", "Finale"), all.alertKeywords)
+        assertEquals(GuideSource.OWN_FIRST, all.guideFrom)
+        // Der übliche User-Agent und die Vorgaben des Fire TV sind keine Wünsche des Nutzers.
+        val usual = user("""{ "strings": { "user_agent": "${de.ayutv.data.USUAL_USER_AGENT}", "min_quality": "GIBT_ES_NICHT" }, "booleans": { "internet_guide": false, "own_guide_only": false } }""")
+        assertEquals("", usual.userAgent)
+        assertEquals(de.ayutv.data.MinQuality.ALL, usual.minQuality)
+        assertEquals(GuideSource.PROVIDER, usual.guideFrom)
+        assertEquals(GuideSource.PROVIDER_FIRST, user("""{ "strings": {} }""").guideFrom)
+    }
+
     @Test
     fun proxyRoutesOnlySelectedPlaylists() {
         val store = Store(Files.createTempDirectory("dna-import").toFile())

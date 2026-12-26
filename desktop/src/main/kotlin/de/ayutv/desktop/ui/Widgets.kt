@@ -26,6 +26,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -466,5 +467,21 @@ fun Modifier.appear(key: Any?, distance: androidx.compose.ui.unit.Dp = 40.dp, du
             scaleX = scale
             scaleY = scale
         }
+    }
+}
+
+/** Hinweis auf jeder Seite, solange das verlangte VPN fehlt ([de.ayutv.desktop.data.VpnSwitch]). */
+@Composable
+fun VpnBanner(app: AppState) {
+    val blocked by de.ayutv.desktop.data.VpnSwitch.blocking.collectAsState()
+    if (!blocked) return
+    Row(
+        Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 14.dp).background(Palette.raised, RoundedCornerShape(12.dp))
+            .border(1.dp, Palette.live, RoundedCornerShape(12.dp)).padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Label("🔒  " + de.ayutv.desktop.data.VpnSwitch.PROBLEM, Type.body, Modifier.weight(1f), maxLines = 2)
+        Spacer(Modifier.width(12.dp))
+        TextButton("Dieses Mal ohne VPN", { app.withoutVpn() })
     }
 }
