@@ -68,6 +68,22 @@ class VpnWatchTest {
         }
     }
 
+    /** Das VPN fällt genau zwischen der Prüfung und dem Verbinden aus: nichts geht hinaus, und schuld ist das VPN, nicht die Adresse. */
+    @Test fun aDropRightAfterTheCheckIsStillADrop() {
+        AppProxy.gate = object : AppProxy.Gate {
+            override val required = true
+            override fun isUp() = false
+            override fun awaitUp(timeoutMs: Long) = true
+            override fun covers(local: InetAddress?) = false
+            override fun source(target: InetAddress): InetAddress? = null
+            override val problem = "VPN ist aus"
+        }
+        val target = java.net.InetSocketAddress(InetAddress.getByName("203.0.113.50"), 9)
+        assertEquals("VPN ist aus", runCatching { AppProxy.sockets.createSocket().use { it.connect(target, 5_000) } }.exceptionOrNull()?.message)
+        assertTrue(AppProxy.stoppedByGate("http://203.0.113.50/"))
+        assertEquals("VPN ist aus", runCatching { AppProxy.datagrams(target).close() }.exceptionOrNull()?.message)
+    }
+
     /** Der Player wartet dann auf das VPN, statt Sender oder Film für gestört zu halten. */
     @Test fun playbackKnowsThatOnlyTheVpnIsMissing() {
         AppProxy.gate = Gate(required = true, up = false, own = null)

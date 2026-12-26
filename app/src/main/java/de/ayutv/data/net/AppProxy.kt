@@ -355,7 +355,10 @@ object AppProxy {
     }
 
     private fun source(g: Gate, target: java.net.InetAddress): java.net.InetAddress =
-        g.source(target) ?: throw IOException("Das VPN führt nicht zu dieser Adresse")
+        g.source(target) ?: IOException("Das VPN führt nicht zu dieser Adresse").let { e ->
+            // Eben noch da, jetzt weg: Dann liegt es am Ausfall, nicht an der Adresse.
+            if (g.isUp()) throw e else stopped(g, e)
+        }
 
     private fun stopped(g: Gate, cause: IOException): Nothing {
         // Noch nicht Pflicht: nur dieser eine Versuch scheitert.

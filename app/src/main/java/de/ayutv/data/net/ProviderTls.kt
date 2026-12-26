@@ -558,6 +558,9 @@ object ProviderTls : Interceptor {
 
     // ------------------------------------------------------------------ Probe
 
+    /** Läuft gerade keine Probe im Hintergrund? (Für Tests, die danach etwas am Weg ändern.) */
+    internal val idle: Boolean get() = probing.isEmpty()
+
     /** Eine Probe nebenbei: Was dabei schiefgeht, darf die App nie beenden. Beim nächsten Abruf wird neu gefragt. Zurück kommt, wann sie fertig ist. */
     private fun later(key: String): CountDownLatch? {
         if (client == null) return null

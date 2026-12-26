@@ -92,6 +92,10 @@ class DeviceVpnTest {
     @After
     fun tidy() {
         runBlocking { container.playlists.delete(playlist) }
+        // Gleich darf wieder alles ohne VPN hinaus. Was die App noch nebenbei bei den Servern dieses Versuchs nachfragt, stünde sonst im
+        // Mitschnitt der Leitung, als wäre es am VPN vorbeigegangen.
+        waitFor("Proben im Hintergrund fertig", 60) { de.ayutv.data.net.ProviderTls.idle }
+        android.util.Log.i("AyuVpnTest", "Sperre aus")
         vpn("AUS")
         change { it.copy(vpnGuard = VpnGuard.OFF) }
         Thread.sleep(500)
@@ -113,6 +117,8 @@ class DeviceVpnTest {
         val error = runCatching { get() }.exceptionOrNull()
         assertTrue("$error", error != null && "VPN ist aus" in AppProxy.recentFailure().orEmpty())
         assertTrue("wartet nicht auf die Rückkehr", System.currentTimeMillis() - start > 5_000)
+        // Und kommt der Ausfall genau zwischen Prüfung und Verbinden: Die Adresse des WLANs darf nie Absender sein (0.75.2, Mitschnitt 26.12.).
+        assertEquals("Absender ohne VPN", null, DeviceVpn.source(java.net.InetAddress.getByName("203.0.113.60")))
         waitFor("Hinweis", 30) { "VPN ist aus" in DeviceVpn.blocking.value.orEmpty() }
         // Lange weg: sofort Bescheid statt jedes Mal zu warten.
         val again = System.currentTimeMillis()

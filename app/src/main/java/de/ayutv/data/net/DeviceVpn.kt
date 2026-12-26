@@ -50,7 +50,13 @@ open class VpnWatch(context: Context) : AppProxy.Gate {
     private val started = SystemClock.elapsedRealtime()
     private var network: Network? = null
     private var vpn = false
+    /**
+     * Eigene Adressen im VPN, leer ohne VPN – nie die des WLANs. Bis 0.75.2 standen hier nach einem Ausfall dessen Adressen: Fiel das VPN genau
+     * zwischen der Prüfung und dem Verbinden aus, nahm [source] sie als Absender, und der Verbindungsaufbau ging offen hinaus.
+     */
     @Volatile private var addresses: Set<InetAddress> = emptySet()
+    /** Alle Adressen im jetzigen Netz, ob VPN oder nicht. */
+    private var linked: Set<InetAddress> = emptySet()
     /** Das Netz des VPN, solange es steht. */
     @Volatile private var tunnel: Network? = null
     @Volatile final override var nameServers: List<InetAddress> = emptyList()
@@ -95,6 +101,7 @@ open class VpnWatch(context: Context) : AppProxy.Gate {
             this.network = network
             vpn = false
             addresses = emptySet()
+            linked = emptySet()
             tunnel = null
             dropOld(null)
             if (network != null && caps == null && links == null) return
@@ -104,10 +111,11 @@ open class VpnWatch(context: Context) : AppProxy.Gate {
         tunnel = this.network.takeIf { vpn }
         links?.let {
             nameServers = if (vpn) it.dnsServers else emptyList()
-            addresses = it.linkAddresses.map { a -> a.address }.toSet()
-            // Die VPN-App hat neu verbunden, etwa mit einem anderen Server.
-            if (vpn) runCatching { NetworkInterface.getByName(it.interfaceName)?.index }.getOrNull()?.let(::dropOld)
+            linked = it.linkAddresses.map { a -> a.address }.toSet()
         }
+        addresses = if (vpn) linked else emptySet()
+        // Die VPN-App hat neu verbunden, etwa mit einem anderen Server.
+        links?.let { if (vpn) runCatching { NetworkInterface.getByName(it.interfaceName)?.index }.getOrNull()?.let(::dropOld) }
         val up = vpn && addresses.isNotEmpty()
         // Neues Netz, und erst eine der beiden Angaben ist da: noch kein Urteil.
         if (!up && vpn || up == active.value) return
