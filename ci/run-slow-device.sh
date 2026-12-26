@@ -8,7 +8,7 @@ adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 # Der Test-Build ist nicht vorübersetzt; auf dem Stick läuft die Release-Fassung.
 adb shell cmd package compile -m speed -f de.ayutv
 adb logcat -G 32M
-ci/slow-device.sh "${LANGSAM:-25}" || exit 1
+ci/slow-device.sh "${LANGSAM:-2300}" || exit 1
 status=0
 app_log() { # Alles, was die App selbst meldete, je einmal
   grep -E " [WE]/|unable to grant|Davey|Skipped [0-9]{3,}|ANR in|FATAL" "$1" |
