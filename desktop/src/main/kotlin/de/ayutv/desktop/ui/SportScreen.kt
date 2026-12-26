@@ -85,7 +85,7 @@ fun SportScreen(app: AppState) {
     }
     // Tabelle der 1., 2. oder 3. Liga statt der Spiele (wie „📊 Tabellen“ auf dem Fire TV).
     Column(Modifier.fillMaxSize()) {
-        ScreenHeader("Sport", "OK einschalten · ☰ / Rechtsklick: erinnern, Verein folgen, anderer Sender")
+        ScreenHeader("Sport", if (app.sportLeague == null) "OK einschalten · ☰ / Rechtsklick: erinnern, Verein folgen, anderer Sender" else "OK: Verein folgen (Erinnerung vor seinen Spielen)")
         androidx.compose.foundation.layout.Row(Modifier.padding(bottom = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Selectable({ app.sportLeague = null }, selected = app.sportLeague == null) { Label("Spiele") }
             Label("📊  Tabellen", Type.small, Modifier.padding(start = 18.dp, end = 8.dp))
@@ -240,7 +240,7 @@ private fun LeagueView(app: AppState, league: String, followed: Set<String>) {
         else -> LazyColumn(Modifier.fillMaxSize()) {
             item(key = "head") {
                 androidx.compose.foundation.layout.Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                    Label("Verein", Type.small, Modifier.padding(start = 96.dp).weight(1f))
+                    Label("Verein", Type.small, Modifier.padding(start = 82.dp).weight(1f))
                     for ((text, width) in COLUMNS) Cell(text, width, Type.small)
                 }
             }

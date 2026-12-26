@@ -737,7 +737,7 @@ private fun UpdateSection(app: AppState) {
 /** Ein/Aus-Schalter als Zeile (OK oder Klick schaltet um). */
 @Composable
 private fun Toggle(text: String, on: Boolean, onToggle: () -> Unit) {
-    ListRow((if (on) "☑  " else "☐  ") + text, onToggle, Modifier.width(760.dp))
+    Selectable(onToggle, Modifier.width(760.dp).fillMaxWidth()) { Label((if (on) "☑  " else "☐  ") + text, Type.body, Modifier.weight(1f), maxLines = 2) }
 }
 
 /**
