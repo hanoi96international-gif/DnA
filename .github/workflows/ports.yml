@@ -1,0 +1,22 @@
+name: Ports der Testrechner
+# Nur vorübergehend: Läuft auf den Testrechnern etwas auf 443 oder 8443? (ProviderTlsTest war am 26.12. einmal nur im CI rot.)
+on:
+  push:
+    branches: [claude/admiring-planck-o4m4hq]
+    paths: [".github/workflows/ports.yml"]
+permissions: {}
+jobs:
+  ports:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - run: |
+          for t in 1 2 3; do
+            echo "== nach $SECONDS s"; sudo ss -ltnp
+            for p in 443 8443; do timeout 3 bash -c "exec 3<>/dev/tcp/127.0.0.2/$p" 2>&1 && echo "127.0.0.2:$p OFFEN" || echo "127.0.0.2:$p zu"; done
+            sleep 25
+          done
