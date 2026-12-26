@@ -46,8 +46,16 @@ object Redaction {
     @Volatile var secrets: Collection<String> = emptyList()
         set(value) { field = value.map { it.trim() }.filter { it.length >= MIN_SECRET }.distinct().sortedByDescending { it.length } }
 
-    /** Server → Name. Gilt nur bis zum Ende der App und steht nirgends geschrieben. */
+    /** Server → Name. Gilt nur bis zum Ende der App und steht nirgends geschrieben. Hier die mit eigenem Namen ([name]). */
     private val names = ConcurrentHashMap<String, String>()
+
+    /**
+     * Alle anderen („Server 3“). Eine Liste kann Hunderte nennen: Wird es zu viel, weicht der, von dem am längsten nicht die Rede war. Früher
+     * war nach 400 Schluss, und ein später gesehener Server mit ungewöhnlicher Endung blieb in Meldungen lesbar.
+     */
+    private val seen = object : LinkedHashMap<String, String>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>) = size > MAX_NAMES
+    }
     private val numbers = java.util.concurrent.atomic.AtomicInteger()
 
     /** Diesen Server ab jetzt [name] nennen („Anbieter 1“, „Proxy 1“). */
@@ -67,8 +75,7 @@ object Redaction {
         names[h]?.let { return it }
         kept(h)?.let { return it }
         if (isIp(h)) return "IP"
-        if (names.size >= MAX_NAMES) return "Server"
-        return names.getOrPut(h) { "Server ${numbers.incrementAndGet()}" }
+        return synchronized(seen) { seen.getOrPut(h) { "Server ${numbers.incrementAndGet()}" } }
     }
 
     /** Gerät selbst, Heimnetz und öffentliche Dienste: kein Name nötig. null = gehört verborgen. */
@@ -167,7 +174,7 @@ object Redaction {
     /** Ist das ein Servername, der verborgen gehört (und keine Klasse, Datei oder Versionsnummer)? */
     private fun hidden(token: String): Boolean {
         val t = token.lowercase()
-        if (names.containsKey(t)) return true
+        if (names.containsKey(t) || synchronized(seen) { seen[t] } != null) return true
         if (PACKAGES.any { t.startsWith(it) }) return false
         if (AppProxy.isHomeName(t)) return true
         return token == t && kept(t) == null && t.substringAfterLast('.') in TLDS

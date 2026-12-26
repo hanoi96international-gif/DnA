@@ -27,6 +27,17 @@ class RedactionTest {
         assertEquals("Archiv /timeshift/…", Redaction.apply("Archiv /timeshift/wer/geheim/30/2026-10-29:07-36/102.ts"))
     }
 
+    /** Eine Liste kann Hunderte Server nennen. Auch danach bleibt kein Name lesbar, und der eigene Anbieter heißt weiter so. */
+    @Test
+    fun hundredsOfServersMakeNoNameReadable() {
+        Redaction.name("anbieter.beispielserver.zz", "Anbieter 1")
+        repeat(1_000) { Redaction.saw("s$it.beispielserver.zz") }
+        Redaction.saw("spaet.beispielserver.zz")
+        val late = Redaction.apply("Ziel spaet.beispielserver.zz antwortet nicht")
+        assertTrue(late, late.matches(Regex("""Ziel Server \d+ antwortet nicht""")))
+        assertEquals("Ziel Anbieter 1 antwortet nicht", Redaction.apply("Ziel anbieter.beispielserver.zz antwortet nicht"))
+    }
+
     /** Übersprungen wird nur, was nichts finden kann: Beide Wege ergeben für jeden Text dasselbe. */
     @Test
     fun skippingAPatternNeverChangesTheResult() {
