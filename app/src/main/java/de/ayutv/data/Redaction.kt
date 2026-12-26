@@ -22,6 +22,8 @@ object Redaction {
     private val HOST = Regex("""(?<![\w.@$-])((?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,})(?![\w-]|\.\w)(:\d{2,5}\b)?""")
     /** Geräte im Heimnetz heißen oft nach ihrem Besitzer. Ohne Punkt stehen sie in Fehlermeldungen des Systems nur an diesen Stellen. */
     private val DEVICE = Regex("""(?<=\bhost ")[^"\s]+(?=")|(?<![\w.$/-])[A-Za-z][\w-]*(?=/(?:IP|Heimnetz|Gerät)\b)""")
+    /** So enden die Wörter, hinter denen [SECRET] etwas verbirgt. */
+    private val KEYS = listOf("password", "passwort", "pass", "pwd", "username", "user", "token", "key", "auth", "authorization")
     private const val MIN_SECRET = 4
     private const val MAX_NAMES = 400
 
@@ -82,23 +84,84 @@ object Redaction {
     private fun isIp(h: String) = ':' in h || h.isNotEmpty() && h.all { it.isDigit() || it == '.' }
 
     /** [text] ohne Zugangsdaten, Adressen und Kennungen; [own] zusätzlich zu [secrets]. */
-    fun apply(text: String, own: Collection<String> = emptyList()): String {
+    fun apply(text: String, own: Collection<String> = emptyList()): String = hide(text, own, everything = false)
+
+    /**
+     * Zehn Suchen in jeder Zeile des Protokolls, beim Start eines Senders bis zu 45 Zeilen in einer Sekunde und oft auf dem Faden der
+     * Bedienung: Deshalb sucht ein Muster nur, wenn seine Zeichen überhaupt vorkommen ([Signs]). [everything]: immer alle suchen, für den
+     * Test, der beide Wege vergleicht.
+     */
+    internal fun hide(text: String, own: Collection<String>, everything: Boolean): String {
         var t = text
         val words = if (own.isEmpty()) secrets else (secrets + own.map { it.trim() }.filter { it.length >= MIN_SECRET }).distinct().sortedByDescending { it.length }
         for (secret in words) if (secret in t) t = t.replace(secret, "***")
-        // Die meisten Zeilen enthalten nichts davon: gleich weiter.
-        if (t.none { it == '.' || it == ':' || it == '=' || it == '/' }) return if (t.length >= 28) t.replace(LONG_ID, "***") else t
+        var signs = Signs(t)
+        fun step(needed: Signs.() -> Boolean, change: (String) -> String) {
+            if (!everything && !signs.needed()) return
+            val changed = change(t)
+            if (changed != t) signs = Signs(changed)
+            t = changed
+        }
+        step({ slashes >= 2 && colons >= 1 }) { it.replace(URL) { m -> "${m.groupValues[1]}://${label(m.groupValues[2])}/…" } }
+        step({ slashes >= 4 }) { it.replace(STREAM_PATH) { m -> "/${m.groupValues[1]}/…" } }
+        step({ secret }) { it.replace(SECRET) { m -> "${m.groupValues[1]}${m.groupValues[2]}***" } }
+        step({ ats >= 1 }) { it.replace(MAIL, "***@***") }
+        step({ colons >= 5 || dashes >= 5 }) { it.replace(MAC, "Kennung") }
+        step({ doubleColon || colons >= 7 }) {
+            it.replace(IPV6) { m -> if (m.value.count { c -> c == ':' } < 2 || m.value.none { c -> c != ':' }) m.value else label(m.value.substringBefore('%')) }
+        }
+        step({ dots >= 3 }) { it.replace(IPV4) { m -> if (m.groupValues[1].split('.').any { n -> n.toInt() > 255 }) m.value else label(m.groupValues[1]) } }
+        step({ host }) { it.replace(HOST) { m -> if (hidden(m.groupValues[1])) label(m.groupValues[1]) else m.value } }
+        step({ quotes >= 2 || slashes >= 1 }) { it.replace(DEVICE) { m -> label(m.value) } }
+        step({ longest >= 28 }) { it.replace(LONG_ID, "***") }
         return t
-            .replace(URL) { m -> "${m.groupValues[1]}://${label(m.groupValues[2])}/…" }
-            .replace(STREAM_PATH) { m -> "/${m.groupValues[1]}/…" }
-            .replace(SECRET) { m -> "${m.groupValues[1]}${m.groupValues[2]}***" }
-            .replace(MAIL, "***@***")
-            .replace(MAC, "Kennung")
-            .replace(IPV6) { m -> if (m.value.count { it == ':' } < 2 || m.value.none { it != ':' }) m.value else label(m.value.substringBefore('%')) }
-            .replace(IPV4) { m -> if (m.groupValues[1].split('.').any { it.toInt() > 255 }) m.value else label(m.groupValues[1]) }
-            .replace(HOST) { m -> if (hidden(m.groupValues[1])) label(m.groupValues[1]) else m.value }
-            .replace(DEVICE) { m -> label(m.value) }
-            .replace(LONG_ID, "***")
+    }
+
+    /** Welche Zeichen in [t] vorkommen, in einem Durchgang gezählt: Ohne sie kann ein Muster nichts finden. */
+    private class Signs(t: String) {
+        var slashes = 0; var colons = 0; var dashes = 0; var dots = 0; var ats = 0; var quotes = 0
+        /** Zwei Doppelpunkte hintereinander, wie sie nur in abgekürzten IPv6-Adressen vorkommen. */
+        var doubleColon = false
+        /** Ein Punkt mitten im Wort, danach Buchstaben: könnte ein Servername sein. */
+        var host = false
+        /** Vor einem „=“ oder „:“ steht ein Wort wie „password“. */
+        var secret = false
+        /** Längste Folge aus Buchstaben, Ziffern, „_“ und „-“. */
+        var longest = 0
+
+        init {
+            var run = 0
+            for (i in t.indices) {
+                val c = t[i]
+                run = if (letter(c) || c in '0'..'9' || c == '_' || c == '-') run + 1 else 0
+                if (run > longest) longest = run
+                when (c) {
+                    '/' -> slashes++
+                    '-' -> dashes++
+                    '@' -> ats++
+                    '"' -> quotes++
+                    '=' -> secret = secret || keyBefore(t, i)
+                    ':' -> {
+                        colons++
+                        if (i > 0 && t[i - 1] == ':') doubleColon = true
+                        secret = secret || keyBefore(t, i)
+                    }
+                    '.' -> {
+                        dots++
+                        if (i > 0 && i + 2 < t.length && (letter(t[i - 1]) || t[i - 1] in '0'..'9') && letter(t[i + 1]) && letter(t[i + 2])) host = true
+                    }
+                }
+            }
+        }
+
+        private fun letter(c: Char) = c in 'a'..'z' || c in 'A'..'Z'
+
+        private fun keyBefore(t: String, at: Int): Boolean {
+            var end = at
+            while (end > 0 && t[end - 1].isWhitespace()) end--
+            if (end > 0 && (t[end - 1] == '"' || t[end - 1] == '\'')) end--
+            return KEYS.any { t.regionMatches(end - it.length, it, 0, it.length, ignoreCase = true) }
+        }
     }
 
     /** Ist das ein Servername, der verborgen gehört (und keine Klasse, Datei oder Versionsnummer)? */

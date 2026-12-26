@@ -9,6 +9,8 @@ internal object DnaLog {
     private val lines = ArrayDeque<Pair<Long, String>>()
     /** Wiederkehrende Meldungen (alle paar Sekunden): eigener, kleiner Vorrat – sie verdrängen sonst nach 12 Minuten alles andere. */
     private val routineLines = ArrayDeque<Pair<Long, String>>()
+    /** Nur unter der Sperre benutzen. Für jede Zeile neu angelegt, kostete die Uhrzeit mehr als die Zeile. */
+    private val clock = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.GERMAN)
     private var seq = 0L
     private const val MAX_LINES = 150
     private const val MAX_ROUTINE = 40
@@ -35,8 +37,8 @@ internal object DnaLog {
     }
 
     private fun remember(text: String, routine: Boolean = false) {
-        val time = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.GERMAN).format(java.util.Date())
         synchronized(lines) {
+            val time = clock.format(java.util.Date())
             val target = if (routine) routineLines else lines
             target.addLast(seq++ to "$time $text")
             while (target.size > (if (routine) MAX_ROUTINE else MAX_LINES)) target.removeFirst()
