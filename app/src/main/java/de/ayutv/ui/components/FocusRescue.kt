@@ -122,6 +122,22 @@ class FocusRescue internal constructor(
         /** Gerade wird der nächstgelegene Platz gesucht (nur Hauptthread). */
         var searching = false
             private set
+
+        /** Der Fokus soll genau auf ein bestimmtes Element ([focusNow], nur Hauptthread). */
+        private var exact = false
+
+        /** Beim Betreten einer Liste darf [restoresFocus] woandershin führen. */
+        val mayRedirect get() = !searching && !exact
+
+        fun exactly(request: () -> Boolean): Boolean {
+            exact = true
+            try {
+                return request()
+            } finally {
+                exact = false
+            }
+        }
+
         const val LONGEST_MS = 800L
     }
 }
@@ -137,13 +153,13 @@ fun rememberFocusRescue(page: Any, toSideBar: () -> Unit): FocusRescue {
 }
 
 /**
- * Wie [focusRestorer]: beim Betreten zum zuletzt gewählten Eintrag, sonst zu [fallback]. Nur die Suche von [FocusRescue] bleibt bei dem
- * Eintrag, den sie gefunden hat.
+ * Wie [focusRestorer]: beim Betreten zum zuletzt gewählten Eintrag, sonst zu [fallback]. Nur wer genau einen Eintrag meint ([focusNow]
+ * und die Suche von [FocusRescue]), kommt bei diesem an.
  */
 @OptIn(ExperimentalComposeUiApi::class)
 fun Modifier.restoresFocus(fallback: FocusRequester = FocusRequester.Default): Modifier = this
     .focusProperties {
         val restore = onEnter
-        onEnter = { if (!FocusRescue.searching) restore() }
+        onEnter = { if (FocusRescue.mayRedirect) restore() }
     }
     .focusRestorer(fallback)

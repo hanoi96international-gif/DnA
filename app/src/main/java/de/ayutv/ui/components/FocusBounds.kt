@@ -40,8 +40,11 @@ fun Modifier.entersAtTop(): Modifier {
  * Fokus auf dieses Element setzen; true nur, wenn er danach wirklich dort liegt. `requestFocus()` meldet ein Ziel, das
  * noch nicht auf dem Bildschirm ist, inzwischen nur noch im Protokoll und wirft nichts mehr: Alle „versuche es, bis es
  * klappt“-Schleifen hielten deshalb schon den ersten Versuch für gelungen, und der Fokus blieb irgendwo anders.
+ *
+ * Genau dorthin: Listen mit [restoresFocus] lenken sonst auch diesen Weg zu ihrem ersten oder zuletzt gewählten Eintrag um. In 0.75.1
+ * führte Zurück aus einem Film so an den Anfang der Liste statt zu seinem Poster.
  */
-fun FocusRequester.focusNow(): Boolean = runCatching { requestFocus(FocusDirection.Enter) }.getOrDefault(false)
+fun FocusRequester.focusNow(): Boolean = FocusRescue.exactly { runCatching { requestFocus(FocusDirection.Enter) }.getOrDefault(false) }
 
 /**
  * Fokus setzen, sobald das Element da ist: erst im Takt der Bilder, danach noch einige Sekunden in größeren Abständen. Für Fenster

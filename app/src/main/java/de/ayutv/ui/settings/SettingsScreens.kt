@@ -2042,7 +2042,7 @@ fun AddPlaylistScreen(onDone: () -> Unit, onCancel: (() -> Unit)?) {
         }
     }
 
-    LaunchedEffect(Unit) { runCatching { firstField.requestFocus() } }
+    LaunchedEffect(Unit) { firstField.focusNow() }
 }
 
 @Composable

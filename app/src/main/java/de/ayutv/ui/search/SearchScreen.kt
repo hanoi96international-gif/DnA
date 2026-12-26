@@ -52,6 +52,7 @@ import de.ayutv.ui.components.PosterCard
 import de.ayutv.ui.components.SectionTitle
 import de.ayutv.ui.components.TvTextField
 import de.ayutv.ui.components.entersAtTop
+import de.ayutv.ui.components.focusNow
 import de.ayutv.ui.components.formatTime
 import de.ayutv.ui.theme.AyuColors
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -99,7 +100,7 @@ fun SearchScreen(onOpenSeries: (SeriesEntity) -> Unit) {
             spoken = true
             asked++
         } else {
-            runCatching { fieldFocus.requestFocus() }
+            fieldFocus.focusNow()
         }
     }
 
@@ -179,13 +180,13 @@ fun SearchScreen(onOpenSeries: (SeriesEntity) -> Unit) {
                         items(history, key = { it }) { term ->
                             Chip(term) {
                                 // Erst den Fokus ins Suchfeld, dann verschwindet die Reihe: sonst ginge er verloren.
-                                runCatching { fieldFocus.requestFocus() }
+                                fieldFocus.focusNow()
                                 query = term
                             }
                         }
                         item(key = "clear") {
                             Chip("✕ Verlauf löschen", subtle = true) {
-                                runCatching { fieldFocus.requestFocus() }
+                                fieldFocus.focusNow()
                                 scope.launch { container.settings.clearSearchHistory() }
                             }
                         }

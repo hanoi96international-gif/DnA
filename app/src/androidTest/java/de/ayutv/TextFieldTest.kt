@@ -5,11 +5,16 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -17,6 +22,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.tv.material3.Text
 import de.ayutv.ui.components.Button
 import de.ayutv.ui.components.TvTextField
+import de.ayutv.ui.components.entersAtTop
+import de.ayutv.ui.components.focusNow
 import de.ayutv.ui.theme.AyuTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -27,6 +34,9 @@ import org.junit.runner.RunWith
  * Ein Textfeld verlassen, ohne dass etwas verloren geht: Zurück und Enter beenden nur die Eingabe, und beide Male wird gespeichert.
  * Bis 0.75.1 schloss das erste Zurück nur die Tastatur, und das zweite verließ die Seite – samt der gerade eingetippten Adresse. Bis
  * 0.75.0 drückte das Loslassen von Enter außerdem das nächste Element: Auf „Playlist hinzufügen“ sprang so die Art der Liste um.
+ *
+ * Und in den Listen der App: In 0.75.1 lenkten sie jede Auswahl von außen auf ihren ersten Eintrag um. OK auf einem Textfeld der
+ * Einstellungen öffnete deshalb keine Eingabe, und Zurück aus einem Film führte an den Anfang der Liste statt zu seinem Poster.
  */
 @RunWith(AndroidJUnit4::class)
 class TextFieldTest {
@@ -55,21 +65,74 @@ class TextFieldTest {
 
     private fun press(key: Int) = inst.sendKeyDownUpSync(key)
 
+    private fun page(scenario: ActivityScenario<MainActivity>, content: @Composable () -> Unit) {
+        scenario.onActivity { activity ->
+            activity.setContent {
+                AyuTheme {
+                    BackHandler { left++ }
+                    content()
+                }
+            }
+        }
+    }
+
+    @Composable private fun Above() = Button(onClick = { pressed++ }) { Text("Oben") }
+
+    @Composable private fun Field() = TvTextField(text, { text = it }, "Feld", Modifier.width(400.dp), onEditEnd = { saved += "|$text" })
+
     @Test
-    fun backAndEnterOnlyEndTheTyping() {
+    fun backAndEnterOnlyEndTheTyping() = typing { Column { Above(); Field() } }
+
+    /** Wie auf jeder Seite der Einstellungen. */
+    @Test
+    fun theSameInsideAList() = typing {
+        LazyColumn(Modifier.entersAtTop()) {
+            item { Above() }
+            item { Field() }
+        }
+    }
+
+    /** Von außen genau zu einem Eintrag; mit den Pfeiltasten dagegen zum zuletzt gewählten, sonst zum ersten. */
+    @Test
+    fun aListLetsTheSelectionThrough() {
         inst.setInTouchMode(false)
+        val seventh = FocusRequester()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            scenario.onActivity { activity ->
-                activity.setContent {
-                    AyuTheme {
-                        BackHandler { left++ }
-                        Column {
-                            Button(onClick = { pressed++ }) { Text("Oben") }
-                            TvTextField(text, { text = it }, "Feld", Modifier.width(400.dp), onEditEnd = { saved += "|$text" })
-                        }
+            page(scenario) {
+                Row {
+                    Button(onClick = {}) { Text("Außen") }
+                    LazyColumn(Modifier.entersAtTop()) {
+                        items(30) { Button(onClick = {}, modifier = if (it == 7) Modifier.focusRequester(seventh) else Modifier) { Text("Nr $it") } }
                     }
                 }
             }
+            waitFor("Seite ist nicht da") { inst.focusedText() == "Außen" || press(KeyEvent.KEYCODE_DPAD_LEFT).let { false } }
+            var there = false
+            inst.runOnMainSync { there = seventh.focusNow() }
+            waitFor("gezielte Auswahl landet woanders (gemeldet: $there)") { inst.focusedText() == "Nr 7" }
+            assertTrue(there)
+            press(KeyEvent.KEYCODE_DPAD_LEFT)
+            waitFor("◀ führt nicht hinaus") { inst.focusedText() == "Außen" }
+            press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            waitFor("▶ führt nicht zum zuletzt gewählten Eintrag") { inst.focusedText() == "Nr 7" }
+        }
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            page(scenario) {
+                Row {
+                    Button(onClick = {}) { Text("Außen") }
+                    LazyColumn(Modifier.entersAtTop()) { items(30) { Button(onClick = {}) { Text("Nr $it") } } }
+                }
+            }
+            waitFor("zweite Seite ist nicht da") { inst.focusedText() == "Außen" || press(KeyEvent.KEYCODE_DPAD_LEFT).let { false } }
+            press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            waitFor("▶ führt nicht zum ersten Eintrag") { inst.focusedText() == "Nr 0" }
+        }
+    }
+
+    private fun typing(content: @Composable () -> Unit) {
+        inst.setInTouchMode(false)
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            page(scenario, content)
             waitFor("Seite ist nicht da") { inst.focusedText() == "Oben" || press(KeyEvent.KEYCODE_DPAD_UP).let { false } }
             press(KeyEvent.KEYCODE_DPAD_DOWN)
             waitFor("Feld nicht erreicht") { "Eingeben" in inst.focusedText() }

@@ -178,12 +178,12 @@ fun Modifier.touchClick(
             if (!enabled) return@pointerInput
             detectTapGestures(
                 onLongPress = if (hasLong) { _ ->
-                    runCatching { requester.requestFocus() }
+                    requester.focusNow()
                     longClick?.invoke()
                 } else null,
                 onTap = {
                     val wasFocused = focused
-                    runCatching { requester.requestFocus() }
+                    requester.focusNow()
                     if (!focusFirst || wasFocused) click()
                 },
             )

@@ -337,7 +337,7 @@ fun TvTextField(
     // Nach dem Tippen den Fokus wieder auf das Feld setzen, sonst wäre er verloren.
     LaunchedEffect(editing) {
         if (editing) wasEditing = true else if (wasEditing) {
-            runCatching { viewRequester.requestFocus() }
+            viewRequester.focusNow()
             onEditEnd()
         }
     }
@@ -377,7 +377,7 @@ fun TvTextField(
                     .border(2.dp, AyuColors.Accent, shape)
                     .padding(horizontal = 16.dp, vertical = 14.dp),
             )
-            LaunchedEffect(Unit) { runCatching { editRequester.requestFocus() } }
+            LaunchedEffect(Unit) { editRequester.focusNow() }
         } else {
             Surface(
                 onClick = { editing = true },
