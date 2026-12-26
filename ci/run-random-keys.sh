@@ -50,12 +50,13 @@ grep -E "AyuQuellen|EPG-Quelle" ci-keys/logcat_quellen.txt | cut -c1-900
 grep -q "^OK (" ci-keys/quellen.txt || { echo "::error::Sender bekommen ein falsches Programm"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/quellen.txt | tail -40; status=1; }
 adb shell am force-stop de.ayutv
 # Startseite: ▶ und OK auf „Start“ führen zum großen Vorschlag (StartPageTest). Ruhebildschirm: nur über den Menüs, nie hinter dem
-# Player (IdleScreenTest). Listen: nach jeder Änderung sofort der neue Stand, obwohl sie im Speicher bleiben (FreshListsTest).
+# Player (IdleScreenTest). Listen: nach jeder Änderung sofort der neue Stand, obwohl sie im Speicher bleiben (FreshListsTest). Textfelder:
+# Zurück und Enter beenden nur die Eingabe (TextFieldTest).
 adb logcat -c
-timeout 480 adb shell am instrument -w -e class de.ayutv.StartPageTest,de.ayutv.FreshListsTest,de.ayutv.IdleScreenTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/ruhe.txt
+timeout 480 adb shell am instrument -w -e class de.ayutv.StartPageTest,de.ayutv.FreshListsTest,de.ayutv.IdleScreenTest,de.ayutv.TextFieldTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/ruhe.txt
 adb logcat -d -v time > ci-keys/logcat_ruhe.txt 2>&1 || true
 grep -E "AyuStart|AyuRuhe|Seitenwechsel: Player schließt" ci-keys/logcat_ruhe.txt | cut -c1-300
-grep -q "^OK (" ci-keys/ruhe.txt || { echo "::error::Startseite, Listen oder Ruhebildschirm verhalten sich falsch"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/ruhe.txt | tail -40; status=1; }
+grep -q "^OK (" ci-keys/ruhe.txt || { echo "::error::Startseite, Listen, Ruhebildschirm oder Textfelder verhalten sich falsch"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/ruhe.txt | tail -40; status=1; }
 adb shell am force-stop de.ayutv
 # Zurück aus dem Player, während sich an seinem Fenster noch etwas ändert: Die App darf dabei nicht stehen bleiben (PlayerCloseTest).
 adb logcat -c

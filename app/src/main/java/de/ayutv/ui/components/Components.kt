@@ -36,6 +36,11 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.PlatformTextInputInterceptor
@@ -352,6 +357,13 @@ fun TvTextField(
                     .focusRequester(editRequester)
                     .onFocusChanged {
                         if (it.isFocused) hadFocus = true else if (hadFocus) editing = false
+                    }
+                    // Vor der Tastatur abfangen: Sonst schlösse das erste Zurück nur sie, und das zweite verließe die Seite samt allem, was
+                    // schon eingetippt ist.
+                    .onPreInterceptKeyBeforeSoftKeyboard {
+                        if (it.key != Key.Back) return@onPreInterceptKeyBeforeSoftKeyboard false
+                        if (it.type == KeyEventType.KeyUp) editing = false
+                        true
                     }
                     .clip(shape)
                     .background(AyuColors.SurfaceRaised)
