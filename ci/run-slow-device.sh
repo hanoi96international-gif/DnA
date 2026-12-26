@@ -50,28 +50,6 @@ run() { # Name, Zeitgrenze, Klasse, Merkmale im Protokoll, weitere Angaben
   fi
   set -x
 }
-# Womit ist der Zeichen-Faden beschäftigt? Am 26.12. rechnete er in den langen Wartezeiten durchgehend, statt auf etwas zu warten. Mit dem, was
-# die App zeichnet, oder damit, die Befehle für die nachgebildete Grafik des Emulators zu verpacken (goldfish, GLESv2_enc – das gibt es auf dem
-# Stick nicht)? Nur Auskunft, nie rot.
-profile() {
-  adb root > /dev/null 2>&1; adb wait-for-device
-  adb shell am instrument -w -e class de.ayutv.RandomKeysTest -e sekunden 150 -e schwach 1 -e seed 11 de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > /tmp/profil.txt 2>&1 &
-  local test=$! pid
-  sleep 45
-  { set +x; } 2>/dev/null
-  pid=$(adb shell pidof de.ayutv | tr -d '\r')
-  echo "== Profil (App $pid)"
-  adb shell dumpsys gfxinfo de.ayutv reset > /dev/null
-  adb shell simpleperf record -e cpu-clock -f 200 -g -p "$pid" --duration 60 -o /data/local/tmp/perf.data 2>&1 | tail -3
-  adb shell dumpsys gfxinfo de.ayutv | grep -E "Total frames|Janky|percentile|Number" | head -14
-  report() { adb shell simpleperf report -i /data/local/tmp/perf.data "$@" 2>&1 | cut -c1-200; }
-  echo "-- Fäden"; report --sort comm | head -24
-  echo "-- Zeichen-Faden nach Bibliothek"; report --comms RenderThread --sort dso | head -24
-  echo "-- Zeichen-Faden nach Funktion"; report --comms RenderThread --sort dso,symbol | head -60
-  echo "-- Zeichen-Faden, samt allem darunter"; report --comms RenderThread --children --sort symbol | head -90
-  set -x
-  wait "$test"
-}
 if [ "$part" = tour ]; then
   run rundgang 9000 DeviceTourTest "AyuTour|AyuHaenger"
 else
@@ -85,6 +63,5 @@ else
     run "tasten$seed" 900 RandomKeysTest "AyuKeys" -e sekunden 420 -e schwach 1 -e seed "$seed"
     adb shell am force-stop de.ayutv
   done
-  profile || true
 fi
 exit $status
