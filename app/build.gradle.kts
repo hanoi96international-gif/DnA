@@ -106,6 +106,8 @@ android {
     }
     testOptions {
         unitTests.isReturnDefaultValues = true
+        // Mit Meldung: Am 26.12. scheiterte ein Test nur im CI, und im Protokoll stand bloß die Zeile.
+        unitTests.all { it.testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL } }
     }
 }
 
