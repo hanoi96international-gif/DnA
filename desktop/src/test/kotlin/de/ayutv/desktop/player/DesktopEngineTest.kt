@@ -46,6 +46,7 @@ class DesktopEngineTest {
             lastTimeUs.set(frame.timeUs)
             frames.incrementAndGet()
             onPicture(frame.timeUs)
+            onYuv(frame.yuv)
             frame.yuv.close()
         }
         override fun onBuffering(buffering: Boolean) = Unit
@@ -61,6 +62,7 @@ class DesktopEngineTest {
         @Volatile var pitch = 0
         /** Läuft auf dem Bild-Thread: Hier lässt sich ein langsames Gerät nachstellen. */
         @Volatile var onPicture: (Long) -> Unit = {}
+        @Volatile var onYuv: (YuvFrame) -> Unit = {}
     }
 
     private val out = Collect()
@@ -113,6 +115,43 @@ class DesktopEngineTest {
         assertNull(out.error)
         assertEquals(YuvVideo.Layout.P010, engine.layout)
         assertTrue("Ton (AC-3): ${out.pcmFrames.get()}", waitFor(5_000) { out.pcmFrames.get() > 24_000 })
+    }
+
+    /** Film in Dolby Vision Profil 5 (Farben in IPT): Ohne Umrechnung wäre Weiß grün und Rot lila. */
+    @Test
+    fun dolbyVisionProfileFiveHasRightColours() {
+        // Felder zu 40×40: Zeile 5 hat 203 Nits (Weiß eines normalen Bildschirms) in Weiß, Rot, Grün, Blau, Gelb …
+        var shot: List<IntArray>? = null
+        out.onYuv = onYuv@{ yuv ->
+            // Nur das erste: Auf dem Prozessor gezeichnet dauert eins länger, als es zu sehen ist.
+            if (shot != null) return@onYuv
+            val surface = org.jetbrains.skia.Surface.makeRasterN32Premul(yuv.width, yuv.height)
+            yuv.draw(surface.canvas, yuv.width.toFloat(), yuv.height.toFloat())
+            val bmp = org.jetbrains.skia.Bitmap.makeFromImage(surface.makeImageSnapshot())
+            shot = (0..4).map { c -> bmp.getColor(c * 40 + 20, 5 * 40 + 20).let { intArrayOf((it shr 16) and 0xFF, (it shr 8) and 0xFF, it and 0xFF) } }
+        }
+        engine.open(appMedia("dolby5.mkv"), null, live = false, startUs = 0)
+        val shown = waitFor(15_000) { shot != null }
+        assertTrue("Bilder: ${out.frames.get()} ${out.error} ${out.infos}", shown)
+        assertNull(out.error)
+        val (white, red, green, blue, yellow) = shot!!
+        val seen = shot!!.joinToString { it.toList().toString() }
+        assertTrue(seen, white.min() > 225 && white.max() - white.min() <= 4)
+        assertTrue(seen, red[0] > 200 && red[1] < 60 && red[2] < 60)
+        assertTrue(seen, green[1] > 200 && green[0] < 60 && green[2] < 60)
+        assertTrue(seen, blue[2] > 200 && blue[0] < 60 && blue[1] < 60)
+        assertTrue(seen, yellow[0] > 200 && yellow[1] > 200 && yellow[2] < 60)
+        assertTrue(engine.dolbyVision)
+        assertTrue("Ende", waitFor(5_000) { out.ended })
+    }
+
+    /** Der Decoder hält je Prozessorkern ein Bild zurück: Am Ende des Films müssen auch die noch kommen. */
+    @Test
+    fun lastPicturesOfAFilmAreShown() {
+        engine.open(appMedia("dolby5.mkv"), null, live = false, startUs = 0)
+        val last = waitFor(15_000) { out.lastTimeUs.get() == 458_000L }
+        assertTrue("Letztes Bild: ${out.lastTimeUs.get()} ${out.error} ${out.infos}", last)
+        assertTrue("Ende", waitFor(5_000) { out.ended })
     }
 
     @Test

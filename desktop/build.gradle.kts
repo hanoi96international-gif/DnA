@@ -127,6 +127,8 @@ sourceSets {
             "de/ayutv/player/dna/engine/Teletext.kt",
             "de/ayutv/player/dna/engine/AudioFramer.kt",
             "de/ayutv/player/dna/engine/VideoConfig.kt",
+            "de/ayutv/player/dna/engine/DolbyVision.kt",
+            "de/ayutv/player/dna/engine/DolbyVisionColor.kt",
             "de/ayutv/player/dna/engine/DnaLog.kt",
             "de/ayutv/player/dna/engine/DnaReader.kt",
             "de/ayutv/player/dna/engine/LiveTimeline.kt",

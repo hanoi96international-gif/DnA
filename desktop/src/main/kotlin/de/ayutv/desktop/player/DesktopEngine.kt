@@ -2,6 +2,9 @@ package de.ayutv.desktop.player
 
 import de.ayutv.player.dna.engine.Codec
 import de.ayutv.player.dna.engine.DnaReader
+import de.ayutv.player.dna.engine.DolbyVision
+import de.ayutv.player.dna.engine.DvColor
+import de.ayutv.player.dna.engine.DvColorReader
 import de.ayutv.player.dna.engine.StreamEvent
 import de.ayutv.player.dna.engine.StreamService
 import de.ayutv.player.dna.engine.KeyTarget
@@ -82,6 +85,8 @@ class DesktopEngine(
     @Volatile var hdrMode = "AUTO"
     /** HDR-Art des zuletzt gezeigten Bildes. */
     @Volatile var transfer = YuvVideo.Transfer.SDR; private set
+    /** Der Film ist in Dolby Vision Profil 5, seine Farben rechnet die App um. */
+    @Volatile var dolbyVision = false; private set
     @Volatile var layout = YuvVideo.Layout.I420; private set
     private val running = AtomicBoolean(false)
     @Volatile private var generation = 0
@@ -424,6 +429,8 @@ class DesktopEngine(
         var farBehind = false
         var shownNs = 0L
         val rate = RateMeter()
+        /** Am Ende des Films schon alles aus dem Decoder geholt? */
+        var drained = false
         try {
             while (alive(gen)) {
                 if (farBehind) {
@@ -431,25 +438,33 @@ class DesktopEngine(
                     if (skipToClock(gen)) decoder?.flush()
                 }
                 val sample = take(gen, videoQueue)
+                val d: VideoDecoder
                 if (sample == null) {
-                    checkEnded()
                     if (!alive(gen)) break
-                    Thread.sleep(50)
-                    continue
+                    if (drained || decoder == null) {
+                        checkEnded()
+                        Thread.sleep(50)
+                        continue
+                    }
+                    // Der Decoder hält einige Bilder zurück (je Prozessorkern eins): Ohne sie fehlte das Ende des Films.
+                    drained = true
+                    d = decoder
+                } else {
+                    drained = false
+                    if (resetVideo) {
+                        resetVideo = false
+                        decoder?.flush()
+                    }
+                    if (decoder == null || decoder.track != sample.track) {
+                        if (!sample.keyframe) continue
+                        decoder?.release()
+                        decoder = VideoDecoder(sample.track, sample.data)
+                        decoderName = decoder.name
+                        hardwareDecoding = decoder.hardware
+                    }
+                    d = decoder
                 }
-                if (resetVideo) {
-                    resetVideo = false
-                    decoder?.flush()
-                }
-                if (decoder == null || decoder.track != sample.track) {
-                    if (!sample.keyframe) continue
-                    decoder?.release()
-                    decoder = VideoDecoder(sample.track, sample.data)
-                    decoderName = decoder.name
-                    hardwareDecoding = decoder.hardware
-                }
-                val d = decoder
-                for (frame in d.decode(sample)) {
+                for (frame in if (sample != null) d.decode(sample) else d.drain()) {
                     if (!alive(gen)) {
                         frame.yuv.close()
                         continue
@@ -542,8 +557,15 @@ class DesktopEngine(
         private var noGraphFor = ""
         val name: String
         var hardware = false; private set
+        /** Dolby Vision Profil 5: Farbangaben je Bild (Zeit → Farben), sonst null. */
+        private val dvReader: DvColorReader? =
+            if (track.codec == Codec.HEVC && DolbyVision.profileOf(firstKeyframe)?.let(DolbyVision::needsDvDecoder) == true) DvColorReader() else null
+        private val dvColors = HashMap<Long, DvColor>()
+        private var dvLast = DvColor.DEFAULT
 
         init {
+            dolbyVision = dvReader != null
+            if (dvReader != null) output.onInfo("Dolby Vision Profil 5 – Farben werden umgerechnet")
             val id = videoCodecId(track.codec)
             val codec = avcodec_find_decoder(id) ?: error("kein Decoder für ${track.codec}")
             ctx = avcodec_alloc_context3(codec)
@@ -579,6 +601,10 @@ class DesktopEngine(
 
         fun decode(sample: Sample): List<Frame> {
             val out = ArrayList<Frame>()
+            dvReader?.read(sample.data)?.let {
+                if (dvColors.size > 256) dvColors.clear() // Bilder, die nie herauskamen (gespult)
+                dvColors[sample.timeUs] = it
+            }
             if (av_new_packet(packet, sample.data.size) < 0) return out
             packet.data().put(*sample.data)
             packet.pts(sample.timeUs)
@@ -586,11 +612,24 @@ class DesktopEngine(
             if (sample.keyframe) packet.flags(packet.flags() or AV_PKT_FLAG_KEY)
             avcodec_send_packet(ctx, packet)
             av_packet_unref(packet)
+            receive(out)
+            return out
+        }
+
+        /** Ende des Films: die zurückgehaltenen Bilder. Danach wieder bereit (es kann noch gespult werden). */
+        fun drain(): List<Frame> {
+            val out = ArrayList<Frame>()
+            avcodec_send_packet(ctx, null)
+            receive(out)
+            avcodec_flush_buffers(ctx)
+            return out
+        }
+
+        private fun receive(out: MutableList<Frame>) {
             while (avcodec_receive_frame(ctx, frame) == 0) {
                 runCatching { emit(frame, out) }.onFailure { de.ayutv.desktop.Log.warn("Bild: $it") }
                 av_frame_unref(frame)
             }
-            return out
         }
 
         private fun emit(decoded: AVFrame, out: MutableList<Frame>) {
@@ -722,7 +761,8 @@ class DesktopEngine(
             layout = wanted
             val full = f.color_range() == AVCOL_RANGE_JPEG || format == AV_PIX_FMT_YUVJ420P
             // Eine Kopie je Ebene in den Speicher des Bildes (der Puffer gehört FFmpeg und wird gleich wiederverwendet).
-            val yuv = YuvFrame(plane(0), plane(1), if (wanted == YuvVideo.Layout.I420 || wanted == YuvVideo.Layout.I010) plane(2) else null, w, h, aspect, hdr, fullRange = full, layout = wanted)
+            val yuv = YuvFrame(plane(0), plane(1), if (wanted == YuvVideo.Layout.I420 || wanted == YuvVideo.Layout.I010) plane(2) else null, w, h, aspect, hdr, fullRange = full, layout = wanted,
+                dolbyVision = if (dvReader == null) null else (dvColors.remove(pts) ?: dvLast).also { dvLast = it })
             return Frame(yuv, pts)
         }
 

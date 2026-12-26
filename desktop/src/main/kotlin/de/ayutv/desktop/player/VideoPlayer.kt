@@ -299,7 +299,7 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
                     YuvVideo.Layout.NV12 -> "NV12"
                     YuvVideo.Layout.P010 -> "P010, 10 Bit"
                     YuvVideo.Layout.I010 -> "I010, 10 Bit"
-                } + ")" + when (e.transfer) {
+                } + ")" + if (e.dolbyVision) ", Dolby Vision Profil 5 umgerechnet" else when (e.transfer) {
                     YuvVideo.Transfer.PQ -> ", HDR10 angepasst"
                     YuvVideo.Transfer.HLG -> ", HLG angepasst"
                     YuvVideo.Transfer.SDR -> ""

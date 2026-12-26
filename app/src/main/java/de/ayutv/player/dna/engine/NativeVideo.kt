@@ -62,6 +62,8 @@ internal object NativeVideo {
         var ptsUs: Long = 0L
         /** Ebenen als Halbfließkomma (10 Bit für HDR, 2 Bytes je Wert) statt 8 Bit. */
         var half: Boolean = false
+        /** Dolby Vision Profil 5: Farben dieses Bildes, vom Aufrufer gesetzt. */
+        var dolbyVision: DvColor? = null
     }
 
     class Decoder internal constructor(private var handle: Long) {

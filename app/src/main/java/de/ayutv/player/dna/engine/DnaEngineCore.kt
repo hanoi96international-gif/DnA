@@ -1581,23 +1581,28 @@ class DnaEngineCore(
                     videoHandler?.post { feedVideo() }
                     return
                 }
-            // Dolby Vision (RPU im Bild): Profil 5 nur mit dem Dolby-Vision-Decoder richtig, sonst grün/lila (siehe DolbyVision).
+            // Dolby Vision (RPU im Bild): Profil 5 braucht den Dolby-Vision-Decoder oder die Umrechnung der App (siehe DvColor).
             val cfg = if (baseCfg.mime == Codec.HEVC.mime) {
                 runCatching { DolbyVision.profileOf(first.data) }.getOrNull()?.let { baseCfg.copy(dvProfile = it) } ?: baseCfg
             } else baseCfg
             if (cfg != videoConfig) {
                 videoConfig = cfg
-                dvDecoderNames = cfg.dvProfile?.takeIf { DolbyVision.needsDvDecoder(it) }?.let { dolbyVisionDecoders(it).toSet() }.orEmpty()
+                dvDecoderNames = cfg.dvProfile?.takeIf { cfg.dolbyVisionColors }?.let { dolbyVisionDecoders(it).toSet() }.orEmpty()
                 dvNoticeShown = false
+                // Ohne Dolby-Vision-Decoder rechnet die Grafik die Farben um. Kann sie die rohen Bildwerte des Geräte-Decoders
+                // nicht lesen, dekodiert die App gleich selbst: langsamer, aber mit richtigen Farben.
+                val ownForDv = cfg.dolbyVisionColors && !GlDolbyVision.external && softVideoSupported(cfg)
                 cfg.dvProfile?.let { profile ->
                     val which = if (profile > 0) "Profil $profile" else "Profil unbekannt"
                     DnaLog.i(TAG, "Bild: Dolby Vision $which – " + when {
                         dvDecoderNames.isNotEmpty() -> "Dolby-Vision-Decoder ${dvDecoderNames.joinToString()} zuerst"
-                        DolbyVision.needsDvDecoder(profile) -> "kein Dolby-Vision-Decoder auf diesem Gerät"
+                        ownForDv -> "Farben rechnet die App um, mit dem eigenen Decoder"
+                        cfg.dolbyVisionColors && GlDolbyVision.external -> "Farben rechnet die App über die Grafik um"
+                        cfg.dolbyVisionColors -> "kein Dolby-Vision-Decoder, und die Grafik kann die Farben nicht umrechnen"
                         else -> "Grundbild (HDR10/SDR) über den HEVC-Decoder, Dolby-Vision-Daten bleiben draußen"
                     })
                 }
-                videoCandidates = (dvDecoderNames.toList() + decoderCandidates(cfg)).distinct()
+                videoCandidates = (dvDecoderNames.toList() + if (ownForDv) emptyList<String>() else decoderCandidates(cfg)).distinct()
                 videoCandidateIndex = 0
                 createRetried = false
                 createRetryAt = 0L
@@ -1606,13 +1611,13 @@ class DnaEngineCore(
                 // gleich der eigene – sonst kostet jeder Senderwechsel wieder mehrere Sekunden Fehlversuche.
                 // 10-Bit-H.264, das kein Decoder im Gerät kann: gleich der eigene (die anderen bleiben sonst ~20 s stumm).
                 val noDecoder = cfg.h264HighProfile && videoCandidates.isEmpty()
-                useSoftwareVideo = NativeVideo.preferred(cfg.mime) && softVideoSupported(cfg) ||
+                useSoftwareVideo = NativeVideo.preferred(cfg.mime) && softVideoSupported(cfg) || ownForDv && dvDecoderNames.isEmpty() ||
                     (noDecoder || hardwareFailedRecently(softwareKey(cfg, live))) && softVideoSupported(cfg) ||
                     emergencySoftware && emergencySoftwareSupported(cfg)
                 if (noDecoder) DnaLog.i(TAG, "Bild: H.264 mit ${cfg.bitDepth} Bit, Farbformat ${cfg.chroma} – kein Decoder im Gerät" +
                     (if (useSoftwareVideo) ", eigener Software-Decoder" else ""))
                 else if (useSoftwareVideo && NativeVideo.preferred(cfg.mime)) DnaLog.i(TAG, "Bild: ${cfg.mime} dekodiert die App selbst")
-                else if (useSoftwareVideo) DnaLog.i(TAG, "Bild: Decoder des Geräts scheiterten hieran schon – gleich eigener Software-Decoder")
+                else if (useSoftwareVideo && !ownForDv) DnaLog.i(TAG, "Bild: Decoder des Geräts scheiterten hieran schon – gleich eigener Software-Decoder")
                 val sps = if (cfg.mime == Codec.HEVC.mime) cfg.csd0?.let { runCatching { de.ayutv.player.HevcSps.find(it)?.describe() }.getOrNull() } else null
                 DnaLog.i(TAG, "Bild: ${cfg.mime} ${cfg.width}×${cfg.height} ${cfg.bitDepth} Bit" + (sps?.let { " · HEVC-Kopf: $it" } ?: "") +
                     " · Decoder-Reihenfolge: ${videoCandidates.joinToString()}")
@@ -1621,6 +1626,11 @@ class DnaEngineCore(
                         (if (cfg.bitDepth > 8) " mit ${cfg.bitDepth} Bit" else "") + " auf diesem Gerät", fatal = true)
                     return
                 }
+            }
+            // Tunneling zeigt die Bilder am Player vorbei – dort lassen sich die Farben nicht umrechnen.
+            if (tunnelActive && cfg.dolbyVisionColors && (useSoftwareVideo || videoCandidates.getOrNull(videoCandidateIndex) !in dvDecoderNames)) {
+                tunnelFailed("Dolby Vision wird umgerechnet")
+                return
             }
             if (useSoftwareVideo) {
                 startSoftVideo(cfg, target)
@@ -1848,6 +1858,10 @@ class DnaEngineCore(
         private var landedUs = Long.MIN_VALUE
         private var lateKeptMs = 0L
         @Volatile private var lastShownMs = 0L
+        /** Dolby Vision Profil 5: liest die Farben aus dem Strom (nur Dekodier-Thread), je Bildzeit gemerkt, bis das Bild fertig ist. */
+        private val dvReader = if (config.dolbyVisionColors) DvColorReader() else null
+        private val dvColors = HashMap<Long, DvColor>()
+        private var dvLast = DvColor.DEFAULT
         /** Bilder als 10-Bit-Halbfließkomma für die HDR-Anzeige? null = noch nicht entschieden (erstes Bild). */
         @Volatile private var halfOut: Boolean? = null
         /**
@@ -1882,7 +1896,7 @@ class DnaEngineCore(
             val old = NativeVideo.preferred(config.mime)
             decoder = NativeVideo.open(config.mime, extra, if (old) config.width else 0, if (old) config.height else 0, 1920, 1080, threads)
                 ?: throw IllegalStateException("FFmpeg ${config.mime} öffnet nicht")
-            videoDecoderName = "FFmpeg-Software"
+            videoDecoderName = "FFmpeg-Software" + if (dvReader != null) DV_NAME else ""
             DnaLog.i(TAG, "Video: eigener Software-Decoder (FFmpeg) ${config.mime} ${config.width}×${config.height} ${config.bitDepth} Bit, $threads Threads")
             listener.onInfo("DNA Engine · FFmpeg-Software")
             presentThread = Thread({ presentLoop() }, "dna-soft-present").apply {
@@ -1930,6 +1944,7 @@ class DnaEngineCore(
                     }
                     needKey = false
                     noteAspect(sample)
+                    readColors(sample)
                     adjustHurry()
                     decoder.hurry(if (sample.timeUs < seekTargetUs - 1_000) NativeVideo.HURRY_SEEK else hurry)
                     when (decoder.send(sample.data, sample.timeUs)) {
@@ -1981,6 +1996,15 @@ class DnaEngineCore(
             return true
         }
 
+        /** Dolby Vision: die Farben dieser Probe für ihr Bild merken. */
+        private fun readColors(sample: Sample) {
+            val reader = dvReader ?: return
+            reader.read(sample.data)?.let { dvLast = it }
+            // Verworfene Bilder holen ihre Angaben nie ab.
+            if (dvColors.size > 128) dvColors.keys.removeAll { it < sample.timeUs - 5_000_000 || it > sample.timeUs + 5_000_000 }
+            dvColors[sample.timeUs] = dvLast
+        }
+
         /** Fertiges Bild übernehmen: zu spät gleich verwerfen (spart das Umrechnen), sonst umrechnen in den Vorrat. */
         private fun take(ptsUs: Long) {
             if (ptsUs < seekTargetUs - 1_000) {
@@ -2017,15 +2041,17 @@ class DnaEngineCore(
             }
             // HDR10 auf einem HDR-Display: 10 Bit als Halbfließkomma an die HDR-Anzeige (einmal je Strom entschieden).
             if (halfOut == null) {
-                halfOut = hdrCapable && decoder.heldIsPq10()
+                halfOut = hdrCapable && dvReader == null && decoder.heldIsPq10()
                 if (halfOut == true) DnaLog.i(TAG, "FFmpeg-Software: HDR10 auf HDR-Display – Ausgabe als echtes HDR (10 Bit)")
             }
-            val frame = if (halfOut == true) decoder.convertHalf(target) ?: decoder.convert(target) else decoder.convert(target)
+            // Dolby Vision immer mit 10 Bit: Die Umrechnung zieht dunkle Töne weit auseinander.
+            val frame = if (halfOut == true || dvReader != null) decoder.convertHalf(target) ?: decoder.convert(target) else decoder.convert(target)
             if (frame == null) {
                 if (target != null) synchronized(frameLock) { spare.addLast(target) }
                 return
             }
             frame.ptsUs = ptsUs
+            frame.dolbyVision = if (dvReader != null) dvColors.remove(ptsUs) ?: dvLast else null
             synchronized(frameLock) {
                 ready.addLast(frame)
                 frameLock.notifyAll()
@@ -2077,13 +2103,14 @@ class DnaEngineCore(
                 // Erst das erste fertige Bild abwarten: Ob die Anzeige HDR (BT.2020/PQ, 10 Bit) oder SDR wird, steht erst
                 // dann fest.
                 synchronized(frameLock) { while (alive() && ready.isEmpty()) frameLock.wait(20) }
-                var hdr = synchronized(frameLock) { ready.firstOrNull()?.half == true }
+                val dolbyVision = dvReader != null
+                var hdr = !dolbyVision && synchronized(frameLock) { ready.firstOrNull()?.half == true }
                 // Die Bildfläche kann noch kurz am vorigen Decoder hängen (wird gerade freigegeben): dann meldet EGL
                 // „belegt“ (12291, EGL_BAD_ALLOC). Ein paar Mal kurz warten statt gleich mit Fehler abzubrechen.
                 var attempt = 0
                 while (renderer == null && alive()) {
                     try {
-                        renderer = GlYuvRenderer(surface, hdr, hdrVariantNow ?: HdrVariant.PQ10)
+                        renderer = GlYuvRenderer(surface, hdr, hdrVariantNow ?: HdrVariant.PQ10, dolbyVision)
                     } catch (e: Exception) {
                         // HDR-Fläche geht nicht (Grafik/Display): sofort SDR wie bisher (HDR → SDR umgerechnet).
                         if (hdr && e.message?.contains("12291") != true) {
@@ -2109,7 +2136,7 @@ class DnaEngineCore(
                     try {
                         val r = renderer ?: break
                         // SDR-Anzeige (OpenGL ES 2) kann keine Halbfließkomma-Bilder: die wenigen vom Umschalten auslassen.
-                        if (frame.half && !r.hdr) continue
+                        if (frame.half && !r.hdr && !r.dolbyVision) continue
                         show(r, frame)
                     } finally {
                         synchronized(frameLock) {
@@ -2166,7 +2193,7 @@ class DnaEngineCore(
             if (!firstFrameShown) {
                 if (!owned(gen) { if (videoStartUs == Long.MIN_VALUE) videoStartUs = ptsUs }) return
                 firstFrameShown = true
-                DnaLog.i(TAG, "FFmpeg-Software: erstes Bild gezeigt (${frame.width}×${frame.height}, ${if (frame.transfer == 16) (if (renderer.hdr) "echtes HDR10" else "HDR10 → SDR") else "SDR"})")
+                DnaLog.i(TAG, "FFmpeg-Software: erstes Bild gezeigt (${frame.width}×${frame.height}, ${if (renderer.dolbyVision) "Dolby Vision umgerechnet" else if (frame.transfer == 16) (if (renderer.hdr) "echtes HDR10" else "HDR10 → SDR") else "SDR"})")
                 listener.onFirstFrame()
                 startMark("erstes Bild gezeigt")
                 if (!audioPlayable) owned(gen) { setBuffering(false) }
@@ -2201,6 +2228,10 @@ class DnaEngineCore(
         private val dvMode = name in dvDecoderNames
         /** Dolby-Vision-Strom an einem normalen HEVC-Decoder: RPU und Erweiterungsebene vorher entfernen. */
         private val stripDv = config.dvProfile != null && !dvMode
+        /** Dolby Vision Profil 5 an einem normalen HEVC-Decoder: Die Grafik rechnet die Farben um (siehe [GlDolbyVision]). */
+        private val convertDv = config.dolbyVisionColors && !dvMode && GlDolbyVision.external
+        private val dvReader = if (convertDv) DvColorReader() else null
+        private var dvColor = DvColor.DEFAULT
         /**
          * Einstieg (Start, Sprung zum Schlüsselbild): Ausgaben mit früherer Zeit als dieses Schlüsselbild sind Vorlauf-Bilder,
          * die sich auf Bilder vor dem Einstieg beziehen (offene Bildgruppe, I-Bild ohne IDR). Der Decoder kennt diese nicht –
@@ -2228,7 +2259,7 @@ class DnaEngineCore(
          */
         private val lateWatch = LateWatch(LATE_US, ON_TIME_US, LATE_SUSTAINED_NS)
         /** Tunneling für diesen Decoder (eingeschaltet und von ihm unterstützt). */
-        private val tunneled: Boolean = tunnelActive && decoderSupportsTunneling(name, config.mime)
+        private val tunneled: Boolean = tunnelActive && !convertDv && decoderSupportsTunneling(name, config.mime)
 
         /** Tunneling: Der Decoder hat ein Bild gezeigt. */
         private fun tunneledFrameShown(ptsUs: Long) {
@@ -2245,7 +2276,7 @@ class DnaEngineCore(
             }
         }
 
-        /** GPU-Umrechnung der Halbbilder (nur 1080i, wenn eingeschaltet). */
+        /** Bilder über die GPU: Halbbilder umrechnen (nur 1080i, wenn eingeschaltet), Farben umrechnen oder nur durchreichen. */
         private var deinterlacer: GlDeinterlacer? = null
         /** Was der Decoder aus den Halbbildern macht (nur bei Halbbild-Sendern). */
         private val interlace: InterlaceFlow? = if (config.interlaced) InterlaceFlow() else null
@@ -2426,7 +2457,9 @@ class DnaEngineCore(
             val viaGpu = variant == VARIANT_GPU && !tunneled
             val wantsFields = config.interlaced && this@DnaEngineCore.config.deinterlace && !tunneled
             directFields = wantsFields && !viaGpu && convertsFields[fieldsKey] == true
-            deinterlacer = if (viaGpu || wantsFields && !directFields) {
+            // Ohne die Umrechnung wären die Farben falsch: Lässt sie sich nicht einrichten, ist der nächste Decoder dran.
+            deinterlacer = if (convertDv) GlDeinterlacer(surface, config.height, deinterlace = false, dolbyVision = true)
+            else if (viaGpu || wantsFields && !directFields) {
                 runCatching { GlDeinterlacer(surface, config.height, deinterlace = !viaGpu) }
                     .onFailure { DnaLog.w(TAG, "Deinterlacing aus: ${it.message}") }.getOrNull()
             } else null
@@ -2455,10 +2488,16 @@ class DnaEngineCore(
             // Erst nach dem Konstruktor (auf demselben Thread) – und nur, wenn er durchlief: Scheiterte das Anlegen danach
             // noch, war syncLoop nie gesetzt und der Aufruf beendete die App (Absturz in 0.60.1 auf dem Fire TV).
             if (syncMode) videoHandler?.post { if (!released && video === this@VideoDecoder) syncLoop.run() }
-            videoDecoderName = name + if (deinterlacer != null) " · Halbbilder → 50 B/s" else ""
+            videoDecoderName = name + when {
+                deinterlacer == null -> ""
+                convertDv -> DV_NAME
+                viaGpu -> " · über die GPU"
+                else -> " · Halbbilder → 50 B/s"
+            }
             videoSetup = how
-            // Dolby Vision Profil 5 ohne Dolby-Vision-Decoder: Das Bild kommt, aber grün/lila – einmal je Strom sagen.
-            if (config.dvProfile?.let(DolbyVision::needsDvDecoder) == true && !dvMode && !dvNoticeShown) {
+            // Dolby Vision Profil 5, und weder das Gerät noch die App kann die Farben umrechnen: Das Bild kommt, aber grün/lila –
+            // einmal je Strom sagen.
+            if (config.dolbyVisionColors && !dvMode && !convertDv && !dvNoticeShown) {
                 dvNoticeShown = true
                 DnaLog.w(TAG, "Dolby Vision Profil 5 über $name (ohne Dolby-Vision-Decoder): Farben werden falsch (grün/lila)")
                 listener.onInfo("⚠ Dieser Film ist in Dolby Vision (Profil 5) – das kann dieses Gerät nicht in richtigen Farben " +
@@ -2466,6 +2505,7 @@ class DnaEngineCore(
             }
             DnaLog.i(TAG, "Video: $name ${config.mime} ${config.width}×${config.height} ${config.bitDepth} Bit" +
                 (when (variant) { VARIANT_GPU -> " (über die GPU)"; VARIANT_PLAIN -> " (schlicht wie VLC)"; else -> " ($how)" }) +
+                (if (convertDv) ", Dolby Vision: Farben über die Grafik umgerechnet" else "") +
                 (if (config.interlaced) ", Halbbilder" + (if (separateFields) " einzeln" else "") +
                     (if (deinterlacer != null) " (GPU-Deinterlacing)" else if (directFields) " (rechnet der Decoder selbst um)" else "") else ""))
             listener.onInfo("DNA Engine · $name")
@@ -2670,6 +2710,10 @@ class DnaEngineCore(
                     }
                 }
                 noteAspect(sample)
+                dvReader?.let { reader ->
+                    reader.read(sample.data)?.let { dvColor = it }
+                    deinterlacer?.colors(sample.timeUs, dvColor)
+                }
                 val data = if (stripDv) DolbyVision.strip(sample.data) else sample.data
                 val index = freeInputs.removeFirst()
                 val buffer = codec.getInputBuffer(index) ?: continue
@@ -4482,14 +4526,18 @@ class DnaEngineCore(
         private const val GATHER_BYTES = 64 * 1024
 
         private const val TAG = "DnaEngine"
+        /** Anhang am Namen des Decoders: Die App rechnet die Farben von Dolby Vision (Profil 5) selbst um. */
+        private const val DV_NAME = " · Dolby Vision umgerechnet"
         /** So oft darf ein Bild-Decoder vor dem ersten Bild scheitern, dann ist der nächste dran. */
         private const val VARIANT_TUNED = 0
         private const val VARIANT_PLAIN = 1
         private const val VARIANT_GPU = 2
         // Über die GPU nur auf Handys/Tablets: Fernseher-Sticks haben dafür bei 4K HDR zu wenig Grafikleistung und Speicher.
         // Fernseher, Film: mit Arbeitstakt zuerst (so liefen 10-Bit-Filme dort schon immer, ohne ihn drosselt der Decoder).
+        // Dolby Vision Profil 5 geht ohne eigenen Decoder ohnehin über die GPU (mit Umrechnung), mit ihm nie.
         private fun variantsFor(cfg: VideoConfig, live: Boolean): List<Int> =
-            if (cfg.bitDepth >= 10 && !isTv) listOf(VARIANT_PLAIN, VARIANT_TUNED, VARIANT_GPU)
+            if (cfg.dolbyVisionColors) listOf(VARIANT_PLAIN, VARIANT_TUNED)
+            else if (cfg.bitDepth >= 10 && !isTv) listOf(VARIANT_PLAIN, VARIANT_TUNED, VARIANT_GPU)
             else if (cfg.bitDepth >= 10 && live) listOf(VARIANT_PLAIN, VARIANT_TUNED)
             else listOf(VARIANT_TUNED, VARIANT_PLAIN)
 
@@ -4552,7 +4600,8 @@ class DnaEngineCore(
          * davon ab (siehe [variantsFor]), was bei 4K 10 Bit klappt, sagt nichts über 1080p 8 Bit.
          */
         internal fun variantKey(name: String, cfg: VideoConfig, live: Boolean): String =
-            "$name/${if (cfg.bitDepth >= 10) (if (live) "10" else "10film") else "8"}/${if (cfg.width >= 3000 || cfg.height >= 2000) "4k" else "hd"}"
+            "$name/${if (cfg.bitDepth >= 10) (if (live) "10" else "10film") else "8"}/${if (cfg.width >= 3000 || cfg.height >= 2000) "4k" else "hd"}" +
+                (if (cfg.dolbyVisionColors) "/dv" else "")
 
         /** Je Decoder und Art Bild ([variantKey]): welche Einrichtung zuletzt ein Bild brachte (siehe [VARIANT_TUNED] …). */
         private val workingVariant: MutableMap<String, Int> by lazy {
@@ -4621,7 +4670,7 @@ class DnaEngineCore(
         }
         /** Live und Film getrennt: Live-Ströme wechseln mitten drin das Format (daran scheitern manche Decoder), Dateien nicht. */
         private fun softwareKey(cfg: VideoConfig, live: Boolean) =
-            "${cfg.mime}/${cfg.bitDepth}/${if (cfg.width >= 3000) "4k" else "hd"}/${if (live) "live" else "film"}"
+            "${cfg.mime}/${cfg.bitDepth}/${if (cfg.width >= 3000) "4k" else "hd"}/${if (live) "live" else "film"}" + (if (cfg.dolbyVisionColors) "/dv" else "")
         /** Nach so langer Zeit wird ein gescheiterter Decoder des Geräts wieder versucht. */
         private const val HARDWARE_RETRY_MS = 12L * 3_600_000
         /** Höchstens so viele Vorlauf-Bilder vor dem Einstiegs-Schlüsselbild verwerfen (offene Bildgruppe: meist 2–3). */
