@@ -4,7 +4,7 @@ package de.ayutv.player.dna.engine
  * Stimmt die Stelle, die die Tonausgabe meldet? Verglichen wird, wie weit sie in einigen Sekunden gegenüber der echten Zeit vorankam.
  *
  * Beim Durchreichen von Dolby melden manche Geräte grundfalsche Einheiten (doppelt, halb): Dann läuft die Uhr besser ohne den Ton. Auf einem
- * überlasteten Gerät spielt der Ton aber wirklich nur so langsam, weil die Ausgabe immer wieder leerläuft. Bis 0.75.2 galt auch das als
+ * überlasteten Gerät spielt der Ton aber wirklich nur so langsam, weil die Ausgabe immer wieder leerläuft. Bis 0.75.1 galt auch das als
  * falsch gemeldet: Die Uhr sprang dem Ton davon (gebremster Rundgang 26.12.: 1,6 s in einem Film mit TrueHD), und Bild und Ton blieben um
  * dieses Stück auseinander.
  */

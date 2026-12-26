@@ -38,7 +38,7 @@ class LastPositionTest {
         assertEquals(2_100_000L, p.at(80 * s + s / 2, 2 * s))
     }
 
-    /** Bis 0.75.2 vier einzelne Werte: neue Stelle, alter Zeitpunkt – der Hauptthread rechnete zu weit. */
+    /** Bis 0.75.1 vier einzelne Werte: neue Stelle, alter Zeitpunkt – der Hauptthread rechnete zu weit. */
     @Test
     fun aReaderNeverSeesHalfAnUpdate() {
         val p = LastPosition()

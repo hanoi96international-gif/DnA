@@ -3,7 +3,7 @@ package de.ayutv.player.dna.engine
 /**
  * Zuletzt berechnete Wiedergabestelle, für den Hauptthread weitergerechnet (siehe DnaEngineCore.positionUs). Reine Logik, ohne Gerät prüfbar.
  *
- * Stelle, Zeitpunkt, „läuft“ und Tempo gehören zusammen und werden in einem Stück veröffentlicht. Bis 0.75.2 waren es vier einzelne
+ * Stelle, Zeitpunkt, „läuft“ und Tempo gehören zusammen und werden in einem Stück veröffentlicht. Bis 0.75.1 waren es vier einzelne
  * Werte: Las der Hauptthread mittendrin, rechnete er die neue Stelle ab dem alten Zeitpunkt weiter, und die Anzeige sprang vor.
  */
 internal class LastPosition {
