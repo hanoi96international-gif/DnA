@@ -1540,12 +1540,22 @@ class DeviceTourTest {
             val results = runBlocking { container.content.search("Sender") }
             log("search_all: channels=${results.channels.size} programmes=${results.programmes.size} ms=${System.currentTimeMillis() - startedSearch}")
             assertTrue("Suche begrenzt: ${results.channels.size}", results.channels.size >= 3000)
-            runBlocking {
-                container.settings.rememberSearch("Nachrichten")
-                container.settings.rememberSearch("Sender")
-                container.settings.rememberSearch("nachrichten")
+            // „Spuren löschen“ so lange aus: Die App ist hier nicht zu sehen, und fiel das Löschen genau zwischen diese Zeilen, war der
+            // Suchverlauf zu Recht leer (gebremster Rundgang 26.12.). Dass es löscht, prüft TracesTest.
+            val wipes = runBlocking { container.settings.current() }.wipeOnClose
+            val history = runBlocking {
+                container.settings.update { it.copy(wipeOnClose = false) }
+                try {
+                    // Läuft es gerade schon, erst zu Ende kommen lassen.
+                    app.traces.sweep()
+                    container.settings.rememberSearch("Nachrichten")
+                    container.settings.rememberSearch("Sender")
+                    container.settings.rememberSearch("nachrichten")
+                    container.settings.searchHistory.first()
+                } finally {
+                    container.settings.update { it.copy(wipeOnClose = wipes) }
+                }
             }
-            val history = runBlocking { container.settings.searchHistory.first() }
             log("search_history=$history")
             assertTrue("Suchverlauf falsch: $history", history.take(2) == listOf("nachrichten", "Sender"))
         }
@@ -2071,15 +2081,20 @@ class DeviceTourTest {
                     assertTrue("kein Bild", waitFor(30_000) { dnaPicture() && scenario.read { it.player?.isPlaying } == true })
                     val adapted = waitFor(8_000) { tempo() > 1.04f }
                     Thread.sleep(2_000)
+                    val a0 = dnaAudio()
                     val fast = measured(10_000)
+                    val fastAudio = a0?.let { dnaAudio()?.since(it, 10_000) }
                     shot("99_film_pace")
                     // Der Fernseher läuft plötzlich doch mit 60 Hz: zurück zum eigenen Tempo, ohne dass der Film stehen bleibt.
                     pace.testDisplayHz = 60f
                     val back = waitFor(8_000) { tempo() == 1f }
                     Thread.sleep(2_000)
+                    val a1 = dnaAudio()
                     val normal = measured(6_000)
+                    // Kommt der Film nicht mit: Lief die Tonausgabe leer, nahm sie nichts an, oder hielt die Engine an?
+                    log("film_pace $title: Ton angepasst ${fastAudio ?: "nicht messbar"}, danach ${a1?.let { dnaAudio()?.since(it, 6_000) } ?: "nicht messbar"}")
                     log("film_pace $title: ${channels}ch angepasst=$adapted gemessen=${"%.3f".format(fast)} zurück=$back danach=${"%.3f".format(normal)} ${engineInfo()} ${dnaInfo()}")
-                    de.ayutv.player.dna.engine.DnaEngineCore.journal().filter { "Film: " in it || "fürs Tempo" in it || "Tonausgabe" in it }.takeLast(8).forEach { log("film_pace: $it") }
+                    de.ayutv.player.dna.engine.DnaEngineCore.journal().filter { "Film: " in it || "fürs Tempo" in it || "Tonausgabe" in it || "Ton-Uhr" in it }.takeLast(8).forEach { log("film_pace: $it") }
                     assertTrue("Tempo nicht angepasst", adapted)
                     assertTrue("Tempo nicht zurückgenommen", back)
                     // Der Emulator hinkt unter Last hinterher; stehen bleiben oder davonlaufen darf der Film nicht.
@@ -2155,6 +2170,7 @@ class DeviceTourTest {
                 log("dna_timeshift: rewindable=${dnaRewindable()} behind_paused=$behindPaused resumed=$resumed behind_playing=$behindPlaying live=$live info=${dnaInfo()} ${engineInfo()}")
                 assertTrue("Zeitversatz der DNA Engine nimmt nichts auf", dnaRewindable() > 3_000)
                 assertTrue("Nach dem Anhalten nicht weiter", resumed)
+                assertTrue("In der Pause wandert die Stelle nach vorn ($behindPaused ms hinter Live)", behindPaused >= 2_500)
                 assertTrue("Weiter nach Pause nicht dort, wo angehalten ($behindPlaying ms hinter Live)", behindPlaying >= 2_500)
                 assertTrue("Zurück gedrückt gehalten öffnete den Zwischenspeicher $heldStreams-mal neu", heldStreams in 1..3)
                 assertTrue("Kein Bild nach gehaltenem Zurückspulen ($behindHeld ms hinter Live)", heldPicture && behindHeld > behindPlaying)

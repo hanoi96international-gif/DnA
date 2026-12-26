@@ -1703,13 +1703,19 @@ private fun PlaylistRow(
     var renaming by remember { mutableStateOf(false) }
     var newName by remember(playlist.name) { mutableStateOf(playlist.name) }
     val nameField = remember { FocusRequester() }
+    val renameButton = remember { FocusRequester() }
+    var opened by remember { mutableStateOf(false) }
     LaunchedEffect(renaming) {
-        if (!renaming) return@LaunchedEffect
+        if (renaming) opened = true
+        if (!opened) return@LaunchedEffect
+        // Danach zurück auf „Umbenennen“: Das Feld samt „Speichern“, auf dem die Auswahl stand, ist dann weg.
+        val target = if (renaming) nameField else renameButton
         repeat(10) {
-            if (nameField.focusNow()) return@LaunchedEffect
+            if (target.focusNow()) return@LaunchedEffect
             delay(30)
         }
     }
+    BackHandler(enabled = renaming) { renaming = false }
     var more by remember(playlist.id) { mutableStateOf(false) }
     fun saveName() {
         val trimmed = newName.trim()
@@ -1772,7 +1778,9 @@ private fun PlaylistRow(
             if (missingGuide) OutlinedButton(onClick = onMapGuide) { Text("TV-Guide zuordnen") }
             val expanded = more || renaming || confirmingDelete
             if (expanded) {
-                OutlinedButton(onClick = { newName = playlist.name; renaming = !renaming }) { Text(if (renaming) "Abbrechen" else "Umbenennen") }
+                OutlinedButton(onClick = { newName = playlist.name; renaming = !renaming }, modifier = Modifier.focusRequester(renameButton)) {
+                    Text(if (renaming) "Abbrechen" else "Umbenennen")
+                }
                 OutlinedButton(
                     onClick = onDelete,
                     colors = if (confirmingDelete) ButtonDefaults.colors(containerColor = AyuColors.Live) else ButtonDefaults.colors(),
