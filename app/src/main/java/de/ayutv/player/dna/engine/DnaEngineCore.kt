@@ -292,6 +292,8 @@ class DnaEngineCore(
     /** Medienzeit des zuletzt gezeigten Bildes (Rundgang: passt sie nach dem Spulen zur Wiedergabestelle?). */
     @Volatile var shownUs = Long.MIN_VALUE; private set
     @Volatile var renderedFrames = 0
+    /** So viele Bilder gab der Decoder des Geräts heraus, gezeigt oder nicht (für den Rundgang: Was hätte er zeigen können?). */
+    @Volatile var decodedFrames = 0; private set
     /** Zuletzt gemessene Geschwindigkeit des Bild-Decoders in % der Echtzeit (100 = schafft den Strom). */
     @Volatile var decoderSpeedPercent = 100
         private set
@@ -391,6 +393,7 @@ class DnaEngineCore(
         textTracks = emptyList()
         droppedFrames = 0
         renderedFrames = 0
+        decodedFrames = 0
         dropLate = 0
         dropToKey = 0
         keyJumps = 0
@@ -2207,6 +2210,9 @@ class DnaEngineCore(
         private var leadingDropped = 0
         /** Seit dem letzten Einstieg verworfene Vorlauf-Bilder; höchstens [MAX_LEADING_FRAMES] (Zeitsprung im Strom). */
         private var leadingRun = 0
+        /** Späteste Zeit, die bisher in den Decoder ging, und ihr Stand beim letzten Sprung: Bis dahin sind alle Ausgaben heil. */
+        private var fedUntilUs = Long.MIN_VALUE
+        private var intactUntilUs = Long.MIN_VALUE
         /** Weit hinter der Uhr: Eingaben bis zum Schlüsselbild [skipTargetUs] auslassen (Decoder holt auf). */
         private var skipToKey = false
         /** Ziel des Sprungs (siehe [keyframeTarget]). */
@@ -2639,6 +2645,7 @@ class DnaEngineCore(
                     skipLandedUs = sample.timeUs
                     leadingBeforeUs = sample.timeUs
                     leadingRun = 0
+                    intactUntilUs = fedUntilUs
                 }
                 // Nur so viele, wie nötig (siehe HurryPacer): jedes Bild zählt, nur Bilder ohne Bezug fallen weg. Halbbilder nur
                 // als Paar: das zweite genau dann, wenn schon das erste wegfiel.
@@ -2691,6 +2698,8 @@ class DnaEngineCore(
                 codec.queueInputBuffer(index, 0, data.size, sample.timeUs, if (sample.keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
                 inputsQueued++
                 windowIn++
+                // Springt die Zeit im Strom zurück, zählt ab hier die neue.
+                fedUntilUs = if (sample.timeUs < fedUntilUs && fedUntilUs - sample.timeUs > JUMP_US) sample.timeUs else maxOf(fedUntilUs, sample.timeUs)
                 interlace?.input(field = part != FieldPairs.Part.WHOLE)
                 if (firstFrameShown || live || fedBeforeFirstFrame.size >= MAX_GIVE_BACK) {
                     fedBeforeFirstFrame.clear()
@@ -2725,6 +2734,7 @@ class DnaEngineCore(
                     codec.releaseOutputBuffer(index, false)
                     return
                 }
+                decodedFrames++
             }
             noteDecodeSpeed(ptsUs)
             if (ptsUs < seekTargetUs - 1_000) {
@@ -2732,11 +2742,11 @@ class DnaEngineCore(
                 codec.releaseOutputBuffer(index, false)
                 return
             }
-            if (first && leadingBeforeUs != Long.MIN_VALUE) {
+            if (first && leadingBeforeUs != Long.MIN_VALUE && ptsUs > intactUntilUs) {
                 // Mehr als ein paar Vorlauf-Bilder gibt es nicht: Kommen weiter frühere Zeiten, sprang die Zeit im Strom.
                 if (ptsUs < leadingBeforeUs && ++leadingRun <= MAX_LEADING_FRAMES) {
                     // Vorlauf-Bild vor dem Einstiegs-Schlüsselbild (siehe leadingBeforeUs): ohne Bezug, Blöcke – nicht zeigen.
-                    // Bei Sprüngen liegen hier auch Bilder von vor dem Sprung: die sind ohnehin zu spät.
+                    // Bilder von vor dem Sprung (bis intactUntilUs) gehören nicht dazu, die sind heil.
                     if (leadingDropped++ == 0) DnaLog.i(TAG, "$name: Vorlauf-Bilder vor dem Schlüsselbild verworfen (Einstieg ohne IDR – sonst grüne/graue Blöcke)")
                     if (firstFrameShown) {
                         droppedFrames++
@@ -2776,7 +2786,8 @@ class DnaEngineCore(
             if (first) noteOutput(clockUs, nowNs)
             // Anhaltend zu spät (über LATE_US, länger als eine Sekunde) oder weit zurück: Ton kurz anhalten statt Bilder
             // zu verwerfen (siehe startCatchUpHold). Gilt nicht im Tunneling (dort gleicht das Gerät selbst ab).
-            if (firstFrameShown && !tunneled) {
+            // Und nicht für Bilder von vor dem letzten Sprung: Dahinter kommt schon das passende.
+            if (firstFrameShown && !tunneled && ptsUs >= skipLandedUs) {
                 // Anhaltend zu spät mit Hysterese (siehe LateWatch): Schwankt der Rückstand um LATE_US, läuft die Frist
                 // trotzdem ab – früher begann sie bei jedem Bild knapp unter der Grenze von vorn, der Halt kam nie.
                 val sustainedLate = lateWatch.update(earlyUs, nowNs)
@@ -2843,27 +2854,22 @@ class DnaEngineCore(
                     renderedFrames++
                     shownUs = ptsUs
                 }
-                // Weit zurück, aber noch aus der Zeit vor dem letzten Sprung (lag schon im Decoder): verwerfen, ohne noch
+                // Weit zurück, aber noch aus der Zeit vor dem letzten Sprung (lag schon im Decoder): spät zeigen, ohne noch
                 // einmal zu springen. Früher löste jedes dieser Bilder einen weiteren Sprung aus, jeder um ein Schlüsselbild
                 // weiter – Rundgang 03.12.: 600 ms zurück, vier Sprünge in 130 ms, Bild landete Sekunden vor der Uhr und
                 // stand (39 von 250 Bildern gezeigt, 196 übersprungen).
-                firstFrameShown && earlyUs < -CATCH_UP_US && (skipToKey || ptsUs < skipLandedUs) -> {
-                    droppedFrames++
-                    dropToKey++
-                    skippedToKey++
-                    codec.releaseOutputBuffer(index, false)
-                }
+                firstFrameShown && earlyUs < -CATCH_UP_US && (skipToKey || ptsUs < skipLandedUs) -> showLate(index, ptsUs, nowNs)
                 // Weit zurück (Decoder schafft das Tempo nicht): zum Schlüsselbild springen, das zur Uhr passt, falls
                 // eins im Vorrat liegt – sonst wird der Rückstand nie kleiner.
                 firstFrameShown && earlyUs < -CATCH_UP_US && keyframeQueued() &&
                     (!hurryInput || System.nanoTime() - hurrySinceNs > HURRY_BEFORE_SKIP_NS) -> {
-                    droppedFrames++
-                    dropToKey++
                     keyJumps++
-                    skippedToKey++
                     val now = clock.nowUs()
                     val reserveUs = synchronized(lock) { videoQueue.lastOrNull()?.let { it.timeUs - now } ?: 0L }
                     if (jumpLoop.jumped(SystemClock.elapsedRealtime(), reserveUs)) {
+                        droppedFrames++
+                        dropToKey++
+                        skippedToKey++
                         codec.releaseOutputBuffer(index, false)
                         restartAtClock("${JumpLoop.JUMPS} Sprünge zum Schlüsselbild in ${JumpLoop.WINDOW_MS / 1000} s trotz ${reserveUs / 1000} ms Vorrat")
                         return
@@ -2874,7 +2880,7 @@ class DnaEngineCore(
                     DnaLog.w(TAG, "Bild ${-earlyUs / 1000} ms hinter der Uhr – weiter ab $target " +
                         "(Bild ${ptsUs / 1000} ms, Uhr ${now / 1000} ms, ${synchronized(lock) { videoQueue.size }} Bilder im Vorrat)")
                     skipToKey = true
-                    codec.releaseOutputBuffer(index, false)
+                    showLate(index, ptsUs, nowNs)
                 }
                 // Zu spät, aber gerade erst ein Bild gezeigt: verwerfen. Sonst lieber spät zeigen als stehen bleiben.
                 // (0.61.26 zeigte bei „langsamem“ Decoder Bilder bis 0,3 s zu spät: Der Fire-TV-Decoder lieferte zeitweise
@@ -2918,6 +2924,28 @@ class DnaEngineCore(
                     }
                 }
             }
+        }
+
+        /**
+         * Bild weit hinter der Uhr, während es zum Schlüsselbild geht: trotzdem zeigen, solange nichts Besseres da ist. Verworfen spart
+         * es dem Decoder nichts, und das Bild steht. Auf einem langsamen Gerät (Rundgang 26.12.: 9 Bilder/s aus dem Decoder) lagen bei
+         * jedem Sprung rund zehn fertige Bilder im Decoder, also eine Sekunde: Zu sehen war fast nur noch eins je Sprung, 25 in fünf
+         * Sekunden. Kommen sie dicht hintereinander (der Decoder stockte nur kurz), bleibt es bei einzelnen – kein Zeitraffer.
+         */
+        private fun showLate(index: Int, ptsUs: Long, nowNs: Long) {
+            if (nowNs - lastRenderNs < LATE_SHOW_GAP_NS) {
+                droppedFrames++
+                dropToKey++
+                skippedToKey++
+                codec.releaseOutputBuffer(index, false)
+                return
+            }
+            deinterlacer?.expect(ptsUs, nowNs, pictureIntervalUs)
+            codec.releaseOutputBuffer(index, true)
+            noteFrameRate(ptsUs)
+            lastRenderNs = nowNs
+            renderedFrames++
+            shownUs = ptsUs
         }
 
         /** Abstand der Bilder aus dem Decoder (µs), für die Umrechnung der Halbbilder. */
@@ -4616,6 +4644,8 @@ class DnaEngineCore(
         private const val HURRY_RELAX_MS = 20_000L
         private const val HURRY_RELAX_MAX_MS = 160_000L
         private const val MIN_FRAME_GAP_NS = 100_000_000L
+        /** Auf dem Weg zum Schlüsselbild: Mindestabstand der noch gezeigten späten Bilder (siehe showLate). */
+        private const val LATE_SHOW_GAP_NS = 50_000_000L
         /** Eigener Decoder kommt nicht nach: So oft wird trotzdem ein (spätes) Bild umgerechnet und gezeigt. */
         private const val SOFT_LATE_SHOW_MS = 250L
         /** Zu späte Bilder mit mehr Abstand gelten als neuer Schub (für [dropDetail]). */

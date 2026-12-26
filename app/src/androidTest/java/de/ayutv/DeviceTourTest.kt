@@ -123,8 +123,11 @@ class DeviceTourTest {
     /** Wie der Browser des Handys: mit der PIN verbinden, danach ist alles verschlüsselt. */
     private fun setupLink(server: de.ayutv.data.setup.PhoneSetupServer, pin: String = server.state.value.pin!!): de.ayutv.data.setup.LocalLink.Client {
         val address = server.state.value.address!!
+        // So lange wartet auch der Browser des iPhones. Die Sicherung rechnet den Schlüssel in 600.000 Runden: auf dem gebremsten Gerät
+        // zusammen mit dem Einspielen am 26.12. einmal 23 s, einmal über die 30 s hinaus, die die App selbst auf Server wartet.
+        val http = app.container.http.newBuilder().readTimeout(60, java.util.concurrent.TimeUnit.SECONDS).build()
         return de.ayutv.data.setup.LocalLink.Client(de.ayutv.data.setup.LocalLink.PIN, pin.toByteArray()) { path, body ->
-            app.container.http.newCall(okhttp3.Request.Builder().url(address + path).post(body.toRequestBody("application/octet-stream".toMediaTypeOrNull())).build())
+            http.newCall(okhttp3.Request.Builder().url(address + path).post(body.toRequestBody("application/octet-stream".toMediaTypeOrNull())).build())
                 .execute().use { de.ayutv.data.setup.LocalLink.Answer(it.code, it.body.bytes()) }
         }
     }
@@ -1516,8 +1519,11 @@ class DeviceTourTest {
                 val playlistsBefore = runBlocking { container.db.playlists().all().size }
                 // Ohne (langes) Passwort gibt es keine Sicherung: Darin stehen die Zugangsdaten.
                 assertEquals(400, link.call("/backup", "backup_password=kurz").code)
+                val backupStarted = System.currentTimeMillis()
                 val backup = link.call("/backup", "backup_password=ci-langes-wort").let { it.code to it.text }
+                val restoreStarted = System.currentTimeMillis()
                 val restored = link.call("/restore", "ci-langes-wort\n" + backup.second).code
+                log("backup: Sicherung ${restoreStarted - backupStarted} ms, Einspielen ${System.currentTimeMillis() - restoreStarted} ms")
                 val report = server.state.value.lastSaved.orEmpty()
                 val playlistsAfter = runBlocking { container.db.playlists().all().size }
                 val favoritesAfter = runBlocking { container.db.favorites().keys().size }
@@ -1868,6 +1874,13 @@ class DeviceTourTest {
             }
             return result
         }
+        fun dnaDecoded(): Int {
+            var frames = 0
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                frames = (dna()?.player as? de.ayutv.player.dna.engine.DnaEnginePlayer)?.decodedFrames ?: 0
+            }
+            return frames
+        }
         fun dnaInfo(): String {
             var text = ""
             androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync {
@@ -1900,9 +1913,11 @@ class DeviceTourTest {
                 val a0 = dnaAudio()
                 val w0 = System.nanoTime()
                 val (p0, r0, d0) = dnaStats()
+                val c0 = dnaDecoded()
                 val t0 = System.nanoTime()
                 Thread.sleep(5_000)
                 val (p1, r1, d1) = dnaStats()
+                val decoded = dnaDecoded() - c0
                 val t1 = System.nanoTime()
                 val a1 = dnaAudio()
                 val audio = if (a0 != null && a1 != null) a1.since(a0, (System.nanoTime() - w0) / 1_000_000) else null
@@ -1915,7 +1930,7 @@ class DeviceTourTest {
                 androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync {
                     (dna()?.player as? de.ayutv.player.dna.engine.DnaEnginePlayer)?.let { speed = it.decoderSpeedPercent }
                 }
-                log("dna_engine: engine=$engine video=$video advanced_ms=$advanced rendered=$rendered dropped=$dropped decoder=$speed% rewindable=${dnaRewindable()} info=${dnaInfo()} ${engineInfo()}")
+                log("dna_engine: engine=$engine video=$video advanced_ms=$advanced rendered=$rendered dropped=$dropped decoded=$decoded decoder=$speed% rewindable=${dnaRewindable()} info=${dnaInfo()} ${engineInfo()}")
                 // Immer ins Ergebnis: ob und wie das Bild aufgeholt hat (Ton-Halt, Auslassen). Rot war der Abschnitt am
                 // 29./30.11. bei 100 % Decoder, weil der Halt nie kam – grün nur, wenn der Emulator gerade langsam war.
                 de.ayutv.player.dna.engine.DnaEngineCore.journal()
@@ -1938,7 +1953,10 @@ class DeviceTourTest {
                 // mindestens 60 % dessen zeigen, was der Decoder gerade schafft (der Software-Decoder des Emulators
                 // schwankt je nach Last zwischen gut einem Drittel und voller Echtzeit), und nie unter 8 Bilder/s fallen.
                 // Ein Engine-Fehler wie das frühere Springen zum Schlüsselbild (14 von 316 gezeigt) fällt so weiter auf.
-                val expected = (250 * minOf(speed, 100) / 100 * 6 / 10).coerceAtLeast(40)
+                // Schafft der Decoder selbst keine 10 Bilder/s (gebremstes Gerät am 26.12.: 9 % Echtzeit, 9 Bilder/s), kann die Engine keine 8
+                // zeigen. Dann zählt, was er wirklich herausgab: Auch davon müssen 60 % zu sehen sein, mindestens aber 3 je Sekunde.
+                val expected = if (speed < 20) (decoded * 6 / 10).coerceIn(15, 40)
+                else (250 * minOf(speed, 100) / 100 * 6 / 10).coerceAtLeast(40)
                 if (rendered < expected) {
                     // Belege für die Ursache (Gründe fürs Verwerfen, Halt, Sprung zum Schlüsselbild, Uhr): Die Engine-Meldungen
                     // stehen sonst nicht im Logcat der CI – „84 gezeigt, 166 verworfen bei 100 % Decoder“ war nicht zu erklären.
@@ -1949,7 +1967,7 @@ class DeviceTourTest {
                     log("dna_engine state: $state")
                     de.ayutv.player.dna.engine.DnaEngineCore.journal().takeLast(40).forEach { log("dna_engine journal: $it") }
                 }
-                assertTrue("DNA Engine zeigt zu wenige Bilder ($rendered in 5 s, $dropped verworfen, Decoder $speed % Echtzeit, erwartet ≥ $expected)", rendered >= expected)
+                assertTrue("DNA Engine zeigt zu wenige Bilder ($rendered in 5 s, $dropped verworfen, $decoded aus dem Decoder, $speed % Echtzeit, erwartet ≥ $expected)", rendered >= expected)
             } finally {
                 runCatching { scenario.close() }
                 Thread.sleep(1_000)
