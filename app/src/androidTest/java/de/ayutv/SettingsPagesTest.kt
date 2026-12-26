@@ -167,7 +167,12 @@ class SettingsPagesTest {
             // Die Zeile mit der Auswahl ist weg: Es muss trotzdem weitergehen, auf dieser Seite.
             waitFor("nach dem Löschen ist nichts gewählt") { inst.focusedText().isNotEmpty() }
             Thread.sleep(1_500)
-            until(KeyEvent.KEYCODE_DPAD_DOWN, "Playlist hinzufügen", 6)
+            // Aus der Mitte der Zeile führt ▼ zum mittleren der drei Knöpfe darunter.
+            repeat(4) {
+                if (listOf("hinzufügen", "Alles aktualisieren", "Länder").none { it in inst.focusedText() }) inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+                Thread.sleep(400)
+            }
+            until(KeyEvent.KEYCODE_DPAD_LEFT, "Playlist hinzufügen", 3)
         }
     }
 
