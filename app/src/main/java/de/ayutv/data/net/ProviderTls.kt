@@ -12,6 +12,7 @@ import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.HostnameVerifier
@@ -94,11 +95,11 @@ object ProviderTls : Interceptor {
     }
 
     /**
-     * Auf diesem Weg kam schon etwas Brauchbares. [video]: nachweislich ein Video – dann ist ein Nein des Servers ein echtes Nein. [openEnd]:
-     * Das Video selbst schickte zuletzt ein anderer Server des Anbieters, und zwar ohne HTTPS.
+     * Auf diesem Weg kam schon etwas Brauchbares. [video]: nachweislich ein Video – dann ist ein Nein des Servers ein echtes Nein. [plainEnd]:
+     * Das Video selbst schickte zuletzt dieser andere Server des Anbieters, und zwar ohne HTTPS (leer: welcher, ist nicht bekannt, bis 0.75.2).
      */
-    private data class Proof(val video: Boolean, val openEnd: Boolean = false) {
-        override fun toString() = "ok" + (if (video) " $MEDIA" else "") + (if (openEnd) " offen" else "")
+    private data class Proof(val video: Boolean, val plainEnd: String? = null) {
+        override fun toString() = "ok" + (if (video) " $MEDIA" else "") + (if (plainEnd != null) " offen $plainEnd".trimEnd() else "")
     }
 
     @Volatile private var memory: Memory? = null
@@ -121,7 +122,7 @@ object ProviderTls : Interceptor {
     /** Server, zu denen gerade gar nichts durchkam, und warum. */
     private val stuck = ConcurrentHashMap<String, String>()
     private val hints = ConcurrentHashMap<String, Int>()
-    private val probing: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val probing = ConcurrentHashMap<String, CountDownLatch>()
     private val locks = ConcurrentHashMap<String, Any>()
     private val background by lazy { Executors.newSingleThreadExecutor { r -> Thread(r, "ProviderTls").apply { isDaemon = true } } }
     @Volatile private var client: OkHttpClient? = null
@@ -151,7 +152,7 @@ object ProviderTls : Interceptor {
             val parts = value.split(' ')
             when (parts[0]) {
                 "tls" -> parts.getOrNull(1)?.toIntOrNull()?.let { found[key] = Tls(it, parts.getOrNull(2)) }
-                "ok" -> proven[key] = Proof(MEDIA in parts, "offen" in parts)
+                "ok" -> proven[key] = Proof(MEDIA in parts, if ("offen" in parts) parts.getOrElse(parts.indexOf("offen") + 1) { "" } else null)
                 "nein" -> No.read(value)?.let { refused[key] = it } ?: memory.put(key, null)
                 WAY -> knownWay = parts.getOrNull(1)
             }
@@ -216,8 +217,16 @@ object ProviderTls : Interceptor {
 
     /** Wie [check], aber alles neu: Was vorher herauskam, zählt nicht mehr. */
     fun recheck(url: String, streams: Collection<String> = emptyList()): Status {
+        val servers = servers(url, streams)
+        // Von welchem Server die Videos zuletzt lesbar kamen, bleibt bekannt: Auch der wird neu gefragt.
+        val ends = (listOf(url) + streams).mapNotNull(::parse).map { "${keyOf(it)} $MEDIA" }.distinct()
+            .mapNotNull { use -> proven[use]?.takeIf { it.plainEnd != null }?.let { use to it } }.take(MAX_SERVERS)
         dropVerdicts()
-        for (key in servers(url, streams)) probe(key, again = true)
+        for ((use, proof) in ends) {
+            proven[use] = proof
+            memory?.put(use, proof.toString())
+        }
+        for (key in (servers + ends.mapNotNull { it.second.plainEnd?.ifEmpty { null } }).distinct()) probe(key, again = true)
         return status(url, streams)
     }
 
@@ -286,7 +295,17 @@ object ProviderTls : Interceptor {
     private fun look(address: HttpUrl, kind: String): Look {
         val key = keyOf(address)
         val proof = proven["$key $kind"]
-        if (proof?.openEnd == true) return Look(How.NO, OTHER_SERVER, State.PLAIN)
+        proof?.plainEnd?.let { end ->
+            // Der Server mit den Videos kann es doch, nur wusste das beim ersten noch niemand: Das nächste kommt verschlüsselt. Bis 0.75.2 stand
+            // hier trotzdem „Videos nicht“, sobald ein Video (oft nur beim Sender-Check im Hintergrund) von einem neuen Server kam.
+            if (found.containsKey(end) && refused["$end $MEDIA"]?.active != true) return Look(How.OPEN, own = found[key]?.pin != null)
+            val no = refused["$end $MEDIA"]?.takeIf { found.containsKey(end) } ?: refused[end]
+            return Look(How.NO, OTHER_SERVER + when {
+                no != null -> ". Dort geht es nicht: ${no.text}"
+                end.isEmpty() -> ""
+                else -> ". Ob er es kann, ist noch nicht geprüft"
+            }, State.PLAIN)
+        }
         if (address.isHttps) return Look(How.YES)
         // Zuletzt kam gar nichts durch: Dann ist offen, wie es wäre, wenn wieder etwas geht.
         stuck[key]?.let { return Look(How.STUCK, it) }
@@ -322,7 +341,8 @@ object ProviderTls : Interceptor {
             if (!found.containsKey(key) && !isRefused(key)) {
                 // Listen (sie tragen die Zugangsdaten, und nach ihnen richtet sich alles Weitere) warten beim ersten Mal auf die Probe,
                 // Videos und spätere Wiederholungen nie – außer, unverschlüsselt ginge es ohnehin nicht.
-                if (kind == LIST && !refused.containsKey(key) || kind != IMAGE && !plainAllowed(request.url)) probe(key) else later(key)
+                if (kind == LIST && !refused.containsKey(key) || kind != IMAGE && !plainAllowed(request.url)) probe(key)
+                else later(key)?.let { if (kind == MEDIA) await(it, chain) }
             }
         }
         val path = request.url.encodedPath
@@ -402,7 +422,7 @@ object ProviderTls : Interceptor {
                 if (good && !(kind == MEDIA && type.startsWith("image/"))) {
                     val video = kind == MEDIA && VIDEO_TYPES.any(type::contains)
                     // Wohin auch immer weitergeleitet wurde: Kam das Bild selbst am Ende verschlüsselt?
-                    val open = video && !response.request.isHttps
+                    val open = response.request.url.takeIf { video && !it.isHttps }?.let(::keyOf)
                     for (use in attempt.used) {
                         val known = proven[use]
                         val proof = if (video) Proof(true, open) else known ?: Proof(false)
@@ -410,7 +430,7 @@ object ProviderTls : Interceptor {
                     }
                     // Playlists mit https-Adresse gehen immer verschlüsselt los. Gemerkt wird nur, wenn der Anbieter danach woandershin schickt.
                     if (request.isHttps && video) "${keyOf(request.url)} $MEDIA".let { use ->
-                        if (open || proven.containsKey(use)) prove(use, Proof(true, open))
+                        if (open != null || proven.containsKey(use)) prove(use, Proof(true, open))
                     }
                 }
                 return response
@@ -445,7 +465,7 @@ object ProviderTls : Interceptor {
         if (target == null || target.isHttps || AppProxy.isLocal(target.host)) return@Interceptor response
         val key = keyOf(target)
         // Darf dorthin nichts unverschlüsselt, scheiterte die Anfrage gleich: lieber kurz auf die Probe warten.
-        if (!found.containsKey(key) && !isRefused(key)) if (plainAllowed(target)) later(key) else probe(key)
+        if (!found.containsKey(key) && !isRefused(key)) if (!plainAllowed(target)) probe(key) else later(key)?.let { if (kindOf(target) != IMAGE) await(it, chain) }
         if (attempt == null) return@Interceptor response
         val secure = secure(target, attempt)
         if (secure == target) response else response.newBuilder().header("Location", secure.toString()).build()
@@ -538,10 +558,28 @@ object ProviderTls : Interceptor {
 
     // ------------------------------------------------------------------ Probe
 
-    private fun later(key: String) {
-        if (client == null || !probing.add(key)) return
-        // Eine Probe nebenbei: Was dabei schiefgeht, darf die App nie beenden. Beim nächsten Abruf wird neu gefragt.
-        background.execute { try { runCatching { probe(key) } } finally { probing -= key } }
+    /** Eine Probe nebenbei: Was dabei schiefgeht, darf die App nie beenden. Beim nächsten Abruf wird neu gefragt. Zurück kommt, wann sie fertig ist. */
+    private fun later(key: String): CountDownLatch? {
+        if (client == null) return null
+        val done = CountDownLatch(1)
+        probing.putIfAbsent(key, done)?.let { return it }
+        background.execute { try { runCatching { probe(key) } } finally { probing.remove(key); done.countDown() } }
+        return done
+    }
+
+    /**
+     * „Nur verschlüsselt“ ist an, und unverschlüsselt ginge es nur, weil ein VPN läuft: Beim ersten Video von einem neuen Server kurz auf die
+     * Probe warten. Die meisten antworten sofort, und dann ist schon dieses verschlüsselt. Sonst geht es wie bisher weiter, und die Probe
+     * läuft nebenbei zu Ende. Ohne „Nur verschlüsselt“ zählt das schnelle Umschalten mehr.
+     */
+    private fun await(probe: CountDownLatch, chain: Interceptor.Chain) {
+        if (!onlyEncrypted) return
+        val end = System.nanoTime() + FIRST_WAIT_MS * 1_000_000
+        try {
+            while (!chain.call().isCanceled() && System.nanoTime() < end) if (probe.await(50, TimeUnit.MILLISECONDS)) return
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
     }
 
     /** TLS auf den üblichen Ports, ohne Zugangsdaten und ohne die Adresse des Senders. [again]: auch wenn schon ein Port bekannt ist. */
@@ -750,6 +788,8 @@ object ProviderTls : Interceptor {
     /** So lange keine neue Probe, solange unklar ist, ob überhaupt etwas zum Server durchkommt. */
     private const val PAUSE_MS = 60_000L
     private const val CHECK_MS = 3_000
+    /** So lange wartet das erste Video von einem neuen Server höchstens auf die Probe. */
+    private const val FIRST_WAIT_MS = 1_500L
     /** Von so vielen Servern einer M3U-Playlist wird gefragt, ob sie HTTPS können. */
     private const val MAX_SERVERS = 5
 }
