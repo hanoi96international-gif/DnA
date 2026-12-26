@@ -6,6 +6,9 @@ import java.io.File
  * Bleibt ein Abschnitt des Rundgangs hängen, lief er bis 0.74.6 stumm in die Zeitgrenze des Skripts (50 Minuten), und niemand wusste,
  * worauf die App wartete. Hier steht nach acht Minuten im Protokoll und in [file], was jeder Thread gerade tut, eine Minute später
  * noch einmal (wartet er oder dreht er sich im Kreis?). Nach weiteren Minuten endet der Test, damit das Skript weitermacht.
+ *
+ * Langsam ist nicht hängen: 220 Zeilen übersetzt ein auf Stick-Tempo gebremstes Gerät in gut zwölf Minuten. Abschnitte mit so langer
+ * Arbeit melden mit [progress] jeden Schritt; gezählt wird dann ab dem letzten.
  */
 class HangWatch(private val file: File, private val tell: (String) -> Unit) {
     @Volatile private var section = ""
@@ -14,6 +17,11 @@ class HangWatch(private val file: File, private val tell: (String) -> Unit) {
     fun enter(name: String) {
         since = System.nanoTime()
         section = name
+    }
+
+    /** Es geht voran: Die Zeit bis zum „Hängen“ zählt ab jetzt neu. */
+    fun progress() {
+        since = System.nanoTime()
     }
 
     fun leave() {

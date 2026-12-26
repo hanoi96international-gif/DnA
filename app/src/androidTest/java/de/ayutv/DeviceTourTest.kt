@@ -1015,7 +1015,7 @@ class DeviceTourTest {
             val started = System.currentTimeMillis()
             // Wie nachts im PretranslateWorker: Übersetzer für die Ruhezeit (auf dem Gerät).
             val translator = de.ayutv.data.repo.Translators.background(runBlocking { container.settings.current() }, "de") ?: de.ayutv.data.repo.Translators.remote
-            val outcome = runBlocking { prep.prepare(key, movie.url, "de", translator, { 3_600_000L }, { true }) }
+            val outcome = runBlocking { prep.prepare(key, movie.url, "de", translator, { 3_600_000L }, { watch.progress(); true }) }
             val lines = prep.translations(key, "de")
             log("embedded_prep: outcome=$outcome lines=${lines.size} ms=${System.currentTimeMillis() - started} sample=${lines.values.take(3).map { it.replace('\n', '/') }}")
             assertEquals(de.ayutv.data.repo.EmbeddedPrep.Outcome.DONE, outcome)
