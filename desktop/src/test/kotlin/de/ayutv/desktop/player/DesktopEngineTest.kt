@@ -45,6 +45,7 @@ class DesktopEngineTest {
             lastHeight.set(frame.yuv.height)
             lastTimeUs.set(frame.timeUs)
             frames.incrementAndGet()
+            onPicture(frame.timeUs)
             frame.yuv.close()
         }
         override fun onBuffering(buffering: Boolean) = Unit
@@ -58,6 +59,8 @@ class DesktopEngineTest {
             pitch = (1 until frames).count { left[it - 1] < 0 && left[it] >= 0 } * rate / frames
         }
         @Volatile var pitch = 0
+        /** Läuft auf dem Bild-Thread: Hier lässt sich ein langsames Gerät nachstellen. */
+        @Volatile var onPicture: (Long) -> Unit = {}
     }
 
     private val out = Collect()
@@ -291,6 +294,45 @@ class DesktopEngineTest {
                 Thread.sleep(700)
             }
             assertTrue("Bild stand: ${withSound.positionUs}", withSound.positionUs > 2_000_000)
+        } finally {
+            withSound.release()
+            server.stop(0)
+        }
+    }
+
+    /**
+     * Live-TV auf einem überlasteten Rechner: Das Bild steht viereinhalb Sekunden, der Ton läuft weiter. Das galt als Zeitsprung des Senders, die Uhr
+     * ging auf das alte Bild zurück – und der Ton schwieg, bis das Bild wieder bei ihm war.
+     */
+    @Test
+    fun pictureThatFallsBehindCatchesUpWithTheSoundInLiveTv() {
+        val data = File(appMedia("two_audio.ts")).readBytes()
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = java.util.concurrent.Executors.newCachedThreadPool { Thread(it).apply { isDaemon = true } }
+        server.createContext("/") { ex ->
+            ex.sendResponseHeaders(200, 0)
+            ex.responseBody.write(data)
+            ex.responseBody.flush()
+            runCatching { Thread.sleep(30_000) }
+        }
+        server.start()
+        try {
+            var stalled = false
+            out.onPicture = { us -> if (!stalled && us > 1_500_000) { stalled = true; Thread.sleep(4_500) } }
+            withSound.open("http://127.0.0.1:${server.address.port}/live.ts", null, live = true, startUs = 0)
+            assertTrue("${out.error} ${out.infos}", waitFor(10_000) { stalled })
+            val at = System.nanoTime() / 1000
+            val from = withSound.positionUs
+            val sound = lines.single().frames
+            val seen = positions(7_500)
+            val back = seen.zipWithNext().minOf { (a, b) -> b.second - a.second }
+            assertTrue("Stelle sprang um ${-back / 1000} ms zurück", back > -100_000)
+            val moved = seen.last().second - from
+            val took = seen.last().first - at
+            assertTrue("Stelle ging in ${took / 1000} ms um ${moved / 1000} ms weiter", moved in took - 500_000..took + 500_000)
+            val played = (lines.sumOf { it.frames } - sound) / 48_000.0
+            assertTrue("in ${took / 1000} ms nur $played s Ton", played > took / 1e6 - 0.7)
+            assertTrue("Bild ${out.lastTimeUs.get() / 1000} ms, Uhr ${withSound.positionUs / 1000} ms", withSound.positionUs - out.lastTimeUs.get() < 500_000)
         } finally {
             withSound.release()
             server.stop(0)

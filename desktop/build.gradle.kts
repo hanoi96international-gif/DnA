@@ -122,6 +122,8 @@ sourceSets {
             "de/ayutv/player/dna/engine/DnaLog.kt",
             "de/ayutv/player/dna/engine/DnaReader.kt",
             "de/ayutv/player/dna/engine/LiveTimeline.kt",
+            "de/ayutv/player/dna/engine/TimelineJump.kt",
+            "de/ayutv/player/dna/engine/KeyTarget.kt",
             // Von DnaReader benutzt (Ablehnungen des Anbieters, Wartezeit).
             "de/ayutv/player/dna/engine/ProviderRefusal.kt",
             "de/ayutv/player/dna/engine/NetworkPrefetch.kt",

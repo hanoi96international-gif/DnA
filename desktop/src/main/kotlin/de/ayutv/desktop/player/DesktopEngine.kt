@@ -2,11 +2,13 @@ package de.ayutv.desktop.player
 
 import de.ayutv.player.dna.engine.Codec
 import de.ayutv.player.dna.engine.DnaReader
+import de.ayutv.player.dna.engine.KeyTarget
 import de.ayutv.player.dna.engine.Kind
 import de.ayutv.player.dna.engine.Sample
 import de.ayutv.player.dna.engine.SpareAudio
 import de.ayutv.player.dna.engine.SubtitleImage
 import de.ayutv.player.dna.engine.TextIndex
+import de.ayutv.player.dna.engine.TimelineJump
 import de.ayutv.player.dna.engine.Track
 import de.ayutv.player.dna.engine.trackStarved
 import org.bytedeco.ffmpeg.avcodec.AVCodecContext
@@ -410,9 +412,17 @@ class DesktopEngine(
     private fun videoLoop(gen: Int) {
         var decoder: VideoDecoder? = null
         var firstShown = false
+        val jump = TimelineJump()
+        /** Weit hinter der Uhr: beim Schlüsselbild weiter, das zu ihr passt. */
+        var farBehind = false
+        var shownNs = 0L
         val rate = RateMeter()
         try {
             while (alive(gen)) {
+                if (farBehind) {
+                    farBehind = false
+                    if (skipToClock(gen)) decoder?.flush()
+                }
                 val sample = take(gen, videoQueue)
                 if (sample == null) {
                     checkEnded()
@@ -444,7 +454,8 @@ class DesktopEngine(
                     rate.add(frame.timeUs)?.let { frameRate = it }
                     if (!clock.started) clock.startFromVideo(frame.timeUs, hasAudio = audioTrack != null)
                     // Zeitsprung (Live): Uhr neu ab diesem Bild.
-                    if (live && kotlin.math.abs(frame.timeUs - clock.nowUs()) > JUMP_US) {
+                    val newestUs = synchronized(lock) { videoQueue.lastOrNull()?.timeUs } ?: frame.timeUs
+                    if (live && jump.check(frame.timeUs, frame.timeUs - clock.nowUs(), newestUs, followsSound = clock.audio != null)) {
                         clock.reset()
                         clock.startFromVideo(frame.timeUs, hasAudio = audioTrack != null)
                     }
@@ -464,11 +475,16 @@ class DesktopEngine(
                         // das Bild bliebe stehen. Uhr auf dieses Bild zurückstellen.
                         clock.setWall(frame.timeUs)
                     } else if (firstShown && late > LATE_US) {
-                        droppedFrames++
-                        frame.yuv.close()
-                        continue
+                        farBehind = late > CATCH_UP_US
+                        // Lieber ab und zu ein spätes Bild als ein stehendes.
+                        if (System.nanoTime() - shownNs < LATE_SHOW_NS) {
+                            droppedFrames++
+                            frame.yuv.close()
+                            continue
+                        }
                     }
                     output.onFrame(frame)
+                    shownNs = System.nanoTime()
                     renderedFrames++
                     if (!firstShown) {
                         firstShown = true
@@ -479,6 +495,25 @@ class DesktopEngine(
         } finally {
             decoder?.release()
         }
+    }
+
+    /**
+     * Das Bild liegt weit zurück (Rechner überlastet): im Vorrat auslassen bis zu dem Schlüsselbild, das zur Uhr passt. Alles zu dekodieren,
+     * nur um es zu verwerfen, holt auf einem langsamen Rechner nie auf. true = es geht dort weiter.
+     */
+    private fun skipToClock(gen: Int): Boolean = synchronized(lock) {
+        if (!alive(gen)) return false
+        val now = clock.nowUs()
+        val target = KeyTarget.pick(videoQueue.asSequence().filter { it.keyframe }.map { it.timeUs }, now, 0, CATCH_UP_US)
+        if (target == Long.MIN_VALUE || target - now > KeyTarget.MAX_WAIT_US) return false
+        var skipped = 0
+        while (videoQueue.isNotEmpty() && !(videoQueue.first().keyframe && videoQueue.first().timeUs >= target)) {
+            queuedBytes -= videoQueue.removeFirst().data.size
+            skipped++
+        }
+        droppedFrames += skipped
+        (lock as Object).notifyAll()
+        skipped > 0
     }
 
     /** FFmpeg-Bilddecoder für eine Spur: Hardware (D3D11VA) wenn möglich, Halbbilder entflochten, Ausgabe als Ebenen. */
@@ -1085,7 +1120,11 @@ class DesktopEngine(
 
     companion object {
         private const val LATE_US = 80_000L
-        private const val JUMP_US = 3_000_000L
+        private const val JUMP_US = TimelineJump.JUMP_US
+        /** So weit zurück: gleich beim passenden Schlüsselbild weiter. */
+        private const val CATCH_UP_US = 600_000L
+        /** Kommt das Bild nicht nach, wird mindestens so oft trotzdem eins gezeigt. */
+        private const val LATE_SHOW_NS = 250_000_000L
         /** Bild ohne Ton so spät, obwohl kaum Vorrat da ist: Das Netz hatte ausgesetzt. */
         private const val STALL_US = 300_000L
         /** Ton: ab dieser Abweichung gilt die Zeit als Lücke bzw. als doppelt geliefert. */
