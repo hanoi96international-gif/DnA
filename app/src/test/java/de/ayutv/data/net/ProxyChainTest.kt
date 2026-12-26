@@ -510,7 +510,7 @@ class ProxyChainTest {
                 assertTrue("${case.name}: $status", case.detail in status.detail)
                 assertFalse("Server im Klartext: $status", "provider.example" in status.toString())
                 // Der Versuch ist keine Störung, die im Player oder im Bericht stehen dürfte.
-                assertNull(case.name, AppProxy.lastFailure)
+                assertNull("${case.name}: ${AppProxy.lastFailure?.message}", AppProxy.lastFailure)
             }
             // Zurück auf einen Proxy, der passt: Vom vorigen Nein bleibt nichts.
             val blocked = https(deny = setOf("provider.example:443", "provider.example:8443"))

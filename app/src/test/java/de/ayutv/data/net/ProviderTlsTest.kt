@@ -486,6 +486,92 @@ class ProviderTlsTest {
         back.close()
     }
 
+    /** SOCKS5-Proxy, der vor jeder Antwort [slowMs] braucht. Namen gelten als dieser Rechner. */
+    private inner class SlowProxy(private val slowMs: Long) : AutoCloseable {
+        private val socket = ServerSocket(0, 20, InetAddress.getByName("127.0.0.1"))
+        val port get() = socket.localPort
+
+        init {
+            kotlin.concurrent.thread(isDaemon = true) {
+                while (!socket.isClosed) {
+                    val c = runCatching { socket.accept() }.getOrNull() ?: continue
+                    kotlin.concurrent.thread(isDaemon = true) {
+                        runCatching {
+                            val input = java.io.DataInputStream(c.getInputStream())
+                            input.readByte(); input.readFully(ByteArray(input.readUnsignedByte()))
+                            Thread.sleep(slowMs)
+                            c.getOutputStream().write(byteArrayOf(5, 0))
+                            input.readFully(ByteArray(3))
+                            when (input.readUnsignedByte()) { 1 -> input.readFully(ByteArray(4)); 4 -> input.readFully(ByteArray(16)); else -> input.readFully(ByteArray(input.readUnsignedByte())) }
+                            val port = input.readUnsignedShort()
+                            Thread.sleep(slowMs)
+                            val target = runCatching { java.net.Socket("127.0.0.1", port) }.getOrNull()
+                            c.getOutputStream().write(byteArrayOf(5, if (target == null) 5 else 0, 0, 1, 0, 0, 0, 0, 0, 0))
+                            if (target == null) return@runCatching
+                            kotlin.concurrent.thread(isDaemon = true) { runCatching { target.getInputStream().copyTo(c.getOutputStream()) }; runCatching { c.close() } }
+                            c.getInputStream().copyTo(target.getOutputStream())
+                            target.close()
+                        }
+                        runCatching { c.close() }
+                    }
+                }
+            }
+        }
+
+        override fun close() = socket.close()
+    }
+
+    /**
+     * Zwei langsame Proxys hintereinander: Schon das Verbinden dauert länger, als die erste Probe wartet. Bis 0.75.4 hieß es dann „keine Antwort“,
+     * und die Videos blieben lesbar, obwohl ihr Server HTTPS kann.
+     */
+    @Test
+    fun aSlowWayIsNotMistakenForAServerWithoutHttps() {
+        val plain = Server(null, panel)
+        val secure = Server(first, panel)
+        java.net.Authenticator.setDefault(AppProxy.socksAuthenticator)
+        SlowProxy(900).use { one -> SlowProxy(900).use { two ->
+            AppProxy.configure(
+                ProxyConfig(ProxyMode.ALL, ProxyType.SOCKS5, "127.0.0.1", one.port, route = ProxyRoute.CHAIN, second = ProxyHop(ProxyType.SOCKS5, "127.0.0.1", two.port)),
+                emptySet(),
+            )
+            try {
+                val slow = http.newBuilder().proxy(null).proxySelector(AppProxy.selector).connectTimeout(10, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build()
+                ProviderTls.start(slow, object : ProviderTls.Memory {
+                    override fun all() = HashMap(memory)
+                    override fun put(key: String, value: String?) { if (value == null) memory.remove(key) else memory[key] = value }
+                })
+                hintOnly(list(plain), secure.port)
+                ProviderTls.learn(list(plain))
+                val status = ProviderTls.status(list(plain))
+                assertEquals("$status", ProviderTls.State.SELF_SIGNED, status.state)
+                slow.newCall(Request.Builder().url(video(plain)).build()).execute().use { assertEquals("GGG", it.body.string()) }
+                assertTrue("lesbar: ${plain.seen}", plain.seen.isEmpty())
+            } finally {
+                AppProxy.configure(ProxyConfig(), emptySet())
+            }
+        } }
+    }
+
+    /** Wer neu prüfen lässt, bekommt es gründlich: auch seltene Ports, und in den Einstellungen steht, wo überall gefragt wurde. */
+    @Test
+    fun recheckingAlsoTriesRarePorts() {
+        val plain = Server(null, answer = panel)
+        ProviderTls.learn(list(plain))
+        val before = ProviderTls.status(list(plain))
+        assertEquals("$before", ProviderTls.State.PLAIN, before.state)
+        assertFalse("$before", "9443" in before.detail)
+        val none = ProviderTls.recheck(list(plain))
+        assertEquals("$none", ProviderTls.State.PLAIN, none.state)
+        assertTrue("$none", "9443" in none.detail && "2096" in none.detail)
+        val secure = Server(first, at = 9443, answer = panel)
+        val status = ProviderTls.recheck(list(plain))
+        assertEquals("$status", ProviderTls.State.SELF_SIGNED, status.state)
+        assertEquals("GGG", get(video(plain)).second)
+        assertTrue("lesbar: ${plain.seen}", plain.seen.isEmpty())
+        assertEquals(1, secure.seen.size)
+    }
+
     /** Ein Nein von 0.75.0 trägt keinen Grund und keinen Weg: Nach dem Update wird einmal neu geprüft. */
     @Test
     fun aRefusalFromTheOldVersionIsForgotten() {
