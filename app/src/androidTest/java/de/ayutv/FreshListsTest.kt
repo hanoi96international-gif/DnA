@@ -7,6 +7,7 @@ import de.ayutv.data.db.GroupKind
 import de.ayutv.data.db.PlaylistEntity
 import de.ayutv.data.db.PlaylistType
 import de.ayutv.data.parental.ParentalControl.LockedGroup
+import de.ayutv.data.repo.SyncState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
@@ -63,7 +64,13 @@ class FreshListsTest {
         serve()
         container.settings.update { it.copy(internetGuide = false, countryChoiceDone = true) }
         playlist = container.playlists.add(PlaylistEntity(name = "Listentest", type = PlaylistType.M3U, url = "http://127.0.0.1:${server.localPort}/liste.m3u", epgUrl = null))
-        assertTrue("Playlist ließ sich nicht laden", container.playlists.sync(playlist, withEpg = false))
+        load()
+    }
+
+    private suspend fun load() {
+        container.playlists.sync(playlist, withEpg = false)
+        val state = container.playlists.state.value
+        assertTrue("Playlist ließ sich nicht laden: $state", state !is SyncState.Failed)
     }
 
     @After
@@ -153,7 +160,7 @@ class FreshListsTest {
 
         // Der Anbieter ändert seine Liste: gilt mit dem nächsten Abgleich.
         offered = mapOf(A to listOf("Eins", "Zwei", "Drei", "Sechs"), B to listOf("Vier"), FILMS to listOf("Film", "Film Zwei"))
-        assertTrue(container.playlists.sync(playlist, withEpg = false))
+        load()
         assertEquals("neue Liste", mapOf(A to 4, B to 1), groups())
         assertEquals(listOf("Eins", "Zwei", "Drei", "Sechs"), names(A))
         assertEquals(setOf("Film", "Film Zwei"), content.moviesIn(FILMS).first().mapTo(HashSet()) { it.name })
