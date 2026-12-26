@@ -134,6 +134,13 @@ object Tour {
                         press(RemoteButton.BACK, 600)
                         press(RemoteButton.BACK, 600)
                         shot("15_menu_closed", 300)
+                        // „TV-Guide zuordnen“ steht unter den Seiten, dem Favoriten und der Aufnahme.
+                        press(RemoteButton.MENU, 900)
+                        repeat(8) { press(RemoteButton.DOWN, 250) }
+                        shot("15b_menu_sender", 300)
+                        press(RemoteButton.OK, 1_200)
+                        shot("15c_guide_choice", 300)
+                        press(RemoteButton.BACK, 600)
                         app.stopPlayback()
                         app.screen = Screen.HOME
                         shot("16_back_home", 1_200)

@@ -2,6 +2,8 @@ package de.ayutv.desktop.player
 
 import de.ayutv.player.dna.engine.Codec
 import de.ayutv.player.dna.engine.DnaReader
+import de.ayutv.player.dna.engine.StreamEvent
+import de.ayutv.player.dna.engine.StreamService
 import de.ayutv.player.dna.engine.KeyTarget
 import de.ayutv.player.dna.engine.Kind
 import de.ayutv.player.dna.engine.Sample
@@ -55,6 +57,9 @@ class DesktopEngine(
         fun onEnded()
         fun onError(message: String)
         fun onInfo(text: String)
+        /** Was der Sender im Strom mitschickt: seinen Namen, die laufende und die nächste Sendung. */
+        fun onStreamService(service: StreamService) = Unit
+        fun onStreamEvent(event: StreamEvent) = Unit
         /** Dekodierter Ton (Stereo, 16 Bit), Medienzeit des ersten Samples – für die Auswertung der Sprache. */
         fun onPcm(data: ByteArray, frames: Int, rate: Int, timeUs: Long) = Unit
     }
@@ -176,6 +181,8 @@ class DesktopEngine(
         }
         override fun onError(message: String, fatal: Boolean) = if (fatal) output.onError(message) else output.onInfo(message)
         override fun onInfo(text: String) = output.onInfo(text)
+        override fun onStreamService(service: StreamService) = output.onStreamService(service)
+        override fun onStreamEvent(event: StreamEvent) = output.onStreamEvent(event)
         override fun onReconnect() {
             resetVideo = true
         }

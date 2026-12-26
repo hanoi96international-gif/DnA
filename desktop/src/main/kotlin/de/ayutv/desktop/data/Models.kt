@@ -170,6 +170,10 @@ data class UserData(
     val openSubtitlesPassword: String = "",
     val deeplKey: String = "",
     val subtitleLanguage: String = "de",
+    /** Untertitel starten von selbst mit, in [subtitleLanguage] (wie auf dem Fire TV standardmäßig aus). */
+    val subtitlesAutoOn: Boolean = false,
+    /** Dasselbe bei Sendern (Videotext, DVB), nur zusammen mit [subtitlesAutoOn]. „Aus“ im Untertitel-Menü eines Senders schaltet es ab. */
+    val liveSubtitlesAuto: Boolean = true,
     /** Handy als Fernbedienung eingeschaltet, und die PIN in der Adresse. */
     val phoneRemote: Boolean = false,
     /** Proxy wie in der Fire-TV-App (aus der Sicherung übernehmbar). */
@@ -188,6 +192,10 @@ data class UserData(
     val publicEpg: Boolean = true,
     /** Woher der TV-Guide kommt; null = noch nie gewählt (dann nach [publicEpg]). */
     val guideSource: GuideSource? = null,
+    /** Von Hand zugeordnet: Sender → Sender, dessen Programm er zeigt. */
+    val guideChoices: Map<String, String> = emptyMap(),
+    /** Aus dem Strom gelernt ([StreamGuide]): Sender → [de.ayutv.data.parse.StreamEvidence] in Textform. */
+    val guideLearned: Map<String, String> = emptyMap(),
     /** Mindestqualität der Sender (bekannt schlechtere erscheinen nicht). */
     val minQuality: MinQuality = MinQuality.ALL,
     /** Bei doppelt geführten Sendern 4K statt Full HD bevorzugen. */

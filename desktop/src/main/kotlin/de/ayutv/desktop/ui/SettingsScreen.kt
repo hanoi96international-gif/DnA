@@ -434,6 +434,14 @@ fun SettingsScreen(app: AppState) {
 
         item { Section("Untertitel und Übersetzung") }
         item {
+            Toggle("Untertitel starten von selbst mit (in der Untertitel-Sprache; aus: bei Bedarf im Bild über ☰)", user.subtitlesAutoOn) {
+                app.store.updateUser { u -> u.copy(subtitlesAutoOn = !u.subtitlesAutoOn) }
+            }
+            if (user.subtitlesAutoOn) Toggle("Auch bei Sendern (Videotext und DVB; „Aus“ im Untertitel-Menü eines Senders schaltet das ab)", user.liveSubtitlesAuto) {
+                app.store.updateUser { u -> u.copy(liveSubtitlesAuto = !u.liveSubtitlesAuto) }
+            }
+        }
+        item {
             Column(Modifier.width(520.dp)) {
                 Field("OpenSubtitles-Schlüssel (eigener, kommt auch mit der Sicherung vom Fire TV)", user.openSubtitlesKey, { v -> app.store.updateUser { it.copy(openSubtitlesKey = v.trim()) } }, secret = true)
                 Field("OpenSubtitles-Benutzer (Konto, z. B. VIP: mehr Downloads am Tag)", user.openSubtitlesUser, { v -> app.store.updateUser { it.copy(openSubtitlesUser = v.trim()) } })

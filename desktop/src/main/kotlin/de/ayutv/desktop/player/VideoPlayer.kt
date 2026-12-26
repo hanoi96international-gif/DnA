@@ -6,6 +6,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import de.ayutv.player.SpeechActivity
+import de.ayutv.player.dna.engine.StreamEvent
+import de.ayutv.player.dna.engine.StreamService
 import de.ayutv.player.dna.engine.SubtitleImage
 import de.ayutv.player.dna.engine.Track
 import java.io.File
@@ -34,6 +36,11 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
     /** Gerade fällige Untertitel (Text) bzw. Bild-Untertitel (PGS, DVB). */
     var subtitleText by mutableStateOf<String?>(null); private set
     var subtitleImages by mutableStateOf<List<SubtitleImage>>(emptyList()); private set
+
+    /** Was der laufende Sender im Strom über sich sagt (SAT-Sender): Name, laufende und nächste Sendung. */
+    var streamService by mutableStateOf<StreamService?>(null); private set
+    var streamNow by mutableStateOf<StreamEvent?>(null); private set
+    var streamNext by mutableStateOf<StreamEvent?>(null); private set
 
     /** Früher: VLC kannte eine Einstellung nicht. Die DNA Engine kennt alle – immer null. */
     var optionsProblem by mutableStateOf<String?>(null); private set
@@ -138,6 +145,12 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
             subtitleTracks = text.map { it.id to trackName(it) } + (if (externalCues.isNotEmpty()) listOf(EXTERNAL to "Datei") else emptyList())
         }
 
+        override fun onStreamService(service: StreamService) = event {
+            if (!PLACEHOLDER_SERVICE.matches(service.name.trim())) streamService = service
+        }
+
+        override fun onStreamEvent(event: StreamEvent) = event { if (event.present) streamNow = event else streamNext = event }
+
         override fun onFrame(frame: DesktopEngine.Frame) {
             val old = yuv.getAndSet(frame.yuv)
             framesRendered.incrementAndGet()
@@ -226,7 +239,11 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
         lastFrameAt = startedAt
         audioTracks = emptyList()
         subtitleTracks = emptyList()
+        textTracksNow = emptyList()
         audioTrack = -1
+        streamService = null
+        streamNow = null
+        streamNext = null
         // Derselbe Film/Sender noch einmal (neu verbunden nach einem Abbruch): Untertitel bleiben, wie sie waren.
         if (url != lastUrl) {
             subtitleTrack = -1
@@ -350,6 +367,9 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
         e.selectAudio(track)
         audioTrack = id
     }
+
+    /** Kennung der Untertitelspur in [language] (de, en …), sonst null. */
+    fun subtitleIn(language: String): Int? = pickSubtitle(textTracksNow, language)?.id
 
     fun selectSubtitle(id: Int) {
         subtitleTrack = id
@@ -485,6 +505,16 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
         /** Kennung der geladenen Untertitel-Datei in [subtitleTracks]. */
         const val EXTERNAL = 1_000_000
         private const val RETIRED_FRAMES = 3
+
+        /** Platzhalter mancher Umverpacker („Service01“, „FFmpeg“): sagt nichts über den Sender. */
+        private val PLACEHOLDER_SERVICE = Regex("""(?i)(service\s*0*\d+|ffmpeg|mpeg ?ts|unknown|no ?name|-+)""")
+
+        /** Vollständige Untertitel in [language], die ohne Beschreibungen für Hörgeschädigte zuerst. */
+        fun pickSubtitle(tracks: List<Track>, language: String): Track? {
+            val codes = de.ayutv.desktop.data.languageCodes(language).split(',')
+            return tracks.filter { !it.forced && it.language?.lowercase()?.substringBefore('-') in codes }
+                .minByOrNull { if (it.label?.contains("SDH", ignoreCase = true) == true) 1 else 0 }
+        }
     }
 }
 

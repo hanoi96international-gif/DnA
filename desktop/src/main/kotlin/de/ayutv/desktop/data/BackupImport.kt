@@ -192,6 +192,8 @@ class BackupImport(private val store: Store) {
                 openSubtitlesPassword = setting("opensubtitles_password") ?: u.openSubtitlesPassword,
                 deeplKey = setting("deepl_key") ?: u.deeplKey,
                 subtitleLanguage = setting("subtitle_language_code") ?: u.subtitleLanguage,
+                subtitlesAutoOn = setting("subtitles_auto_on")?.toBooleanStrictOrNull() ?: u.subtitlesAutoOn,
+                liveSubtitlesAuto = setting("live_subtitles_auto")?.toBooleanStrictOrNull() ?: u.liveSubtitlesAuto,
             )
         }
         return Result(ids.size, added, groups, missing)

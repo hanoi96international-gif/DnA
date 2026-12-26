@@ -416,6 +416,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             subtitleCues = emptyList()
             subtitleDelayMs = 0
             subtitleVariant = 0
+            autoSubtitlesFor = null
         }
         playing = playback
         // Läuft es auf einem Fernseher: den neuen Sender bzw. Film direkt dorthin, Windows spielt nicht mit
@@ -740,6 +741,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
      * wachsender Pause; danach bei Live-TV auf die nächste Fassung desselben Senders ausweichen („Sendername“ → „Sendername“).
      */
     private fun watch(playback: Playback) {
+        accompany(playback)
         watchdog?.cancel()
         watchdog = scope.launch {
             var attempts = 0
@@ -796,6 +798,82 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                 if (player.error == null) player.stopWithError("Der Stream liefert kein Bild. Später noch einmal versuchen oder einen anderen Sender wählen.")
                 break
             }
+        }
+    }
+
+    private var companion: Job? = null
+    /** Ergebnis des Abgleichs von TV-Guide und Sender (für die Stream-Info), leer = noch keins. */
+    var guideCheckNote by mutableStateOf(""); private set
+
+    /** Neben der Wiedergabe her: Untertitel, die von selbst angehen, und der Abgleich des TV-Guides mit dem Sender. */
+    private fun accompany(playback: Playback) {
+        companion?.cancel()
+        guideCheckNote = ""
+        companion = scope.launch {
+            var title: String? = null
+            var since = 0L
+            var checked = false
+            while (playing === playback) {
+                delay(1_000)
+                if (playing !== playback) break
+                if (castTarget != null || !player.playing) continue
+                autoSubtitles(playback)
+                // Zeitversetzt nennt der Strom die Sendung von vorhin.
+                val event = player.streamNow
+                if (playback !is Playback.Live || event == null || liveDelayMs > 0) continue
+                if (event.title != title) {
+                    title = event.title
+                    since = System.currentTimeMillis()
+                    checked = false
+                }
+                // Erst wenn der Sender eine Weile läuft: beim schnellen Durchzappen nichts tun.
+                if (checked || System.currentTimeMillis() - since < GUIDE_CHECK_DELAY_MS) continue
+                checked = true
+                val outcome = withContext(Dispatchers.Default) { runCatching { store.checkGuide(playback.channel, event.title, event.startMs) } }
+                    .onFailure { de.ayutv.desktop.Log.warn("TV-Guide-Abgleich: $it") }.getOrNull() ?: continue
+                if (playing !== playback) break
+                guideCheckNote = outcome.note
+                de.ayutv.desktop.Log.info("TV-Guide-Abgleich ${playback.channel.name}: ${outcome.note}")
+                if (outcome.moves.isNotEmpty()) toast("TV-Guide angepasst – laut Sender läuft „${event.title}“")
+            }
+        }
+    }
+
+    /** Sender oder Film, bei dem die Untertitel schon von selbst angingen oder von Hand gewählt wurden (je Wiedergabe einmal). */
+    private var autoSubtitlesFor: String? = null
+
+    /**
+     * Einstellung „Untertitel automatisch“: die Spur in der gewünschten Sprache einschalten. Hat ein Film keine, wird sie geladen, wenn
+     * ein Zugang für OpenSubtitles oder DeepL eingetragen ist.
+     */
+    private fun autoSubtitles(playback: Playback) {
+        val user = store.user.value
+        val key = keyOf(playback)
+        if (!user.subtitlesAutoOn || playback is Playback.Live && !user.liveSubtitlesAuto || autoSubtitlesFor == key) return
+        if (player.subtitleTrack >= 0 || shownSubtitle != null || subtitleBusy != null) {
+            autoSubtitlesFor = key
+            return
+        }
+        val language = user.subtitleLanguage.ifBlank { "de" }
+        val track = player.subtitleIn(language)
+        if (track != null) {
+            autoSubtitlesFor = key
+            player.selectSubtitle(track)
+            de.ayutv.desktop.Log.info("Untertitel von selbst an: ${de.ayutv.desktop.data.languageName(language)}")
+            return
+        }
+        // Bei Sendern kommt die Spur manchmal erst nach einer Weile, darum wird dort weiter gesucht.
+        val vod = playback as? Playback.Vod ?: return
+        autoSubtitlesFor = key
+        if (vod.archive == null && (user.openSubtitlesKey.isNotBlank() || user.deeplKey.isNotBlank())) loadSubtitles(vod, language)
+    }
+
+    /** Untertitel von Hand gewählt: Von selbst ändert sich daran nichts mehr, bei Sendern gilt „Aus“ bzw. „An“ künftig für alle. */
+    private fun subtitlesByHand(on: Boolean) {
+        val playback = playing ?: return
+        autoSubtitlesFor = keyOf(playback)
+        if (playback is Playback.Live && store.user.value.let { it.subtitlesAutoOn && it.liveSubtitlesAuto != on }) {
+            store.updateUser { it.copy(liveSubtitlesAuto = on) }
         }
     }
 
@@ -1278,12 +1356,14 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
 
     /** Untertitel aus (auch eine geladene Datei). */
     fun subtitlesOff() {
+        subtitlesByHand(on = false)
         player.selectSubtitle(-1)
         shownSubtitle = null
     }
 
     /** Spur des Films wählen (statt einer geladenen Datei). */
     fun selectSubtitleTrack(id: Int) {
+        subtitlesByHand(on = true)
         player.selectSubtitle(id)
         shownSubtitle = null
     }
@@ -1393,6 +1473,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         const val STALL_MS = 12_000L
         const val HEALTHY_MS = 30_000L
         const val MAX_RETRIES = 3
+        /** So lange läuft ein Sender, bevor der TV-Guide mit ihm verglichen wird. */
+        const val GUIDE_CHECK_DELAY_MS = 12_000L
         const val ZAP_BURST_MS = 700L
         const val ZAP_SETTLE_MS = 450L
         const val REMINDER_AHEAD_MS = 60_000L

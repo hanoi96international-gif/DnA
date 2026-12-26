@@ -63,12 +63,13 @@ class BackupImportTest {
         }
         val all = user(
             """{ "strings": { "vpn_guard": "ON", "min_quality": "FHD", "user_agent": "Eigener/1", "live_format": "HLS" },
-                 "booleans": { "only_encrypted": true, "encrypted_throughout": true, "prefer_uhd": true, "hide_broken_channels": true, "internet_guide": true, "prefer_internet_guide": true, "own_guide_only": false },
+                 "booleans": { "only_encrypted": true, "encrypted_throughout": true, "prefer_uhd": true, "hide_broken_channels": true, "internet_guide": true, "prefer_internet_guide": true, "own_guide_only": false, "subtitles_auto_on": true, "live_subtitles_auto": false },
                  "stringSets": { "alert_keywords": ["Krimi", "Finale"] } }""",
         )
         assertEquals(de.ayutv.data.net.VpnGuard.ON, all.vpnGuard)
         assertEquals(de.ayutv.data.MinQuality.FHD, all.minQuality)
         assertEquals(de.ayutv.data.net.OnlyEncrypted.THROUGHOUT, all.encryption)
+        assertTrue(all.subtitlesAutoOn && !all.liveSubtitlesAuto)
         assertTrue(all.preferUhd && all.hideBrokenChannels && all.liveHls)
         assertEquals("Eigener/1", all.userAgent)
         assertEquals(setOf("Krimi", "Finale"), all.alertKeywords)

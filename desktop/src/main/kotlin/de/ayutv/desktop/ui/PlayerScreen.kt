@@ -441,7 +441,7 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
                 is Playback.Live -> app.sync.liveUrl(playback.channel)
                 is Playback.Vod -> playback.url
             }
-            TechPanel(info, routeOf(url), Modifier.align(Alignment.TopStart).padding(24.dp))
+            TechPanel(info, routeOf(url), if (playback is Playback.Live) streamSays(app) else "", Modifier.align(Alignment.TopStart).padding(24.dp))
         }
 
         // Leisten blenden weich ein und aus (wie auf dem Fire TV).
@@ -475,7 +475,11 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
                                     kotlinx.coroutines.delay(2_000)
                                 }
                             }
-                            LiveBar(playback, shown, guide[shown.key].orEmpty(), player.volume, shown.key in user.favorites, player.paused, app.liveDelayMs, badges, user.channelNumbers[shown.key])
+                            // Ohne TV-Guide: was der Sender selbst nennt.
+                            val programmes = guide[shown.key].orEmpty().let { own ->
+                                if (shown.key == playback.channel.key && nowOf(own) == null) fromStream(app).ifEmpty { own } else own
+                            }
+                            LiveBar(playback, shown, programmes, player.volume, shown.key in user.favorites, player.paused, app.liveDelayMs, badges, user.channelNumbers[shown.key])
                         }
                         is Playback.Vod -> VodBar(
                             playback, player.positionMs, player.durationMs, player.playing, player.volume, nextEpisode != null, app.subtitleSync,
@@ -583,6 +587,7 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
                     openSync = { openSync() },
                     openLanguages = { panel = Panel.LANGUAGES },
                     openDelay = { menu = { AudioDelayDialog(app, onDismiss = { menu = null }) } },
+                    openGuideChoice = { channel -> menu = { GuideChoiceDialog(app, channel, onDismiss = { menu = null }) } },
                     close = { closePanel() },
                 ),
                 page = menuPage,
@@ -634,8 +639,22 @@ private fun routeOf(url: String?): String {
     return de.ayutv.data.net.ProxyCheck.routeText(host) + tunnels
 }
 
+/** Was der Sender im Strom über sich sagt und was der Abgleich mit dem TV-Guide ergab. */
+private fun streamSays(app: AppState): String = listOfNotNull(
+    app.player.streamService?.name, app.player.streamNow?.let { "läuft: ${it.title}" }, app.guideCheckNote.ifEmpty { null },
+).joinToString(" · ")
+
+/** Die laufende und die nächste Sendung, wie der Sender sie nennt. Abgelaufenes (er schickte nichts Neues) zählt nicht. */
+private fun fromStream(app: AppState): List<Programme> {
+    if (app.liveDelayMs > 0) return emptyList()
+    val now = System.currentTimeMillis()
+    return listOfNotNull(app.player.streamNow, app.player.streamNext)
+        .filter { it.startMs > 0 && it.durationMs > 0 && it.startMs + it.durationMs > now - 60_000 }
+        .map { Programme(it.startMs, it.startMs + it.durationMs, it.title) }
+}
+
 @Composable
-private fun TechPanel(info: StreamInfo?, route: String, modifier: Modifier = Modifier) {
+private fun TechPanel(info: StreamInfo?, route: String, stream: String, modifier: Modifier = Modifier) {
     Column(modifier.width(330.dp).background(Color(0xDD0B0F14), RoundedCornerShape(12.dp)).padding(16.dp)) {
         Label("Stream-Info", Type.heading)
         Spacer(Modifier.height(8.dp))
@@ -653,6 +672,11 @@ private fun TechPanel(info: StreamInfo?, route: String, modifier: Modifier = Mod
         Row(Modifier.padding(vertical = 2.dp)) {
             Label("Weg", Type.small, Modifier.width(96.dp))
             Label(route, Type.body, maxLines = 5)
+        }
+        // SAT-Sender nennen sich selbst und die laufende Sendung; daran prüft DnA-TV den TV-Guide.
+        if (stream.isNotEmpty()) Row(Modifier.padding(vertical = 2.dp)) {
+            Label("Im Strom", Type.small, Modifier.width(96.dp))
+            Label(stream, Type.body, maxLines = 5)
         }
     }
 }

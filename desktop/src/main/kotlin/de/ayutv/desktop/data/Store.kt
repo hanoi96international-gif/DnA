@@ -3,6 +3,7 @@ package de.ayutv.desktop.data
 import de.ayutv.data.parse.ChannelQuality
 import de.ayutv.data.reminders.Declined
 import de.ayutv.data.parse.ChannelVariants
+import de.ayutv.data.parse.StreamEvidence
 import de.ayutv.data.parse.Countries
 import de.ayutv.data.security.Seal
 import de.ayutv.data.security.SealedStore
@@ -54,6 +55,8 @@ class Store(val dir: File) {
     val guide: StateFlow<Map<String, List<Programme>>> = _guide.asStateFlow()
     /** TV-Guide wie geladen (ohne Verschiebung); vor [init] angelegt, weil [load] ihn füllt. */
     @Volatile var rawGuide: Map<String, List<Programme>> = emptyMap(); private set
+    /** Eben erst am Strom erkannt ([checkGuide]): gilt bis zum nächsten Laden des TV-Guides, danach nur, was sich bestätigt hat; ebenfalls vor [init]. */
+    @Volatile private var guideMoves: Map<String, String> = emptyMap()
 
     /** Gelöschte Playlists: ihre Nummer und ein Fingerabdruck des Zugangs (keine Adresse, kein Benutzername). */
     @kotlinx.serialization.Serializable
@@ -539,14 +542,60 @@ class Store(val dir: File) {
 
     fun setGuide(guide: Map<String, List<Programme>>) {
         rawGuide = guide
-        _guide.value = shifted(guide)
+        guideMoves = emptyMap()
+        _guide.value = shown(guide)
         save(GUIDE, MapSerializer(String.serializer(), ListSerializer(Programme.serializer())), guide)
     }
 
     /** TV-Guide um [hours] verschieben (Anbieter mit falscher Zeitzone). */
     fun setEpgShift(hours: Int) {
         updateUser { it.copy(epgShiftHours = hours.coerceIn(-12, 12)) }
-        _guide.value = shifted(rawGuide)
+        _guide.value = shown(rawGuide)
+    }
+
+    /** Sender, die das Programm eines anderen zeigen: von Hand gewählt, sonst eben erkannt, sonst bestätigt gelernt. */
+    private fun guideSources(now: Long): Map<String, String> {
+        val user = _user.value
+        val learned = user.guideLearned.mapNotNull { (key, text) -> StreamEvidence.decode(text)?.takeIf { it.holds(now) }?.let { key to it.storage } }
+        return learned.toMap() + guideMoves + user.guideChoices
+    }
+
+    /** TV-Guide zum Anzeigen: verschoben und mit den Zuordnungen. Hat der gewählte Sender kein Programm, bleibt das eigene. */
+    private fun shown(guide: Map<String, List<Programme>>): Map<String, List<Programme>> {
+        val base = shifted(guide)
+        val sources = guideSources(System.currentTimeMillis()).filterValues { it in base }
+        return if (sources.isEmpty()) base else base + sources.mapValues { (_, source) -> base.getValue(source) }
+    }
+
+    /** Der Sender [key] und seine Fassungen (HD, UHD …) zeigen ab jetzt das Programm von [source]; null = wieder automatisch. */
+    fun setGuideSource(key: String, source: String?) {
+        val all = channels()
+        val channel = all.firstOrNull { it.key == key }
+        val variant = channel?.let { ChannelVariants.key(it.name) }
+        val keys = setOf(key) + if (variant == null) emptyList() else all.filter { it.playlistId == channel.playlistId && ChannelVariants.key(it.name) == variant }.map { it.key }
+        updateUser { u -> u.copy(guideChoices = if (source == null) u.guideChoices - keys else u.guideChoices + (keys - source).associateWith { source }, guideLearned = u.guideLearned - keys) }
+        guideMoves = guideMoves - keys
+        _guide.value = shown(rawGuide)
+    }
+
+    /** Laut Sender läuft gerade [title] (Beginn [startMs]): TV-Guide prüfen und, wenn er falsch ist, das richtige Programm nehmen. */
+    fun checkGuide(channel: Channel, title: String, startMs: Long, now: Long = System.currentTimeMillis()): StreamGuide.Outcome {
+        val user = _user.value
+        val outcome = StreamGuide.check(
+            channel, title, startMs, channels(), rawGuide, guideSources(now), channel.key in user.guideChoices,
+            StreamEvidence.decode(user.guideLearned[channel.key]), now, user.epgShiftHours * 3_600_000L,
+        )
+        val learned = outcome.evidence?.encode()
+        if (learned != user.guideLearned[channel.key]) updateUser { u ->
+            // Verfallenes gleich mit wegräumen.
+            val kept = u.guideLearned.filter { (key, text) -> key != channel.key && StreamEvidence.decode(text)?.let { now - it.at <= StreamEvidence.KEEP_MS } == true }
+            u.copy(guideLearned = if (learned == null) kept else kept + (channel.key to learned))
+        }
+        if (outcome.moves.isNotEmpty()) {
+            guideMoves = guideMoves + outcome.moves
+            _guide.value = shown(rawGuide)
+        }
+        return outcome
     }
 
     private fun shifted(guide: Map<String, List<Programme>>): Map<String, List<Programme>> {
@@ -605,7 +654,7 @@ class Store(val dir: File) {
         _profile.value = id
         _user.value = read(userFile(id), UserData.serializer()) ?: UserData()
         save(CURRENT_PROFILE, Long.serializer(), id)
-        _guide.value = shifted(rawGuide)
+        _guide.value = shown(rawGuide)
         return true
     }
 
@@ -622,7 +671,7 @@ class Store(val dir: File) {
         val now = System.currentTimeMillis()
         rawGuide = read(GUIDE, MapSerializer(String.serializer(), ListSerializer(Programme.serializer())))
             ?.mapValues { (_, list) -> list.filter { it.stop > now - DAY } }.orEmpty()
-        _guide.value = shifted(rawGuide)
+        _guide.value = shown(rawGuide)
     }
 
     /**

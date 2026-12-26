@@ -175,6 +175,7 @@ class MenuActions(
     val openSync: () -> Unit,
     val openLanguages: () -> Unit,
     val openDelay: () -> Unit,
+    val openGuideChoice: (de.ayutv.desktop.data.Channel) -> Unit,
     val close: () -> Unit,
 )
 
@@ -265,6 +266,7 @@ private fun Overview(app: AppState, playback: Playback, actions: MenuActions, re
                         item { ActionRow("⏮", "Sendung von Anfang") { actions.close(); app.playArchive(live.channel, current) } }
                     }
                 }
+                item { ActionRow("▤", if (live.channel.key in user.guideChoices) "TV-Guide: von Hand zugeordnet …" else "TV-Guide zuordnen …") { actions.close(); actions.openGuideChoice(live.channel) } }
                 item { ActionRow("◫", "Multiview (bis zu 4 Sender gleichzeitig)") { actions.close(); app.openMultiview() } }
             }
         }

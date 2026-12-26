@@ -53,6 +53,8 @@ sourceSets {
             "de/ayutv/data/parse/EpgMatcher.kt",
             "de/ayutv/data/parse/GuideChoice.kt",
             "de/ayutv/data/parse/GuidePlausibility.kt",
+            "de/ayutv/data/parse/StreamGuideCheck.kt",
+            "de/ayutv/data/parse/StreamEvidence.kt",
             "de/ayutv/data/parse/SportKinds.kt",
             "de/ayutv/data/parse/Hid.kt",
             "de/ayutv/data/parse/EventNames.kt",
