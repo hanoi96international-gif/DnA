@@ -1,5 +1,6 @@
 package de.ayutv.data.repo
 
+import de.ayutv.data.attempt
 import de.ayutv.data.db.ChannelEntity
 import de.ayutv.data.db.Kept
 import de.ayutv.data.db.ProgrammeEntity
@@ -60,9 +61,11 @@ class StartRows(private val content: ContentRepository, changes: TableChanges) {
      * offen ist. Sonst fehlten beim Öffnen von „Start“ im ersten Bild genau diese Reihen, und alles darunter rutschte nach.
      */
     suspend fun keepReady() = combine(content.recentLive, content.favoriteKeys) { _, _ -> }.collect {
-        content.favoriteChannels.first()
-        content.continueWatching.first()
-        recentChannels.first()
-        recommendations.first()
+        attempt {
+            content.favoriteChannels.first()
+            content.continueWatching.first()
+            recentChannels.first()
+            recommendations.first()
+        }
     }
 }

@@ -71,6 +71,7 @@ sourceSets {
             "de/ayutv/data/parse/Srt.kt",
             "de/ayutv/data/parse/ProgrammeText.kt",
             "de/ayutv/data/parse/Teams.kt",
+            "de/ayutv/data/parse/WordPattern.kt",
             "de/ayutv/data/parse/ChannelQuality.kt",
             "de/ayutv/data/sport/LiveScores.kt",
             "de/ayutv/data/sport/MatchHints.kt",

@@ -155,6 +155,23 @@ class KeptTest {
         assertEquals(2, reads.get())
     }
 
+    /** „Läuft gerade“ hängt auch an der Uhr: Ein Stand von eben genügt, ein älterer nicht. */
+    @Test
+    fun listsForATimeAreReadAgainWhenTooOld() = watched {
+        val list = kept()
+        val before = System.currentTimeMillis()
+        assertEquals(listOf("a"), list.since(before))
+        assertEquals(listOf("a"), list.since(before))
+        assertEquals(1, reads.get())
+        while (System.currentTimeMillis() <= before + 20) delay(5)
+        val later = System.currentTimeMillis()
+        stored = "b"
+        assertEquals(listOf("a"), list.now) // bis der neue Stand da ist
+        assertEquals(listOf("b"), list.since(later))
+        assertEquals(listOf("b"), list.now)
+        assertEquals(2, reads.get())
+    }
+
     @Test
     fun onlyTheLatestGroupsStay() = watched {
         val groups = KeptGroups(2) { name -> Kept(changes, "channels") { reads.incrementAndGet(); listOf(name) } }

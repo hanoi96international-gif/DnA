@@ -25,6 +25,7 @@ import de.ayutv.data.parse.ChannelVariants
 import de.ayutv.data.parse.ChannelQuality
 import de.ayutv.data.db.ProgrammeFlags
 import de.ayutv.data.parse.Countries
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import de.ayutv.data.parse.ProgrammeText
@@ -42,6 +43,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -113,9 +115,14 @@ class ContentRepository(
 
     /**
      * Im Hintergrund lesen, was die Seiten gleich brauchen: So stehen Live TV, TV-Guide, Filme und Serien schon beim ersten Öffnen sofort da.
-     * Das Aufwendigste ist, die Namen aller Sender zu vergleichen – einmal je Start.
+     * Das Aufwendigste ist, die Namen aller Sender zu vergleichen – einmal je Start und nach jedem Abgleich, sobald er fertig ist.
      */
-    suspend fun warmUp(merge: Boolean) {
+    suspend fun keepWarm(merge: Boolean) = groups.collectLatest {
+        delay(WARM_UP_AFTER_MS)
+        attempt { warmUp(merge) }
+    }
+
+    private suspend fun warmUp(merge: Boolean) {
         groups.first(); customGroups.first(); favoriteKeys.first()
         val favorites = favoriteChannels.first()
         // Der TV-Guide beginnt bei den Favoriten, ohne welche bei der ersten Gruppe.
@@ -309,6 +316,9 @@ class ContentRepository(
                     val best = compareBy<Pair<ProgrammeEntity, ChannelEntity>>(
                         { if (variant(it.second) in favoriteVariants) 0 else 1 },
                         { ChannelQuality.sportScore(it.second.key, it.second.name) },
+                        // Bei Gleichstand immer derselbe: Sonst wechselte der Sender einer Zeile von einem Lesen zum nächsten.
+                        { it.second.key },
+                        { it.first.channelEpgId },
                     )
                     val (p, c) = same.minWith(best)
                     val others = same.filter { variant(it.second) != variant(c) }
@@ -734,6 +744,8 @@ class ContentRepository(
         private val PREFERRED = setOf("DE", "AT", "CH")
         private const val HOUR = 3_600_000L
         private const val MERGED_KEPT = 4
+        /** Zuerst gehört das Gerät der Seite, die gerade aufgeht; während eines Abgleichs ändert sich zudem laufend etwas. */
+        private const val WARM_UP_AFTER_MS = 2_000L
         private const val SQL_CHUNK = 500
         private const val SEARCH_MAX = 20_000
     }

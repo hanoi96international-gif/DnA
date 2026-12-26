@@ -282,6 +282,9 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        // Die langen Sender- und Filmlisten sind schnell neu gelesen: abgeben, bevor das System die App beendet.
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_MODERATE || level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+            runCatching { container.content.forget() }
         val cache = runCatching { SingletonImageLoader.get(this).memoryCache }.getOrNull() ?: return
         when {
             level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||

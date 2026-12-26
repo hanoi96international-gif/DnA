@@ -8,7 +8,8 @@ package de.ayutv.data.parse
  * Die Wörter liest es selbst aus dem Muster; das Ergebnis ist immer dasselbe wie mit [regex].
  */
 class WordPattern(val regex: Regex) {
-    constructor(pattern: String) : this(Regex(pattern))
+    /** „(?i)“ am Anfang gilt auch für Umlaute: Android liest es so, Windows nur mit der Option („RÜCKBLICK“ wie „Rückblick“). */
+    constructor(pattern: String) : this(if (pattern.startsWith("(?i)")) Regex(pattern.substring(4), RegexOption.IGNORE_CASE) else Regex(pattern))
 
     /** Klein geschrieben; [start], [end]: Davor oder dahinter steht im Muster eine Wortgrenze. */
     internal data class Word(val text: String, val start: Boolean = false, val end: Boolean = false)

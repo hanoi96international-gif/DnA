@@ -172,6 +172,11 @@ jobs:
         # Auch die Test-APK: Gerätetest, Handy-Test und ARM-Test nehmen diese APKs, statt neu zu bauen.
         run: ci/gradle-watchdog.sh 40 --no-daemon --console=plain -Pkotlin.compiler.execution.strategy=in-process testDebugUnitTest assembleDebug assembleDebugAndroidTest
 
+      # R8 optimiert die Bausteine der Oberfläche: Hat dabei jeder Aufruf sein Ziel behalten?
+      - name: App auf Lücken prüfen
+        if: steps.reuse.outcome != 'success'
+        run: python3 ci/check-apk.py app/build/outputs/apk/debug/app-debug.apk "$(ls -d "$ANDROID_HOME"/platforms/android-37*/android.jar | tail -1)"
+
       - uses: actions/upload-artifact@v5
         with:
           name: ci-apks-${{ steps.tree.outputs.hash }}
@@ -225,6 +230,13 @@ jobs:
       - name: Release-APK bauen
         if: steps.reuse.outcome != 'success'
         run: ci/gradle-watchdog.sh 50 --no-daemon --console=plain -Pkotlin.compiler.execution.strategy=in-process assembleRelease assemblePhone
+
+      - name: Beide Apps auf Lücken prüfen
+        if: steps.reuse.outcome != 'success'
+        run: |
+          jar="$(ls -d "$ANDROID_HOME"/platforms/android-37*/android.jar | tail -1)"
+          python3 ci/check-apk.py app/build/outputs/apk/release/app-release.apk "$jar"
+          python3 ci/check-apk.py app/build/outputs/apk/phone/app-phone.apk "$jar"
 
       # Handy-Fassung (ohne Installationsrecht) neben die Release-APK legen: ein Artefakt für beide.
       - name: Handy-APK dazulegen

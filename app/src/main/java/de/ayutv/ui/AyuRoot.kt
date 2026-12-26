@@ -68,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import de.ayutv.ui.components.ClickableSurfaceDefaults
 import androidx.tv.material3.Icon
 import de.ayutv.ui.components.Surface
@@ -152,6 +153,15 @@ fun AyuRoot() {
     val sectionState = rememberSaveableStateHolder()
 
     LaunchedEffect(section) { UiPerformance.section = section.label }
+    // Listen für die nächsten Seiten bereithalten. Nur solange die Menüs zu sehen sind: Neben einem Film soll nichts gelesen werden.
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val merge = appSettings?.mergeVariants
+    LaunchedEffect(lifecycle, merge) {
+        if (merge != null) lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            launch { container.startRows.keepReady() }
+            launch { container.content.keepWarm(merge) }
+        }
+    }
     LaunchedEffect(appSettings?.uiTheme, appSettings?.accent) { appSettings?.let { AyuColors.use(it.uiTheme, it.accent) } }
     LaunchedEffect(appSettings?.calmBackground) { appSettings?.let { AyuColors.calm = it.calmBackground } }
 
