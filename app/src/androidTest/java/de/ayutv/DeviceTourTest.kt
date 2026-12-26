@@ -123,8 +123,11 @@ class DeviceTourTest {
     /** Wie der Browser des Handys: mit der PIN verbinden, danach ist alles verschlüsselt. */
     private fun setupLink(server: de.ayutv.data.setup.PhoneSetupServer, pin: String = server.state.value.pin!!): de.ayutv.data.setup.LocalLink.Client {
         val address = server.state.value.address!!
+        // So lange wartet auch der Browser des iPhones. Die Sicherung rechnet den Schlüssel in 600.000 Runden: auf dem gebremsten Gerät
+        // zusammen mit dem Einspielen am 26.12. einmal 23 s, einmal über die 30 s hinaus, die die App selbst auf Server wartet.
+        val http = app.container.http.newBuilder().readTimeout(60, java.util.concurrent.TimeUnit.SECONDS).build()
         return de.ayutv.data.setup.LocalLink.Client(de.ayutv.data.setup.LocalLink.PIN, pin.toByteArray()) { path, body ->
-            app.container.http.newCall(okhttp3.Request.Builder().url(address + path).post(body.toRequestBody("application/octet-stream".toMediaTypeOrNull())).build())
+            http.newCall(okhttp3.Request.Builder().url(address + path).post(body.toRequestBody("application/octet-stream".toMediaTypeOrNull())).build())
                 .execute().use { de.ayutv.data.setup.LocalLink.Answer(it.code, it.body.bytes()) }
         }
     }
@@ -1015,7 +1018,7 @@ class DeviceTourTest {
             val started = System.currentTimeMillis()
             // Wie nachts im PretranslateWorker: Übersetzer für die Ruhezeit (auf dem Gerät).
             val translator = de.ayutv.data.repo.Translators.background(runBlocking { container.settings.current() }, "de") ?: de.ayutv.data.repo.Translators.remote
-            val outcome = runBlocking { prep.prepare(key, movie.url, "de", translator, { 3_600_000L }, { true }) }
+            val outcome = runBlocking { prep.prepare(key, movie.url, "de", translator, { 3_600_000L }, { watch.progress(); true }) }
             val lines = prep.translations(key, "de")
             log("embedded_prep: outcome=$outcome lines=${lines.size} ms=${System.currentTimeMillis() - started} sample=${lines.values.take(3).map { it.replace('\n', '/') }}")
             assertEquals(de.ayutv.data.repo.EmbeddedPrep.Outcome.DONE, outcome)
@@ -1516,8 +1519,11 @@ class DeviceTourTest {
                 val playlistsBefore = runBlocking { container.db.playlists().all().size }
                 // Ohne (langes) Passwort gibt es keine Sicherung: Darin stehen die Zugangsdaten.
                 assertEquals(400, link.call("/backup", "backup_password=kurz").code)
+                val backupStarted = System.currentTimeMillis()
                 val backup = link.call("/backup", "backup_password=ci-langes-wort").let { it.code to it.text }
+                val restoreStarted = System.currentTimeMillis()
                 val restored = link.call("/restore", "ci-langes-wort\n" + backup.second).code
+                log("backup: Sicherung ${restoreStarted - backupStarted} ms, Einspielen ${System.currentTimeMillis() - restoreStarted} ms")
                 val report = server.state.value.lastSaved.orEmpty()
                 val playlistsAfter = runBlocking { container.db.playlists().all().size }
                 val favoritesAfter = runBlocking { container.db.favorites().keys().size }
@@ -1540,12 +1546,22 @@ class DeviceTourTest {
             val results = runBlocking { container.content.search("Sender") }
             log("search_all: channels=${results.channels.size} programmes=${results.programmes.size} ms=${System.currentTimeMillis() - startedSearch}")
             assertTrue("Suche begrenzt: ${results.channels.size}", results.channels.size >= 3000)
-            runBlocking {
-                container.settings.rememberSearch("Nachrichten")
-                container.settings.rememberSearch("Sender")
-                container.settings.rememberSearch("nachrichten")
+            // „Spuren löschen“ so lange aus: Die App ist hier nicht zu sehen, und fiel das Löschen genau zwischen diese Zeilen, war der
+            // Suchverlauf zu Recht leer (gebremster Rundgang 26.12.). Dass es löscht, prüft TracesTest.
+            val wipes = runBlocking { container.settings.current() }.wipeOnClose
+            val history = runBlocking {
+                container.settings.update { it.copy(wipeOnClose = false) }
+                try {
+                    // Läuft es gerade schon, erst zu Ende kommen lassen.
+                    app.traces.sweep()
+                    container.settings.rememberSearch("Nachrichten")
+                    container.settings.rememberSearch("Sender")
+                    container.settings.rememberSearch("nachrichten")
+                    container.settings.searchHistory.first()
+                } finally {
+                    container.settings.update { it.copy(wipeOnClose = wipes) }
+                }
             }
-            val history = runBlocking { container.settings.searchHistory.first() }
             log("search_history=$history")
             assertTrue("Suchverlauf falsch: $history", history.take(2) == listOf("nachrichten", "Sender"))
         }
@@ -1858,6 +1874,13 @@ class DeviceTourTest {
             }
             return result
         }
+        fun dnaDecoded(): Int {
+            var frames = 0
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                frames = (dna()?.player as? de.ayutv.player.dna.engine.DnaEnginePlayer)?.decodedFrames ?: 0
+            }
+            return frames
+        }
         fun dnaInfo(): String {
             var text = ""
             androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync {
@@ -1890,9 +1913,11 @@ class DeviceTourTest {
                 val a0 = dnaAudio()
                 val w0 = System.nanoTime()
                 val (p0, r0, d0) = dnaStats()
+                val c0 = dnaDecoded()
                 val t0 = System.nanoTime()
                 Thread.sleep(5_000)
                 val (p1, r1, d1) = dnaStats()
+                val decoded = dnaDecoded() - c0
                 val t1 = System.nanoTime()
                 val a1 = dnaAudio()
                 val audio = if (a0 != null && a1 != null) a1.since(a0, (System.nanoTime() - w0) / 1_000_000) else null
@@ -1905,7 +1930,7 @@ class DeviceTourTest {
                 androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync {
                     (dna()?.player as? de.ayutv.player.dna.engine.DnaEnginePlayer)?.let { speed = it.decoderSpeedPercent }
                 }
-                log("dna_engine: engine=$engine video=$video advanced_ms=$advanced rendered=$rendered dropped=$dropped decoder=$speed% rewindable=${dnaRewindable()} info=${dnaInfo()} ${engineInfo()}")
+                log("dna_engine: engine=$engine video=$video advanced_ms=$advanced rendered=$rendered dropped=$dropped decoded=$decoded decoder=$speed% rewindable=${dnaRewindable()} info=${dnaInfo()} ${engineInfo()}")
                 // Immer ins Ergebnis: ob und wie das Bild aufgeholt hat (Ton-Halt, Auslassen). Rot war der Abschnitt am
                 // 29./30.11. bei 100 % Decoder, weil der Halt nie kam – grün nur, wenn der Emulator gerade langsam war.
                 de.ayutv.player.dna.engine.DnaEngineCore.journal()
@@ -1928,7 +1953,10 @@ class DeviceTourTest {
                 // mindestens 60 % dessen zeigen, was der Decoder gerade schafft (der Software-Decoder des Emulators
                 // schwankt je nach Last zwischen gut einem Drittel und voller Echtzeit), und nie unter 8 Bilder/s fallen.
                 // Ein Engine-Fehler wie das frühere Springen zum Schlüsselbild (14 von 316 gezeigt) fällt so weiter auf.
-                val expected = (250 * minOf(speed, 100) / 100 * 6 / 10).coerceAtLeast(40)
+                // Schafft der Decoder selbst keine 10 Bilder/s (gebremstes Gerät am 26.12.: 9 % Echtzeit, 9 Bilder/s), kann die Engine keine 8
+                // zeigen. Dann zählt, was er wirklich herausgab: Auch davon müssen 60 % zu sehen sein, mindestens aber 3 je Sekunde.
+                val expected = if (speed < 20) (decoded * 6 / 10).coerceIn(15, 40)
+                else (250 * minOf(speed, 100) / 100 * 6 / 10).coerceAtLeast(40)
                 if (rendered < expected) {
                     // Belege für die Ursache (Gründe fürs Verwerfen, Halt, Sprung zum Schlüsselbild, Uhr): Die Engine-Meldungen
                     // stehen sonst nicht im Logcat der CI – „84 gezeigt, 166 verworfen bei 100 % Decoder“ war nicht zu erklären.
@@ -1939,7 +1967,7 @@ class DeviceTourTest {
                     log("dna_engine state: $state")
                     de.ayutv.player.dna.engine.DnaEngineCore.journal().takeLast(40).forEach { log("dna_engine journal: $it") }
                 }
-                assertTrue("DNA Engine zeigt zu wenige Bilder ($rendered in 5 s, $dropped verworfen, Decoder $speed % Echtzeit, erwartet ≥ $expected)", rendered >= expected)
+                assertTrue("DNA Engine zeigt zu wenige Bilder ($rendered in 5 s, $dropped verworfen, $decoded aus dem Decoder, $speed % Echtzeit, erwartet ≥ $expected)", rendered >= expected)
             } finally {
                 runCatching { scenario.close() }
                 Thread.sleep(1_000)
@@ -2071,15 +2099,20 @@ class DeviceTourTest {
                     assertTrue("kein Bild", waitFor(30_000) { dnaPicture() && scenario.read { it.player?.isPlaying } == true })
                     val adapted = waitFor(8_000) { tempo() > 1.04f }
                     Thread.sleep(2_000)
+                    val a0 = dnaAudio()
                     val fast = measured(10_000)
+                    val fastAudio = a0?.let { dnaAudio()?.since(it, 10_000) }
                     shot("99_film_pace")
                     // Der Fernseher läuft plötzlich doch mit 60 Hz: zurück zum eigenen Tempo, ohne dass der Film stehen bleibt.
                     pace.testDisplayHz = 60f
                     val back = waitFor(8_000) { tempo() == 1f }
                     Thread.sleep(2_000)
+                    val a1 = dnaAudio()
                     val normal = measured(6_000)
+                    // Kommt der Film nicht mit: Lief die Tonausgabe leer, nahm sie nichts an, oder hielt die Engine an?
+                    log("film_pace $title: Ton angepasst ${fastAudio ?: "nicht messbar"}, danach ${a1?.let { dnaAudio()?.since(it, 6_000) } ?: "nicht messbar"}")
                     log("film_pace $title: ${channels}ch angepasst=$adapted gemessen=${"%.3f".format(fast)} zurück=$back danach=${"%.3f".format(normal)} ${engineInfo()} ${dnaInfo()}")
-                    de.ayutv.player.dna.engine.DnaEngineCore.journal().filter { "Film: " in it || "fürs Tempo" in it || "Tonausgabe" in it }.takeLast(8).forEach { log("film_pace: $it") }
+                    de.ayutv.player.dna.engine.DnaEngineCore.journal().filter { "Film: " in it || "fürs Tempo" in it || "Tonausgabe" in it || "Ton-Uhr" in it }.takeLast(8).forEach { log("film_pace: $it") }
                     assertTrue("Tempo nicht angepasst", adapted)
                     assertTrue("Tempo nicht zurückgenommen", back)
                     // Der Emulator hinkt unter Last hinterher; stehen bleiben oder davonlaufen darf der Film nicht.
@@ -2155,6 +2188,7 @@ class DeviceTourTest {
                 log("dna_timeshift: rewindable=${dnaRewindable()} behind_paused=$behindPaused resumed=$resumed behind_playing=$behindPlaying live=$live info=${dnaInfo()} ${engineInfo()}")
                 assertTrue("Zeitversatz der DNA Engine nimmt nichts auf", dnaRewindable() > 3_000)
                 assertTrue("Nach dem Anhalten nicht weiter", resumed)
+                assertTrue("In der Pause wandert die Stelle nach vorn ($behindPaused ms hinter Live)", behindPaused >= 2_500)
                 assertTrue("Weiter nach Pause nicht dort, wo angehalten ($behindPlaying ms hinter Live)", behindPlaying >= 2_500)
                 assertTrue("Zurück gedrückt gehalten öffnete den Zwischenspeicher $heldStreams-mal neu", heldStreams in 1..3)
                 assertTrue("Kein Bild nach gehaltenem Zurückspulen ($behindHeld ms hinter Live)", heldPicture && behindHeld > behindPlaying)

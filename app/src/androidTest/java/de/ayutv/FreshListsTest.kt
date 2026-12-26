@@ -7,7 +7,9 @@ import de.ayutv.data.db.GroupKind
 import de.ayutv.data.db.PlaylistEntity
 import de.ayutv.data.db.PlaylistType
 import de.ayutv.data.parental.ParentalControl.LockedGroup
+import de.ayutv.data.remote.DeviceSync
 import de.ayutv.data.repo.SyncState
+import de.ayutv.data.setup.Backup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
@@ -166,6 +168,43 @@ class FreshListsTest {
         assertEquals(setOf("Film", "Film Zwei"), content.moviesIn(FILMS).first().mapTo(HashSet()) { it.name })
     }
 
+    /** Profil wechseln, mit einem anderen Gerät abgleichen, eine Sicherung einspielen: Auch das gilt sofort. */
+    @Test
+    fun aProfileACopyAndABackupShowAtOnce() = runBlocking {
+        val (one, two) = channels(A)
+        val sync = DeviceSync(container)
+        val backup = Backup(container)
+        content.toggleFavorite(one.key)
+        content.recordLive(two)
+        val copy = sync.export()
+        val saved = backup.create(PASSWORD)
+        assertEquals(listOf("Eins"), favorites())
+
+        val me = container.profiles.active.value
+        val other = container.profiles.add("Listentest", "🐱", kids = false)
+        assertTrue(container.profiles.switchTo(other))
+        assertEquals("anderes Profil: Favoriten", emptyList<String>(), favorites())
+        assertEquals("anderes Profil: Verlauf", emptyList<String>(), content.recentLive.first().map { it.key })
+        assertTrue(container.profiles.switchTo(me))
+        assertEquals("eigenes Profil: Favoriten", listOf("Eins"), favorites())
+        assertEquals("eigenes Profil: Verlauf", listOf(two.key), content.recentLive.first().map { it.key })
+        assertTrue(container.profiles.remove(other))
+
+        content.toggleFavorite(one.key)
+        content.clearHistory()
+        assertEquals(emptyList<String>(), favorites())
+        sync.import(copy)
+        assertEquals("Abgleich: Favoriten", listOf("Eins"), favorites())
+        assertEquals("Abgleich: Verlauf", listOf(two.key), content.recentLive.first().map { it.key })
+
+        content.toggleFavorite(one.key)
+        assertEquals(emptyList<String>(), favorites())
+        backup.restore(saved, PASSWORD)
+        assertEquals("Sicherung: Favoriten", listOf("Eins"), favorites())
+        content.toggleFavorite(one.key)
+        assertEquals(emptyList<String>(), favorites())
+    }
+
     @Test
     fun anOpenListFollows() = runBlocking {
         val seen = Channel<List<ChannelEntity>>(Channel.CONFLATED)
@@ -183,5 +222,6 @@ class FreshListsTest {
         const val FILMS = "Listentest Filme"
         const val OWN = "Listentest eigene"
         const val PIN = "4711"
+        const val PASSWORD = "Listentest"
     }
 }

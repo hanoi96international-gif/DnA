@@ -4,8 +4,9 @@
 set -x
 mkdir -p ci-keys
 runs=("1" "2 -e schwach 1" "3" "4 -e schwach 1")
+look=""
 if [ "$1" = suche ]; then
-  runs=()
+  runs=() look="-e nachsehen 1"
   for i in $(seq "$2" $(($2 + 11))); do [ $((i % 2)) = 0 ] && runs+=("$i -e schwach 1") || runs+=("$i"); done
 fi
 adb wait-for-device
@@ -34,6 +35,13 @@ adb logcat -d -v time > ci-keys/logcat_frueh.txt 2>&1 || true
 grep -E "AyuFrueh" ci-keys/logcat_frueh.txt | cut -c1-400
 grep -q "^OK (" ci-keys/frueh.txt || { echo "::error::Tasten gleich nach dem Start gehen ins Leere"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/frueh.txt | tail -40; status=1; }
 adb shell am force-stop de.ayutv
+# Live anhalten: Die Stelle bleibt stehen, weiter geht es genau dort (PausePositionTest).
+adb logcat -c
+timeout 600 adb shell am instrument -w -e class de.ayutv.PausePositionTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/pause.txt
+adb logcat -d -v time > ci-keys/logcat_pause.txt 2>&1 || true
+grep -E "AyuPause" ci-keys/logcat_pause.txt | grep -v " Pause: " | cut -c1-400
+grep -q "^OK (" ci-keys/pause.txt || { echo "::error::Die Stelle wandert in der Pause"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/pause.txt | tail -40; grep -E "AyuPause|DnaEngine" ci-keys/logcat_pause.txt | cut -c1-420 | tail -120; status=1; }
+adb shell am force-stop de.ayutv
 # Neue Seiten und Favoriten, während der TV-Guide eingelesen wird (ImportWaitTest).
 adb logcat -c
 timeout 600 adb shell am instrument -w -e class de.ayutv.ImportWaitTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/warten.txt
@@ -49,12 +57,14 @@ grep -E "AyuQuellen|EPG-Quelle" ci-keys/logcat_quellen.txt | cut -c1-900
 grep -q "^OK (" ci-keys/quellen.txt || { echo "::error::Sender bekommen ein falsches Programm"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/quellen.txt | tail -40; status=1; }
 adb shell am force-stop de.ayutv
 # Startseite: ▶ und OK auf „Start“ führen zum großen Vorschlag (StartPageTest). Ruhebildschirm: nur über den Menüs, nie hinter dem
-# Player (IdleScreenTest). Listen: nach jeder Änderung sofort der neue Stand, obwohl sie im Speicher bleiben (FreshListsTest).
+# Player (IdleScreenTest). Listen: nach jeder Änderung sofort der neue Stand, obwohl sie im Speicher bleiben (FreshListsTest). Textfelder:
+# Zurück und Enter beenden nur die Eingabe (TextFieldTest). Einstellungen: jede Seite, Playlists umbenennen und löschen (SettingsPagesTest),
+# Gruppen, Länder, TV-Guide zuordnen, Sprache und Profile (SubPagesTest).
 adb logcat -c
-timeout 480 adb shell am instrument -w -e class de.ayutv.StartPageTest,de.ayutv.FreshListsTest,de.ayutv.IdleScreenTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/ruhe.txt
+timeout 1200 adb shell am instrument -w -e class de.ayutv.StartPageTest,de.ayutv.FreshListsTest,de.ayutv.IdleScreenTest,de.ayutv.TextFieldTest,de.ayutv.SettingsPagesTest,de.ayutv.SubPagesTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/ruhe.txt
 adb logcat -d -v time > ci-keys/logcat_ruhe.txt 2>&1 || true
-grep -E "AyuStart|AyuRuhe|Seitenwechsel: Player schließt" ci-keys/logcat_ruhe.txt | cut -c1-300
-grep -q "^OK (" ci-keys/ruhe.txt || { echo "::error::Startseite, Listen oder Ruhebildschirm verhalten sich falsch"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/ruhe.txt | tail -40; status=1; }
+grep -E "AyuStart|AyuRuhe|AyuSeiten|Seitenwechsel: Player schließt" ci-keys/logcat_ruhe.txt | cut -c1-300
+grep -q "^OK (" ci-keys/ruhe.txt || { echo "::error::Startseite, Listen, Ruhebildschirm, Textfelder oder Einstellungen verhalten sich falsch"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/ruhe.txt | tail -40; status=1; }
 adb shell am force-stop de.ayutv
 # Zurück aus dem Player, während sich an seinem Fenster noch etwas ändert: Die App darf dabei nicht stehen bleiben (PlayerCloseTest).
 adb logcat -c
@@ -64,14 +74,15 @@ grep -E "AyuSchluss|dequeueBuffer failed" ci-keys/logcat_schluss.txt | cut -c1-5
 grep -q "^OK (" ci-keys/schluss.txt || { echo "::error::App steht beim Schließen des Players"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/schluss.txt | tail -40; status=1; }
 adb shell am force-stop de.ayutv
 fi
-# Bildausgabe mitschreiben: Steht sie, liest der Test dort den Grund ab (RandomKeysTest.lookAtDisplay).
+# Bildausgabe mitschreiben: Steht sie, steht der Grund in dieser Aufzeichnung. Beim Suchen liest ihn der Test auch gleich ab
+# (RandomKeysTest.lookAtDisplay).
 adb root > /dev/null 2>&1 && adb wait-for-device
 adb shell atrace --async_start -c -b 16384 gfx view
 # Jeder Lauf beginnt mit der App frisch gestartet, aber mit dem Stand (Einstellungen, Verlauf) des vorigen.
 for run in "${runs[@]}"; do
   seed=${run%% *}
   adb logcat -c
-  timeout 420 adb shell am instrument -w -e class de.ayutv.RandomKeysTest -e sekunden 180 -e seed $run de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > "ci-keys/lauf_$seed.txt"
+  timeout 420 adb shell am instrument -w -e class de.ayutv.RandomKeysTest -e sekunden 180 $look -e seed $run de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > "ci-keys/lauf_$seed.txt"
   adb logcat -d -v time > "ci-keys/logcat_$seed.txt" 2>&1 || true
   # Stand die Bildausgabe, die Aufzeichnung der letzten Sekunden gleich sichern: Sie läuft weiter und überschreibt sich.
   if grep -q "dequeueBuffer failed" "ci-keys/logcat_$seed.txt"; then

@@ -27,6 +27,43 @@ class RedactionTest {
         assertEquals("Archiv /timeshift/…", Redaction.apply("Archiv /timeshift/wer/geheim/30/2026-10-29:07-36/102.ts"))
     }
 
+    /** Eine Liste kann Hunderte Server nennen. Auch danach bleibt kein Name lesbar, und der eigene Anbieter heißt weiter so. */
+    @Test
+    fun hundredsOfServersMakeNoNameReadable() {
+        Redaction.name("anbieter.beispielserver.zz", "Anbieter 1")
+        repeat(1_000) { Redaction.saw("s$it.beispielserver.zz") }
+        Redaction.saw("spaet.beispielserver.zz")
+        val late = Redaction.apply("Ziel spaet.beispielserver.zz antwortet nicht")
+        assertTrue(late, late.matches(Regex("""Ziel Server \d+ antwortet nicht""")))
+        assertEquals("Ziel Anbieter 1 antwortet nicht", Redaction.apply("Ziel anbieter.beispielserver.zz antwortet nicht"))
+    }
+
+    /** Übersprungen wird nur, was nichts finden kann: Beide Wege ergeben für jeden Text dasselbe. */
+    @Test
+    fun skippingAPatternNeverChangesTheResult() {
+        val parts = listOf(
+            "http://", "https://", "socks5://", "://", "/", "//", ":", "::", "=", " = ", ": ", ".", "..", "-", "_", "@", "\"", "'", " ", "\n", ",", "&", "?", "…", "%wlan0",
+            "live", "movie", "/live/", "/movie/a/b/", "password", "Passwort", "PASS", "pwd", "username", "User", "token", "api_key", "apikey", "Key", "auth",
+            "Authorization", "monkey", "maxuser", "geheim", "a4", "2b", "b0", "c1", "fe80", "2001", "db8", "192.168.178.20", "203.0.113.9", "10", "255", "256", "1", "7",
+            "cdn.beispiel.xyz", "beispiel.tv", "laptop-vorname", "fritz.box", "host \"", "Heimnetz", "IP", "Gerät", "api.deepl.com", "de.ayutv.player", "ayu.apk",
+            "abcdefghijklmnopqrstuvwxyz", "0123456789", "ABCDEF", "ä", "ß", "\u00a0", "13:06:22", "50.0", "fps", "a4-2b-b0-c1-d2-e3", "a4:2b:b0:c1:d2:e3",
+        )
+        val random = java.util.Random(751)
+        var changed = 0
+        repeat(60_000) {
+            val text = (0..random.nextInt(9)).joinToString("") { parts[random.nextInt(parts.size)] }
+            val all = Redaction.hide(text, emptyList(), everything = true)
+            assertEquals(text, all, Redaction.apply(text))
+            if (all != text) changed++
+        }
+        // Sonst verglichen wir nur Texte, in denen es gar nichts zu verbergen gibt.
+        assertTrue("$changed", changed > 15_000)
+        // Bis 0.75.1 blieben diese beiden stehen: Ohne Punkt, Doppelpunkt und Schrägstrich wurde gar nicht erst gesucht.
+        assertEquals("WLAN Kennung verbunden", Redaction.apply("WLAN a4-2b-b0-c1-d2-e3 verbunden"))
+        Redaction.name("laptop-vorname", "Heimnetz")
+        assertEquals("Unable to resolve host \"Heimnetz\"", Redaction.apply("Unable to resolve host \"laptop-vorname\""))
+    }
+
     /** Geräte im Heimnetz heißen oft nach ihrem Besitzer. */
     @Test
     fun deviceNamesInTheHomeNetworkDisappear() {

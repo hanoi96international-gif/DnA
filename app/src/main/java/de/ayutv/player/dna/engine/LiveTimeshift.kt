@@ -213,7 +213,9 @@ class LiveTimeshift(
                         if (failures > 0 && clock() - connectedAt > STABLE_CONNECTION_MS) failures = 0
                     }
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Auch Errors: Der Wächter und der VPN-Notschalter trennen die Verbindung mitten im Lesen, Okio wirft dabei auf Android
+                // AssertionError – ungefangen beendete das die ganze App (siehe NetworkPrefetch).
                 if (closed) break
                 shortOnes = 0
                 val silent = e is java.net.SocketTimeoutException || (call != null && silentCall === call)

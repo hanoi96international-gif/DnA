@@ -540,7 +540,8 @@ object ProviderTls : Interceptor {
 
     private fun later(key: String) {
         if (client == null || !probing.add(key)) return
-        background.execute { try { probe(key) } finally { probing -= key } }
+        // Eine Probe nebenbei: Was dabei schiefgeht, darf die App nie beenden. Beim nächsten Abruf wird neu gefragt.
+        background.execute { try { runCatching { probe(key) } } finally { probing -= key } }
     }
 
     /** TLS auf den üblichen Ports, ohne Zugangsdaten und ohne die Adresse des Senders. [again]: auch wenn schon ein Port bekannt ist. */

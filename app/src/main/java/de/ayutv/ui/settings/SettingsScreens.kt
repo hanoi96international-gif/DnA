@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -74,6 +75,8 @@ import de.ayutv.data.net.ProviderTls
 import de.ayutv.ui.LocalContainer
 import de.ayutv.data.repo.PlaylistRepository
 import de.ayutv.ui.components.SectionTitle
+import de.ayutv.ui.components.Sections
+import de.ayutv.ui.components.section
 import de.ayutv.ui.components.SyncBanner
 import de.ayutv.ui.components.TvTextField
 import de.ayutv.ui.theme.AyuColors
@@ -279,7 +282,10 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
         // Neuer Bereich gleitet kurz von rechts herein (nur Verschieben der Ebene: auch auf dem Stick flüssig).
         val appear = remember { androidx.compose.animation.core.Animatable(1f) }
         LaunchedEffect(Unit) { appear.animateTo(0f, androidx.compose.animation.core.tween(170, easing = androidx.compose.animation.core.FastOutSlowInEasing)) }
+        val list = rememberLazyListState()
+        val sections = remember(list) { Sections(list, { openGroup }) { openGroup = it } }
         LazyColumn(
+            state = list,
             // Am Listenende nicht in die linke Spalte (würde den Bereich wechseln) oder die Seitenleiste springen.
             modifier = Modifier.weight(1f).fillMaxHeight().drillContent(drill).keepVerticalFocus().entersAtTop()
                 .graphicsLayer { translationX = appear.value * 40.dp.toPx() },
@@ -424,14 +430,14 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                             }
                         }
                     }
-                    item(key = "group-tech") {
+                    item(key = Sections.keyOf("tech")) {
                         SettingRow(
                             if (openGroup == "tech") "Technik  ▾" else "Technik  ›",
                             "Live-Format, Tonausgabe, User-Agent",
                             "Selten nötig: Live-Format (MPEG-TS/HLS), Tonausgabe (Dolby/DTS an Soundbar oder im Gerät) und User-Agent.",
-                        ) { openGroup = if (openGroup == "tech") null else "tech" }
+                        ) { sections.toggle("tech") }
                     }
-                    if (openGroup == "tech") {
+                    section(sections, "tech") {
                         item {
                             SettingRow(
                                 "Live-Format (Xtream)",
@@ -481,14 +487,14 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                             "Wird beim Einschalten zuerst gewählt. Jede andere Sprache geht im Film über ☰ → Andere Sprache.",
                         ) { pickingLanguage = true }
                     }
-                    item(key = "group-subLook") {
+                    item(key = Sections.keyOf("subLook")) {
                         SettingRow(
                             if (openGroup == "subLook") "Aussehen der Untertitel  ▾" else "Aussehen der Untertitel  ›",
                             "${settings.subtitleSize.label} · ${settings.subtitleColor.label}",
                             "Größe, Schriftfarbe, Hintergrund und Position.",
-                        ) { openGroup = if (openGroup == "subLook") null else "subLook" }
+                        ) { sections.toggle("subLook") }
                     }
-                    if (openGroup == "subLook") {
+                    section(sections, "subLook") {
                         item {
                             SettingRow("Größe", settings.subtitleSize.label, "Gut lesbar aus Sofa-Entfernung.") {
                                 update { it.copy(subtitleSize = it.subtitleSize.next()) }
@@ -511,14 +517,14 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                             }
                         }
                     }
-                    item(key = "group-opensubs") {
+                    item(key = Sections.keyOf("opensubs")) {
                         SettingRow(
                             if (openGroup == "opensubs") "Untertitel aus dem Internet  ▾" else "Untertitel aus dem Internet  ›",
                             onOff(settings.onlineSubtitles),
                             "OpenSubtitles: ein- und ausschalten, API-Key und Konto.",
-                        ) { openGroup = if (openGroup == "opensubs") null else "opensubs" }
+                        ) { sections.toggle("opensubs") }
                     }
-                    if (openGroup == "opensubs") {
+                    section(sections, "opensubs") {
                         item {
                             SettingRow(
                                 "Untertitel aus dem Internet",
@@ -543,14 +549,14 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                             }
                         }
                     }
-                    item(key = "group-translate") {
+                    item(key = Sections.keyOf("translate")) {
                         SettingRow(
                             if (openGroup == "translate") "Übersetzung  ▾" else "Übersetzung  ›",
                             settings.translationProvider.label,
                             "Womit übersetzt wird (DeepL oder auf dem Gerät), DeepL-Schlüssel, Vorübersetzen in der Ruhezeit und Sprachmodelle.",
-                        ) { openGroup = if (openGroup == "translate") null else "translate" }
+                        ) { sections.toggle("translate") }
                     }
-                    if (openGroup == "translate") {
+                    section(sections, "translate") {
                         item {
                             SettingRow(
                                 "Automatische Übersetzung",
@@ -681,14 +687,14 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                 "HD braucht sonst etwa 2–3 GB pro Stunde.",
                         ) { update { it.copy(dataSaver = !it.dataSaver) } }
                     }
-                    item(key = "group-dupes") {
+                    item(key = Sections.keyOf("dupes")) {
                         SettingRow(
                             if (openGroup == "dupes") "Doppelte Sender  ▾" else "Doppelte Sender  ›",
                             if (settings.mergeVariants) "zusammengefasst" else "alle einzeln",
                             "Zusammenfassen, beste Fassung, Mindestqualität, nicht laufende ausblenden und Sender-Check in der Ruhezeit.",
-                        ) { openGroup = if (openGroup == "dupes") null else "dupes" }
+                        ) { sections.toggle("dupes") }
                     }
-                    if (openGroup == "dupes") {
+                    section(sections, "dupes") {
                         item {
                             SettingRow(
                                 "Doppelte Sender zusammenfassen",
@@ -737,14 +743,14 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                             }
                         }
                     }
-                    item(key = "group-guide") {
+                    item(key = Sections.keyOf("guide")) {
                         SettingRow(
                             if (openGroup == "guide") "TV-Guide  ▾" else "TV-Guide  ›",
                             if (settings.showGuide) "im Menü" else "ausgeblendet",
                             "Quelle, Raster im Menü, Stichwort-Alarm, Uhrzeit und Zeitverschiebung.",
-                        ) { openGroup = if (openGroup == "guide") null else "guide" }
+                        ) { sections.toggle("guide") }
                     }
-                    if (openGroup == "guide") {
+                    section(sections, "guide") {
                         item {
                             SettingRow(
                                 "TV-Guide",
@@ -790,7 +796,7 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                 { words = it },
                                 "Stichwort-Alarm: Begriffe mit Komma, z. B. „Krimi, Finale“ (Erinnerung an jede neue Sendung damit)",
                                 imeAction = ImeAction.Done,
-                                onImeAction = {
+                                onEditEnd = {
                                     update { it.copy(alertKeywords = words.split(',').map(String::trim).filter { w -> w.length >= 3 }.toSet()) }
                                     container.scope.launch {
                                         delay(500)
@@ -841,14 +847,14 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                             }
                         }
                     }
-                    item(key = "group-look") {
+                    item(key = Sections.keyOf("look")) {
                         SettingRow(
                             if (openGroup == "look") "Aussehen  ▾" else "Aussehen  ›",
                             settings.uiTheme.label,
                             "Design, Akzentfarbe, ruhiger Hintergrund, flüssige Bedienung, Bildrand und Ruhebildschirm.",
-                        ) { openGroup = if (openGroup == "look") null else "look" }
+                        ) { sections.toggle("look") }
                     }
-                    if (openGroup == "look") {
+                    section(sections, "look") {
                         item {
                             SettingRow(
                                 "Design",
@@ -912,28 +918,28 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                             ) { update { it.copy(ambient = !it.ambient) } }
                         }
                     }
-                    item(key = "group-parental") {
+                    item(key = Sections.keyOf("parental")) {
                         SettingRow(
                             if (openGroup == "parental") "Kindersicherung  ▾" else "Kindersicherung  ›",
                             "",
                             "Gruppen mit PIN sperren.",
-                        ) { openGroup = if (openGroup == "parental") null else "parental" }
+                        ) { sections.toggle("parental") }
                     }
-                    if (openGroup == "parental") {
+                    section(sections, "parental") {
                         item { ParentalSettings() }
                     }
                 }
                 SettingsPage.DATA -> {
-                    item(key = "group-tunnel") {
+                    item(key = Sections.keyOf("tunnel")) {
                         val tunnel by de.ayutv.data.net.SecureTunnel.state.collectAsStateWithLifecycle()
                         val vpn by de.ayutv.data.net.DeviceVpn.active.collectAsStateWithLifecycle()
                         SettingRow(
                             if (openGroup == "tunnel") "VPN-Tunnel & Verschlüsselung  ▾" else "VPN-Tunnel & Verschlüsselung  ›",
                             if (vpn && tunnel == de.ayutv.data.net.SecureTunnel.State.OFF) "VPN läuft" else tunnel.label,
                             "Läuft ein VPN, was passiert, wenn es ausfällt, und ob dein Anbieter verschlüsselt sendet.",
-                        ) { openGroup = if (openGroup == "tunnel") null else "tunnel" }
+                        ) { sections.toggle("tunnel") }
                     }
-                    if (openGroup == "tunnel") {
+                    section(sections, "tunnel") {
                         item {
                             val vpn by de.ayutv.data.net.DeviceVpn.active.collectAsStateWithLifecycle()
                             val running = vpn && de.ayutv.data.net.DeviceVpn.foreign
@@ -960,15 +966,15 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                             ) { update { it.copy(onlyEncrypted = !it.onlyEncrypted) } }
                         }
                     }
-                    item(key = "group-proxy") {
+                    item(key = Sections.keyOf("proxy")) {
                         SettingRow(
                             if (openGroup == "proxy") "Proxy  ▾" else "Proxy  ›",
                             settings.proxyChoiceLabel,
                             "Eigene IP nur für DnA-TV, z. B. aus einem anderen Land: aus, nur Proxy 1, nur Proxy 2 oder beide hintereinander " +
                                 "(doppelter Schutz) – mit Art, Adresse, Anmeldung und ob Videos darüber laufen.",
-                        ) { openGroup = if (openGroup == "proxy") null else "proxy" }
+                        ) { sections.toggle("proxy") }
                     }
-                    if (openGroup == "proxy") {
+                    section(sections, "proxy") {
                         val proxyOn = settings.proxyMode != de.ayutv.data.net.ProxyMode.OFF
                         val route = settings.proxyRoute
                         fun updateProxy(change: (AppSettings) -> AppSettings) {
@@ -1115,14 +1121,14 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                 "Fehlerbericht und Fernbedienung zwischen Handy-App, Windows und Fire TV sind immer verschlüsselt.",
                         ) { update { it.copy(secureDns = !it.secureDns) } }
                     }
-                    item(key = "group-tests") {
+                    item(key = Sections.keyOf("tests")) {
                         SettingRow(
                             if (openGroup == "tests") "Prüfen & Testen  ▾" else "Prüfen & Testen  ›",
                             "",
                             "Gerät prüfen, Leitungs-Check, 4K-Test, Zugänge, DeepL, Übersetzer, Proxy, Speedtest, IP-Adresse und Testbilder.",
-                        ) { openGroup = if (openGroup == "tests") null else "tests" }
+                        ) { sections.toggle("tests") }
                     }
-                    if (openGroup == "tests") {
+                    section(sections, "tests") {
                         item {
                             // Alles Wichtige auf diesem Gerät in einer Minute gemessen.
                             var running by remember { mutableStateOf(false) }
@@ -1566,7 +1572,7 @@ private fun LanguageList(selected: String, onSelect: (String) -> Unit) {
     // Gleich bei der gewählten Sprache beginnen: Weiter unten in der Liste ist ihre Zeile sonst noch gar nicht da.
     val start = Languages.all.indexOfFirst { it.code == selected }
     LazyColumn(
-        state = androidx.compose.foundation.lazy.rememberLazyListState((start - 3).coerceAtLeast(0)),
+        state = rememberLazyListState((start - 3).coerceAtLeast(0)),
         modifier = Modifier.fillMaxSize().keepVerticalFocus(),
         contentPadding = PaddingValues(horizontal = 48.dp, vertical = 32.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1703,13 +1709,19 @@ private fun PlaylistRow(
     var renaming by remember { mutableStateOf(false) }
     var newName by remember(playlist.name) { mutableStateOf(playlist.name) }
     val nameField = remember { FocusRequester() }
+    val renameButton = remember { FocusRequester() }
+    var opened by remember { mutableStateOf(false) }
     LaunchedEffect(renaming) {
-        if (!renaming) return@LaunchedEffect
+        if (renaming) opened = true
+        if (!opened) return@LaunchedEffect
+        // Danach zurück auf „Umbenennen“: Das Feld samt „Speichern“, auf dem die Auswahl stand, ist dann weg.
+        val target = if (renaming) nameField else renameButton
         repeat(10) {
-            if (nameField.focusNow()) return@LaunchedEffect
+            if (target.focusNow()) return@LaunchedEffect
             delay(30)
         }
     }
+    BackHandler(enabled = renaming) { renaming = false }
     var more by remember(playlist.id) { mutableStateOf(false) }
     fun saveName() {
         val trimmed = newName.trim()
@@ -1772,7 +1784,9 @@ private fun PlaylistRow(
             if (missingGuide) OutlinedButton(onClick = onMapGuide) { Text("TV-Guide zuordnen") }
             val expanded = more || renaming || confirmingDelete
             if (expanded) {
-                OutlinedButton(onClick = { newName = playlist.name; renaming = !renaming }) { Text(if (renaming) "Abbrechen" else "Umbenennen") }
+                OutlinedButton(onClick = { newName = playlist.name; renaming = !renaming }, modifier = Modifier.focusRequester(renameButton)) {
+                    Text(if (renaming) "Abbrechen" else "Umbenennen")
+                }
                 OutlinedButton(
                     onClick = onDelete,
                     colors = if (confirmingDelete) ButtonDefaults.colors(containerColor = AyuColors.Live) else ButtonDefaults.colors(),
@@ -2042,7 +2056,7 @@ fun AddPlaylistScreen(onDone: () -> Unit, onCancel: (() -> Unit)?) {
         }
     }
 
-    LaunchedEffect(Unit) { runCatching { firstField.requestFocus() } }
+    LaunchedEffect(Unit) { firstField.focusNow() }
 }
 
 @Composable

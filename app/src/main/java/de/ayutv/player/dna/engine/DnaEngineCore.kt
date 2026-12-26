@@ -208,6 +208,9 @@ class DnaEngineCore(
     @Volatile var audioDecoderName: String? = null
         private set
 
+    /** Zeit des neuesten empfangenen Bildes, siehe [TimelineJump]. */
+    @Volatile private var newestVideoUs = Long.MIN_VALUE
+
     /** Bild aus (nur Ton und Untertitel, z. B. Mitlesen beim Übertragen): Bildproben werden verworfen. */
     @Volatile var videoEnabled = true
 
@@ -234,8 +237,7 @@ class DnaEngineCore(
 
     /** Wiedergabestelle, ohne die Tonausgabe zu fragen (für alle Threads, siehe [positionUs]). */
     private fun quietPositionUs(): Long =
-        (clock.recentUs(maxAgeMs = MAIN_CLOCK_MAX_AGE_MS, stopped = paused || buffering || catchUpHold)
-            ?: clock.lastKnownUs() ?: clock.withoutAudioUs()).coerceAtLeast(0)
+        (clock.recentUs() ?: clock.lastKnownUs() ?: clock.withoutAudioUs()).coerceAtLeast(0)
 
     /** Wie [bufferedUs], aber von jedem Thread ohne Abfrage der Tonausgabe (Aufzeichnung: lohnt sich das Warten auf den Sender?). */
     fun reserveUs(): Long {
@@ -290,6 +292,8 @@ class DnaEngineCore(
     /** Medienzeit des zuletzt gezeigten Bildes (Rundgang: passt sie nach dem Spulen zur Wiedergabestelle?). */
     @Volatile var shownUs = Long.MIN_VALUE; private set
     @Volatile var renderedFrames = 0
+    /** So viele Bilder gab der Decoder des Geräts heraus, gezeigt oder nicht (für den Rundgang: Was hätte er zeigen können?). */
+    @Volatile var decodedFrames = 0; private set
     /** Zuletzt gemessene Geschwindigkeit des Bild-Decoders in % der Echtzeit (100 = schafft den Strom). */
     @Volatile var decoderSpeedPercent = 100
         private set
@@ -389,6 +393,7 @@ class DnaEngineCore(
         textTracks = emptyList()
         droppedFrames = 0
         renderedFrames = 0
+        decodedFrames = 0
         dropLate = 0
         dropToKey = 0
         keyJumps = 0
@@ -442,6 +447,7 @@ class DnaEngineCore(
         inputEnded = false
         endedSent = false
         lastMediaUs = startUs
+        newestVideoUs = Long.MIN_VALUE
         clock.reset()
         videoFailures = 0
         videoCandidateIndex = 0
@@ -534,8 +540,20 @@ class DnaEngineCore(
     fun setPaused(paused: Boolean) {
         this.paused = paused
         applyClockPause()
-        currentAudioTrack?.let { runCatching { if (paused || buffering || catchUpHold) it.pause() else it.play() } }
+        currentAudioTrack?.let { steer(it) { this.paused || buffering || catchUpHold } }
         synchronized(lock) { lock.notifyAll() }
+    }
+
+    private val outputLock = Any()
+
+    /**
+     * Tonausgabe anhalten oder spielen lassen – die einzige Stelle dafür, unter einer Sperre: [held] wird erst darin gefragt. Der
+     * Ton-Thread prüfte „angehalten?“ sonst kurz bevor der Hauptthread anhielt und startete danach. Der Ton lief dann in der Pause
+     * weiter, bis sein Puffer leer war, und die Uhr mit ihm bis zum Ende der Pause: Weiter ging es nicht dort, wo angehalten wurde
+     * (gebremster Rundgang 26.12.).
+     */
+    private inline fun steer(track: AudioTrack, held: () -> Boolean) {
+        synchronized(outputLock) { runCatching { if (held()) track.pause() else track.play() } }
     }
 
     private fun setBuffering(value: Boolean) {
@@ -545,7 +563,7 @@ class DnaEngineCore(
         applyClockPause()
         // Puffern beginnt: ein laufender Halt zum Aufholen endet (das Puffern hält Uhr und Ton ohnehin an).
         if (value) catchUpHold = false
-        currentAudioTrack?.let { runCatching { if (paused || value || catchUpHold) it.pause() else it.play() } }
+        currentAudioTrack?.let { steer(it) { paused || buffering || catchUpHold } }
         listener.onBuffering(value)
     }
 
@@ -589,7 +607,7 @@ class DnaEngineCore(
         catchUpHold = true
         catchUpHoldSinceMs = now
         applyClockPause()
-        currentAudioTrack?.let { runCatching { it.pause() } }
+        currentAudioTrack?.let { steer(it) { paused || buffering || catchUpHold } }
         DnaLog.w(TAG, "Bild ${behindUs / 1000} ms hinter dem Ton – Ton kurz angehalten, bis das Bild aufgeholt hat")
         return true
     }
@@ -606,7 +624,7 @@ class DnaEngineCore(
         if (!catchUpHold) return
         catchUpHold = false
         applyClockPause()
-        currentAudioTrack?.let { runCatching { if (!paused && !buffering) it.play() } }
+        currentAudioTrack?.let { steer(it) { paused || buffering || catchUpHold } }
         DnaLog.i(TAG, "Bild hat aufgeholt nach ${SystemClock.elapsedRealtime() - catchUpHoldSinceMs} ms ($reason)")
     }
 
@@ -1332,7 +1350,10 @@ class DnaEngineCore(
         // Erst hier entscheidet sich, ob die Probe noch gilt: Bis hierher (Ton-Auswertung) vergehen Millisekunden.
         val mine = owned(gen) {
             val end = sample.timeUs + sample.durationUs
-            if (track.codec.kind == Kind.VIDEO) videoQueue.addLast(sample) else {
+            if (track.codec.kind == Kind.VIDEO) {
+                videoQueue.addLast(sample)
+                newestVideoUs = sample.timeUs
+            } else {
                 audioQueue.addLast(sample)
                 audioHeardUs = end
             }
@@ -1818,6 +1839,15 @@ class DnaEngineCore(
         private val spare = ArrayDeque<NativeVideo.Frame>()
         /** Von der Anzeige verworfene (zu späte) Bilder, noch nicht beim Sparen berücksichtigt. */
         private val lateAtDisplay = java.util.concurrent.atomic.AtomicInteger()
+        // Zeitsprung oder nur zu langsam? Je einmal für den Dekodier- und den Anzeige-Thread.
+        private val decodedJump = TimelineJump()
+        private val shownJump = TimelineJump()
+        /** Weit hinter der Uhr: beim Schlüsselbild weiter, das zu ihr passt (nur Dekodier-Thread, wie die beiden folgenden). */
+        private var farBehind = false
+        /** Dort ging es zuletzt weiter; ältere Bilder lösen keinen weiteren Sprung aus. */
+        private var landedUs = Long.MIN_VALUE
+        private var lateKeptMs = 0L
+        @Volatile private var lastShownMs = 0L
         /** Bilder als 10-Bit-Halbfließkomma für die HDR-Anzeige? null = noch nicht entschieden (erstes Bild). */
         @Volatile private var halfOut: Boolean? = null
         /**
@@ -1881,6 +1911,13 @@ class DnaEngineCore(
                         take(pts)
                         continue
                     }
+                    if (farBehind) {
+                        farBehind = false
+                        if (skipToClock()) {
+                            pending = null
+                            needKey = true
+                        }
+                    }
                     val sample = pending ?: synchronized(lock) {
                         videoQueue.takeIf { gen == generation }?.removeFirstOrNull()?.also { queuedBytes -= it.data.size; lock.notifyAll() }
                             ?: run { lock.wait(10); null }
@@ -1906,7 +1943,8 @@ class DnaEngineCore(
                 }
             } catch (e: InterruptedException) {
                 // beendet
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Auch Errors: Reicht der Speicher für ein Bild nicht, endet nur dieser Decoder, nicht die App.
                 DnaLog.w(TAG, "FFmpeg-Software: ${e.javaClass.simpleName} ${e.message}")
                 if (alive()) listener.onError("Software-Decoder gestört (${e.javaClass.simpleName})", fatal = true)
             } finally {
@@ -1914,6 +1952,33 @@ class DnaEngineCore(
                 synchronized(frameLock) { frameLock.notifyAll() }
                 decoder.release()
             }
+        }
+
+        /**
+         * Auslassen bis zu dem Schlüsselbild im Vorrat, das zur Uhr passt: Reicht auch das Sparen nicht, wird der Rückstand sonst nie
+         * kleiner und das Bild bliebe stehen. true = es geht dort weiter.
+         */
+        private fun skipToClock(): Boolean {
+            val now = clock.nowUs()
+            var skipped = 0
+            synchronized(lock) {
+                if (gen != generation) return false
+                val target = KeyTarget.pick(videoQueue.asSequence().filter { it.keyframe }.map { it.timeUs }, now, SKIP_AHEAD_US, CATCH_UP_US)
+                // Liegt das nächste noch weit voraus, stünde das Bild bis dahin: lieber späte Bilder zeigen.
+                if (target == Long.MIN_VALUE || target - now > KeyTarget.MAX_WAIT_US) return false
+                while (videoQueue.isNotEmpty() && !(videoQueue.first().keyframe && videoQueue.first().timeUs >= target)) {
+                    queuedBytes -= videoQueue.removeFirst().data.size
+                    skipped++
+                }
+                landedUs = target
+                lock.notifyAll()
+            }
+            if (skipped == 0) return false
+            decoder.flush()
+            droppedFrames += skipped
+            dropToKey += skipped
+            DnaLog.w(TAG, "FFmpeg-Software: weit hinter der Uhr – weiter ab dem Schlüsselbild bei ${landedUs / 1000} ms (Uhr ${now / 1000} ms, $skipped ausgelassen)")
+            return true
         }
 
         /** Fertiges Bild übernehmen: zu spät gleich verwerfen (spart das Umrechnen), sonst umrechnen in den Vorrat. */
@@ -1924,14 +1989,21 @@ class DnaEngineCore(
             }
             if (firstFrameShown && clock.started) {
                 val earlyUs = ((ptsUs - clock.nowUs() - avSyncUs) / playSpeed).toLong()
-                // Weit daneben (Sprung im Live-Strom) entscheidet die Anzeige (stellt die Uhr neu).
-                if (earlyUs < -LATE_US && !(live && kotlin.math.abs(earlyUs) > JUMP_US)) {
-                    decoder.drop()
-                    droppedFrames++
-                    dropLate++
-                    noteLateDrop(-earlyUs)
+                // Sprung im Live-Strom: Die Anzeige stellt die Uhr neu.
+                val jumped = live && decodedJump.check(ptsUs, earlyUs, newestVideoUs, clock.followsAudio)
+                if (earlyUs < -LATE_US && !jumped) {
+                    if (earlyUs < -CATCH_UP_US && ptsUs >= landedUs) farBehind = true
                     noteLate(1)
-                    return
+                    // Ab und zu trotzdem eins: lieber ein spätes Bild als ein stehendes.
+                    val nowMs = SystemClock.elapsedRealtime()
+                    if (nowMs - lateKeptMs < SOFT_LATE_SHOW_MS) {
+                        decoder.drop()
+                        droppedFrames++
+                        dropLate++
+                        noteLateDrop(-earlyUs)
+                        return
+                    }
+                    lateKeptMs = nowMs
                 }
             }
             // Vorrat voll: warten (der Decoder ist voraus – genau richtig).
@@ -2048,14 +2120,14 @@ class DnaEngineCore(
                 }
             } catch (e: InterruptedException) {
                 // beendet
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 DnaLog.w(TAG, "FFmpeg-Software (Anzeige): ${e.javaClass.simpleName} ${e.message}")
                 if (alive()) listener.onError("Software-Decoder gestört (${e.javaClass.simpleName})", fatal = true)
             } finally {
                 released = true
                 synchronized(lock) { lock.notifyAll() }
                 synchronized(frameLock) { frameLock.notifyAll() }
-                renderer?.release()
+                runCatching { renderer?.release() }
             }
         }
 
@@ -2068,11 +2140,12 @@ class DnaEngineCore(
             while (alive() && firstFrameShown && (paused || buffering)) Thread.sleep(20)
             if (!alive()) return
             var earlyUs = ((ptsUs - clock.nowUs() - avSyncUs) / playSpeed).toLong()
-            if (live && kotlin.math.abs(earlyUs) > JUMP_US) {
+            if (live && shownJump.check(ptsUs, earlyUs, newestVideoUs, clock.followsAudio)) {
+                DnaLog.i(TAG, "FFmpeg-Software: Zeitsprung im Strom (${earlyUs / 1000} ms neben der Uhr) – Uhr neu ab diesem Bild")
                 if (!owned(gen) { clock.reset(); clock.startFromVideo(ptsUs, hasAudio = audioPlayable) }) return
                 earlyUs = 0
             }
-            if (firstFrameShown && earlyUs < -LATE_US) {
+            if (firstFrameShown && earlyUs < -LATE_US && SystemClock.elapsedRealtime() - lastShownMs < MIN_FRAME_GAP_NS / 1_000_000) {
                 droppedFrames++
                 dropLate++
                 noteLateDrop(-earlyUs)
@@ -2087,6 +2160,7 @@ class DnaEngineCore(
             }
             if (!alive()) return
             renderer.draw(frame, System.nanoTime() + earlyUs.coerceAtLeast(0) * 1000)
+            lastShownMs = SystemClock.elapsedRealtime()
             renderedFrames++
             shownUs = ptsUs
             if (!firstFrameShown) {
@@ -2136,12 +2210,16 @@ class DnaEngineCore(
         private var leadingDropped = 0
         /** Seit dem letzten Einstieg verworfene Vorlauf-Bilder; höchstens [MAX_LEADING_FRAMES] (Zeitsprung im Strom). */
         private var leadingRun = 0
+        /** Späteste Zeit, die bisher in den Decoder ging, und ihr Stand beim letzten Sprung: Bis dahin sind alle Ausgaben heil. */
+        private var fedUntilUs = Long.MIN_VALUE
+        private var intactUntilUs = Long.MIN_VALUE
         /** Weit hinter der Uhr: Eingaben bis zum Schlüsselbild [skipTargetUs] auslassen (Decoder holt auf). */
         private var skipToKey = false
         /** Ziel des Sprungs (siehe [keyframeTarget]). */
         private var skipTargetUs = Long.MIN_VALUE
         /** Schlüsselbild, bei dem der letzte Sprung landete: Ausgaben davor lagen schon vor dem Sprung im Decoder. */
         private var skipLandedUs = Long.MIN_VALUE
+        private val timelineJump = TimelineJump()
         private var skipPrevUs = Long.MIN_VALUE
         private var lastRenderNs = 0L
         /**
@@ -2567,6 +2645,7 @@ class DnaEngineCore(
                     skipLandedUs = sample.timeUs
                     leadingBeforeUs = sample.timeUs
                     leadingRun = 0
+                    intactUntilUs = fedUntilUs
                 }
                 // Nur so viele, wie nötig (siehe HurryPacer): jedes Bild zählt, nur Bilder ohne Bezug fallen weg. Halbbilder nur
                 // als Paar: das zweite genau dann, wenn schon das erste wegfiel.
@@ -2619,6 +2698,8 @@ class DnaEngineCore(
                 codec.queueInputBuffer(index, 0, data.size, sample.timeUs, if (sample.keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
                 inputsQueued++
                 windowIn++
+                // Springt die Zeit im Strom zurück, zählt ab hier die neue.
+                fedUntilUs = if (sample.timeUs < fedUntilUs && fedUntilUs - sample.timeUs > JUMP_US) sample.timeUs else maxOf(fedUntilUs, sample.timeUs)
                 interlace?.input(field = part != FieldPairs.Part.WHOLE)
                 if (firstFrameShown || live || fedBeforeFirstFrame.size >= MAX_GIVE_BACK) {
                     fedBeforeFirstFrame.clear()
@@ -2653,6 +2734,7 @@ class DnaEngineCore(
                     codec.releaseOutputBuffer(index, false)
                     return
                 }
+                decodedFrames++
             }
             noteDecodeSpeed(ptsUs)
             if (ptsUs < seekTargetUs - 1_000) {
@@ -2660,11 +2742,11 @@ class DnaEngineCore(
                 codec.releaseOutputBuffer(index, false)
                 return
             }
-            if (first && leadingBeforeUs != Long.MIN_VALUE) {
+            if (first && leadingBeforeUs != Long.MIN_VALUE && ptsUs > intactUntilUs) {
                 // Mehr als ein paar Vorlauf-Bilder gibt es nicht: Kommen weiter frühere Zeiten, sprang die Zeit im Strom.
                 if (ptsUs < leadingBeforeUs && ++leadingRun <= MAX_LEADING_FRAMES) {
                     // Vorlauf-Bild vor dem Einstiegs-Schlüsselbild (siehe leadingBeforeUs): ohne Bezug, Blöcke – nicht zeigen.
-                    // Bei Sprüngen liegen hier auch Bilder von vor dem Sprung: die sind ohnehin zu spät.
+                    // Bilder von vor dem Sprung (bis intactUntilUs) gehören nicht dazu, die sind heil.
                     if (leadingDropped++ == 0) DnaLog.i(TAG, "$name: Vorlauf-Bilder vor dem Schlüsselbild verworfen (Einstieg ohne IDR – sonst grüne/graue Blöcke)")
                     if (firstFrameShown) {
                         droppedFrames++
@@ -2684,8 +2766,9 @@ class DnaEngineCore(
             }
             val clockUs = clock.nowUs()
             val earlyUs = ((ptsUs - clockUs - avSyncUs) / playSpeed).toLong()
-            if (live && kotlin.math.abs(earlyUs) > JUMP_US) {
+            if (live && timelineJump.check(ptsUs, earlyUs, newestVideoUs, clock.followsAudio)) {
                 // Zeitsprung im Bild (Live): Uhr neu ab diesem Bild.
+                DnaLog.i(TAG, "Bild: Zeitsprung im Strom (${earlyUs / 1000} ms neben der Uhr) – Uhr neu ab diesem Bild")
                 if (!owned(gen) { clock.reset(); clock.startFromVideo(ptsUs, hasAudio = audioPlayable) }) return
                 skipLandedUs = Long.MIN_VALUE
                 lastOutNs = 0L
@@ -2703,7 +2786,8 @@ class DnaEngineCore(
             if (first) noteOutput(clockUs, nowNs)
             // Anhaltend zu spät (über LATE_US, länger als eine Sekunde) oder weit zurück: Ton kurz anhalten statt Bilder
             // zu verwerfen (siehe startCatchUpHold). Gilt nicht im Tunneling (dort gleicht das Gerät selbst ab).
-            if (firstFrameShown && !tunneled) {
+            // Und nicht für Bilder von vor dem letzten Sprung: Dahinter kommt schon das passende.
+            if (firstFrameShown && !tunneled && ptsUs >= skipLandedUs) {
                 // Anhaltend zu spät mit Hysterese (siehe LateWatch): Schwankt der Rückstand um LATE_US, läuft die Frist
                 // trotzdem ab – früher begann sie bei jedem Bild knapp unter der Grenze von vorn, der Halt kam nie.
                 val sustainedLate = lateWatch.update(earlyUs, nowNs)
@@ -2770,27 +2854,22 @@ class DnaEngineCore(
                     renderedFrames++
                     shownUs = ptsUs
                 }
-                // Weit zurück, aber noch aus der Zeit vor dem letzten Sprung (lag schon im Decoder): verwerfen, ohne noch
+                // Weit zurück, aber noch aus der Zeit vor dem letzten Sprung (lag schon im Decoder): spät zeigen, ohne noch
                 // einmal zu springen. Früher löste jedes dieser Bilder einen weiteren Sprung aus, jeder um ein Schlüsselbild
                 // weiter – Rundgang 03.12.: 600 ms zurück, vier Sprünge in 130 ms, Bild landete Sekunden vor der Uhr und
                 // stand (39 von 250 Bildern gezeigt, 196 übersprungen).
-                firstFrameShown && earlyUs < -CATCH_UP_US && (skipToKey || ptsUs < skipLandedUs) -> {
-                    droppedFrames++
-                    dropToKey++
-                    skippedToKey++
-                    codec.releaseOutputBuffer(index, false)
-                }
+                firstFrameShown && earlyUs < -CATCH_UP_US && (skipToKey || ptsUs < skipLandedUs) -> showLate(index, ptsUs, nowNs)
                 // Weit zurück (Decoder schafft das Tempo nicht): zum Schlüsselbild springen, das zur Uhr passt, falls
                 // eins im Vorrat liegt – sonst wird der Rückstand nie kleiner.
                 firstFrameShown && earlyUs < -CATCH_UP_US && keyframeQueued() &&
                     (!hurryInput || System.nanoTime() - hurrySinceNs > HURRY_BEFORE_SKIP_NS) -> {
-                    droppedFrames++
-                    dropToKey++
                     keyJumps++
-                    skippedToKey++
                     val now = clock.nowUs()
                     val reserveUs = synchronized(lock) { videoQueue.lastOrNull()?.let { it.timeUs - now } ?: 0L }
                     if (jumpLoop.jumped(SystemClock.elapsedRealtime(), reserveUs)) {
+                        droppedFrames++
+                        dropToKey++
+                        skippedToKey++
                         codec.releaseOutputBuffer(index, false)
                         restartAtClock("${JumpLoop.JUMPS} Sprünge zum Schlüsselbild in ${JumpLoop.WINDOW_MS / 1000} s trotz ${reserveUs / 1000} ms Vorrat")
                         return
@@ -2801,7 +2880,7 @@ class DnaEngineCore(
                     DnaLog.w(TAG, "Bild ${-earlyUs / 1000} ms hinter der Uhr – weiter ab $target " +
                         "(Bild ${ptsUs / 1000} ms, Uhr ${now / 1000} ms, ${synchronized(lock) { videoQueue.size }} Bilder im Vorrat)")
                     skipToKey = true
-                    codec.releaseOutputBuffer(index, false)
+                    showLate(index, ptsUs, nowNs)
                 }
                 // Zu spät, aber gerade erst ein Bild gezeigt: verwerfen. Sonst lieber spät zeigen als stehen bleiben.
                 // (0.61.26 zeigte bei „langsamem“ Decoder Bilder bis 0,3 s zu spät: Der Fire-TV-Decoder lieferte zeitweise
@@ -2845,6 +2924,28 @@ class DnaEngineCore(
                     }
                 }
             }
+        }
+
+        /**
+         * Bild weit hinter der Uhr, während es zum Schlüsselbild geht: trotzdem zeigen, solange nichts Besseres da ist. Verworfen spart
+         * es dem Decoder nichts, und das Bild steht. Auf einem langsamen Gerät (Rundgang 26.12.: 9 Bilder/s aus dem Decoder) lagen bei
+         * jedem Sprung rund zehn fertige Bilder im Decoder, also eine Sekunde: Zu sehen war fast nur noch eins je Sprung, 25 in fünf
+         * Sekunden. Kommen sie dicht hintereinander (der Decoder stockte nur kurz), bleibt es bei einzelnen – kein Zeitraffer.
+         */
+        private fun showLate(index: Int, ptsUs: Long, nowNs: Long) {
+            if (nowNs - lastRenderNs < LATE_SHOW_GAP_NS) {
+                droppedFrames++
+                dropToKey++
+                skippedToKey++
+                codec.releaseOutputBuffer(index, false)
+                return
+            }
+            deinterlacer?.expect(ptsUs, nowNs, pictureIntervalUs)
+            codec.releaseOutputBuffer(index, true)
+            noteFrameRate(ptsUs)
+            lastRenderNs = nowNs
+            renderedFrames++
+            shownUs = ptsUs
         }
 
         /** Abstand der Bilder aus dem Decoder (µs), für die Umrechnung der Halbbilder. */
@@ -3437,8 +3538,9 @@ class DnaEngineCore(
          * gestartet): Der Start zählt, sobald der Ton tatsächlich schreibt.
          */
         fun ensurePlaying(t: AudioTrack) {
-            if (paused || (buffering && started) || (catchUpHold && started)) return
-            if (t.playState != AudioTrack.PLAYSTATE_PLAYING) runCatching { t.play() }
+            fun held() = paused || (buffering && started) || (catchUpHold && started)
+            if (held()) return
+            if (t.playState != AudioTrack.PLAYSTATE_PLAYING) steer(t) { held() }
             if (playingSinceMs == 0L) playingSinceMs = SystemClock.elapsedRealtime()
             if (!started) {
                 started = true
@@ -3487,7 +3589,8 @@ class DnaEngineCore(
             if (firstPtsUs == Long.MIN_VALUE) {
                 firstPtsUs = ptsUs
                 drift.start(ptsUs, rate)
-                val audioClock = AudioClock(t, rate, firstPtsUs, reused = t === reusedTrack)
+                val before = audioWrittenFrames
+                val audioClock = AudioClock(t, rate, firstPtsUs, reused = t === reusedTrack, written = { if (measured) audioWrittenFrames - before else -1 })
                 if (!owned(gen) { clock.audio = audioClock; clock.startFromAudio(firstPtsUs) }) return
             }
             // Angehalten oder Vorrat leer: nicht weiter schreiben (AudioTrack ist pausiert).
@@ -4059,7 +4162,18 @@ class DnaEngineCore(
     // ================================================================ Uhr
 
     /** Medienzeit aus dem Ton (was der Lautsprecher gerade spielt). Wirft nie. */
-    private class AudioClock(private val track: AudioTrack, private val rate: Int, private val firstPtsUs: Long, private val reused: Boolean = false) {
+    private class AudioClock(
+        private val track: AudioTrack, private val rate: Int, private val firstPtsUs: Long, private val reused: Boolean,
+        /** Seit [firstPtsUs] geschriebene Proben, -1 = unbekannt (Durchreichen). */
+        private val written: () -> Long,
+    ) {
+        /** Siehe [AudioClockCheck]; [atUs] = gemeldete Stelle. */
+        fun believable(ratio: Double, atUs: Long): Boolean {
+            val frames = written()
+            val unplayedUs = if (frames >= 0) firstPtsUs + frames * 1_000_000L / rate - atUs else null
+            return AudioClockCheck.believable(ratio, unplayedUs, runCatching { track.bufferSizeInFrames }.getOrDefault(0) * 1_000_000L / rate)
+        }
+
         private val stamp = AudioTimestamp()
         fun nowUs(speed: Float): Long? = try {
             setSpeedHint(speed)
@@ -4075,8 +4189,10 @@ class DnaEngineCore(
         private var lastPollNanos = 0L
         // Anhalten/Weiter: angehalten an der Stelle, an der der Ton weiterspielen wird (siehe AudioPause); bis ein frischer
         // Zeitstempel kommt, von dort weiterzählen.
-        private var wasPaused = false
         private val pause = AudioPause().apply { preset(outputDrainUs[track.audioFormat] ?: emptyList()) }
+
+        /** Die Engine hält an bzw. spielt weiter (ohne Sperre und ohne Systemaufruf, vom Hauptthread). */
+        fun setHeld(held: Boolean, nowNanos: Long) = if (held) pause.hold(nowNanos) else pause.release(nowNanos)
 
         private fun underruns(): Int =
             if (android.os.Build.VERSION.SDK_INT >= 24) runCatching { track.underrunCount }.getOrDefault(-1) else -1
@@ -4091,19 +4207,11 @@ class DnaEngineCore(
             if (rate <= 0) return null
             val now = System.nanoTime()
             val playing = track.playState == AudioTrack.PLAYSTATE_PLAYING
-            if (!playing) {
-                if (!wasPaused) {
-                    wasPaused = true
-                    // Stelle beim Anhalten: so weit, wie die Uhr eben lief (hochgerechnet; gerade erst weiter und noch ohne
-                    // frischen Zeitstempel: der fortgezählte Wert). Früher der letzte Zeitstempel ohne die Zeit seitdem – die
-                    // Uhr stand ein Stück vor der Stelle, an der der Ton angehalten wurde.
-                    pause.pause(pause.bridgeUs(now, speed) ?: current(now, playing = true), now)
-                }
+            // Stelle beim Anhalten: so weit, wie die Uhr da lief (hochgerechnet; gerade erst weiter und noch ohne frischen
+            // Zeitstempel: der fortgezählte Wert). Früher der letzte Zeitstempel ohne die Zeit seitdem – die Uhr stand ein
+            // Stück vor der Stelle, an der der Ton angehalten wurde.
+            if (!pause.follow(playing, now, speed, ::underruns) { at -> current(at, playing = true) }) {
                 return pause.pausedUs { current(now, playing = false) }
-            }
-            if (wasPaused) {
-                wasPaused = false
-                pause.resume(now, underruns())
             }
             if (!hadStamp || now - lastPollNanos >= 10_000_000L) {
                 lastPollNanos = now
@@ -4162,11 +4270,10 @@ class DnaEngineCore(
                     // Tonweg gelöst (Wechsel des Decoders, neue Tonausgabe, Ton aufgegeben): ohne Ton nahtlos von der
                     // letzten Stelle weiterzählen. Sonst fiel die Uhr auf ihren Anker vom Start des Stroms zurück – lief
                     // der Ton bis dahin langsam, sprang sie um die ganze Abweichung nach vorn.
-                    val last = lastUs
-                    if (detached && started && last != Long.MIN_VALUE) {
-                        val stopped = pausedAt > 0
-                        anchorUs = last + if (!stopped && lastRunning) ((System.nanoTime() - lastNanos) / 1000 * lastSpeed).toLong() else 0L
-                        anchorRealtime = if (stopped) pausedAt else realtimeUs()
+                    val here = last.at(System.nanoTime())
+                    if (detached && started && here != null) {
+                        anchorUs = here
+                        anchorRealtime = if (pausedAt > 0) pausedAt else realtimeUs()
                     }
                     checkAudioUs = Long.MIN_VALUE
                     audioDistrusted = false
@@ -4190,21 +4297,23 @@ class DnaEngineCore(
         @Volatile var epoch = 0
         private var anchorUs = 0L
         private var anchorRealtime = 0L
-        private var pausedAt = 0L
+        @Volatile private var pausedAt = 0L
         @Volatile private var speed = 1f
+        /** Zuletzt berechnete Uhrzeit (die Bild-/Ton-Threads fragen ständig): für den Hauptthread, ohne Sperre und ohne Systemaufruf. */
+        private val last = LastPosition()
 
         @Synchronized fun reset() {
             epoch++
             started = false
             firstUs = Long.MIN_VALUE
             audio = null
-            lastUs = Long.MIN_VALUE
+            last.clear()
         }
 
         private fun realtimeUs() = SystemClock.elapsedRealtimeNanos() / 1000
 
         @Synchronized fun startFromVideo(ptsUs: Long, hasAudio: Boolean) {
-            lastUs = Long.MIN_VALUE
+            last.clear()
             if (started) return
             // Mit Ton etwas Vorlauf lassen, bis der Ton anläuft.
             anchorUs = ptsUs - if (hasAudio) 150_000 else 0
@@ -4215,7 +4324,7 @@ class DnaEngineCore(
         }
 
         @Synchronized fun startFromAudio(ptsUs: Long) {
-            lastUs = Long.MIN_VALUE
+            last.clear()
             if (started) return
             anchorUs = ptsUs
             anchorRealtime = realtimeUs()
@@ -4228,12 +4337,18 @@ class DnaEngineCore(
             checkAudioUs = Long.MIN_VALUE
             smoothUs = Long.MIN_VALUE
             val now = realtimeUs()
+            val nanos = System.nanoTime()
             if (paused) {
-                if (pausedAt == 0L) pausedAt = now
+                if (pausedAt == 0L) {
+                    pausedAt = now
+                    last.stop(nanos, MAIN_CLOCK_MAX_AGE_NS)
+                }
             } else if (pausedAt > 0) {
                 anchorRealtime += now - pausedAt
                 pausedAt = 0
+                last.go(nanos)
             }
+            audio?.setHeld(paused, nanos)
         }
 
         @Synchronized fun setSpeed(s: Float) {
@@ -4247,15 +4362,11 @@ class DnaEngineCore(
 
         fun nowUs(): Long {
             val before = epoch
+            val pausedBefore = pausedAt
             val us = computeNowUs()
             synchronized(this) {
-                // Dazwischen neu angefangen (gespult): Der Wert gehört noch zur alten Stelle.
-                if (before == epoch) {
-                    lastUs = us
-                    lastNanos = System.nanoTime()
-                    lastRunning = pausedAt == 0L
-                    lastSpeed = speed
-                }
+                // Dazwischen neu angefangen (gespult) oder angehalten: Der Wert gehört noch zu vorher.
+                if (before == epoch && pausedBefore == pausedAt) last.note(us, System.nanoTime(), running = pausedAt == 0L, speed = speed)
             }
             return us
         }
@@ -4270,15 +4381,8 @@ class DnaEngineCore(
             return anchorUs + ((now - anchorRealtime) * speed).toLong()
         }
 
-        // Zuletzt berechnete Uhrzeit (die Bild-/Ton-Threads fragen ständig): für den Hauptthread, ohne Sperre und ohne
-        // Systemaufruf an die Tonausgabe.
-        @Volatile private var lastUs = Long.MIN_VALUE
-        @Volatile private var lastNanos = 0L
-        @Volatile private var lastRunning = false
-        @Volatile private var lastSpeed = 1f
-
         /** Letzter berechneter Wert ohne Weiterrechnen (null = noch keiner). */
-        fun lastKnownUs(): Long? = lastUs.takeIf { it != Long.MIN_VALUE }
+        fun lastKnownUs(): Long? = last.known()
 
         /** Uhr aus dem Anker, ohne die Tonausgabe zu fragen (Hauptthread, solange noch kein Wert berechnet ist). */
         @Synchronized fun withoutAudioUs(): Long {
@@ -4286,16 +4390,8 @@ class DnaEngineCore(
             return anchorUs + ((now - anchorRealtime) * speed).toLong()
         }
 
-        /** Aus dem letzten Wert weitergerechnet; null, wenn er älter als [maxAgeMs] ist. */
-        fun recentUs(maxAgeMs: Long = 250, stopped: Boolean = false): Long? {
-            val us = lastUs
-            if (us == Long.MIN_VALUE) return null
-            // Uhr steht: Der letzte Wert stimmt, egal wie alt.
-            if (stopped) return us
-            val ageNs = System.nanoTime() - lastNanos
-            if (ageNs > maxAgeMs * 1_000_000) return null
-            return if (lastRunning) us + (ageNs / 1000 * lastSpeed).toLong() else us
-        }
+        /** Aus dem letzten Wert weitergerechnet (steht die Uhr: genau er); null, wenn er älter als [MAIN_CLOCK_MAX_AGE_NS] ist. */
+        fun recentUs(): Long? = last.at(System.nanoTime(), MAIN_CLOCK_MAX_AGE_NS)
 
         // Geglättete Ton-Uhr: läuft im Takt der echten Zeit und wird sanft an die Messwerte der Tonausgabe herangeführt.
         private var smoothUs = Long.MIN_VALUE
@@ -4339,8 +4435,7 @@ class DnaEngineCore(
             val elapsed = real - checkRealUs
             if (elapsed < CLOCK_CHECK_US) return
             val ratio = (audioUs - checkAudioUs).toDouble() / (elapsed * speed)
-            // Weit gefasst: kurze Aussetzer im Ton sollen nicht zählen, nur grundfalsche Einheiten (doppelt, vierfach …).
-            if (ratio in 0.6..1.6) {
+            if (source.believable(ratio, audioUs)) {
                 // Glaubwürdig, aber deutlich langsamer als die Zeit: Die Tonausgabe spielt so langsam (oder läuft immer
                 // wieder leer) – Bild und Uhr folgen ihr. Einmal ins Protokoll, damit ein „Zeitlupe“-Bericht erklärbar ist.
                 if (ratio < SLOW_AUDIO_RATIO && !slowAudioNoted) {
@@ -4380,7 +4475,7 @@ class DnaEngineCore(
         private const val DECODER_RETRY_MS = 600L
 
         /** Hauptthread: so alt darf der zuletzt berechnete Uhrwert sein, um ohne Abfrage der Tonausgabe weiterzurechnen. */
-        private const val MAIN_CLOCK_MAX_AGE_MS = 2_000L
+        private const val MAIN_CLOCK_MAX_AGE_NS = 2_000_000_000L
 
         /** Gesammelte Dekodierung für winzige Ton-Pakete (siehe gatherSmall). */
         private const val GATHER_US = 20_000L
@@ -4549,6 +4644,10 @@ class DnaEngineCore(
         private const val HURRY_RELAX_MS = 20_000L
         private const val HURRY_RELAX_MAX_MS = 160_000L
         private const val MIN_FRAME_GAP_NS = 100_000_000L
+        /** Auf dem Weg zum Schlüsselbild: Mindestabstand der noch gezeigten späten Bilder (siehe showLate). */
+        private const val LATE_SHOW_GAP_NS = 50_000_000L
+        /** Eigener Decoder kommt nicht nach: So oft wird trotzdem ein (spätes) Bild umgerechnet und gezeigt. */
+        private const val SOFT_LATE_SHOW_MS = 250L
         /** Zu späte Bilder mit mehr Abstand gelten als neuer Schub (für [dropDetail]). */
         private const val LATE_BURST_GAP_NS = 1_000_000_000L
         /** Takt auf dem Bild-Thread (siehe [watchVideoThread]) … */
@@ -4602,7 +4701,7 @@ class DnaEngineCore(
         /** Früher als das wird ein Bild zurückgehalten (sonst mit Zeitpunkt an die Bildfläche gegeben). */
         private const val HOLD_US = 80_000L
         /** Größer als das ist ein Zeitsprung (kein normales Vor- oder Nacheilen). */
-        private const val JUMP_US = 3_000_000L
+        private const val JUMP_US = TimelineJump.JUMP_US
         /** Höchstens so viele Proben für den nächsten Versuch aufheben (siehe giveBack). */
         private const val MAX_GIVE_BACK = 400
         /** So viele Bilder einer anderen Spur, bevor von einer leeren Bildspur gewechselt wird. */
@@ -4720,8 +4819,8 @@ class DnaEngineCore(
         /** Was der Receiver annimmt (mit Verfallszeit); erfährt vom [FrameRateMatcher][de.ayutv.player.FrameRateMatcher], wann HDMI umschaltet. */
         val receiver = ReceiverMemory()
 
-        /** Die letzten Meldungen der Engine (für den Fehlerbericht). */
-        fun journal(): List<String> = DnaLog.journal()
+        /** Die [last] letzten Meldungen der Engine (für den Fehlerbericht). */
+        fun journal(last: Int = Int.MAX_VALUE): List<String> = DnaLog.journal(last)
 
         /** Tunneling ist in dieser App-Sitzung schon gescheitert: nicht wieder versuchen. */
         @Volatile var tunnelBroken = false

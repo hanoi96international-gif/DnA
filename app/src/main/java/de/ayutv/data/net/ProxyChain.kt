@@ -453,32 +453,37 @@ object ProxyChain {
      * Daten in beide Richtungen durchreichen. Endet das Ziel, bekommt die App das Ende mitgeteilt (sie liest den Rest
      * noch); schließt die App oder bricht eine Seite ab, ist die Verbindung zu Ende.
      */
-    private fun pipe(client: Socket, upstream: Socket) {
+    internal fun pipe(client: Socket, upstream: Socket) {
         fun closeBoth() {
             runCatching { client.close() }
             runCatching { upstream.close() }
         }
         pool.execute {
-            copy(client.getInputStream(), upstream.getOutputStream())
+            copy(client, upstream)
             closeBoth()
         }
-        if (copy(upstream.getInputStream(), client.getOutputStream())) {
+        if (copy(upstream, client)) {
             runCatching { client.shutdownOutput() }
         } else {
             closeBoth()
         }
     }
 
-    /** true = sauberes Ende des Datenstroms, false = Abbruch. */
-    private fun copy(from: InputStream, to: OutputStream): Boolean = try {
+    /**
+     * true = sauberes Ende des Datenstroms, false = Abbruch. Fällt das VPN genau jetzt aus, sind die Verbindungen schon zu, bevor hier das
+     * erste Byte läuft: Dann scheitert bereits die Frage nach dem Datenstrom. Bis 0.75.1 beendete das die ganze App.
+     */
+    private fun copy(from: Socket, to: Socket): Boolean = try {
+        val input = from.getInputStream()
+        val output = to.getOutputStream()
         val buffer = ByteArray(64 * 1024)
         while (true) {
-            val n = from.read(buffer)
+            val n = input.read(buffer)
             if (n < 0) break
-            to.write(buffer, 0, n)
+            output.write(buffer, 0, n)
         }
         true
-    } catch (_: IOException) {
+    } catch (_: Exception) {
         false
     }
 

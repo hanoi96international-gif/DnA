@@ -1059,7 +1059,7 @@ class PlayerActivity : ComponentActivity() {
                 "Decoder ${it.decoderSpeedPercent} % Echtzeit, Display ${frameRateMatcher.currentRefreshRate()} Hz" +
                 (if (probeSummary.isNotEmpty()) " · Bild-Probe: $probeSummary" else "")
         }
-        val lines = listOfNotNull(picture) + de.ayutv.player.dna.engine.DnaEngineCore.journal().takeLast(BEACON_LINES)
+        val lines = listOfNotNull(picture) + de.ayutv.player.dna.engine.DnaEngineCore.journal(BEACON_LINES)
         val appContext = applicationContext
         val who: Any = this
         container.scope.launch(Dispatchers.IO) { de.ayutv.data.PlaybackBeacon.beat(appContext, who, title, lines) }
@@ -1160,7 +1160,7 @@ class PlayerActivity : ComponentActivity() {
         })
         // Das Engine-Protokoll geht mit dem Prozess verloren; die Ursache steht aber genau darin.
         val appContext = applicationContext
-        val lines = de.ayutv.player.dna.engine.DnaEngineCore.journal().takeLast(120)
+        val lines = de.ayutv.player.dna.engine.DnaEngineCore.journal(120)
         container.scope.launch(Dispatchers.IO) { de.ayutv.data.Diagnostics.saveDecoderHang(appContext, lines) }
         when (decision) {
             AppRestart.Decision.NOT_VISIBLE -> {
@@ -8109,7 +8109,7 @@ class PlayerActivity : ComponentActivity() {
                         (if (probeSummary.isNotEmpty()) " · Bild-Probe: $probeSummary" else "")
                 }) +
                 // Was die Engine selbst gemacht hat (Decoder, HEVC-Kopf, erstes Bild, Fehler, Neuverbinden).
-                listOf("Engine-Protokoll:") + de.ayutv.player.dna.engine.DnaEngineCore.journal().takeLast(190).map { "  $it" }
+                listOf("Engine-Protokoll:") + de.ayutv.player.dna.engine.DnaEngineCore.journal(190).map { "  $it" }
         val appContext = applicationContext
         container.scope.launch(Dispatchers.IO) { de.ayutv.data.Diagnostics.savePlayerSession(appContext, sessionTitle, sessionLines) }
         // Bild-in-Bild-Fenster geschlossen: Player beenden statt unsichtbar im Hintergrund zu bleiben.

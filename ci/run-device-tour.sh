@@ -168,6 +168,20 @@ for i in $(seq 1 30); do key KEYCODE_DPAD_DOWN; done
 for i in $(seq 1 8); do key KEYCODE_DPAD_RIGHT; done; sleep 1
 adb exec-out screencap -p > ci-out/release_guide.png
 adb shell dumpsys gfxinfo de.ayutv > ci-out/release_gfxinfo_guide.txt 2>&1 || true
+# Beliebige Tasten in der Release-APK: Die Testfassung ist genauso optimiert, behält aber wegen der Tests mehr Bausteine
+# (proguard-tests.pro). So kommen auch hier Sport, Filme, Suche, Einstellungen, Dialoge und die Menüs im Player dran. Immer dieselbe
+# Folge. Nicht „monkey“: Das drückt auch „Auflegen“, danach ist der Bildschirm aus und alles Weitere geht ins Leere.
+RANDOM=751
+KEYS=(DPAD_RIGHT DPAD_RIGHT DPAD_DOWN DPAD_DOWN DPAD_DOWN DPAD_LEFT DPAD_UP DPAD_CENTER DPAD_CENTER BACK MENU MEDIA_PLAY_PAUSE MEDIA_FAST_FORWARD)
+in_app() { adb shell dumpsys activity activities | grep -m1 ResumedActivity | grep -o "de.ayutv/[A-Za-z.]*"; }
+for i in $(seq 1 60); do
+  batch=(); for k in $(seq 1 25); do batch+=("${KEYS[RANDOM % ${#KEYS[@]}]}"); done
+  adb shell input keyevent "${batch[@]}"
+  in_app || { echo "verlassen"; adb shell am start -W -n de.ayutv/.MainActivity > /dev/null; }
+done > ci-out/release_tasten.txt 2>&1
+sort ci-out/release_tasten.txt | uniq -c
+adb exec-out screencap -p > ci-out/release_tasten.png
+adb logcat -d -v time ActivityManager:E '*:S' 2>/dev/null | grep "ANR in de.ayutv" > ci-out/release_haenger.txt || true
 adb logcat -d -v time AndroidRuntime:E '*:S' > ci-out/release_crash.txt 2>&1 || true
 # Job nur grün, wenn wirklich alles stimmt: jeder Abschnitt des Rundgangs bestanden und die
 # Release-APK ohne Absturz gestartet (vorher stand ein Fehler nur in results.txt).
@@ -189,6 +203,8 @@ grep -q "Neustart im Hintergrund" ci-out/update_compiled.txt && [ -n "$NEW_CODE_
   { echo "::error::Nach dem Übersetzen gilt der schnelle Code nicht beim nächsten Öffnen (siehe update_compiled.txt)"; status=1; }
 grep -q "^OK (" ci-out/update_status.txt || { echo "::error::Kurzbericht erkennt die Übersetzung nicht (siehe update_status.txt)"; status=1; }
 grep -q "FATAL EXCEPTION" ci-out/release_crash.txt && { echo "::error::Release-APK abgestürzt"; status=1; }
+[ ! -s ci-out/release_haenger.txt ] || { echo "::error::Release-APK antwortet nicht mehr auf Tasten"; cat ci-out/release_haenger.txt; status=1; }
+[ "$(grep -c "PlayerActivity" ci-out/release_tasten.txt)" -gt 0 ] && [ "$(grep -c "MainActivity" ci-out/release_tasten.txt)" -gt 0 ] || { echo "::error::Zufällige Tasten in der Release-APK kamen nicht in Menüs und Player an"; status=1; }
 [ ! -s ci-out/lesbar.txt ] || { echo "::error::Zugangsdaten oder Server stehen lesbar in Dateien der App (siehe lesbar.txt)"; cat ci-out/lesbar.txt; status=1; }
 [ ! -s ci-out/lesbar_protokoll.txt ] || { echo "::error::Zugangsdaten oder Server stehen im Protokoll (siehe lesbar_protokoll.txt)"; head -10 ci-out/lesbar_protokoll.txt; status=1; }
 grep -qE "FATAL EXCEPTION|Fatal signal" ci-out/release_play.txt && { echo "::error::Release-APK beim Abspielen abgestürzt"; status=1; }

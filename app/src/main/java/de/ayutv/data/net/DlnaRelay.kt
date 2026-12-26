@@ -202,7 +202,7 @@ class DlnaRelay(
         thread(isDaemon = true, name = "dlna-relay") {
             while (!closed) {
                 val socket = runCatching { server.accept() }.getOrNull() ?: break
-                thread(isDaemon = true, name = "dlna-relay-client") { serve(socket) }
+                thread(isDaemon = true, name = "dlna-relay-client") { runCatching { serve(socket) } }
             }
         }
     }
@@ -392,7 +392,8 @@ class DlnaRelay(
                         }
                     }
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Auch Errors: Wird die Verbindung beim Lesen von außen getrennt, wirft Okio auf Android AssertionError.
                 if (written == 0L && !stopped) {
                     failed = "Anbieter: ${e.javaClass.simpleName}"
                     lastError = failed
@@ -855,7 +856,14 @@ class DlnaRelay(
     private fun ensureFeeder() {
         synchronized(window) {
             if (feeder != null || closed) return
-            feeder = thread(isDaemon = true, name = "dlna-relay-live") { feedLoop() }
+            feeder = thread(isDaemon = true, name = "dlna-relay-live") {
+                // Endete die Schleife an einem beschädigten Strom, beendete das die App. Jetzt setzt sie mit einer Bruchstelle neu an.
+                while (!closed) runCatching { feedLoop() }.onFailure {
+                    lastError = "Strom gestört (${it.javaClass.simpleName})"
+                    synchronized(window) { pendingDiscontinuity = true }
+                    runCatching { Thread.sleep(1_000) }
+                }
+            }
         }
     }
 

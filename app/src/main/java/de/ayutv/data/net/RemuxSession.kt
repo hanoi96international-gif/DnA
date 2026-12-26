@@ -136,7 +136,11 @@ class RemuxSession(
             val future = CompletableFuture<ByteArray?>()
             loading[key] = future
             worker.execute {
-                val result = if (closed || gen != generation) null else produce(index)
+                // Reicht der Speicher für das Stück nicht, fehlt nur dieses. Ohne Antwort wartete der Fernseher darauf bis zu 90 s.
+                val result = if (closed || gen != generation) null else runCatching { produce(index) }.getOrElse {
+                    lastError = "Stück ${index + 1}: ${it.javaClass.simpleName}"
+                    null
+                }
                 synchronized(cache) {
                     loading.remove(key)
                     if (result != null && gen == generation) cache[key] = result
@@ -257,7 +261,7 @@ class RemuxSession(
         // Der Film wird erst geschlossen, wenn kein Stück mehr entsteht (sonst liefe nativer Code auf freigegebenem Speicher).
         Thread({
             // Arbeitet er dann immer noch, bleibt die Datei offen: Sie ihm unter den Füßen zu schließen, hieße Absturz.
-            if (runCatching { worker.awaitTermination(30, TimeUnit.SECONDS) }.getOrDefault(false)) film.close()
+            if (runCatching { worker.awaitTermination(30, TimeUnit.SECONDS) }.getOrDefault(false)) runCatching { film.close() }
         }, "dna-remux-close").apply { isDaemon = true }.start()
     }
 

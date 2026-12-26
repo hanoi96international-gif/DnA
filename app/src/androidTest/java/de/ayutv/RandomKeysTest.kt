@@ -59,7 +59,7 @@ class RandomKeysTest {
         open()
         assertTrue("App geht nicht auf", focused(60_000))
         Thread.sleep(5_000)
-        watchHangs()
+        watchHangs(closely = args.getString("nachsehen") != null)
         val until = System.currentTimeMillis() + seconds * 1000
         var pressed = 0
         var reopened = 0
@@ -116,8 +116,11 @@ class RandomKeysTest {
         assertTrue("nur $pressed Tasten", pressed > seconds)
     }
 
-    /** Steht eine Taste länger an, den Hauptthread zeigen: Damit ist klar, wer ihn aufhält. */
-    private fun watchHangs() = Thread {
+    /**
+     * Steht eine Taste länger an, den Hauptthread zeigen: Damit ist klar, wer ihn aufhält. [closely]: auch die Bildausgabe ansehen. Das hält
+     * die App selbst an – auf dem gebremsten Gerät 2 s, und Android brach den Lauf nach 5 s ab (26.12.). Nur zum Suchen, nie zum Prüfen.
+     */
+    private fun watchHangs(closely: Boolean) = Thread {
         val main = Looper.getMainLooper().thread
         var looked = 0L
         while (true) {
@@ -125,7 +128,7 @@ class RandomKeysTest {
             val since = pressedAt.takeIf { it != 0L } ?: continue
             val ms = (System.nanoTime() - since) / 1_000_000
             if (ms > SLOW_MS) log("seit $ms ms: " + main.stackTrace.filter { "de.ayutv" in it.className }.take(6).joinToString(" < ") { "${it.fileName}:${it.lineNumber}" }.ifEmpty { main.stackTrace.take(4).toString() })
-            if (ms > LOOK_MS && looked != since) {
+            if (closely && ms > LOOK_MS && looked != since) {
                 looked = since
                 Thread { lookAtDisplay() }.start()
             }

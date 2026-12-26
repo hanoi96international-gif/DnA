@@ -282,6 +282,7 @@ class DnaEnginePlayer(
 
     val droppedFrames: Int get() = core.droppedFrames
     val renderedFrames: Int get() = core.renderedFrames
+    val decodedFrames: Int get() = core.decodedFrames
     /** Medienzeit (ms) des zuletzt gezeigten Bildes, -1 = seit dem Start oder Spulen noch keins. */
     val shownMs: Long get() = core.shownUs.let { if (it == Long.MIN_VALUE) -1L else it / 1_000 }
     val decoderSpeedPercent: Int get() = core.decoderSpeedPercent

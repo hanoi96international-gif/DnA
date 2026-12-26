@@ -317,6 +317,35 @@ class ProxyChainTest {
         }
     }
 
+    /** Das VPN fällt genau zwischen Verbinden und Durchreichen aus: Der Notschalter hat schon getrennt. Bis 0.75.1 beendete das die App. */
+    @Test
+    fun connectionsCutBeforeTheFirstByteOnlyEndThemselves() {
+        val died = Collections.synchronizedList(ArrayList<Throwable>())
+        val before = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { _, e -> died += e }
+        try {
+            ServerSocket(0, 16, InetAddress.getLoopbackAddress()).use { server ->
+                fun pair() = Socket(Proxy.NO_PROXY).apply { connect(server.localSocketAddress, 2_000) } to server.accept()
+                for (cut in listOf("Anbieter", "App", "beide")) {
+                    val (app, client) = pair()
+                    val (upstream, provider) = pair()
+                    if (cut != "App") upstream.close()
+                    if (cut != "Anbieter") client.close()
+                    ProxyChain.pipe(client, upstream)
+                    // Keine Seite bleibt halb offen: Die App erfährt das Ende, der Anbieter auch.
+                    for (end in listOf(app, provider)) {
+                        end.soTimeout = 3_000
+                        assertEquals("$cut getrennt", -1, runCatching { end.getInputStream().read() }.getOrElse { if (it is java.net.SocketTimeoutException) throw it else -1 })
+                        end.close()
+                    }
+                }
+            }
+            assertTrue("$died", died.isEmpty())
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(before)
+        }
+    }
+
     @Test
     fun relayRefusesOtherApps() {
         val relay = ProxyChain.Relay({ listOf(ProxyHop(ProxyType.HTTP, "127.0.0.1", 9)) }).closeLater()

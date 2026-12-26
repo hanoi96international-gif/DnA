@@ -113,7 +113,8 @@ PY
 media3=https://raw.githubusercontent.com/androidx/media/1.11.1/libraries/test_data/src/test/assets/media
 fetch_loop() {
   local src="src_$(basename "$2")"
-  curl -sSfL -o "$src" "$media3/$1" && ffmpeg -loglevel error -y -stream_loop 120 -i "$src" -map 0 -c copy -t 60 "$2" \
+  # Der Server antwortet zeitweise mit 503: bis zu sechsmal neu versuchen, sonst fehlt dem Rundgang ein Film (404).
+  curl -sSfL --connect-timeout 20 --max-time 60 --retry 6 --retry-all-errors --retry-max-time 180 -o "$src" "$media3/$1" && ffmpeg -loglevel error -y -stream_loop 120 -i "$src" -map 0 -c copy -t 60 "$2" \
     || echo "Testdatei $1 nicht verfügbar"
 }
 fetch_loop mkv/sample_with_dts_hd_ma.mkv movie/test/test/2001.mkv

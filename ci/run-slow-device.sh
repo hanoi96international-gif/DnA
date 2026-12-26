@@ -47,9 +47,8 @@ else
   adb shell am force-stop de.ayutv
   run frueh 1200 EarlyKeysTest "AyuFrueh"
   adb shell am force-stop de.ayutv
-  # Bildausgabe mitschreiben: Steht sie, liest der Test dort den Grund ab (RandomKeysTest.lookAtDisplay).
-  adb root > /dev/null 2>&1 && adb wait-for-device
-  adb shell atrace --async_start -c -b 4096 gfx view
+  run pause 900 PausePositionTest "AyuPause|DnaEngine"
+  adb shell am force-stop de.ayutv
   for seed in 11 12 13; do
     run "tasten$seed" 900 RandomKeysTest "AyuKeys" -e sekunden 420 -e schwach 1 -e seed "$seed"
     adb shell am force-stop de.ayutv

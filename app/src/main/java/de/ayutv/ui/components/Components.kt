@@ -36,6 +36,11 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.PlatformTextInputInterceptor
@@ -306,6 +311,9 @@ private val Forgetful = PlatformTextInputInterceptor { request, next ->
  * Textfeld für die Fernbedienung. Im Ruhezustand ist es ein normales Element, an dem man
  * vorbeinavigieren kann, ohne dass die Bildschirmtastatur aufgeht und die Tasten schluckt.
  * Erst OK öffnet die Eingabe; "Fertig" oder Zurück beendet sie.
+ *
+ * [onImeAction] kommt nur mit „Fertig“, [onEditEnd] am Ende jeder Eingabe. Was erst dann gespeichert wird, gehört in [onEditEnd]:
+ * Nach Zurück steht das Getippte weiter im Feld und sieht gespeichert aus.
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -318,6 +326,7 @@ fun TvTextField(
     keyboardType: KeyboardType = KeyboardType.Text,
     imeAction: ImeAction = ImeAction.Next,
     onImeAction: () -> Unit = {},
+    onEditEnd: () -> Unit = {},
     focusRequester: FocusRequester? = null,
 ) {
     var editing by remember { mutableStateOf(false) }
@@ -327,7 +336,10 @@ fun TvTextField(
     val viewRequester = remember { FocusRequester() }
     // Nach dem Tippen den Fokus wieder auf das Feld setzen, sonst wäre er verloren.
     LaunchedEffect(editing) {
-        if (editing) wasEditing = true else if (wasEditing) runCatching { viewRequester.requestFocus() }
+        if (editing) wasEditing = true else if (wasEditing) {
+            viewRequester.focusNow()
+            onEditEnd()
+        }
     }
     val shape = RoundedCornerShape(10.dp)
     Column(modifier) {
@@ -353,12 +365,19 @@ fun TvTextField(
                     .onFocusChanged {
                         if (it.isFocused) hadFocus = true else if (hadFocus) editing = false
                     }
+                    // Vor der Tastatur abfangen: Sonst schlösse das erste Zurück nur sie, und das zweite verließe die Seite samt allem, was
+                    // schon eingetippt ist.
+                    .onPreInterceptKeyBeforeSoftKeyboard {
+                        if (it.key != Key.Back) return@onPreInterceptKeyBeforeSoftKeyboard false
+                        if (it.type == KeyEventType.KeyUp) editing = false
+                        true
+                    }
                     .clip(shape)
                     .background(AyuColors.SurfaceRaised)
                     .border(2.dp, AyuColors.Accent, shape)
                     .padding(horizontal = 16.dp, vertical = 14.dp),
             )
-            LaunchedEffect(Unit) { runCatching { editRequester.requestFocus() } }
+            LaunchedEffect(Unit) { editRequester.focusNow() }
         } else {
             Surface(
                 onClick = { editing = true },

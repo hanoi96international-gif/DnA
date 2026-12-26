@@ -37,7 +37,7 @@ object SealedSettings {
     /** Eine einzige Instanz: Zwei für dieselbe Datei sind nicht erlaubt. */
     fun of(context: Context): DataStore<Preferences> = store ?: synchronized(this) {
         store ?: (context.applicationContext ?: context).let { app ->
-            create(file(app), oldFile(app), SettingsBackup.file(app), CoroutineScope(Dispatchers.IO + SupervisorJob()))
+            create(file(app), oldFile(app), SettingsBackup.file(app), CoroutineScope(Dispatchers.IO + SupervisorJob() + de.ayutv.BackgroundErrors.handler))
         }.also { store = it }
     }
 
