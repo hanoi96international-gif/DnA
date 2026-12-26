@@ -1,0 +1,28 @@
+--------- beginning of main
+--------- beginning of system
+--------- beginning of kernel
+12-26 19:17:05.249   511   837 I ActivityTaskManager: START u0 {flg=0x10000000 cmp=de.ayutv/.player.RestartActivity (has extras)} from uid 0
+12-26 19:17:05.274   511   554 I ActivityManager: Start proc 5428:de.ayutv:restart/u0a130 for pre-top-activity {de.ayutv/de.ayutv.player.RestartActivity}
+12-26 19:17:05.562   511   552 I ActivityTaskManager: Displayed de.ayutv/.player.RestartActivity: +309ms
+12-26 19:17:08.359   511  1094 I ActivityManager: Process de.ayutv (pid 5360) has died: prev LAST
+12-26 19:17:08.367   511   547 W ActivityManager: setHasOverlayUi called on unknown pid: 5360
+12-26 19:17:11.353   511  1094 I ActivityTaskManager: START u0 {flg=0x10008000 cmp=de.ayutv/.MainActivity} from uid 10130
+12-26 19:17:11.367   511  1094 I ActivityTaskManager: START u0 {cmp=de.ayutv/.player.PlayerActivity (has extras)} from uid 10130
+12-26 19:17:11.388   511  1094 W ActivityTaskManager: Duplicate finish request for r=ActivityRecord{58c0a u0 de.ayutv/.player.RestartActivity t154 f}}
+12-26 19:17:11.413   511   554 I ActivityManager: Start proc 5471:de.ayutv/u0a130 for top-activity {de.ayutv/de.ayutv.player.PlayerActivity}
+12-26 19:17:12.037  5471  5471 I DnaEngine: — Neuer Stream: Proxy 1 (.ts), live · Android 30, unknown Android SDK built for x86_64
+12-26 19:17:12.199  5471  5522 I DnaEngine: Start: erstes Schlüsselbild empfangen nach 162 ms
+12-26 19:17:12.257  5471  5522 I DnaEngine: Start: erste Bilddaten nach 220 ms
+12-26 19:17:12.290  5471  5522 I DnaEngine: Datenrate Bild: 7.7 Mbit/s
+12-26 19:17:12.296  5471  5521 I DnaEngine: Bild: video/avc 1920×1080 8 Bit · Decoder-Reihenfolge: OMX.android.goldfish.h264.decoder, OMX.google.h264.decoder
+12-26 19:17:12.428  5471  5521 I DnaEngine: Video: OMX.android.goldfish.h264.decoder video/avc 1920×1080 8 Bit (mit Arbeitstakt 60)
+12-26 19:17:12.432  5471  5521 I DnaEngine: OMX.android.goldfish.h264.decoder: erstes Schlüsselbild hinein (43 KB, synchron)
+12-26 19:17:12.504  5471  5521 I DnaEngine: OMX.android.goldfish.h264.decoder: erste Ausgabe nach 71 ms (11 Proben hinein)
+12-26 19:17:12.504  5471  5521 I DnaEngine: OMX.android.goldfish.h264.decoder: erstes Bild gezeigt (150 ms vor/nach der Uhr)
+12-26 19:17:12.504  5471  5521 I DnaEngine: Start: erstes Bild gezeigt nach 467 ms
+12-26 19:17:12.720  5471  5523 I DnaEngine: Ton: AAC_ADTS 48000 Hz 1 Kanäle über c2.android.aac.decoder
+12-26 19:17:12.752  5471  5523 I DnaEngine: Start: Ton läuft nach 715 ms
+12-26 19:17:12.770  5471  5521 I DnaEngine: Bild: im Mittel -152 ms spät, gezeigt 1, verworfen 0, Decoder 100 % Echtzeit, Vorrat 85 Bilder, Display 60,0 Hz
+12-26 19:17:12.786  5471  5471 I DnaEnginePlayer: DNA Engine · OMX.android.goldfish.h264.decoder
+12-26 19:17:13.862  5471  5521 I DnaEngine: ⚠ OMX.android.goldfish.h264.decoder schafft nur 35 % Echtzeit – lasse Bilder ohne Bezug aus, wenn das Bild zurückfällt
+12-26 19:17:13.963  5471  5522 I DnaEngine: Bildrate des Stroms: 50.00 → 50.0 fps

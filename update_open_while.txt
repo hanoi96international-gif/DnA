@@ -1,0 +1,10 @@
+Starting: Intent { cmp=de.ayutv/.MainActivity }
+Warning: Activity not started, its current task has been brought to the front
+Status: ok
+LaunchState: HOT
+Activity: de.ayutv/.MainActivity
+TotalTime: 239
+WaitTime: 241
+Complete
+    mResumedActivity: ActivityRecord{32fd9fb u0 de.ayutv/.MainActivity t157}
+  ResumedActivity: ActivityRecord{32fd9fb u0 de.ayutv/.MainActivity t157}

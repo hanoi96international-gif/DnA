@@ -1,0 +1,7 @@
+--------- beginning of main
+--------- beginning of system
+--------- beginning of kernel
+12-26 19:18:57.378 I/DnASelfCompile( 5766): Übersetzen beginnt
+12-26 19:19:04.012 I/DnASelfCompile( 5766): Übersetzen angefragt: „Success“ nach 6 s, übersetzt: true
+12-26 19:19:15.302 I/DnASelfCompile( 5766): Übersetzt – Neustart im Hintergrund, damit der schnelle Code gilt
+Prozess nach dem Update 5766, nach dem Verlassen 6167

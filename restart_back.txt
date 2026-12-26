@@ -1,0 +1,3 @@
+    mResumedActivity: ActivityRecord{a09da2f u0 de.ayutv/.MainActivity t154}
+  ResumedActivity: ActivityRecord{a09da2f u0 de.ayutv/.MainActivity t154}
+Zurück 2

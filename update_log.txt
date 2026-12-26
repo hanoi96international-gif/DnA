@@ -1,0 +1,18 @@
+--------- beginning of main
+--------- beginning of system
+12-26 19:17:25.710 W/ActivityTaskManager(  511): Force removing ActivityRecord{a09da2f u0 de.ayutv/.MainActivity t154 f}}: app died, no saved state
+--------- beginning of kernel
+12-26 19:17:28.486 W/ActivityTaskManager(  511): Request to remove task ignored for non-existent task 56
+12-26 19:17:28.671 W/ActivityTaskManager(  511): Tried to set launchTime (0) < mLastActivityLaunchTime (1389978)
+12-26 19:17:29.400 W/ActivityTaskManager(  511): Tried to set launchTime (0) < mLastActivityLaunchTime (1390076)
+12-26 19:17:29.614 W/ActivityTaskManager(  511): Tried to set launchTime (0) < mLastActivityLaunchTime (1390805)
+12-26 19:17:29.916 W/ActivityTaskManager(  511): Tried to set launchTime (0) < mLastActivityLaunchTime (1391019)
+12-26 19:17:30.652 I/PackageManager(  511): Integrity check passed for file:///data/app/vmdl218016739.tmp
+12-26 19:17:30.702 I/PackageManager(  511): Update package de.ayutv code path from /data/app/~~V1Lt_2tfndK0jcfOKpZiGA==/de.ayutv-iBbVKy9GWbtBRIBJq6Bo4g== to /data/app/~~96DYmqolon4cWArXf37l-g==/de.ayutv-A8yaXwcFUal9Y37gBwnezw==; Retain data and using new
+12-26 19:17:30.702 I/PackageManager(  511): Update package de.ayutv resource path from /data/app/~~V1Lt_2tfndK0jcfOKpZiGA==/de.ayutv-iBbVKy9GWbtBRIBJq6Bo4g== to /data/app/~~96DYmqolon4cWArXf37l-g==/de.ayutv-A8yaXwcFUal9Y37gBwnezw==; Retain data and using new
+12-26 19:17:30.703 W/ActivityTaskManager(  511): Force removing ActivityRecord{1c5cae3 u0 de.ayutv/.MainActivity t155 f}}: app died, no saved state
+12-26 19:17:30.706 I/PackageManager(  511): Permission ownership changed. Updating all permissions.
+12-26 19:17:32.783 W/ActivityTaskManager(  511): Tried to set launchTime (0) < mLastActivityLaunchTime (1391320)
+12-26 19:18:57.378 I/DnASelfCompile( 5766): Übersetzen beginnt
+12-26 19:19:04.012 I/DnASelfCompile( 5766): Übersetzen angefragt: „Success“ nach 6 s, übersetzt: true
+12-26 19:19:15.302 I/DnASelfCompile( 5766): Übersetzt – Neustart im Hintergrund, damit der schnelle Code gilt

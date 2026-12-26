@@ -1,0 +1,21 @@
+--------- beginning of main
+--------- beginning of system
+--------- beginning of kernel
+12-26 19:20:18.445 I/DnaEngine( 6397): — Neuer Stream: Anbieter 3 (.m3u8), live · Android 30, unknown Android SDK built for x86_64
+12-26 19:20:18.520 I/DnaEngine( 6397): Start: erstes Schlüsselbild empfangen nach 75 ms
+12-26 19:20:18.523 I/DnaEngine( 6397): Start: erste Bilddaten nach 78 ms
+12-26 19:20:18.539 I/DnaEngine( 6397): Datenrate Bild: 2.2 Mbit/s
+12-26 19:20:18.558 I/DnaEngine( 6397): Bild: video/avc 1280×720 8 Bit · Decoder-Reihenfolge: OMX.android.goldfish.h264.decoder, OMX.google.h264.decoder
+12-26 19:20:18.606 I/DnaEngine( 6397): Bildrate des Stroms: 25.00 → 25.0 fps
+12-26 19:20:18.660 I/DnaEngine( 6397): Video: OMX.android.goldfish.h264.decoder video/avc 1280×720 8 Bit (mit Arbeitstakt 60)
+12-26 19:20:18.661 I/DnaEngine( 6397): OMX.android.goldfish.h264.decoder: erstes Schlüsselbild hinein (22 KB, synchron)
+12-26 19:20:18.663 I/DnaEnginePlayer( 6397): DNA Engine · OMX.android.goldfish.h264.decoder
+12-26 19:20:18.772 I/DnaEngine( 6397): OMX.android.goldfish.h264.decoder: erste Ausgabe nach 112 ms (11 Proben hinein)
+12-26 19:20:18.773 I/DnaEngine( 6397): OMX.android.goldfish.h264.decoder: erstes Bild gezeigt (150 ms vor/nach der Uhr)
+12-26 19:20:18.773 I/DnaEngine( 6397): Start: erstes Bild gezeigt nach 328 ms
+12-26 19:20:18.978 I/DnaEngine( 6397): Ton: AAC_ADTS 48000 Hz 1 Kanäle über c2.android.aac.decoder
+12-26 19:20:19.127 I/DnaEngine( 6397): Start: Ton läuft nach 681 ms
+12-26 19:20:19.132 I/DnaEngine( 6397): Bild: im Mittel -185 ms spät, gezeigt 1, verworfen 0, Decoder 100 % Echtzeit, Vorrat 211 Bilder, Display 60,0 Hz
+12-26 19:20:21.314 I/DnaEngine( 6397): Bildrate 25.0 an die Bildfläche gemeldet
+12-26 19:20:24.139 I/DnaEngine( 6397): Bild: im Mittel -65 ms spät, Vorsprung Ø 55 ms, knappster -145 ms, Decoder-Lücke bis 136 ms, gezeigt 121, verworfen 1 (zu spät 1, bis Schlüsselbild 0, am wei***en zurück 145 ms), Decoder 101 % Echtzeit, Vorrat 1016 Bilder, je Sekunde 24 hinein, 24 heraus, Display 60,0 Hz, Ton an Bildwechsel +0,02 %
+12-26 19:20:29.156 I/DnaEngine( 6397): Bild: im Mittel -85 ms spät, Vorsprung Ø 95 ms, knappster 55 ms, Decoder-Lücke bis 92 ms, gezeigt 246, verworfen 1, Decoder 99 % Echtzeit, Vorrat 990 Bilder, je Sekunde 25 hinein, 25 heraus, Display 60,0 Hz, Ton an Bildwechsel +0,04 %

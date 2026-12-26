@@ -1,0 +1,7 @@
+      3 W/AyuPlayer: androidx.mediaN.common.PlaybackException: Bild-Decoder des Geräts hängt
+      3 W/AyuPlayer: Wiedergabefehler ERROR_CODE_DECODING_FAILED
+      2 W/Recording: Aufnahme Aufnahme HLS: Sender liefert nichts, neuer Versuch
+      2 W/Recording: Aufnahme Aufnahme HLS mit Ton getrennt: Sender liefert nichts, neuer Versuch
+      2 W/AyuDnaTs: Aufzeichnung unterbrochen (N): Zeitüberschreitung
+      2 E/AyuHintergrund: android.database.sqlite.SQLiteConstraintException: database or disk is full (code N)
+      2 E/AyuHintergrund: Aufgabe im Hintergrund fehlgeschlagen

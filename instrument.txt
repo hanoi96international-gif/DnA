@@ -1,0 +1,8 @@
+
+de.ayutv.DeviceTourTest:.
+
+Time: 1,240.555
+
+OK (1 test)
+
+
