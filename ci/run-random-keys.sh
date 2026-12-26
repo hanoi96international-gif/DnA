@@ -4,8 +4,9 @@
 set -x
 mkdir -p ci-keys
 runs=("1" "2 -e schwach 1" "3" "4 -e schwach 1")
+look=""
 if [ "$1" = suche ]; then
-  runs=()
+  runs=() look="-e nachsehen 1"
   for i in $(seq "$2" $(($2 + 11))); do [ $((i % 2)) = 0 ] && runs+=("$i -e schwach 1") || runs+=("$i"); done
 fi
 adb wait-for-device
@@ -64,14 +65,15 @@ grep -E "AyuSchluss|dequeueBuffer failed" ci-keys/logcat_schluss.txt | cut -c1-5
 grep -q "^OK (" ci-keys/schluss.txt || { echo "::error::App steht beim Schließen des Players"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/schluss.txt | tail -40; status=1; }
 adb shell am force-stop de.ayutv
 fi
-# Bildausgabe mitschreiben: Steht sie, liest der Test dort den Grund ab (RandomKeysTest.lookAtDisplay).
+# Bildausgabe mitschreiben: Steht sie, steht der Grund in dieser Aufzeichnung. Beim Suchen liest ihn der Test auch gleich ab
+# (RandomKeysTest.lookAtDisplay).
 adb root > /dev/null 2>&1 && adb wait-for-device
 adb shell atrace --async_start -c -b 16384 gfx view
 # Jeder Lauf beginnt mit der App frisch gestartet, aber mit dem Stand (Einstellungen, Verlauf) des vorigen.
 for run in "${runs[@]}"; do
   seed=${run%% *}
   adb logcat -c
-  timeout 420 adb shell am instrument -w -e class de.ayutv.RandomKeysTest -e sekunden 180 -e seed $run de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > "ci-keys/lauf_$seed.txt"
+  timeout 420 adb shell am instrument -w -e class de.ayutv.RandomKeysTest -e sekunden 180 $look -e seed $run de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > "ci-keys/lauf_$seed.txt"
   adb logcat -d -v time > "ci-keys/logcat_$seed.txt" 2>&1 || true
   # Stand die Bildausgabe, die Aufzeichnung der letzten Sekunden gleich sichern: Sie läuft weiter und überschreibt sich.
   if grep -q "dequeueBuffer failed" "ci-keys/logcat_$seed.txt"; then
