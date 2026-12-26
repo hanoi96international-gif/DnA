@@ -87,6 +87,12 @@ class ProviderTlsTest {
     private fun get(url: String): Pair<Int, String> = http.newCall(Request.Builder().url(url).build()).execute().use { it.code to it.body.string() }
     private fun list(server: Server, host: String = "anbieter.example") = "http://$host:${server.port}/player_api.php?username=klartext"
     private fun video(server: Server, host: String = "anbieter.example", number: Int = 1) = "http://$host:${server.port}/live/klartext/geheim/$number.ts"
+    /** Nur der Port: [ProviderTls.hint] fragt sonst gleich nach. */
+    @Suppress("UNCHECKED_CAST")
+    private fun hintOnly(url: String, port: Int) {
+        val hints = ProviderTls::class.java.getDeclaredField("hints").apply { isAccessible = true }.get(ProviderTls) as MutableMap<String, Int>
+        hints[java.net.URI(url).let { "${it.host}:${it.port}" }] = port
+    }
     private fun logo(server: Server) = "http://anbieter.example:${server.port}/logos/1.png"
     private val picture = Triple(200, "image/png", "PNG")
 
@@ -458,6 +464,87 @@ class ProviderTlsTest {
         assertEquals(null, memory["$key video"])
         assertEquals("GGG", get(video(plain)).second)
         assertTrue("lesbar: ${plain.seen}", plain.seen.isEmpty())
+    }
+
+    /** Der Verteiler schickt zu einem Server, den die App noch nicht kennt. Ohne „Nur verschlüsselt“ wartet niemand auf die Probe. */
+    @Test
+    fun aNewVideoServerIsNotReportedAsPlainOnceItIsKnown() {
+        val end = Server(null, panel)
+        val endTls = Server(second, panel)
+        val redirect: (String) -> Triple<Int, String, String> = { if (".php" in it) panel(it) else Triple(302, "text/plain", "http://verteiler.example:${end.port}/live/token/1.ts") }
+        val plain = Server(null, redirect)
+        ProviderTls.hint(list(plain), Server(first, redirect).port)
+        ProviderTls.learn(list(plain))
+        // Noch unbekannt: Das erste Video kommt lesbar, und das steht auch da.
+        assertEquals("GGG", get(video(plain)).second)
+        assertEquals(1, end.seen.size)
+        val before = ProviderTls.status(list(plain))
+        assertEquals("$before", ProviderTls.State.LISTS_ONLY, before.state)
+        assertTrue("$before", "anderer Server" in before.detail)
+        // Die Probe zeigt, dass er es kann: Ab jetzt stimmt „Videos nicht“ nicht mehr, auch ohne neuen Sender und nach einem Neustart.
+        ProviderTls.hint(video(end, "verteiler.example"), endTls.port)
+        ProviderTls.learn(video(end, "verteiler.example"))
+        assertEquals(ProviderTls.State.SELF_SIGNED, ProviderTls.state(list(plain)))
+        val kept = HashMap(memory)
+        ProviderTls.forget()
+        memory.putAll(kept)
+        start()
+        assertEquals(ProviderTls.State.SELF_SIGNED, ProviderTls.state(list(plain)))
+        assertEquals("GGG", get(video(plain)).second)
+        assertEquals(1, end.seen.size)
+        assertEquals(1, endTls.seen.size)
+        assertEquals("", ProviderTls.status(list(plain)).detail)
+    }
+
+    /** „Nur verschlüsselt“ mit VPN: Schon das erste Video von einem neuen Server wartet kurz auf die Probe. */
+    @Test
+    fun theFirstVideoOfANewServerWaitsForTheProbe() {
+        ProviderTls.onlyEncrypted = true
+        ProviderTls.pathEncrypted = { true }
+        val end = Server(null, panel)
+        val endTls = Server(second, panel)
+        val redirect: (String) -> Triple<Int, String, String> = { if (".php" in it) panel(it) else Triple(302, "text/plain", "http://verteiler.example:${end.port}/live/token/1.ts") }
+        val plain = Server(null, redirect)
+        ProviderTls.hint(list(plain), Server(first, redirect).port)
+        ProviderTls.learn(list(plain))
+        // Den Port nennt sonst niemand; die Probe selbst fragt erst nach dem ersten Abruf.
+        hintOnly(video(end, "verteiler.example"), endTls.port)
+        assertEquals("GGG", get(video(plain)).second)
+        assertTrue("lesbar: ${end.seen}", end.seen.isEmpty())
+        assertEquals(listOf("/live/token/1.ts"), endTls.seen)
+        assertEquals(ProviderTls.State.SELF_SIGNED, ProviderTls.state(list(plain)))
+        // Schweigt der HTTPS-Port, spielt es nach kurzer Zeit trotzdem.
+        val mute = ServerSocket(0, 20, InetAddress.getByName("127.0.0.1"))
+        val other = Server(null, panel)
+        hintOnly(video(other, "stumm.example"), mute.localPort)
+        val started = System.nanoTime()
+        assertEquals("GGG", get(video(other, "stumm.example")).second)
+        val ms = (System.nanoTime() - started) / 1_000_000
+        mute.close()
+        assertTrue("$ms ms", ms in 1_300..2_600)
+    }
+
+    /** OK in den Einstellungen fragt auch den Server, von dem die Videos zuletzt kamen, und sagt, woran es dort liegt. */
+    @Test
+    fun recheckingAlsoAsksTheVideoServer() {
+        val end = Server(null, panel)
+        val redirect: (String) -> Triple<Int, String, String> = { if (".php" in it) panel(it) else Triple(302, "text/plain", "http://verteiler.example:${end.port}/live/token/1.ts") }
+        val plain = Server(null, redirect)
+        ProviderTls.hint(list(plain), Server(first, redirect).port)
+        ProviderTls.learn(list(plain))
+        get(video(plain))
+        val status = ProviderTls.recheck(list(plain))
+        assertEquals("$status", ProviderTls.State.LISTS_ONLY, status.state)
+        assertTrue("$status", "Dort geht es nicht" in status.detail)
+        assertFalse("$status", ".example" in status.toString() || "127.0" in status.toString())
+        // Gemerkt von 0.75.2, noch ohne den Server: bleibt lesbar gemeldet, bis der nächste Sender es zeigt.
+        val use = memory.entries.first { " offen" in it.value }.key
+        memory[use] = "ok video offen"
+        val kept = HashMap(memory)
+        ProviderTls.forget()
+        memory.putAll(kept)
+        start()
+        assertEquals(ProviderTls.State.LISTS_ONLY, ProviderTls.state(list(plain)))
     }
 
     /** M3U-Playlists: Die Sender liegen oft auf ganz anderen Servern als die Liste. Dass die verschlüsselt kommt, sagt über sie nichts. */

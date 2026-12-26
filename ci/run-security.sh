@@ -37,7 +37,13 @@ vpn() {
   own=$(grep -E "> 203\.0\.113\.6[01]\.|anbieter\.example" "ci-sicher/leitung$1.txt" | grep -v "> 203\.0\.113\.60\.81:")
   echo "Neben dem VPN:"; echo "$own" | head -20
   grep -q "> 203\.0\.113\.60\.81:" "ci-sicher/leitung$1.txt" && grep -q "gegenprobe\.example" "ci-sicher/leitung$1.txt" || { echo "::error::Der Mitschnitt der Leitung funktioniert nicht"; status=1; }
-  if [ -n "$own" ]; then echo "::error::Beim Ausfall des VPN ging etwas daran vorbei"; status=1; fi
+  if [ -n "$own" ]; then
+    echo "::error::Beim Ausfall des VPN ging etwas daran vorbei"; status=1
+    # Was lief in diesen Minuten? Beide Uhren sind die des Geräts.
+    for minute in $(echo "$own" | cut -c1-5 | sort -u); do
+      grep -E "^[0-9-]+ $minute:" "ci-sicher/logcat_vpn$1.txt" | grep -E "TestRunner.*(started|failed|finished):|AyuVpn|AyuProxy|AyuTunnel|TestVpn.*(an |aus)" | cut -c1-250 | head -150
+    done
+  fi
 }
 # Der Schlüsselspeicher des Geräts antwortet beim Start nicht: Die App muss warten, ohne eine einzige Datei anzufassen, und danach mit allen
 # Daten aufgehen. Bis 0.75.0 legte sie einen neuen Schlüssel an und war leer.
