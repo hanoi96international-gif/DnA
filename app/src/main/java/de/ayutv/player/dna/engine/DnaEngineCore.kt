@@ -1906,7 +1906,8 @@ class DnaEngineCore(
                 }
             } catch (e: InterruptedException) {
                 // beendet
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Auch Errors: Reicht der Speicher für ein Bild nicht, endet nur dieser Decoder, nicht die App.
                 DnaLog.w(TAG, "FFmpeg-Software: ${e.javaClass.simpleName} ${e.message}")
                 if (alive()) listener.onError("Software-Decoder gestört (${e.javaClass.simpleName})", fatal = true)
             } finally {
@@ -2048,14 +2049,14 @@ class DnaEngineCore(
                 }
             } catch (e: InterruptedException) {
                 // beendet
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 DnaLog.w(TAG, "FFmpeg-Software (Anzeige): ${e.javaClass.simpleName} ${e.message}")
                 if (alive()) listener.onError("Software-Decoder gestört (${e.javaClass.simpleName})", fatal = true)
             } finally {
                 released = true
                 synchronized(lock) { lock.notifyAll() }
                 synchronized(frameLock) { frameLock.notifyAll() }
-                renderer?.release()
+                runCatching { renderer?.release() }
             }
         }
 

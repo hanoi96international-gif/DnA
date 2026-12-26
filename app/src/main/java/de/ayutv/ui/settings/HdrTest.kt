@@ -116,14 +116,14 @@ private class HdrPainter : SurfaceHolder.Callback {
             val wanted = variant
             val surface = holder?.surface ?: break
             if (wanted != shown || renderer == null) {
-                renderer?.release()
+                runCatching { renderer?.release() }
                 renderer = runCatching { GlYuvRenderer(surface, hdr = wanted != null, variant = wanted ?: HdrVariant.PQ10) }.getOrNull()
                 shown = wanted
             }
             runCatching { renderer?.draw(if (wanted != null) halfFrame else byteFrame, System.nanoTime()) }
             Thread.sleep(150)
         }
-        renderer?.release()
+        runCatching { renderer?.release() }
     }
 }
 
