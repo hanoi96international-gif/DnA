@@ -18,9 +18,6 @@ package de.ayutv.player.dna.engine
  * hängt vom Gerät und vom Ausgang ab und lässt sich vorab nicht erfragen. Negativ heißt: Der Ton setzt später wieder ein.
  * Einzelne Messungen streuen (Emulator: einmal 186 ms daneben); es gilt der Median der letzten drei, bei zweien die
  * kleinere.
- *
- * Angehalten ist ab dem Augenblick, in dem die Engine es sagt ([hold]), nicht erst, wenn die nächste Abfrage es bemerkt: Auf einem
- * beschäftigten Gerät liegen dazwischen Hunderte Millisekunden, und so weit lief die Stelle in der Pause noch weiter.
  */
 internal class AudioPause(
     private val settleNs: Long = SETTLE_NS,
@@ -42,54 +39,6 @@ internal class AudioPause(
     private var awaitingStamp = false
     private var learning = false
     private var underrunsAtResume = -1
-
-    private class Hold(val from: Long) {
-        /** Zeitpunkt des Weiterspielens, 0 = dauert an. */
-        @Volatile var until = 0L
-    }
-
-    @Volatile private var hold: Hold? = null
-    private var noticed: Hold? = null
-    private var stopped = false
-
-    /** Die Engine hält an ([nowNanos]) bzw. spielt weiter ([release]). Wartet auf nichts, darf vom Hauptthread kommen. */
-    fun hold(nowNanos: Long) {
-        if (hold?.until != 0L) hold = Hold(nowNanos)
-    }
-
-    fun release(nowNanos: Long) {
-        hold?.let { if (it.until == 0L) it.until = nowNanos }
-    }
-
-    /**
-     * Bei jeder Abfrage der Uhr: Läuft sie? Bemerkt Anhalten und Weiterspielen, auch einen ganzen Halt zwischen zwei Abfragen.
-     * [outputPlays] = die Tonausgabe spielt; [positionAt] = hochgerechnete Stelle zu einem Zeitpunkt (null = unbekannt).
-     */
-    fun follow(outputPlays: Boolean, nowNanos: Long, speed: Float, underruns: () -> Int, positionAt: (Long) -> Long?): Boolean {
-        val held = hold
-        val until = held?.until ?: -1L
-        var resumedAt = nowNanos
-        fun stopAt(nanos: Long) {
-            stopped = true
-            pause(bridgeUs(nanos, speed) ?: positionAt(nanos), nanos)
-        }
-        if (held != null && held !== noticed) {
-            noticed = held
-            if (!stopped) {
-                stopAt(held.from)
-                if (until > 0L) resumedAt = until
-            }
-        }
-        if (until == 0L || !outputPlays) {
-            if (!stopped) stopAt(nowNanos)
-            return false
-        }
-        if (stopped) {
-            stopped = false
-            resume(resumedAt, underruns())
-        }
-        return true
-    }
 
     /** Messungen derselben Tonausgabe übernehmen (beim vorigen Strom). */
     fun preset(samples: List<Long>) {
@@ -164,7 +113,7 @@ internal class AudioPause(
     }
 
     private fun expectedUs(nowNanos: Long, speed: Float): Long =
-        frozenUs + drainAtPauseUs + ((nowNanos - resumedNanos).coerceAtLeast(0) / 1000 * speed).toLong()
+        frozenUs + drainAtPauseUs + ((nowNanos - resumedNanos) / 1000 * speed).toLong()
 
     companion object {
         /** So lange nach dem Weiterspielen wird gemessen (die ersten Zeitstempel sind noch unruhig). */
