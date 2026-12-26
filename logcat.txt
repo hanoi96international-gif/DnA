@@ -1,0 +1,119 @@
+--------- beginning of system
+12-26 19:57:02.553 I/ActivityManager(  497): Start proc 3573:com.android.camera2/u0a135 for broadcast {com.android.camera2/com.android.camera.SetActivitiesCameraReceiver}
+12-26 19:57:02.713 I/ActivityManager(  497): Start proc 3601:com.android.contacts/u0a120 for broadcast {com.android.contacts/com.android.contacts.interactions.OnBootOrUpgradeReceiver}
+--------- beginning of main
+12-26 19:57:02.763 I/ActivityManager(  497): Killing 2377:com.android.managedprovisioning/u0a91 (adj 985): empty #17
+12-26 19:57:02.783 I/ActivityManager(  497): Killing 2415:com.android.localtransport/1000 (adj 975): empty #17
+12-26 19:57:02.804 I/ActivityManager(  497): Start proc 3629:com.android.dynsystem/1000 for broadcast {com.android.dynsystem/com.android.dynsystem.BootCompletedReceiver}
+12-26 19:57:02.870 I/ActivityManager(  497): Killing 1928:com.android.printspooler/u0a110 (adj 985): empty #17
+12-26 19:57:02.872 I/ActivityManager(  497): Start proc 3657:com.android.managedprovisioning/u0a91 for broadcast {com.android.managedprovisioning/com.android.managedprovisioning.BootReminder}
+12-26 19:57:03.094 I/ActivityManager(  497): Killing 1857:com.google.android.apps.youtube.music/u0a138 (adj 985): empty #17
+12-26 19:57:03.112 I/ActivityManager(  497): Start proc 3689:com.android.nfc/1027 for broadcast {com.android.nfc/com.android.nfc.NfcBootCompletedReceiver}
+12-26 19:57:03.191 I/ActivityManager(  497): Killing 1891:com.google.android.youtube/u0a147 (adj 985): empty #17
+12-26 19:57:03.403 I/ActivityManager(  497): Start proc 3718:com.android.shell/2000 for broadcast {com.android.shell/com.android.shell.HeapDumpReceiver}
+12-26 19:57:03.542 I/ActivityManager(  497): Start proc 3747:com.android.traceur/u0a105 for broadcast {com.android.traceur/com.android.traceur.Receiver}
+12-26 19:57:03.981 I/ActivityManager(  497): Killing 2791:com.android.externalstorage/u0a86 (adj 975): empty #17
+12-26 19:57:04.226 I/ActivityManager(  497): Killing 2705:com.google.android.webview:webview_service/u0a146 (adj 985): empty #17
+12-26 19:57:04.238 I/ActivityManager(  497): Start proc 3779:com.google.android.apps.maps/u0a139 for broadcast {com.google.android.apps.maps/com.google.android.apps.gmm.navigation.service.detection.StartDetectionReceiver}
+--------- beginning of kernel
+12-26 19:57:05.356 I/ActivityManager(  497): Killing 3689:com.android.nfc/1027 (adj 925): change com.android.nfc
+12-26 19:57:05.653 W/ActivityManager(  497): Unable to start service Intent { act=com.google.android.gms.auth.key.retrieval.service.START pkg=com.google.android.gms } U=0: not found
+12-26 19:57:05.653 W/ActivityManager(  497): Unbind failed: could not find connection for android.os.BinderProxy@1cdb12a
+12-26 19:57:06.423 I/ActivityManager(  497): Force stopping de.ayutv appid=10167 user=0: start instr
+12-26 19:57:06.437 I/ActivityManager(  497): Start proc 3915:de.ayutv/u0a167 for added application de.ayutv
+12-26 19:57:07.327 I/ActivityManager(  497): Start proc 3972:com.google.android.apps.wallpaper/u0a151 for broadcast {com.google.android.apps.wallpaper/com.android.wallpaper.module.RotationWallpaperUpdateReceiver}
+12-26 19:57:07.982 I/ActivityManager(  497): Killing 3160:com.google.android.documentsui/u0a92 (adj 935): empty #17
+12-26 19:57:08.627 I/ActivityManager(  497): Start proc 4059:com.google.android.apps.youtube.music/u0a138 for broadcast {com.google.android.apps.youtube.music/com.google.android.libraries.youtube.mdx.background.MdxBackgroundScanBootReceiver}
+12-26 19:57:09.024 I/ActivityManager(  497): Start proc 4188:com.google.android.configupdater/u0a118 for broadcast {com.google.android.configupdater/com.google.android.configupdater.MainReceiver}
+12-26 19:57:09.112 I/ActivityManager(  497): Killing 3199:com.google.android.gms.ui/u0a122 (adj 985): empty #17
+12-26 19:57:09.116 I/ActivityManager(  497): Start proc 4235:com.google.android.deskclock/u0a128 for broadcast {com.google.android.deskclock/com.android.deskclock.AlarmInitReceiver}
+12-26 19:57:09.240 I/ActivityManager(  497): Killing 3225:com.google.android.packageinstaller/u0a90 (adj 975): empty #17
+12-26 19:57:09.247 I/ActivityManager(  497): Killing 1540:com.google.android.cellbroadcastreceiver/u0a160 (adj 985): empty #17
+12-26 19:57:09.285 I/ActivityManager(  497): Killing 2588:com.google.android.gm/u0a134 (adj 0): change com.google.android.gm
+12-26 19:57:09.286 W/ActivityManager(  497): Scheduling restart of crashed service com.google.android.gm/.job.GoogleMailWidgetAndShortcutSwitchJob$GoogleMailWidgetAndShortcutSwitchJobService in 1000ms for connection
+12-26 19:57:09.295 I/ActivityManager(  497): Start proc 4273:com.google.android.gm/u0a134 for broadcast {com.google.android.gm/com.google.android.libraries.notifications.entrypoints.restart.RestartReceiver}
+12-26 19:57:09.771 W/ActivityManager(  497): Unable to start service Intent { cmp=com.google.android.gm/com.android.email.service.AttachmentService } U=0: not found
+12-26 19:57:09.849 I/AyuArm  ( 3915): speech_net: 5 ms je Sekunde Ton, Stille höchstens 0.041723732
+12-26 19:57:09.849 I/AyuArm  ( 3915): abis=x86_64, x86, arm64-v8a, armeabi-v7a, armeabi libs=/data/app/~~GGAbBGSJmh5_xzqkqmowkg==/de.ayutv-iqmSJnFbpcAtAZwiskyCVg==/lib/arm
+12-26 19:57:09.897 I/ActivityManager(  497): Start proc 4347:de.ayutv:mt/u0a167 for service {de.ayutv/de.ayutv.data.translate.TranslationService}
+12-26 19:57:10.027 W/ActivityManager(  497): Unable to start service Intent { act=com.google.android.gms.auth.key.retrieval.service.START pkg=com.google.android.gms } U=0: not found
+12-26 19:57:10.056 I/ActivityManager(  497): Start proc 4376:com.android.chrome/u0a131 for service {com.android.chrome/org.chromium.chrome.browser.customtabs.CustomTabsConnectionService}
+12-26 19:57:10.056 W/ActivityManager(  497): Unbind failed: could not find connection for android.os.BinderProxy@e2fbc7c
+12-26 19:57:10.114 I/ActivityManager(  497): Start proc 4407:com.google.android.onetimeinitializer/u0a150 for broadcast {com.google.android.onetimeinitializer/com.google.android.onetimeinitializer.OneTimeInitializerReceiver}
+12-26 19:57:10.194 I/ActivityManager(  497): Killing 3573:com.android.camera2/u0a135 (adj 985): empty #17
+12-26 19:57:10.202 I/ActivityManager(  497): Start proc 4472:com.google.android.packageinstaller/u0a90 for broadcast {com.google.android.packageinstaller/com.android.packageinstaller.TemporaryFileManager}
+12-26 19:57:10.269 I/ActivityManager(  497): Killing 3601:com.android.contacts/u0a120 (adj 975): empty #17
+12-26 19:57:10.276 I/ActivityManager(  497): Killing 3629:com.android.dynsystem/1000 (adj 985): empty #17
+12-26 19:57:10.474 I/ActivityManager(  497): Start proc 4502:com.google.android.projection.gearhead:shared/u0a116 for broadcast {com.google.android.projection.gearhead/com.google.android.apps.auto.components.app.fzero.FzeroReceiver}
+12-26 19:57:10.508 I/ActivityManager(  497): Killing 3657:com.android.managedprovisioning/u0a91 (adj 985): empty #17
+12-26 19:57:10.722 I/ActivityManager(  497): Killing 1168:com.android.settings/1000 (adj 985): empty #17
+12-26 19:57:10.726 I/ActivityManager(  497): Start proc 4538:com.google.android.projection.gearhead:car/u0a116 for broadcast {com.google.android.projection.gearhead/com.google.android.apps.auto.carservice.frx.FrxReceiver}
+12-26 19:57:10.740 W/ActivityManager(  497): setHasOverlayUi called on unknown pid: 1168
+12-26 19:57:10.801 I/ActivityManager(  497): Killing 3718:com.android.shell/2000 (adj 985): empty #17
+12-26 19:57:10.849 I/ActivityManager(  497): Start proc 4567:com.google.android.setupwizard/u0a114 for broadcast {com.google.android.setupwizard/com.google.android.setupwizard.deferred.ComponentStateMitigationReceiver}
+12-26 19:57:10.912 I/ActivityManager(  497): Start proc 4593:com.google.android.videos/u0a141 for broadcast {com.google.android.videos/com.google.android.apps.play.movies.common.service.pinning.TransferService$Receiver}
+12-26 19:57:10.917 I/ActivityManager(  497): Killing 3747:com.android.traceur/u0a105 (adj 975): empty #17
+12-26 19:57:11.194 W/ActivityManager(  497): Unable to start service Intent { act=com.android.vending.contentfilters.IContentFiltersService.BIND pkg=com.android.vending } U=0: not found
+12-26 19:57:11.267 I/ActivityManager(  497): Start proc 4649:com.google.android.gms.ui/u0a122 for service {com.google.android.gms/com.google.android.gms.chimera.UiIntentOperationService}
+12-26 19:57:11.719 W/ActivityManager(  497): Foreground service started from background can not have location/camera/microphone access: service com.google.android.videos/com.google.android.apps.play.movies.common.service.pinning.TransferService
+12-26 19:57:11.740 I/ActivityManager(  497): Start proc 4718:com.google.android.youtube/u0a147 for broadcast {com.google.android.youtube/com.google.android.libraries.youtube.mdx.background.MdxBackgroundScanBootReceiver}
+12-26 19:57:11.902 I/ActivityManager(  497): Killing 3297:com.google.android.apps.docs/u0a142 (adj 955): empty #17
+12-26 19:57:12.286 I/ActivityManager(  497): Finished processing BOOT_COMPLETED for u0
+12-26 19:57:12.288 I/ActivityManager(  497): Killing 3779:com.google.android.apps.maps/u0a139 (adj 985): empty #17
+12-26 19:57:12.524 I/ActivityManager(  497): Killing 1580:com.android.cellbroadcastreceiver/u0a80 (adj 985): empty #17
+12-26 19:57:12.594 I/ActivityManager(  497): Start proc 4875:com.google.android.apps.maps/u0a139 for broadcast {com.google.android.apps.maps/com.google.android.apps.gmm.ugc.ataplace.AtAPlaceService}
+12-26 19:57:13.092 I/ActivityManager(  497): Killing 3972:com.google.android.apps.wallpaper/u0a151 (adj 985): empty #17
+12-26 19:57:14.568 I/ActivityManager(  497): Start proc 5008:com.google.android.cellbroadcastreceiver/u0a160 for broadcast {com.google.android.cellbroadcastreceiver/com.android.cellbroadcastreceiver.CellBroadcastReceiver}
+12-26 19:57:14.610 I/ActivityManager(  497): Killing 4059:com.google.android.apps.youtube.music/u0a138 (adj 985): empty #17
+12-26 19:57:14.621 E/ActivityManager(  497): ProcessRecord{92ce7c3 4059:com.google.android.apps.youtube.music/u0a138} is attached to a previous process
+12-26 19:57:14.622 E/ActivityManager(  497): Already have existing proc ProcessRecord{92ce7c3 4059:com.google.android.apps.youtube.music/u0a138} when adding ProcessRecord{e7f2bf7 0:com.google.android.apps.youtube.music/u0a138}
+12-26 19:57:14.622 E/ActivityManager(  497): ProcessRecord{92ce7c3 4059:com.google.android.apps.youtube.music/u0a138} refused to die, but we need to launch ProcessRecord{e7f2bf7 0:com.google.android.apps.youtube.music/u0a138}
+12-26 19:57:14.633 I/ActivityManager(  497): Start proc 5028:com.google.android.apps.youtube.music/u0a138 for broadcast {com.google.android.apps.youtube.music/com.google.firebase.iid.FirebaseInstanceIdReceiver}
+12-26 19:57:14.827 I/ActivityManager(  497): Killing 4188:com.google.android.configupdater/u0a118 (adj 985): empty #17
+12-26 19:57:15.669 I/ActivityManager(  497): Start proc 5157:com.google.android.apps.pixelmigrate/u0a112 for broadcast {com.google.android.apps.pixelmigrate/com.google.android.apps.pixelmigrate.component.PhenotypeUpdateReceiver}
+12-26 19:57:15.828 I/ActivityManager(  497): Killing 4235:com.google.android.deskclock/u0a128 (adj 985): empty #17
+12-26 19:57:15.839 I/ActivityManager(  497): Start proc 5189:com.google.android.apps.docs/u0a142 for broadcast {com.google.android.apps.docs/com.google.android.libraries.internal.growth.growthkit.internal.experiments.impl.PhenotypeBroadcastReceiver}
+12-26 19:57:16.160 I/ActivityManager(  497): Killing 4376:com.android.chrome/u0a131 (adj 975): empty #17
+12-26 19:57:16.399 I/ActivityManager(  497): Killing 4407:com.google.android.onetimeinitializer/u0a150 (adj 985): empty #17
+12-26 19:57:16.434 I/ActivityManager(  497): Start proc 5283:com.google.android.apps.restore/u0a121 for broadcast {com.google.android.apps.restore/com.google.android.apps.pixelmigrate.component.PhenotypeUpdateReceiver}
+12-26 19:57:16.542 I/ActivityManager(  497): Killing 4567:com.google.android.setupwizard/u0a114 (adj 985): empty #17
+12-26 19:57:16.565 I/ActivityManager(  497): Start proc 5316:com.google.android.configupdater/u0a118 for broadcast {com.google.android.configupdater/com.google.android.configupdater.PhenotypeBroadcastReceiver}
+12-26 19:57:16.819 I/DnAOcr  ( 4347): Texterkennung geladen
+12-26 19:57:16.841 I/ActivityManager(  497): Killing 2532:com.google.android.syncadapters.contacts/u0a143 (adj 985): empty #17
+12-26 19:57:16.948 I/ActivityManager(  497): Start proc 5355:com.google.android.syncadapters.contacts/u0a143 for service {com.google.android.syncadapters.contacts/com.google.android.syncadapters.contacts.ContactsSyncAdapterJobIntentService}
+12-26 19:57:17.074 I/ActivityManager(  497): Killing 1677:com.google.android.apps.messaging:rcs/u0a145 (adj 975): empty #17
+12-26 19:57:17.247 W/ActivityManager(  497): Unable to start service Intent { act=com.google.android.c2dm.intent.REGISTRATION pkg=com.google.android.apps.maps } U=0: not found
+12-26 19:57:18.518 I/ActivityManager(  497): Killing 4472:com.google.android.packageinstaller/u0a90 (adj 975): empty #17
+12-26 19:57:28.349 I/ActivityManager(  497): Killing 4649:com.google.android.gms.ui/u0a122 (adj 985): empty #17
+12-26 19:57:35.661 I/ActivityManager(  497): Killing 5008:com.google.android.cellbroadcastreceiver/u0a160 (adj 985): empty #17
+12-26 19:57:36.319 I/ActivityManager(  497): Killing 2917:com.android.providers.calendar/u0a85 (adj 985): empty #17
+12-26 19:57:38.770 I/ActivityManager(  497): Killing 5028:com.google.android.apps.youtube.music/u0a138 (adj 935): empty #17
+12-26 19:57:39.495 I/ActivityManager(  497): Killing 5157:com.google.android.apps.pixelmigrate/u0a112 (adj 975): empty #17
+12-26 19:57:41.829 I/ActivityManager(  497): Killing 4502:com.google.android.projection.gearhead:shared/u0a116 (adj 985): empty #17
+12-26 19:57:41.855 I/AyuArm  ( 3915): round 0 de: Texterkennung ok: „Where is my brother?“ (15312 ms) | Übersetzung Deutsch ok: „Wo ist mein Bruder?“ (16690 ms, inkl. Laden) | Rechenkern: ONNX Runtime | Speicher Übersetzer: höchstens 426 MB, belegt 109 MB | Prozessor: Teil 0x802 · Features: neon vfp swp half thumb fastmult edsp vfpv3 vfpv4 idiva idivt
+12-26 19:57:41.864 I/ActivityManager(  497): Killing 4538:com.google.android.projection.gearhead:car/u0a116 (adj 915): empty #17
+12-26 19:57:42.572 I/ActivityManager(  497): Killing 5283:com.google.android.apps.restore/u0a121 (adj 985): empty #17
+12-26 19:57:42.871 I/ActivityManager(  497): Process de.ayutv:mt (pid 4347) has died: cch+5 CEM 
+12-26 19:57:44.373 I/ActivityManager(  497): Start proc 5559:de.ayutv:mt/u0a167 for service {de.ayutv/de.ayutv.data.translate.TranslationService}
+12-26 19:57:47.672 I/ActivityManager(  497): Start proc 5596:com.google.android.setupwizard/u0a114 for service {com.google.android.setupwizard/com.google.android.setupwizard.logging.ClearcutLogsUploaderService}
+12-26 19:57:47.733 I/ActivityManager(  497): Killing 3475:com.google.android.calendar/u0a144 (adj 975): empty #17
+12-26 19:57:55.359 I/ActivityManager(  497): Start proc 5653:com.google.android.apps.youtube.music/u0a138 for service {com.google.android.apps.youtube.music/androidx.work.impl.background.systemjob.SystemJobService}
+12-26 19:58:06.129 I/ActivityManager(  497): Killing 4593:com.google.android.videos/u0a141 (adj 985): empty #17
+12-26 19:58:06.204 I/AyuArm  ( 3915): round 1 es: Texterkennung ok: „Where is my brother?“ (2818 ms) | Übersetzung Spanisch ok: „¿Dónde está mi hermano?“ (19027 ms, inkl. Laden) | Rechenkern: ONNX Runtime | Speicher Übersetzer: höchstens 449 MB, belegt 112 MB | Prozessor: Teil 0x802 · Features: neon vfp swp half thumb fastmult edsp vfpv3 vfpv4 idiva idivt
+12-26 19:58:06.359 I/ActivityManager(  497): Killing 4718:com.google.android.youtube/u0a147 (adj 985): empty #17
+12-26 19:58:07.217 I/ActivityManager(  497): Process de.ayutv:mt (pid 5559) has died: cch+5 CEM 
+12-26 19:58:08.712 I/ActivityManager(  497): Start proc 5786:de.ayutv:mt/u0a167 for service {de.ayutv/de.ayutv.data.translate.TranslationService}
+12-26 19:58:15.377 I/ActivityManager(  497): Start proc 5822:com.google.android.videos/u0a141 for service {com.google.android.videos/androidx.work.impl.background.systemjob.SystemJobService}
+12-26 19:58:15.390 I/ActivityManager(  497): Start proc 5832:com.google.android.apps.wallpaper/u0a151 for broadcast {com.google.android.apps.wallpaper/com.android.wallpaper.module.DailyLoggingAlarmReceiver}
+12-26 19:58:15.550 W/ActivityManager(  497): Unable to start service Intent { act=com.android.vending.contentfilters.IContentFiltersService.BIND pkg=com.android.vending } U=0: not found
+12-26 19:58:15.725 I/ActivityManager(  497): Killing 5355:com.google.android.syncadapters.contacts/u0a143 (adj 975): empty #17
+12-26 19:58:16.680 I/ActivityManager(  497): Start proc 5937:com.android.providers.calendar/u0a85 for content provider {com.android.providers.calendar/com.android.providers.calendar.CalendarProvider2}
+12-26 19:58:22.179 I/AyuArm  ( 3915): round 2 id: Texterkennung ok: „Where is my brother?“ (955 ms) | Übersetzung Indonesisch ok: „Dimana adikku?“ (12518 ms, inkl. Laden) | Rechenkern: DnA-Rechenkern (ohne native Bibliothek) | Speicher Übersetzer: höchstens 454 MB, belegt 50 MB | Prozessor: Teil 0x802 · Features: neon vfp swp half thumb fastmult edsp vfpv3 vfpv4 idiva idivt
+12-26 19:58:23.193 I/ActivityManager(  497): Process de.ayutv:mt (pid 5786) has died: cch+5 CEM 
+12-26 19:58:24.687 I/ActivityManager(  497): Start proc 5991:de.ayutv:mt/u0a167 for service {de.ayutv/de.ayutv.data.translate.TranslationService}
+12-26 19:58:35.532 W/ActivityManager(  497): Unable to start service Intent { act=com.google.android.gms.drive.ApiService.RESET_AFTER_BOOT flg=0x4 cmp=com.google.android.gms/.drive.api.ApiService (has extras) } U=0: not found
+12-26 19:58:36.529 I/AyuArm  ( 3915): round 3 fr: Texterkennung ok: „Where is my brother?“ (961 ms) | Übersetzung Französisch ok: „Où est mon frère ?“ (10885 ms, inkl. Laden) | Rechenkern: DnA-Rechenkern (ohne native Bibliothek) | Speicher Übersetzer: höchstens 454 MB, belegt 56 MB | Prozessor: Teil 0x802 · Features: neon vfp swp half thumb fastmult edsp vfpv3 vfpv4 idiva idivt
+12-26 19:58:37.539 I/ActivityManager(  497): Process de.ayutv:mt (pid 5991) has died: cch+5 CEM 
+12-26 19:58:39.037 I/ActivityManager(  497): Force stopping de.ayutv appid=10167 user=0: finished inst
+12-26 19:58:39.037 I/ActivityManager(  497): Killing 3915:de.ayutv/u0a167 (adj 0): stop de.ayutv due to finished inst
+12-26 19:58:39.044 I/ActivityManager(  497): Killing 4875:com.google.android.apps.maps/u0a139 (adj 985): empty #17
