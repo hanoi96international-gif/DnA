@@ -84,7 +84,7 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
             store.setContent(playlist.id, content)
             // Zeitzone des Servers (Xtream): die Archiv-Adressen rechnen in Serverzeit.
             val timezone = if (playlist.type == PlaylistType.XTREAM) {
-                runCatching { withContext(Dispatchers.IO) { Xtream(playlist).let { api -> api.get(api.info(), XtreamParsing::account)?.timezone } } }.getOrNull()
+                runCatching { withContext(Dispatchers.IO) { account(playlist)?.timezone } }.getOrNull()
             } else null
             // Aktuellen Stand nehmen: Umbenannt, ausgeschaltet oder neues Passwort während des Ladens bleibt so.
             val now = store.playlists.value.firstOrNull { it.id == id } ?: return@withLock
@@ -92,6 +92,13 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
         } finally {
             _status.value = null
         }
+    }
+
+    /** Konto beim Anbieter (Xtream). Nennt er seinen HTTPS-Port, merkt sich die App ihn – bis 0.75.3 tat das nur die Fire-TV-App. */
+    fun account(playlist: Playlist): de.ayutv.data.parse.XtreamAccount? {
+        if (playlist.type != PlaylistType.XTREAM) return null
+        val api = Xtream(playlist)
+        return api.get(api.info(), XtreamParsing::account)?.also { de.ayutv.data.net.ProviderTls.hint(api.base, it.httpsPort) }
     }
 
     private fun importM3u(playlist: Playlist): Pair<Store.Content, String?> {
@@ -347,7 +354,7 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
 
     /** Xtream-Zugang: Adressen wie in der Fire-TV-App. */
     inner class Xtream(playlist: Playlist) {
-        private val base = playlist.url.trim().trimEnd('/').let { if ("://" in it) it else "http://$it" }
+        val base = playlist.url.trim().trimEnd('/').let { if ("://" in it) it else "http://$it" }
             .removeSuffix("/player_api.php").removeSuffix("/get.php")
         private val user = playlist.username.orEmpty()
         private val pass = playlist.password.orEmpty()

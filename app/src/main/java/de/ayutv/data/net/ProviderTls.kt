@@ -122,6 +122,8 @@ object ProviderTls : Interceptor {
     /** Server, zu denen gerade gar nichts durchkam, und warum. */
     private val stuck = ConcurrentHashMap<String, String>()
     private val hints = ConcurrentHashMap<String, Int>()
+    /** Server, auf die ein anderer weiterleitete → HTTPS-Ports, die für jenen gelten. Anbieter nehmen meist für alle ihre Server denselben. */
+    private val near = ConcurrentHashMap<String, Set<Int>>()
     private val probing = ConcurrentHashMap<String, CountDownLatch>()
     private val locks = ConcurrentHashMap<String, Any>()
     private val background by lazy { Executors.newSingleThreadExecutor { r -> Thread(r, "ProviderTls").apply { isDaemon = true } } }
@@ -155,6 +157,7 @@ object ProviderTls : Interceptor {
                 "ok" -> proven[key] = Proof(MEDIA in parts, if ("offen" in parts) parts.getOrElse(parts.indexOf("offen") + 1) { "" } else null)
                 "nein" -> No.read(value)?.let { refused[key] = it } ?: memory.put(key, null)
                 WAY -> knownWay = parts.getOrNull(1)
+                PORT -> parts.getOrNull(1)?.toIntOrNull()?.let { hints[key.substringBefore(' ')] = it }
             }
         }
         this.memory = memory
@@ -192,7 +195,17 @@ object ProviderTls : Interceptor {
     /** Der Anbieter nennt seinen HTTPS-Port selbst (Anmeldung bei Xtream). */
     fun hint(url: String, port: Int?) {
         val key = keyOf(url) ?: return
-        if (port != null && port in 1..65535 && hints.put(key, port) != port && !found.containsKey(key)) {
+        if (port == null || port !in 1..65535 || hints.put(key, port) == port) return
+        memory?.put("$key $PORT", "$PORT $port")
+        // Sein Server mit den Videos galt bisher als „kann es nicht“, vielleicht nur, weil dieser Port noch nicht bekannt war.
+        if (port !in USUAL) proven["$key $MEDIA"]?.plainEnd?.ifEmpty { null }?.takeIf { !found.containsKey(it) }?.let { end ->
+            nearTo(end, key)
+            refused.remove(end)
+            unproven.remove(end)
+            memory?.put(end, null)
+            later(end)
+        }
+        if (!found.containsKey(key)) {
             // Die Probe kannte ihn noch nicht: gleich noch einmal.
             refused.remove(key)
             unproven.remove(key)
@@ -225,9 +238,16 @@ object ProviderTls : Interceptor {
         for ((use, proof) in ends) {
             proven[use] = proof
             memory?.put(use, proof.toString())
+            proof.plainEnd?.let { nearTo(it, use.substringBefore(' ')) }
         }
         for (key in (servers + ends.mapNotNull { it.second.plainEnd?.ifEmpty { null } }).distinct()) probe(key, again = true)
         return status(url, streams)
+    }
+
+    /** [key] gehört zum selben Anbieter wie [source], der gerade auf [port] über HTTPS antwortete (null: nicht bekannt). */
+    private fun nearTo(key: String, source: String?, port: Int? = null) {
+        val ports = setOfNotNull(source?.let(hints::get), source?.let(found::get)?.port, port)
+        if (ports.isNotEmpty()) near[key] = ports
     }
 
     private fun servers(url: String, streams: Collection<String>): List<String> = (listOf(url) + streams).mapNotNull(::keyOf).distinct().take(MAX_SERVERS)
@@ -235,7 +255,8 @@ object ProviderTls : Interceptor {
     /** Alles vergessen. */
     fun forget() {
         for (key in found.keys) memory?.put(key, null)
-        found.clear()
+        for (key in hints.keys) memory?.put("$key $PORT", null)
+        found.clear(); hints.clear(); near.clear()
         unconfirmed.clear()
         dropVerdicts()
     }
@@ -464,6 +485,7 @@ object ProviderTls : Interceptor {
         val target = if (response.isRedirect) response.header("Location")?.let(request.url::resolve) else null
         if (target == null || target.isHttps || AppProxy.isLocal(target.host)) return@Interceptor response
         val key = keyOf(target)
+        nearTo(key, attempt?.used?.lastOrNull()?.substringBefore(' ') ?: keyOf(request.url), request.url.port.takeIf { request.isHttps })
         // Darf dorthin nichts unverschlüsselt, scheiterte die Anfrage gleich: lieber kurz auf die Probe warten.
         if (!found.containsKey(key) && !isRefused(key)) if (!plainAllowed(target)) probe(key) else later(key)?.let { if (kindOf(target) != IMAGE) await(it, chain) }
         if (attempt == null) return@Interceptor response
@@ -594,14 +616,14 @@ object ProviderTls : Interceptor {
             val line = way
             val quick = http.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(3, TimeUnit.SECONDS).callTimeout(4, TimeUnit.SECONDS)
                 .followRedirects(false).retryOnConnectionFailure(false).build()
-            val tried = HashSet<Int>()
-            fun next(): Int? = listOfNotNull(hints[key], 443, 8443).firstOrNull(tried::add)
+            val tried = LinkedHashMap<Int, String>()
+            fun next(): Int? = (listOfNotNull(hints[key]) + near[key].orEmpty() + USUAL).firstOrNull { it !in tried }
             // Der erste Port zählt: der, den der Anbieter nennt, sonst der übliche.
             var first: Finding? = null
             var silent = false
             var port = next()
             while (port != null) {
-                val answer = ask(quick, host, port)
+                val answer = ask(quick, host, port, mayWait = plainAllowed(HttpUrl.Builder().scheme("http").host(host).port(key.substringAfterLast(':').toInt()).build()))
                 if (answer is Tls) {
                     found[key] = answer
                     unconfirmed -= key
@@ -610,6 +632,7 @@ object ProviderTls : Interceptor {
                     return
                 }
                 val no = answer as Finding?
+                tried[port] = no?.note.orEmpty()
                 if (first == null) first = no
                 silent = silent || no?.why == Why.SILENT
                 port = if (no == null) null else next()
@@ -622,7 +645,7 @@ object ProviderTls : Interceptor {
                 if (no == null) return
                 // Hier ging es einmal, jetzt nicht mehr, obwohl der Server da ist.
                 if (reason.isNullOrEmpty() && found.remove(key) != null) memory?.put(key, null)
-                val verdict = No(now() + if (silent) HOUR else DAY, first!!.why, 1, now(), first.note)
+                val verdict = No(now() + if (silent) HOUR else DAY, first!!.why, 1, now(), told(tried))
                 if (reason == null) refuse(key, verdict) else unproven[key] = Unproven(now() + PAUSE_MS, verdict)
                 // Nennt der Anbieter seinen Port erst, während die Probe schon läuft, kommt er gleich mit dran. Sonst gälte „kann kein HTTPS“
                 // einen Tag lang, obwohl er es selbst gesagt hat.
@@ -634,16 +657,29 @@ object ProviderTls : Interceptor {
         }
     }
 
-    /** Spricht [port] TLS? null: Schon der Weg dorthin war gestört (VPN, Netz, Proxy), das sagt nichts über den Server. */
-    private fun ask(http: OkHttpClient, host: String, port: Int): Answer? {
+    /** „Port 443: keine Antwort, Port 8443: der HTTPS-Port ist zu“, bei gleichem Ergebnis zusammengefasst. */
+    private fun told(tried: Map<Int, String>): String = tried.entries.groupBy({ it.value }, { it.key }).entries.joinToString(", ") { (note, ports) ->
+        "Port ${ports.joinToString("/")}: $note"
+    }
+
+    /** Spricht [port] TLS? [mayWait]: Unverschlüsselt ginge es auch, dann zählt nur eine Antwort. null: Schon der Weg dorthin war gestört (VPN, Netz, Proxy), das sagt nichts über den Server. */
+    private fun ask(http: OkHttpClient, host: String, port: Int, mayWait: Boolean): Answer? {
         Trust.learning[host] = ""
+        var greeted = false
+        val watched = http.newBuilder().eventListener(object : okhttp3.EventListener() {
+            override fun secureConnectEnd(call: okhttp3.Call, handshake: okhttp3.Handshake?) { greeted = handshake != null }
+        }).build()
+        fun tls() = Tls(port, Trust.learning[host].orEmpty().ifEmpty { null })
         return try {
             AppProxy.trying(host, port) { trial ->
                 try {
-                    http.newCall(Request.Builder().url(HttpUrl.Builder().scheme("https").host(host).port(port).build()).head().build()).execute().close()
-                    Tls(port, Trust.learning[host].orEmpty().ifEmpty { null })
+                    watched.newCall(Request.Builder().url(HttpUrl.Builder().scheme("https").host(host).port(port).build()).head().build()).execute().close()
+                    tls()
                 } catch (e: IOException) {
-                    if (e is java.net.UnknownHostException || e is java.net.NoRouteToHostException || trial.wayBroken || AppProxy.gateClosed) null
+                    // TLS steht, nur auf die Frage nach „/“ sagt der Server nichts: Videoserver legen da oft einfach auf. Ob Videos kommen, zeigt
+                    // das erste. Schweigt er, gilt das nur, wenn es ohne HTTPS ohnehin nicht weiterginge.
+                    if (greeted && !AppProxy.gateClosed && (e !is java.io.InterruptedIOException || !mayWait)) tls()
+                    else if (e is java.net.UnknownHostException || e is java.net.NoRouteToHostException || trial.wayBroken || AppProxy.gateClosed) null
                     else finding(e, HttpUrl.Builder().scheme("https").host(host).port(port).build())
                 }
             }
@@ -778,6 +814,8 @@ object ProviderTls : Interceptor {
     /** So melden Java und Android einen Abbruch mitten im Handschlag. */
     private val CUT = listOf("terminated the handshake", "closed", "reset", "broken pipe", "unexpected end", "EOF")
     private const val WAY = "weg"
+    private const val PORT = "port"
+    private val USUAL = listOf(443, 8443)
     private const val OTHER_SERVER = "die Videos schickte zuletzt ein anderer Server des Anbieters, und zwar ohne HTTPS"
     private const val MAX_TRIES = 4
     private const val MAX_FAILURES = 3

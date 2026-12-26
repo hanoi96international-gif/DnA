@@ -202,7 +202,8 @@ grep -q "ResumedActivity.*de.ayutv/.MainActivity" ci-out/update_open_while.txt |
 grep -q "Neustart im Hintergrund" ci-out/update_compiled.txt && [ -n "$NEW_CODE_PID" ] && [ "$OLD_CODE_PID" != "$NEW_CODE_PID" ] || \
   { echo "::error::Nach dem Übersetzen gilt der schnelle Code nicht beim nächsten Öffnen (siehe update_compiled.txt)"; status=1; }
 grep -q "^OK (" ci-out/update_status.txt || { echo "::error::Kurzbericht erkennt die Übersetzung nicht (siehe update_status.txt)"; status=1; }
-grep -q "FATAL EXCEPTION" ci-out/release_crash.txt && { echo "::error::Release-APK abgestürzt"; status=1; }
+# Nur DnA-TV zählt: Die Tasten führen auch in die Einstellungen von Android, und dort stürzte am 26.12. die Klingeltonauswahl ab.
+grep -qE "Process: de\.ayutv[,:]" ci-out/release_crash.txt && { echo "::error::Release-APK abgestürzt"; grep -A25 "FATAL EXCEPTION" ci-out/release_crash.txt | head -60; status=1; }
 [ ! -s ci-out/release_haenger.txt ] || { echo "::error::Release-APK antwortet nicht mehr auf Tasten"; cat ci-out/release_haenger.txt; status=1; }
 [ "$(grep -c "PlayerActivity" ci-out/release_tasten.txt)" -gt 0 ] && [ "$(grep -c "MainActivity" ci-out/release_tasten.txt)" -gt 0 ] || { echo "::error::Zufällige Tasten in der Release-APK kamen nicht in Menüs und Player an"; status=1; }
 [ ! -s ci-out/lesbar.txt ] || { echo "::error::Zugangsdaten oder Server stehen lesbar in Dateien der App (siehe lesbar.txt)"; cat ci-out/lesbar.txt; status=1; }
