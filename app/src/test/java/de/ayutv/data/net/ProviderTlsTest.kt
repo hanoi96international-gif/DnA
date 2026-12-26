@@ -29,7 +29,7 @@ class ProviderTlsTest {
     private val http = OkHttpClient.Builder()
         .dns(object : Dns { override fun lookup(hostname: String) =
             // Die Server mit den Videos stehen woanders als der Anbieter selbst.
-            listOf(InetAddress.getByAddress(hostname, byteArrayOf(127, 0, 0, if (hostname in ELSEWHERE) 2 else 1))) })
+            listOf(InetAddress.getByAddress(hostname, InetAddress.getByName(if (hostname in ELSEWHERE) OTHER_IP else "127.0.0.1").address)) })
         .proxy(java.net.Proxy.NO_PROXY).connectTimeout(2, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS)
         .withProviderTls().build()
 
@@ -655,7 +655,8 @@ class ProviderTlsTest {
     }
 
     companion object {
-        private const val OTHER_IP = "127.0.0.2"
+        /** Nicht 127.0.0.2: Auf manchen Testrechnern von GitHub lauscht dort auf 443 ein Dienst („outbound-proxy“), und 443 muss hier zu sein (26.12.). */
+        private const val OTHER_IP = "127.83.17.5"
         private val ELSEWHERE = setOf("verteiler.example", "stumm.example")
         private lateinit var first: SSLContext
         private lateinit var second: SSLContext
