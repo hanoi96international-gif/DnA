@@ -311,4 +311,72 @@ class DesktopEngineTest {
         assertTrue("Ende fehlt", waitFor(12_000) { out.ended })
         assertTrue("Bilder: ${out.frames.get()}, verworfen ${withSound.droppedFrames}", out.frames.get() >= 40)
     }
+
+    /** Alle 5 ms die Stelle, [ms] lang. */
+    private fun positions(ms: Long): List<Pair<Long, Long>> {
+        val list = ArrayList<Pair<Long, Long>>()
+        val end = System.nanoTime() + ms * 1_000_000
+        while (System.nanoTime() < end) {
+            list += System.nanoTime() / 1000 to withSound.positionUs
+            Thread.sleep(5)
+        }
+        return list
+    }
+
+    /**
+     * Pause: Die Stelle steht ab dem Druck auf Pause, und weiter geht es genau dort. Der Ton-Thread hält den Ausgang erst an, wenn er
+     * wieder vorbeikommt; wartete er gerade auf Daten, lief die Stelle in der Pause weiter, bis der Ausgang leer war.
+     */
+    private fun pausesWhereItWas(what: String, playedUs: Long) {
+        assertTrue("$what: läuft nicht (${withSound.positionUs})", waitFor(8_000) { withSound.positionUs > playedUs })
+        for (round in 1..3) {
+            val pressed = System.nanoTime() / 1000
+            val before = withSound.positionUs
+            withSound.setPaused(true)
+            // So lange dauerte der Druck auf Pause selbst (belasteter Rechner).
+            val took = System.nanoTime() / 1000 - pressed
+            val held = positions(500).map { it.second }
+            assertTrue("$what $round: in der Pause ${(held.max() - before) / 1000} ms weiter ($took µs)", held.max() - before <= took + 10_000)
+            assertTrue("$what $round: in der Pause ${(before - held.min()) / 1000} ms zurück", before <= held.min())
+            assertEquals("$what $round: steht in der Pause nicht still", held.first(), held.last())
+            val at = System.nanoTime() / 1000
+            withSound.setPaused(false)
+            val after = positions(250)
+            val ahead = after.maxOf { (now, us) -> (us - held.last()) - (now - at) }
+            assertTrue("$what $round: beim Weiterspielen ${ahead / 1000} ms übersprungen", ahead < 80_000)
+            assertTrue("$what $round: springt zurück", after.all { it.second >= held.last() })
+        }
+    }
+
+    @Test
+    fun pausedFilmStaysWhereItIs() {
+        withSound.open(resource("/selftest/audio_hole.mkv"), null, live = false, startUs = 0)
+        pausesWhereItWas("Film", 400_000)
+        assertTrue("Ende fehlt, Stelle ${withSound.positionUs}", waitFor(15_000) { out.ended })
+        assertNull(out.error)
+    }
+
+    /** Ton zu Ende, der Rest liegt noch im Ausgang: Der Ton-Thread hat nichts mehr zu schreiben und hielt ihn deshalb nie an. */
+    @Test
+    fun pausedAfterTheLastSoundStaysWhereItIs() {
+        withSound.open(resource("/selftest/short_audio.mkv"), null, live = false, startUs = 0)
+        pausesWhereItWas("Tonende", 1_850_000)
+        assertTrue("Ende fehlt, Stelle ${withSound.positionUs}", waitFor(12_000) { out.ended })
+        assertNull(out.error)
+    }
+
+    /** Kurz vor Schluss angehalten: Der Film endet erst nach dem Weiterspielen. */
+    @Test
+    fun filmPausedJustBeforeItsEndDoesNotEnd() {
+        withSound.open(resource("/selftest/audio_hole.mkv"), null, live = false, startUs = 0)
+        assertTrue("kommt nicht ans Ende", waitFor(15_000) { withSound.positionUs > 5_400_000 })
+        // Der Film ist 6 s lang und gilt 0,2 s vor Schluss als zu Ende.
+        while (withSound.positionUs < 5_730_000) Thread.sleep(1)
+        withSound.setPaused(true)
+        assertTrue("schon vor der Pause zu Ende, Stelle ${withSound.positionUs}", !out.ended)
+        Thread.sleep(1_200)
+        assertTrue("endete in der Pause, Stelle ${withSound.positionUs}", !out.ended)
+        withSound.setPaused(false)
+        assertTrue("Ende fehlt, Stelle ${withSound.positionUs}", waitFor(5_000) { out.ended })
+    }
 }

@@ -396,7 +396,8 @@ class DesktopEngine(
 
     /** Ende erreicht: alles gelesen, gespielt und gezeigt. */
     private fun checkEnded() {
-        if (!inputEnded || endedSent || live) return
+        // In der Pause endet nichts, auch nicht kurz vor Schluss.
+        if (!inputEnded || endedSent || live || paused) return
         val empty = synchronized(lock) { videoQueue.isEmpty() && audioQueue.isEmpty() }
         if (empty && (!clock.started || positionUs >= lastMediaUs - 200_000)) {
             endedSent = true
@@ -719,6 +720,11 @@ class DesktopEngine(
         fun letVideoRunOn() {
             val l = line ?: return
             if (!attached()) return
+            // Angehalten steht der Ausgang still, zu Ende ist der Ton deshalb nicht.
+            if (paused) {
+                drainPosition = -1L
+                return
+            }
             val position = l.longFramePosition
             if (position != drainPosition) {
                 drainPosition = position
@@ -726,6 +732,14 @@ class DesktopEngine(
             }
             // Zählt der Tonausgang die letzten Samples nicht mehr, reicht Stillstand.
             if (position >= framesWritten || System.nanoTime() - drainSince > 500_000_000L) clock.continueOnWall()
+        }
+        /**
+         * Pause und Weiter, auch wenn gerade nichts zu schreiben ist (Ton zu Ende, Aussetzer): Der Ausgang spielte sonst noch bis zu
+         * 200 ms aus seinem Puffer weiter.
+         */
+        fun followPause() {
+            val l = line ?: return
+            if (paused) { if (l.isRunning) l.stop() } else if (begun && !l.isRunning) l.start()
         }
         val eq = Equalizer()
         val dynamics = Dynamics()
@@ -756,12 +770,17 @@ class DesktopEngine(
         }
         try {
             while (alive(gen)) {
-                val sample = take(gen, audioQueue) { if (videoFarAheadLocked()) letVideoRunOn() }
+                val sample = take(gen, audioQueue) {
+                    followPause()
+                    if (videoFarAheadLocked()) letVideoRunOn()
+                }
                 if (sample == null) {
+                    followPause()
                     if (videoTrack != null) letVideoRunOn()
                     checkEnded()
                     if (!alive(gen)) break
-                    Thread.sleep(50)
+                    // Pause weckt ihn gleich.
+                    synchronized(lock) { (lock as Object).wait(50) }
                     continue
                 }
                 if (decoder == null || decoder.track != sample.track) {
@@ -993,8 +1012,14 @@ class DesktopEngine(
         private var anchorUs = 0L
         private var anchorNs = 0L
         private var pausedAt = 0L
+        /**
+         * Angehalten: Diese Stelle gilt, auch wenn der Ausgang noch einige Millisekunden weiterspielt, bis der Ton-Thread ihn anhält.
+         * [RUNNING] = läuft.
+         */
+        @Volatile private var heldUs = RUNNING
 
         fun reset() {
+            heldUs = RUNNING
             started = false
             firstUs = Long.MIN_VALUE
             audio = null
@@ -1031,14 +1056,19 @@ class DesktopEngine(
         @Synchronized fun setPaused(paused: Boolean) {
             val now = System.nanoTime()
             if (paused) {
-                if (pausedAt == 0L) pausedAt = now
+                if (pausedAt == 0L) {
+                    if (started) heldUs = nowUs()
+                    pausedAt = now
+                }
             } else if (pausedAt > 0) {
                 anchorNs += now - pausedAt
                 pausedAt = 0
+                heldUs = RUNNING
             }
         }
 
         fun nowUs(): Long {
+            heldUs.let { if (it != RUNNING) return it }
             audio?.let { return runCatching { it.nowUs() }.getOrNull() ?: wall() }
             return wall()
         }
@@ -1046,6 +1076,10 @@ class DesktopEngine(
         private fun wall(): Long {
             val now = if (pausedAt > 0) pausedAt else System.nanoTime()
             return anchorUs + (now - anchorNs) / 1000
+        }
+
+        private companion object {
+            const val RUNNING = Long.MIN_VALUE
         }
     }
 
