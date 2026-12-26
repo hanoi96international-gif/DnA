@@ -15,10 +15,11 @@ internal fun Instrumentation.focusedText(): String {
     val screen = targetContext.resources.displayMetrics.widthPixels
     fun focused(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
         node ?: return null
-        // Das innerste ausgewählte Element; die Ansicht, die den ganzen Bildschirm füllt, zählt nicht.
+        // Das innerste ausgewählte Element; die Ansicht, die den ganzen Bildschirm füllt, zählt nicht. Bis 0.75.3 lag die Grenze bei 9/10:
+        // Genau so breit sind die Zeilen unter „Länder auswählen“, und der Test sah dort keine Auswahl (26.12.).
         for (i in 0 until node.childCount) focused(node.getChild(i))?.let { return it }
         val area = Rect().also { node.getBoundsInScreen(it) }
-        return node.takeIf { it.isFocused && area.width() < screen * 9 / 10 }
+        return node.takeIf { it.isFocused && area.width() < screen }
     }
     waitForIdleSync()
     // Neu setzen leert, was sich die Testseite von der Oberfläche gemerkt hat: Compose meldet ihr Änderungen nicht (sie zählt dort
