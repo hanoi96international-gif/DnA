@@ -196,7 +196,7 @@ class SubPagesTest {
         waitFor("OK blendet die Gruppe nicht wieder ein") { hidden().isEmpty() }
 
         // Alle auf einmal: der Knopf über der Liste, und die Auswahl bleibt auf ihm.
-        upTo("OK drücken zum Eingeben", "Alle einblenden", "Alle ausblenden")
+        upTo("zum Eingeben", "Alle einblenden", "Alle ausblenden")
         press(KeyEvent.KEYCODE_DPAD_RIGHT, "Alle einblenden", "▶ vom Filter")
         press(KeyEvent.KEYCODE_DPAD_RIGHT, "Alle ausblenden", "▶ zu Alle ausblenden")
         ok("Alle ausblenden", "OK auf Alle ausblenden")
@@ -211,8 +211,12 @@ class SubPagesTest {
     @Test
     fun countries() = start {
         openPlaylists()
-        until(KeyEvent.KEYCODE_DPAD_DOWN, "Playlist hinzufügen", 4)
-        until(KeyEvent.KEYCODE_DPAD_RIGHT, "Länder auswählen", 4)
+        // Aus der Mitte der Zeile führt ▼ zum mittleren der drei Knöpfe darunter.
+        repeat(4) {
+            if (listOf("Playlist hinzufügen", "Alles aktualisieren", "Länder").none { it in inst.focusedText() }) inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            Thread.sleep(400)
+        }
+        until(KeyEvent.KEYCODE_DPAD_RIGHT, "Länder auswählen", 3)
         ok("Fertig", "OK auf Länder auswählen")
         until(KeyEvent.KEYCODE_DPAD_DOWN, "Deutschland", 3)
         press(KeyEvent.KEYCODE_DPAD_DOWN, "Frankreich", "▼ zum zweiten Land")
@@ -225,6 +229,9 @@ class SubPagesTest {
         press(KeyEvent.KEYCODE_DPAD_RIGHT, "Nur Deutschland", "▶ von Fertig")
         ok("Nur Deutschland", "OK auf Nur Deutschland")
         waitFor("Frankreich ist noch da") { hidden() == setOf(FRANCE) }
+        // Vorher nimmt die Seite den nächsten Knopf nicht an.
+        waitFor("Seite zeigt Frankreich noch als sichtbar") { onScreen("○ Ausgeblendet") }
+        Thread.sleep(300)
         press(KeyEvent.KEYCODE_DPAD_RIGHT, "Alle zeigen", "▶ zu Alle zeigen")
         ok("Alle zeigen", "OK auf Alle zeigen")
         waitFor("nicht alle Länder wieder da") { hidden().isEmpty() }
@@ -316,7 +323,7 @@ class SubPagesTest {
         assertEquals("langer Druck hat das Profil gewechselt", mine, profiles.active.value.name)
         hold()
         waitFor("Profil wird nicht gelöscht") { profiles.all.value.size == before }
-        inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_LEFT)
+        // Ohne weitere Taste: Die Auswahl geht auf den Nachbarn über.
         waitFor("nach dem Löschen ist nichts gewählt") { inst.focusedText().let { it.isNotEmpty() && it != "Start" } }
         inst.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         waitFor("Auswahl bleibt offen") { !onScreen("Wer schaut?") }
