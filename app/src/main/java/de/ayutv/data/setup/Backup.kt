@@ -224,6 +224,7 @@ class Backup(private val container: AppContainer) {
             HiddenGroupEntity(playlist, kind, o.string("name") ?: return@mapNotNull null)
         }
         if (hidden.isNotEmpty()) db.hiddenGroups().hide(hidden)
+        db.changes.touch("favorites", "custom_groups", "custom_group_items", "group_order", "hidden_groups")
 
         root["intros"]?.jsonObject?.let { intros ->
             container.intros.restore(intros.mapNotNull { (k, v) -> v.jsonPrimitive.contentOrNull?.let { k to it } }.toMap())

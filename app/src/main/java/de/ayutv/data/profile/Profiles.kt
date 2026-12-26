@@ -102,6 +102,8 @@ class Profiles(private val context: Context, private val container: AppContainer
                     de.ayutv.Log.w("AyuProfiles", "Profil ${target.id} unlesbar", e)
                 }
             }
+            // Die Startseite zeigt sonst noch einen Augenblick lang Favoriten und Verlauf des alten Profils.
+            db.changes.touch("favorites", "history")
             prefs.edit().putString("active", target.id).commit()
         }
         _active.value = target

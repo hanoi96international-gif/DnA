@@ -141,6 +141,7 @@ class DeviceSync(private val container: AppContainer) {
             db.history().upsert(if (mine != null) h.copy(url = mine.url, playCount = maxOf(mine.playCount, h.playCount)) else h)
         }
 
+        // Hier läuft noch die Transaktion des Profilwechsels: Er meldet die Änderung selbst, sobald sie gilt.
         if (!shared) return Result(favorites, newer.size)
         // Eigene Gruppen, die es hier nicht gibt (nach Name), mit ihren Sendern anlegen.
         val groups = SyncMerge.newGroups(
@@ -166,6 +167,7 @@ class DeviceSync(private val container: AppContainer) {
             ids,
         ).mapNotNull { h -> runCatching { GroupKind.valueOf(h.kind) }.getOrNull()?.let { HiddenGroupEntity(h.playlistId, it, h.name) } }
         if (hidden.isNotEmpty()) db.hiddenGroups().hide(hidden)
+        db.changes.touch("favorites", "history", "custom_groups", "custom_group_items", "hidden_groups")
         return Result(favorites, newer.size, groups.size, hidden.size)
     }
 
