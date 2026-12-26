@@ -7,7 +7,7 @@ import android.graphics.Paint
 import android.os.SystemClock
 import de.ayutv.data.Languages
 import de.ayutv.data.repo.Translators
-import de.ayutv.player.EmbeddedSubtitles
+import de.ayutv.player.of
 
 /**
  * Prüft Texterkennung und Übersetzung auf diesem Gerät, ohne dass ein Film läuft: zeigt, ob beide
@@ -20,7 +20,7 @@ object TranslatorSelfTest {
         var text = SAMPLE
         try {
             val started = SystemClock.elapsedRealtime()
-            text = remote.recognize(EmbeddedSubtitles.GrayImage.of(render(SAMPLE))).ifBlank { SAMPLE }
+            text = remote.recognize(GrayImage.of(render(SAMPLE))).ifBlank { SAMPLE }
             parts += "Texterkennung ok: „$text“ (${SystemClock.elapsedRealtime() - started} ms)"
         } catch (e: Exception) {
             parts += "Texterkennung: ${e.message ?: e.javaClass.simpleName}"

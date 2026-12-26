@@ -55,6 +55,15 @@ enum class SubtitlePosition(override val label: String, val margin: Int) : Choic
     HIGH("Etwas höher", 120),
 }
 
+/** Womit Untertitel übersetzt werden, wenn es sie in der gewünschten Sprache nicht gibt. */
+@Serializable
+enum class SubtitleTranslation(override val label: String) : Choice {
+    /** DeepL, wenn ein Schlüssel eingetragen ist und das Kontingent reicht, sonst auf dem PC. */
+    AUTO("Automatisch"),
+    PC("Nur auf dem PC"),
+    OFF("Aus"),
+}
+
 /** Woher der TV-Guide kommt (wie auf dem Fire TV). „Eigener“ = freies EPG für Deutschland, Österreich und die Schweiz. */
 @Serializable
 enum class GuideSource(override val label: String) : Choice {

@@ -1,6 +1,5 @@
 package de.ayutv.data.translate
 
-import de.ayutv.data.security.securePrefs
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -38,12 +37,19 @@ object DeepLUsage {
     /** Anteil des Kontingents, den Sender nicht anrühren (für Filme und Serien). */
     const val LIVE_RESERVE = 0.3
 
-    private const val PREFS = "deepl_usage"
+    /** Wo der Stand über das Ende der App hinaus liegt (Android: verschlüsselte Einstellungen, Windows: eigene Datei). */
+    interface Memory {
+        fun text(name: String): String
+        fun number(name: String): Long
+
+        /** Alles auf einmal schreiben; null = Eintrag entfernen. */
+        fun write(texts: Map<String, String>, numbers: Map<String, Long?>)
+    }
 
     /** Gezählte Zeichen höchstens so oft speichern (bei Sendern kommt jede Zeile einzeln). */
     private const val SAVE_EVERY_MS = 30_000L
 
-    @Volatile private var prefs: android.content.SharedPreferences? = null
+    @Volatile private var memory: Memory? = null
 
     /** Für welchen Schlüssel der Stand gilt (Prüfsumme, nie der Schlüssel selbst). */
     private var keyTag = ""
@@ -56,18 +62,17 @@ object DeepLUsage {
     private var savedAt = 0L
 
     /** Beim Start der App: gemerkten Stand laden (Sperre gilt auch nach einem Neustart). */
-    fun init(context: android.content.Context) {
-        val p = context.securePrefs(PREFS)
+    fun init(from: Memory) {
         synchronized(this) {
-            prefs = p
-            keyTag = p.getString("key", "").orEmpty()
-            holdUntil = p.getLong("hold", 0L)
-            val at = p.getLong("usage_at", 0L)
-            last = if (at > 0) Usage(p.getLong("used", 0L), p.getLong("limit", 0L), at) else null
-            sinceLast = p.getLong("since", 0L)
-            month = p.getString("month", "").orEmpty()
+            memory = from
+            keyTag = from.text("key")
+            holdUntil = from.number("hold")
+            val at = from.number("usage_at")
+            last = if (at > 0) Usage(from.number("used"), from.number("limit"), at) else null
+            sinceLast = from.number("since")
+            month = from.text("month")
             counts.clear()
-            Purpose.entries.forEach { purpose -> p.getLong("count_${purpose.name}", 0L).takeIf { it > 0 }?.let { counts[purpose] = it } }
+            Purpose.entries.forEach { purpose -> from.number("count_${purpose.name}").takeIf { it > 0 }?.let { counts[purpose] = it } }
         }
     }
 
@@ -199,16 +204,12 @@ object DeepLUsage {
 
     private fun save(now: Long = System.currentTimeMillis()) {
         savedAt = now
-        val p = prefs ?: return
-        val editor = p.edit()
-            .putString("key", keyTag)
-            .putLong("hold", holdUntil)
-            .putLong("since", sinceLast)
-            .putString("month", month)
+        val to = memory ?: return
         val u = last
-        if (u != null) editor.putLong("used", u.used).putLong("limit", u.limit).putLong("usage_at", u.at)
-        else editor.remove("used").remove("limit").remove("usage_at")
-        Purpose.entries.forEach { purpose -> editor.putLong("count_${purpose.name}", counts[purpose] ?: 0L) }
-        editor.apply()
+        to.write(
+            mapOf("key" to keyTag, "month" to month),
+            mapOf("hold" to holdUntil, "since" to sinceLast, "used" to u?.used, "limit" to u?.limit, "usage_at" to u?.at) +
+                Purpose.entries.associate { "count_${it.name}" to (counts[it] ?: 0L) },
+        )
     }
 }

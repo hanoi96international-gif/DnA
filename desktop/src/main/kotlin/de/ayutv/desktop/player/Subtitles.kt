@@ -2,19 +2,14 @@ package de.ayutv.desktop.player
 
 import de.ayutv.data.security.writeSealed
 import de.ayutv.data.parse.OpenSubtitlesParsing
-import de.ayutv.data.parse.Srt
 import de.ayutv.data.parse.SubtitleCandidate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -27,9 +22,9 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
- * Untertitel für Filme und Folgen: zuerst eine fertige Datei in der Wunschsprache von OpenSubtitles, sonst
- * (mit DeepL-Schlüssel) die englische Datei übersetzen. Ergebnisse bleiben (verschlüsselt) im Datenordner, das zweite Mal geht
- * es ohne Download.
+ * Untertitel für Filme und Folgen: fertige Dateien von OpenSubtitles. Sie bleiben (verschlüsselt) im Datenordner, das zweite Mal
+ * geht es ohne Download. Gibt es in der Wunschsprache keine, übersetzt der Player eine Spur des Films oder die englische Datei beim
+ * Schauen ([de.ayutv.desktop.translate.LiveTranslation]).
  *
  * Gesucht wird wie auf dem Fire TV, damit auch deutsche Namen die richtige (englische) Datei finden:
  * - Filme über die TMDB-Kennung vom Anbieter, sonst über Titel und Jahr
@@ -46,7 +41,7 @@ class Subtitles(private val http: OkHttpClient, private val dir: File) {
     data class Account(val apiKey: String, val user: String = "", val password: String = "")
 
     /** [variant] > 0: die nächstbeste Datei (wenn die erste nicht zum Film passt, Menü „Andere Untertitel-Datei laden“). */
-    suspend fun find(key: String, title: String, url: String, language: String, account: Account, deeplKey: String, variant: Int = 0, progress: (String) -> Unit = {}): Found =
+    suspend fun find(key: String, title: String, url: String, language: String, account: Account, variant: Int = 0, progress: (String) -> Unit = {}): Found =
         withContext(Dispatchers.IO) {
             dir.mkdirs()
             val cached = File(dir, "${de.ayutv.data.security.SealedStore.files.hiddenName(safe(key))}.$language${if (variant > 0) ".$variant" else ""}.srt")
@@ -61,14 +56,7 @@ class Subtitles(private val http: OkHttpClient, private val dir: File) {
                 cached.writeSealed(download(account, best.fileId))
                 return@withContext Found(cached, "OpenSubtitles")
             }
-            if (deeplKey.isBlank() || language == "en") throw IOException("Keine Untertitel in ${language.uppercase()} gefunden.")
-            val english = candidates(account.apiKey, key, title, url, "en").getOrNull(variant)
-                ?: throw IOException(if (variant > 0) "Keine weitere Untertitel-Datei gefunden." else "Keine Untertitel gefunden.")
-            progress("Übersetze englische Untertitel mit DeepL …")
-            val cues = Srt.parse(download(account, english.fileId))
-            val translated = translate(deeplKey, cues.map { it.text }, language)
-            cached.writeSealed(Srt.write(cues.mapIndexed { i, c -> c.copy(text = translated[i]) }))
-            Found(cached, "DeepL")
+            throw IOException("Keine Untertitel in ${language.uppercase()} gefunden.")
         }
 
     // ---------------------------------------------------------------- Suche
@@ -262,38 +250,6 @@ class Subtitles(private val http: OkHttpClient, private val dir: File) {
         return result
     }
 
-    // ---------------------------------------------------------------- DeepL
-
-    /** Zeilen mit DeepL übersetzen (in Blöcken, damit eine Anfrage nicht zu groß wird). */
-    private fun translate(key: String, texts: List<String>, language: String): List<String> {
-        val base = if (key.trim().endsWith(":fx")) "https://api-free.deepl.com" else "https://api.deepl.com"
-        val out = ArrayList<String>(texts.size)
-        for (chunk in texts.chunked(DEEPL_BATCH)) {
-            val payload = buildJsonObject {
-                put("text", JsonArray(chunk.map { JsonPrimitive(it) }))
-                put("target_lang", language.uppercase())
-                put("source_lang", "EN")
-                put("preserve_formatting", true)
-            }.toString()
-            val request = Request.Builder().url("$base/v2/translate").post(payload.toRequestBody(JSON))
-                .header("Authorization", "DeepL-Auth-Key ${key.trim()}").build()
-            http.newCall(request).execute().use { response ->
-                val body = response.body.string()
-                if (!response.isSuccessful) throw IOException(
-                    when (response.code) {
-                        403 -> "DeepL lehnt den Schlüssel ab."
-                        456 -> "DeepL: Monatskontingent aufgebraucht."
-                        else -> "DeepL: HTTP ${response.code}"
-                    },
-                )
-                val lines = Json.parseToJsonElement(body).jsonObject["translations"]?.jsonArray?.map { it.jsonObject["text"]?.jsonPrimitive?.content.orEmpty() }.orEmpty()
-                if (lines.size != chunk.size) throw IOException("DeepL: unvollständige Antwort")
-                out += lines
-            }
-        }
-        return out
-    }
-
     private fun api(apiKey: String) = Request.Builder()
         .header("Api-Key", apiKey.trim())
         .header("User-Agent", "DnATV-Windows v1")
@@ -303,7 +259,6 @@ class Subtitles(private val http: OkHttpClient, private val dir: File) {
 
     companion object {
         private const val API = "https://api.opensubtitles.com/api/v1"
-        private const val DEEPL_BATCH = 50
         private const val TOKEN_TTL = 23 * 3_600_000L
         private const val LOGIN_RETRY = 10 * 60_000L
         private val JSON = "application/json".toMediaType()

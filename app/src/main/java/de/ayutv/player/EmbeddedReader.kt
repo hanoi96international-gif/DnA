@@ -2,10 +2,10 @@
 
 package de.ayutv.player
 
+import de.ayutv.data.translate.GrayImage
 import de.ayutv.data.attempt
 import de.ayutv.Log
 import androidx.annotation.OptIn
-import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
 import kotlinx.coroutines.currentCoroutineContext
@@ -46,7 +46,7 @@ class EmbeddedReader(private val http: OkHttpClient, private val userAgent: Stri
         resumeUs: Long,
         maxBytes: Long,
         choose: (List<Format>) -> Format?,
-        recognize: suspend (EmbeddedSubtitles.GrayImage) -> String,
+        recognize: suspend (GrayImage) -> String,
         keepGoing: () -> Boolean,
     ): Result {
         val store = EmbeddedSubtitles(keepImages = true)
@@ -60,7 +60,7 @@ class EmbeddedReader(private val http: OkHttpClient, private val userAgent: Stri
         var failed = 0
         // Abgebrochen: nicht als leere Zeile merken. Und geht die Texterkennung gar nicht (Modell lädt nicht), aufhören statt den
         // ganzen Film ohne Text zu lesen – er galt sonst als fertig vorbereitet und kam nie wieder dran.
-        suspend fun ocr(image: EmbeddedSubtitles.GrayImage): String = attempt { recognize(image) }.fold({ recognized++; it }) {
+        suspend fun ocr(image: GrayImage): String = attempt { recognize(image) }.fold({ recognized++; it }) {
             if (++failed >= 5 && recognized == 0) throw IllegalStateException("Texterkennung geht nicht: ${it.message}")
             ""
         }

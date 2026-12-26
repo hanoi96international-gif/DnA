@@ -5,6 +5,9 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
+import de.ayutv.data.Languages
+import de.ayutv.desktop.translate.LiveTranslation
+import de.ayutv.desktop.translate.SourceCue
 import de.ayutv.player.SpeechActivity
 import de.ayutv.player.dna.engine.StreamEvent
 import de.ayutv.player.dna.engine.StreamService
@@ -77,7 +80,7 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
 
     private var engineTracks: List<Track> = emptyList()
     private var textTracksNow: List<Track> = emptyList()
-    private var externalCues: List<Triple<Long, Long, String>> = emptyList()
+    @Volatile private var externalCues: List<Triple<Long, Long, String>> = emptyList()
     private var lastUrl: String? = null
     @Volatile private var subtitleDelayUs = 0L
     @Volatile private var speechRestart = true
@@ -117,21 +120,56 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
             subtitleTrack == EXTERNAL -> {
                 val ms = at / 1000
                 val cue = externalCues.lastOrNull { it.first <= ms }?.takeIf { ms < it.second }
-                if (subtitleText != cue?.third) subtitleText = cue?.third
-                if (subtitleImages.isNotEmpty()) subtitleImages = emptyList()
+                present(cue?.third, emptyList(), cue?.third, cue?.first ?: 0, ms)
             }
             subtitleTrack >= 0 -> {
                 val entry = e.subtitles.at(subtitleTrack, at)
-                if (subtitleText != entry?.text) subtitleText = entry?.text
-                val images = entry?.images.orEmpty()
-                if (subtitleImages !== images) subtitleImages = images
+                present(entry?.text, entry?.images.orEmpty(), if (translation == null) null else entry?.key, (entry?.startUs ?: 0) / 1000, at / 1000)
             }
-            else -> {
-                if (subtitleText != null) subtitleText = null
-                if (subtitleImages.isNotEmpty()) subtitleImages = emptyList()
-            }
+            else -> present(null, emptyList(), null, 0, 0)
         }
     }
+
+    /** Einblendung zeigen; läuft eine Übersetzung, deren Text statt der Vorlage ([key]: ihr Inhalt). */
+    private fun present(original: String?, originalImages: List<de.ayutv.player.dna.engine.SubtitleImage>, key: String?, startMs: Long, atMs: Long) {
+        var text = original
+        var images = originalImages
+        if (key != null) when (val shown = translation?.shown(key, startMs, atMs)) {
+            is LiveTranslation.Shown.Text -> { text = shown.text; images = emptyList() }
+            LiveTranslation.Shown.Wait -> { text = null; images = emptyList() }
+            LiveTranslation.Shown.Original, null -> {}
+        }
+        if (subtitleText != text) subtitleText = text
+        if (images.isEmpty()) { if (subtitleImages.isNotEmpty()) subtitleImages = emptyList() } else if (subtitleImages !== images) subtitleImages = images
+    }
+
+    /** Übersetzung der gewählten Untertitel (null = Vorlage zeigen). */
+    var translation: LiveTranslation? = null
+        set(value) {
+            field = value
+            updateSubtitle(engine?.positionUs ?: 0)
+        }
+
+    /** Stelle in den Untertiteln (mit ihrer Verschiebung), ms. */
+    val subtitlePositionMs: Long get() = ((engine?.positionUs ?: 0) - subtitleDelayUs) / 1000
+
+    /** Vorlage zum Übersetzen aus der Spur [trackId] ([EXTERNAL] = geladene Datei): was ab [fromMs] noch zu sehen ist. */
+    fun cues(trackId: Int, fromMs: Long, max: Int): List<SourceCue> {
+        if (trackId == EXTERNAL) {
+            val all = externalCues
+            val first = all.binarySearchBy(fromMs) { it.first }.let { if (it >= 0) it else (-it - 2).coerceAtLeast(0) }
+            return all.subList(first.coerceAtMost(all.size), minOf(all.size, first + max)).map { (start, end, text) -> SourceCue(start, end, text, text) }
+        }
+        return engine?.subtitles?.from(trackId, fromMs * 1000, max).orEmpty().map { e ->
+            SourceCue(e.startUs / 1000, e.endUs.takeIf { it != Long.MAX_VALUE }?.div(1000), e.key, e.text, e.images)
+        }
+    }
+
+    /**
+     * Welche Spur sich am besten nach [language] übersetzen lässt: vollständige vor denen, die nur einzelne Stellen zeigen, Englisch
+     * zuerst, Text vor Bildern, ohne Beschreibungen für Hörgeschädigte. null = keine (oder nur welche in [language]).
+     */
+    fun translationSource(language: String): Track? = bestSource(textTracksNow, language)
 
     private inner class Output : DesktopEngine.Output {
         override fun onPrepared(durationMs: Long, seekable: Boolean, live: Boolean) = event { this@VideoPlayer.durationMs = durationMs }
@@ -508,6 +546,16 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
 
         /** Platzhalter mancher Umverpacker („Service01“, „FFmpeg“): sagt nichts über den Sender. */
         private val PLACEHOLDER_SERVICE = Regex("""(?i)(service\s*0*\d+|ffmpeg|mpeg ?ts|unknown|no ?name|-+)""")
+
+        /** Siehe [translationSource]. */
+        fun bestSource(tracks: List<Track>, language: String): Track? = tracks
+            .filter { it.codec in DesktopSubtitles.READABLE && Languages.normalize(it.language) != Languages.normalize(language) }
+            .minWithOrNull(
+                compareBy<Track> { it.forced }
+                    .thenBy { Languages.normalize(it.language) != "en" }
+                    .thenBy { it.codec in DesktopSubtitles.IMAGES }
+                    .thenBy { it.label?.contains("SDH", ignoreCase = true) == true },
+            )
 
         /** Vollständige Untertitel in [language], die ohne Beschreibungen für Hörgeschädigte zuerst. */
         fun pickSubtitle(tracks: List<Track>, language: String): Track? {

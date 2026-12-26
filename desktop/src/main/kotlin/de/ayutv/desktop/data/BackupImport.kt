@@ -192,6 +192,12 @@ class BackupImport(private val store: Store) {
                 openSubtitlesPassword = setting("opensubtitles_password") ?: u.openSubtitlesPassword,
                 deeplKey = setting("deepl_key") ?: u.deeplKey,
                 subtitleLanguage = setting("subtitle_language_code") ?: u.subtitleLanguage,
+                subtitleTranslation = when (setting("translation_provider")) {
+                    "DEEPL" -> SubtitleTranslation.AUTO
+                    "ON_DEVICE" -> SubtitleTranslation.PC
+                    "NONE" -> SubtitleTranslation.OFF
+                    else -> u.subtitleTranslation
+                },
                 subtitlesAutoOn = setting("subtitles_auto_on")?.toBooleanStrictOrNull() ?: u.subtitlesAutoOn,
                 liveSubtitlesAuto = setting("live_subtitles_auto")?.toBooleanStrictOrNull() ?: u.liveSubtitlesAuto,
             )

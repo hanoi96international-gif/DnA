@@ -170,6 +170,8 @@ data class UserData(
     val openSubtitlesPassword: String = "",
     val deeplKey: String = "",
     val subtitleLanguage: String = "de",
+    /** Fehlen Untertitel in [subtitleLanguage], vorhandene übersetzen. */
+    val subtitleTranslation: SubtitleTranslation = SubtitleTranslation.AUTO,
     /** Untertitel starten von selbst mit, in [subtitleLanguage] (wie auf dem Fire TV standardmäßig aus). */
     val subtitlesAutoOn: Boolean = false,
     /** Dasselbe bei Sendern (Videotext, DVB), nur zusammen mit [subtitlesAutoOn]. „Aus“ im Untertitel-Menü eines Senders schaltet es ab. */

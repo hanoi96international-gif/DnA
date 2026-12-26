@@ -1247,7 +1247,12 @@ class DesktopEngine(
 
 /** Untertitel aller Spuren (Text und Bild), nach Zeit; die Oberfläche fragt die gerade fällige ab. */
 class DesktopSubtitles {
-    class Entry(val startUs: Long, var endUs: Long, val text: String?, val images: List<SubtitleImage>)
+    class Entry(val startUs: Long, var endUs: Long, val text: String?, val images: List<SubtitleImage>) {
+        /** Steht für den Inhalt: der Text, bei Bildern ihre Prüfsumme (für die Übersetzung). */
+        val key: String by lazy {
+            text ?: images.joinToString("|", prefix = "#") { "${it.width}x${it.height}:${it.pixels.contentHashCode()}" }
+        }
+    }
 
     private val tracks = HashMap<Int, java.util.TreeMap<Long, Entry>>()
     private val pgs = HashMap<Int, de.ayutv.player.dna.engine.PgsDecoder>()
@@ -1295,6 +1300,9 @@ class DesktopSubtitles {
         }
         map[start] = entry
         while (map.size > 4000) map.pollFirstEntry()
+        // Bilder brauchen viel Speicher (eine Blu-ray hat über tausend je Sprache): nur die der letzten Minuten. Gelesen wird
+        // höchstens anderthalb Minuten voraus, nach einem Sprung zurück ohnehin neu.
+        if (entry.images.isNotEmpty()) while (map.firstKey() < start - KEEP_IMAGES_US) map.pollFirstEntry()
     }
 
     /** Einblendung der Spur [trackId] bei [positionUs]. */
@@ -1304,7 +1312,20 @@ class DesktopSubtitles {
         return e.takeIf { positionUs < it.endUs && positionUs - it.startUs < 30_000_000 }
     }
 
+    /** Höchstens [max] Einblendungen der Spur, die ab [fromUs] noch zu sehen sind (so weit schon gelesen). */
+    @Synchronized fun from(trackId: Int, fromUs: Long, max: Int): List<Entry> {
+        val map = tracks[trackId] ?: return emptyList()
+        val first = map.floorEntry(fromUs)?.takeIf { it.value.endUs > fromUs }?.key ?: fromUs
+        return map.tailMap(first).values.take(max)
+    }
+
     companion object {
+        private const val KEEP_IMAGES_US = 150_000_000L
+
+        /** Untertitel-Formate, die hier ankommen. */
+        val READABLE = setOf(Codec.SRT, Codec.WEBVTT, Codec.TX3G, Codec.ASS, Codec.PGS, Codec.DVBSUB, Codec.TELETEXT)
+        val IMAGES = setOf(Codec.PGS, Codec.DVBSUB)
+
         fun ass(line: String): String {
             var commas = 0
             var i = 0

@@ -15,7 +15,6 @@ import android.os.Message
 import android.os.Messenger
 import android.os.RemoteException
 import de.ayutv.data.repo.Translator
-import de.ayutv.player.EmbeddedSubtitles
 import de.ayutv.data.net.ProxyConfig
 import de.ayutv.data.net.ProxyHop
 import de.ayutv.data.net.ProxyMode
@@ -40,7 +39,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class RemoteTranslator(private val context: Context) : Translator {
     override val name = OnDeviceTranslator.NAME
 
-    override fun supports(language: String) = OnDeviceTranslator.route("en", language.take(2).lowercase()) != null
+    override fun supports(language: String) = MtModels.route("en", language.take(2).lowercase()) != null
 
     /** Fortschritt beim einmaligen Laden eines Modells (für die Anzeige im Player). */
     @Volatile
@@ -104,7 +103,7 @@ class RemoteTranslator(private val context: Context) : Translator {
     }
 
     /** Texterkennung für ein Bild-Untertitel-Bild. */
-    suspend fun recognize(image: EmbeddedSubtitles.GrayImage): String = call(RECOGNIZE, Bundle().apply {
+    suspend fun recognize(image: GrayImage): String = call(RECOGNIZE, Bundle().apply {
         putInt(WIDTH, image.width)
         putInt(HEIGHT, image.height)
         putByteArray(PIXELS, image.pixels)
