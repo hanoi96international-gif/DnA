@@ -29,6 +29,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import de.ayutv.ui.components.RowPadding
+import de.ayutv.ui.components.rowEdge
 import de.ayutv.ui.components.restoresFocus
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
@@ -274,9 +276,9 @@ private fun ResultRow(title: String, count: Int, content: androidx.compose.found
     Column {
         SectionTitle("$title · $count Treffer")
         LazyRow(
-            modifier = Modifier.restoresFocus(),
+            modifier = Modifier.rowEdge().restoresFocus(),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+            contentPadding = RowPadding,
             content = content,
         )
     }

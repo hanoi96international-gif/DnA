@@ -1,6 +1,8 @@
 package de.ayutv.ui.home
 
 import de.ayutv.data.attempt
+import de.ayutv.ui.components.RowPadding
+import de.ayutv.ui.components.rowEdge
 import de.ayutv.ui.components.focusNow
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.focusGroup
@@ -250,9 +252,9 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
                 Column {
                     SectionTitle("Heute um 20:15")
                     LazyRow(
-                        modifier = Modifier.restoresFocus(),
+                        modifier = Modifier.rowEdge().restoresFocus(),
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                        contentPadding = RowPadding,
                     ) {
                         items(primetime, key = { (c, p) -> "${c.key}@${p.start}" }) { (channel, programme) ->
                             val id = "${channel.key}@${programme.start}"
@@ -446,9 +448,9 @@ private fun PosterRow(title: String, modifier: Modifier = Modifier, content: and
     Column {
         SectionTitle(title)
         LazyRow(
-            modifier = modifier.restoresFocus(),
+            modifier = modifier.rowEdge().restoresFocus(),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+            contentPadding = RowPadding,
             content = content,
         )
     }
@@ -467,9 +469,9 @@ private fun ChannelRow(
     Column {
         SectionTitle(title)
         LazyRow(
-            modifier = modifier.restoresFocus(),
+            modifier = modifier.rowEdge().restoresFocus(),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+            contentPadding = RowPadding,
         ) {
             items(channels, key = { it.key }) { channel ->
                 val now = channel.epgId?.let { nowMap[it] }
