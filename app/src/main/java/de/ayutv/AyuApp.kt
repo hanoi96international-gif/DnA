@@ -74,6 +74,8 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
         Thread {
             runCatching { if (de.ayutv.data.StorageCleaner.isLow(this)) de.ayutv.Log.i("AyuStorage", de.ayutv.data.StorageCleaner.clean(this)) }
         }.apply { priority = Thread.MIN_PRIORITY }.start()
+        // Öffnet sie gerade jemand, gehören die ersten Sekunden der Oberfläche; eine überfällige Hintergrundaufgabe finge sonst gleich an.
+        if (opening()) de.ayutv.data.UserFirst.reserve(START_MS)
         container = AppContainer(this)
         de.ayutv.ui.UiPerformance.busy = { container.playlists.state.value is de.ayutv.data.repo.SyncState.Running }
         // Spielplan (OpenLigaDB) für die Partie im TV-Guide und in der Vorschau, wenn der TV-Guide nur „Live: 2. BL“ nennt.
@@ -84,6 +86,7 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
             // Nicht gleich beim Start (da lädt die Oberfläche), und die Sport-Sendungen nur alle 10 Minuten durchsuchen:
             // Das Durchsuchen kostet auf dem Stick spürbar Rechenzeit.
             kotlinx.coroutines.delay(20_000)
+            de.ayutv.data.UserFirst.awaitQuiet(5_000, atMostMs = 60_000L)
             var shows = emptyList<de.ayutv.data.sport.LiveScores.Show>()
             var showsAt = 0L
             while (true) {
@@ -144,11 +147,14 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
             // Handy als Fernbedienung: nur auf dem Fernseher. Der Hintergrund-Dienst hält sie auch dann am Laufen,
             // wenn DnA-TV nicht zu sehen ist (Übergabe vom Handy startet den Player von selbst).
             if (event == Lifecycle.Event.ON_START) visible = true
+            if (event == Lifecycle.Event.ON_START) de.ayutv.data.UserFirst.reserve(START_MS)
             if (event == Lifecycle.Event.ON_STOP) visible = false
             if (event == Lifecycle.Event.ON_START) traces.shown()
             if (event == Lifecycle.Event.ON_STOP) traces.hidden()
             if (event == Lifecycle.Event.ON_START) selfCompile?.onVisible()
-            if (event == Lifecycle.Event.ON_START) de.ayutv.data.update.UpdateTrace.opened(this)
+            if (event == Lifecycle.Event.ON_START) System.currentTimeMillis().let { now ->
+                container.scope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { de.ayutv.data.update.UpdateTrace.opened(this@AyuApp, now) } }
+            }
             if (event == Lifecycle.Event.ON_STOP) selfCompile?.onHidden()
             if (event == Lifecycle.Event.ON_STOP) listOf(6_000L, 15_000L).forEach { ms ->
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(::endIfDecoderHangs, ms)
@@ -216,6 +222,8 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
         runCatching { de.ayutv.data.repo.ChannelCheckWorker.schedule(this) }
         container.scope.launch {
             kotlinx.coroutines.delay(15_000)
+            // Bilder laden und verkleinern, Sendungen durchsuchen (unten): nicht, während jemand durch die Menüs geht.
+            de.ayutv.data.UserFirst.awaitQuiet(5_000, atMostMs = 5 * 60_000L)
             runCatching { de.ayutv.data.FireTvHome.update(this@AyuApp, container) }
         }
         // Nach dem Update auf diese Version: alles, was noch lesbar auf dem Gerät liegt, verschlüsseln und die lesbare Fassung löschen.
@@ -309,4 +317,9 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
             }
         }
         .build()
+
+    private companion object {
+        /** So lange nach dem Öffnen gehört das Gerät der Oberfläche (siehe [de.ayutv.data.UserFirst]). */
+        const val START_MS = 8_000L
+    }
 }

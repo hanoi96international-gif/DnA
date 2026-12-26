@@ -1,6 +1,5 @@
 package de.ayutv.data.parse
 
-import java.text.Normalizer
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -10,7 +9,6 @@ import java.util.concurrent.ConcurrentHashMap
  * Anbieter-Vorsatz und Qualitätsangaben). „Sendername“ und „Sendername“ bleiben verschieden.
  */
 object ChannelVariants {
-    private val ANY_PREFIX = Regex("""^(?:\s*[^:|]{1,24}?\s*[:|]+\s*)+""")
     private val keys = ConcurrentHashMap<String, String>()
     private const val NONE = "\u0000"
 
@@ -26,9 +24,11 @@ object ChannelVariants {
     fun key(name: String): String? {
         val cached = keys[name]
         if (cached != null) return cached.takeIf { it != NONE }
-        val bare = name.replace(ANY_PREFIX, "").ifBlank { name }
-        val strong = EpgMatcher.analyse(bare, isId = false).strong
-        val land = EpgMatcher.analyse(name, isId = false).country
+        val bare = EpgMatcher.withoutPrefix(name).ifBlank { name }
+        val core = EpgMatcher.analyse(bare, isId = false)
+        val strong = core.strong
+        // Das Land steht meist im Vorsatz; ohne Vorsatz ist es schon bekannt.
+        val land = if (bare == name) core.country else EpgMatcher.analyse(name, isId = false).country
         val key = if (strong.length >= 2 && strong.any { it.isLetter() }) strong + (if (land in GERMAN) "" else "$LAND$land") else null
         if (keys.size < 200_000) keys[name] = key ?: NONE
         return key
@@ -39,22 +39,19 @@ object ChannelVariants {
 
     /** Reihenfolge der Fassungen: Full-HD/HD, unbearbeitet (RAW), 4K, ohne Angabe, SD, Ersatz. */
     fun rank(name: String): Int {
-        // „ᴴᴰ“, „ᵁᴴᴰ“ & Co. werden so zu „HD“, „UHD“
-        val n = " " + Normalizer.normalize(name, Normalizer.Form.NFKD).lowercase() + " "
+        val n = " " + ChannelQuality.simplified(name) + " "
+        val uhd = ChannelQuality.isUhd(n)
         return when {
-            BACKUP.containsMatchIn(n) -> 5
-            HD.containsMatchIn(n) && !UHD.containsMatchIn(n) -> 0
-            RAW.containsMatchIn(n) -> 1
-            UHD.containsMatchIn(n) -> 2
-            SD.containsMatchIn(n) -> 4
+            ChannelQuality.isBackup(n) -> 5
+            !uhd && ("hd" in n || "1080" in n) && HD.containsMatchIn(n) -> 0
+            "raw" in n && RAW.containsMatchIn(n) -> 1
+            uhd -> 2
+            ChannelQuality.isSd(n) -> 4
             else -> 3
         }
     }
-    private val BACKUP = Regex(Hid.s("GAxpTzU1fC+zdSUCNVE2PWcmsWw3CzNbMSpjP7B9OAwgX30KdSafIXYyaA=="))
     private val HD = Regex(Hid.s("GAxpSzwya2vzMXQ1KF0JaWsypyAYDA=="))
-    private val UHD = Regex(Hid.s("GAxpWDwya26odXZfdx0kaT4GoQ=="))
     private val RAW = Regex(Hid.s("GAwzTCMKdQ=="))
-    private val SD = Regex(Hid.s("GAxpXjAqIm31Ui0eHBIoYi9qmGA0M34ECDQ="))
 
     /**
      * Eine Liste mit jedem Sender einmal: an der Stelle seines ersten Auftretens, in seiner besten Fassung.

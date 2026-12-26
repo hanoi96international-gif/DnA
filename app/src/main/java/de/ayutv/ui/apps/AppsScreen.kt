@@ -42,6 +42,8 @@ import androidx.tv.material3.Text
 import de.ayutv.data.parse.StreamingApps
 import de.ayutv.ui.LocalContainer
 import de.ayutv.ui.components.Surface
+import de.ayutv.ui.components.entersAtTop
+import de.ayutv.ui.components.keepVerticalFocus
 import de.ayutv.ui.live.MenuDialog
 import de.ayutv.ui.live.MenuRow
 import de.ayutv.ui.theme.AyuColors
@@ -157,15 +159,15 @@ object AppLauncher {
 }
 
 /**
- * Reiter „Apps“: Streaming-App, Streaming-App, Streaming-App, Streaming-App. OK startet die App (oder bietet die Installation an), OK
- * halten: nach vorn, nach hinten, ausblenden.
+ * Reiter „Apps“: die bekannten Streaming-Apps. OK startet die App (oder bietet die Installation an), OK halten: nach vorn, nach
+ * hinten, ausblenden.
  */
 @Composable
 fun AppsScreen() {
     val container = LocalContainer.current
     val context = LocalContext.current
     val scope = de.ayutv.ui.components.rememberTaskScope()
-    val settings by container.settings.settings.collectAsStateWithLifecycle(initialValue = null)
+    val settings by container.settings.settings.collectAsStateWithLifecycle(initialValue = container.settings.latest)
     val order = settings?.appsOrder.orEmpty().split(',').filter { it.isNotBlank() }
     val hidden = settings?.appsHidden.orEmpty().split(',').filter { it.isNotBlank() }.toSet()
     val apps = remember(order, hidden) { StreamingApps.arrange(order, hidden) }
@@ -232,6 +234,7 @@ fun AppsScreen() {
         notice?.let { Text(it, color = AyuColors.Accent, fontSize = 14.sp, modifier = Modifier.padding(bottom = 12.dp)) }
         LazyVerticalGrid(
             columns = GridCells.Adaptive(240.dp),
+            modifier = Modifier.keepVerticalFocus().entersAtTop(),
             contentPadding = PaddingValues(bottom = 32.dp),
             horizontalArrangement = Arrangement.spacedBy(20.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),

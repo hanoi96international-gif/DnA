@@ -8,6 +8,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
 import de.ayutv.data.setup.Backup
 import de.ayutv.ui.components.drillContent
+import de.ayutv.ui.components.entersAtTop
+import de.ayutv.ui.components.opensFocusedGroup
 import de.ayutv.ui.components.isTouchDevice
 import de.ayutv.ui.components.isPortrait
 import androidx.activity.compose.BackHandler
@@ -33,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -57,6 +60,7 @@ import de.ayutv.ui.components.OutlinedButton
 import de.ayutv.ui.components.Surface
 import androidx.tv.material3.Text
 import de.ayutv.BuildConfig
+import de.ayutv.AppContainer
 import de.ayutv.data.AppSettings
 import de.ayutv.data.AudioOutput
 import de.ayutv.data.BufferProfile
@@ -66,6 +70,7 @@ import de.ayutv.data.TranslationProvider
 import de.ayutv.data.SubtitleSize
 import de.ayutv.data.db.PlaylistEntity
 import de.ayutv.data.db.PlaylistType
+import de.ayutv.data.net.ProviderTls
 import de.ayutv.ui.LocalContainer
 import de.ayutv.data.repo.PlaylistRepository
 import de.ayutv.ui.components.SectionTitle
@@ -85,7 +90,7 @@ import kotlinx.coroutines.withContext
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.focus.focusRestorer
+import de.ayutv.ui.components.restoresFocus
 import de.ayutv.ui.components.keepVerticalFocus
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.tv.material3.Border
@@ -103,7 +108,7 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
     val container = LocalContainer.current
     val scope = de.ayutv.ui.components.rememberTaskScope()
     val playlists by container.playlists.playlists.collectAsStateWithLifecycle(emptyList())
-    val settings by container.settings.settings.collectAsStateWithLifecycle(AppSettings())
+    val settings by container.settings.settings.collectAsStateWithLifecycle(container.settings.latest ?: AppSettings())
     val sync by container.playlists.state.collectAsStateWithLifecycle()
     var confirmDelete by remember { mutableStateOf<Long?>(null) }
     var pickingLanguage by remember { mutableStateOf(false) }
@@ -160,6 +165,8 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
     var page by rememberSaveable { mutableStateOf(SettingsPage.PLAYLISTS) }
     // Aufgeklappter Abschnitt (Technik, TV-Guide, Prüfen & Testen …): immer nur einer, damit die Seite kurz bleibt.
     var openGroup by rememberSaveable { mutableStateOf<String?>(null) }
+    var proxyEdits by remember { mutableIntStateOf(0) }
+    val verdict = proxyVerdict(settings, container, proxyEdits)
     // Bereich erst nach kurzem Verweilen wechseln: Beim schnellen Durchscrollen wird nicht jede Seite aufgebaut.
     var pendingPage by remember { mutableStateOf<SettingsPage?>(null) }
     LaunchedEffect(pendingPage) {
@@ -233,14 +240,23 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
     Row(Modifier.fillMaxSize()) {
         // Links die Bereiche: Fokus genügt zum Umschalten, rechts stehen die Einstellungen dazu.
         if (!drill.isOpen) Column(
-            // focusRestorer: Von rechts zurück landet der Fokus auf dem gewählten Bereich, nicht auf dem
+            // restoresFocus: Von rechts zurück landet der Fokus auf dem gewählten Bereich, nicht auf dem
             // gerade daneben liegenden (der sonst sofort umschalten würde).
             // fallback: Beim ersten Betreten (noch nichts gemerkt) auf den gewählten Bereich, nicht auf den nächstgelegenen.
             Modifier.width(if (isPortrait) 170.dp else 250.dp).fillMaxHeight()
                 // ▲/▼ am Ende bleiben in der Spalte (sprangen sonst in die Seitenleiste oder nach rechts).
                 .background(AyuColors.Surface.copy(alpha = 0.5f))
+                .opensFocusedGroup {
+                    val target = pendingPage?.takeIf { it != page }
+                    if (target != null) {
+                        pendingPage = null
+                        page = target
+                        drill.enter()
+                    }
+                    target != null
+                }
                 .keepVerticalFocus()
-                .focusRestorer(pageFocus.getValue(page))
+                .restoresFocus(pageFocus.getValue(page))
                 .verticalScroll(rememberScrollState())
                 .padding(vertical = 32.dp, horizontal = 14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -251,7 +267,7 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                     entry,
                     selected = page == entry,
                     focusRequester = pageFocus.getValue(entry),
-                    onFocus = { pendingPage = entry },
+                    onFocus = { pendingPage = entry; drill.stay() },
                     onClick = { pendingPage = null; page = entry; drill.enter() },
                 )
             }
@@ -265,7 +281,7 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
         LaunchedEffect(Unit) { appear.animateTo(0f, androidx.compose.animation.core.tween(170, easing = androidx.compose.animation.core.FastOutSlowInEasing)) }
         LazyColumn(
             // Am Listenende nicht in die linke Spalte (würde den Bereich wechseln) oder die Seitenleiste springen.
-            modifier = Modifier.weight(1f).fillMaxHeight().drillContent(drill).keepVerticalFocus()
+            modifier = Modifier.weight(1f).fillMaxHeight().drillContent(drill).keepVerticalFocus().entersAtTop()
                 .graphicsLayer { translationX = appear.value * 40.dp.toPx() },
             contentPadding = PaddingValues(horizontal = 32.dp, vertical = 32.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -934,34 +950,13 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                             ) { update { it.copy(vpnGuard = it.vpnGuard.cycle()) } }
                         }
                         item { TunnelRow(settings, touch) { change -> update(change) } }
-                        items(playlists, key = { "tls-${it.id}" }) { playlist ->
-                            var checking by remember { mutableStateOf(false) }
-                            var state by remember { mutableStateOf<de.ayutv.data.net.ProviderTls.State?>(null) }
-                            LaunchedEffect(playlist.url) { state = withContext(Dispatchers.IO) { de.ayutv.data.net.ProviderTls.state(playlist.url) } }
-                            SettingRow(
-                                "Verbindung zu ${playlist.name}",
-                                if (checking) "prüft …" else state?.label.orEmpty(),
-                                "Kann der Server HTTPS, nimmt die App es von selbst: Zugangsdaten und Sender sind dann auf dem ganzen Weg bis zum Anbieter " +
-                                    "nicht lesbar. Kann er es nicht, schützt nur der VPN-Tunnel, und zwar bis zum VPN-Server. OK prüft neu.",
-                            ) {
-                                if (checking) return@SettingRow
-                                checking = true
-                                scope.launch {
-                                    state = withContext(Dispatchers.IO) {
-                                        de.ayutv.data.net.ProviderTls.forget()
-                                        de.ayutv.data.net.ProviderTls.learn(playlist.url)
-                                        de.ayutv.data.net.ProviderTls.state(playlist.url)
-                                    }
-                                    checking = false
-                                }
-                            }
-                        }
+                        items(playlists, key = { "tls-${it.id}" }) { ProviderRow(it.id, it.name, it.url, container) }
                         item {
                             SettingRow(
                                 "Nur verschlüsselt",
                                 onOff(settings.onlyEncrypted),
-                                "An: Unverschlüsselt geht nichts mehr hinaus. Ein Anbieter ohne HTTPS spielt dann nur noch mit VPN-Tunnel oder mit einem " +
-                                    "Proxy der Art „HTTPS“. Aus: HTTPS, wo es geht, sonst wie bisher.",
+                                "An: Unverschlüsselt geht nichts mehr hinaus. Läuft ein VPN, spielt auch ein Anbieter ohne HTTPS weiter, denn bis zum " +
+                                    "VPN-Server ist dann alles verschlüsselt. Aus: HTTPS, wo es geht, sonst wie bisher.",
                             ) { update { it.copy(onlyEncrypted = !it.onlyEncrypted) } }
                         }
                     }
@@ -976,6 +971,10 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                     if (openGroup == "proxy") {
                         val proxyOn = settings.proxyMode != de.ayutv.data.net.ProxyMode.OFF
                         val route = settings.proxyRoute
+                        fun updateProxy(change: (AppSettings) -> AppSettings) {
+                            proxyEdits++
+                            update(change)
+                        }
                         item {
                             SettingRow(
                                 "Proxy",
@@ -990,7 +989,7 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                     else -> "DnA-TV → ${settings.proxyConfig.label} → Anbieter: Der Anbieter sieht die IP von ${settings.proxyConfig.label}."
                                 } + " Nur DnA-TV läuft über den Proxy, andere Apps und die Handy-Fernbedienung nicht. Fällt ein Proxy aus, " +
                                     "spielt die App nicht heimlich ohne ihn weiter, sondern meldet es.",
-                            ) { update { it.nextProxyChoice() } }
+                            ) { updateProxy { it.nextProxyChoice() } }
                         }
                         if (proxyOn) item {
                             SettingRow(
@@ -1024,36 +1023,40 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                 SettingRow(
                                     "Art Proxy $n",
                                     (if (n == 1) settings.proxyType else settings.proxy2Type).label,
-                                    "Steht beim Anbieter des Proxys in den Zugangsdaten. HTTP und SOCKS5 verschlüsseln nichts: Bei Adressen mit http:// kann " +
-                                        "jeder auf dem Weg zum Proxy mitlesen. „HTTPS“ verschlüsselt diesen Weg. Das muss dein Proxy-Anbieter ausdrücklich " +
-                                        "anbieten (oft auf einem anderen Port, mit Namen statt IP).",
+                                    "Steht beim Anbieter des Proxys in den Zugangsdaten. „HTTPS“ verschlüsselt den Weg bis zum Proxy, HTTP und SOCKS5 " +
+                                        "nicht. Das muss dein Proxy-Anbieter ausdrücklich anbieten (oft auf einem anderen Port, mit Namen statt IP). Ob dein " +
+                                        "TV-Anbieter verschlüsselt sendet, hat damit nichts zu tun: Das nimmt die App mit jeder Art von selbst.",
                                 ) {
-                                    update { if (n == 1) it.copy(proxyType = it.proxyType.cycle()) else it.copy(proxy2Type = it.proxy2Type.cycle()) }
+                                    updateProxy { if (n == 1) it.copy(proxyType = it.proxyType.cycle()) else it.copy(proxy2Type = it.proxy2Type.cycle()) }
                                 }
                             }
                             item {
                                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                                     CredentialField(if (n == 1) settings.proxyHost else settings.proxy2Host, "Proxy $n: Adresse (IP oder Name)", Modifier.weight(2f)) { host ->
-                                        update { if (n == 1) it.copy(proxyHost = host) else it.copy(proxy2Host = host) }
+                                        updateProxy { if (n == 1) it.copy(proxyHost = host) else it.copy(proxy2Host = host) }
                                     }
                                     CredentialField(
                                         (if (n == 1) settings.proxyPort else settings.proxy2Port).takeIf { it > 0 }?.toString().orEmpty(),
                                         "Port", Modifier.weight(1f), keyboardType = KeyboardType.Number,
                                     ) { port ->
                                         val value = port.trim().toIntOrNull() ?: 0
-                                        update { if (n == 1) it.copy(proxyPort = value) else it.copy(proxy2Port = value) }
+                                        updateProxy { if (n == 1) it.copy(proxyPort = value) else it.copy(proxy2Port = value) }
                                     }
                                 }
                             }
                             item {
                                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                                     CredentialField(if (n == 1) settings.proxyUser else settings.proxy2User, "Benutzer Proxy $n (falls verlangt)", Modifier.weight(1f)) { user ->
-                                        update { if (n == 1) it.copy(proxyUser = user) else it.copy(proxy2User = user) }
+                                        updateProxy { if (n == 1) it.copy(proxyUser = user) else it.copy(proxy2User = user) }
                                     }
                                     CredentialField(if (n == 1) settings.proxyPassword else settings.proxy2Password, "Passwort", Modifier.weight(1f), password = true) { pw ->
-                                        update { if (n == 1) it.copy(proxyPassword = pw) else it.copy(proxy2Password = pw) }
+                                        updateProxy { if (n == 1) it.copy(proxyPassword = pw) else it.copy(proxy2Password = pw) }
                                     }
                                 }
+                            }
+                            // Unter dem letzten Proxy, der gerade benutzt wird.
+                            if (proxyOn && n == (if (route == de.ayutv.data.net.ProxyRoute.FIRST) 1 else 2)) verdict?.let { (ok, text) ->
+                                item(key = "proxy-verdict") { Text(text, color = if (ok) AyuColors.Accent else AyuColors.Live, fontSize = 14.sp, modifier = Modifier.padding(vertical = 6.dp)) }
                             }
                         }
                         if (settings.proxyMode != de.ayutv.data.net.ProxyMode.OFF) item {
@@ -1180,7 +1183,7 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                     val provider = movie?.let { check.provider(it.url, settings.userAgent) }
                                     // Videos laufen trotz Proxy direkt: beide Wege vergleichen. Sonst nie direkt laden, der Anbieter sähe die eigene Adresse.
                                     val direct = if (provider != null && de.ayutv.data.net.AppProxy.current.active && !settings.proxyStreams) {
-                                        movie?.let { check.provider(it.url, settings.userAgent, direct = true) }
+                                        check.provider(movie.url, settings.userAgent, direct = true)
                                     } else null
                                     val uhd = channel?.let { de.ayutv.data.parse.ChannelQuality.height(it.key, it.name) >= 2_000 } == true
                                     if (live != null) result = live.copy(providerKbps = provider, directKbps = direct, uhd = uhd)
@@ -1793,6 +1796,58 @@ private fun PlaylistRow(
             }
         }
     }
+}
+
+/**
+ * Wie verschlüsselt der Anbieter einer Playlist sendet. Was noch offen ist, prüft die Zeile gleich selbst, etwa nach einem Wechsel des Proxys.
+ */
+@Composable
+private fun ProviderRow(id: Long, name: String, url: String, container: AppContainer) {
+    val scope = rememberCoroutineScope()
+    var status by remember { mutableStateOf<ProviderTls.Status?>(null) }
+    var checking by remember { mutableStateOf(false) }
+    suspend fun look(ask: (List<String>) -> ProviderTls.Status) = withContext(Dispatchers.IO) {
+        checking = true
+        try {
+            status = ask(container.db.channels().originsOf(id) + container.db.vod().originsOf(id))
+        } finally {
+            checking = false
+        }
+    }
+    LaunchedEffect(url) {
+        look { ProviderTls.status(url, it) }
+        if (status?.state == ProviderTls.State.UNKNOWN || status?.state == ProviderTls.State.UNREACHABLE) look { ProviderTls.check(url, it) }
+    }
+    val shown = status
+    SettingRow(
+        "Verbindung zu $name",
+        if (checking) "prüft …" else shown?.label.orEmpty(),
+        listOfNotNull(
+            shown?.detail?.takeIf { it.isNotEmpty() && !checking }?.let { it.replaceFirstChar(Char::uppercase) + "." },
+            shown?.takeIf { !checking }?.let(ProviderTls::meaning)?.ifEmpty { null },
+            "Kann der Server HTTPS, nimmt die App es von selbst: Zugangsdaten und Sender sind dann bis zum Anbieter nicht lesbar. OK prüft neu.",
+        ).joinToString(" "),
+    ) { if (!checking) scope.launch { look { ProviderTls.recheck(url, it) } } }
+}
+
+/**
+ * Nach jeder Änderung am Proxy ([edits] zählt sie) gleich prüfen, ob er so geht. Sonst fällt eine falsche Art oder ein Tippfehler erst beim
+ * nächsten Sender auf. Geht er? Und der Satz dazu; null = nichts geändert.
+ */
+@Composable
+private fun proxyVerdict(settings: AppSettings, container: AppContainer, edits: Int): Pair<Boolean, String>? {
+    val config = settings.proxyConfig
+    var verdict by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    LaunchedEffect(edits, config.active, config.hops) {
+        verdict = null
+        if (edits == 0 || !config.active) return@LaunchedEffect
+        // Erst, wenn gerade niemand mehr tippt.
+        delay(1_500)
+        verdict = true to "${config.label} wird geprüft …"
+        val way = de.ayutv.data.net.ProxyCheck.run(container.http, config, askDirect = false).main
+        verdict = way?.let { w -> w.seen?.let { true to "✓ ${w.label} geht, zu sehen bist du damit aus: ${it.country}" } ?: (false to "✗ ${w.error}") }
+    }
+    return verdict
 }
 
 @Composable

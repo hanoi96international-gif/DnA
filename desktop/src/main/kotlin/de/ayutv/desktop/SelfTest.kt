@@ -1,19 +1,26 @@
 package de.ayutv.desktop
 
+import de.ayutv.data.security.SealedStore
+import de.ayutv.data.security.readSealed
+import de.ayutv.data.security.writeSealed
+import de.ayutv.desktop.data.WindowsVault
 import de.ayutv.desktop.player.VideoPlayer
 import java.io.File
+import java.nio.file.Files
 import kotlin.system.exitProcess
 
 /**
- * Starttest für die CI (`DnA-TV.exe --selftest <Datei>`): DNA Engine (FFmpeg-Bibliotheken) laden, mitgelieferte
- * Testvideos (Blau 3DA9FC, H.264 8 Bit mit AAC und HEVC 10 Bit mit AC-3) abspielen und prüfen, dass Bilder und Ton
- * ankommen und die Farbe stimmt. Ergebnis zeilenweise in die Datei.
+ * Starttest für die CI (`DnA-TV.exe --selftest <Datei>`): den Schlüssel mit dem echten Schutz von Windows anlegen und wieder
+ * öffnen, DNA Engine (FFmpeg-Bibliotheken) laden, mitgelieferte Testvideos (Blau 3DA9FC, H.264 8 Bit mit AAC und HEVC 10 Bit
+ * mit AC-3) abspielen und prüfen, dass Bilder und Ton ankommen und die Farbe stimmt. Ergebnis zeilenweise in die Datei.
  */
 object SelfTest {
     fun run(output: String?) {
         val lines = ArrayList<String>()
         var ok = false
         try {
+            val vault = vault()
+            lines += "vault=$vault"
             // Fire-TV-Fernbedienung: Raw Input und Tastatur-Hook unter Windows einrichten (ohne Taste zu drücken).
             if (de.ayutv.desktop.input.WindowsRemote.isWindows) {
                 val remote = de.ayutv.desktop.input.WindowsRemote(onButton = { _, _, _ -> }, isForeground = { false })
@@ -30,19 +37,20 @@ object SelfTest {
                 val hevc10 = resource("blue10.ts")
                 // Jeder Videoweg einmal: Automatisch, 10 Bit (P010) und Kompatibel (I420).
                 val runs = if (player.gpuVideo) listOf("AUTO" to h264, "I420" to h264, "AUTO" to hevc10, "P010" to hevc10) else listOf("AUTO" to h264)
-                ok = true
+                ok = vault == "OK"
                 player.tapAudio = true
                 for ((mode, file) in runs) {
                     player.videoLayout = mode
                     val before = player.framesRendered.get()
                     player.play(file.absolutePath, null, 0)
                     val until = System.currentTimeMillis() + 30_000
-                    while (player.framesRendered.get() <= before + 5 && System.currentTimeMillis() < until) Thread.sleep(200)
-                    Thread.sleep(800)
+                    // Bild und genug Ton. Der geht durch die Auswertung für das Ausrichten der Untertitel, je Video von vorn.
+                    while ((player.framesRendered.get() <= before + 5 || player.speech.seconds() < 2) && System.currentTimeMillis() < until) Thread.sleep(200)
                     val frames = player.framesRendered.get() - before
                     val info = player.streamInfo()
-                    lines += "[$mode ${file.name}] frames=$frames layout=${player.layout} video=${info?.videoCodec} audio=${info?.audioCodec} error=${player.error}"
-                    ok = ok && frames > 0 && player.error == null
+                    val heard = player.speech.seconds()
+                    lines += "[$mode ${file.name}] frames=$frames layout=${player.layout} video=${info?.videoCodec} audio=${info?.audioCodec} heard=$heard s error=${player.error}"
+                    ok = ok && frames > 0 && heard > 0 && player.error == null
                     if (player.gpuVideo) {
                         // Auf dem Oberflächen-Thread zeichnen, wie in der App (dort werden alte Bilder freigegeben).
                         var color: Triple<Int, Int, Int>? = null
@@ -61,20 +69,40 @@ object SelfTest {
                     }
                     player.stop()
                 }
-                // Ton kam an (440-Hz-Ton der Testvideos geht durch die Auswertung für das Ausrichten).
-                lines += "audio=%.1f s".format(java.util.Locale.ROOT, player.speech.seconds())
-                ok = ok && player.speech.seconds() > 0.5
                 player.release()
                 h264.delete()
                 hevc10.delete()
             }
         } catch (t: Throwable) {
             lines += "error=$t"
+            ok = false
         }
         lines += "result=" + if (ok) "OK" else "FEHLER"
         val text = lines.joinToString("\n")
         if (output != null) File(output).writeText(text) else println(text)
         exitProcess(if (ok) 0 else 1)
+    }
+
+    /** Schlüssel anlegen, wieder öffnen, und ist die erste Fassung weg, die zweite nehmen: Jedes Mal muss das Gespeicherte lesbar sein. */
+    private fun vault(): String {
+        val dir = Files.createTempDirectory("dna-tv-tresor").toFile()
+        try {
+            val probe = File(dir, "probe.json")
+            WindowsVault.install(dir)
+            probe.writeSealed("Probe")
+            if ("Probe" in probe.readText(Charsets.ISO_8859_1)) return "FEHLER die Datei ist lesbar"
+            // Unter Windows liegt nicht der Schlüssel selbst da (32 Byte), sondern was sein Schutz daraus macht.
+            if (com.sun.jna.Platform.isWindows() && File(dir, WindowsVault.KEY_FILE).length() <= 32) return "FEHLER der Schlüssel liegt offen da"
+            for (lost in listOf(null, WindowsVault.KEY_FILE)) {
+                lost?.let { File(dir, it).delete() }
+                WindowsVault.install(dir)
+                if (runCatching { probe.readSealed() }.getOrNull() != "Probe") return "FEHLER nicht wieder zu öffnen (${lost ?: "nächster Start"})"
+            }
+            return "OK"
+        } finally {
+            SealedStore.provider = null
+            dir.deleteRecursively()
+        }
     }
 
     private fun resource(name: String): File {

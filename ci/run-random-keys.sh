@@ -56,10 +56,17 @@ adb logcat -d -v time > ci-keys/logcat_ruhe.txt 2>&1 || true
 grep -E "AyuStart|AyuRuhe|Seitenwechsel: Player schließt" ci-keys/logcat_ruhe.txt | cut -c1-300
 grep -q "^OK (" ci-keys/ruhe.txt || { echo "::error::Startseite oder Ruhebildschirm verhält sich falsch"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/ruhe.txt | tail -40; status=1; }
 adb shell am force-stop de.ayutv
+# Zurück aus dem Player, während sich an seinem Fenster noch etwas ändert: Die App darf dabei nicht stehen bleiben (PlayerCloseTest).
+adb logcat -c
+timeout 300 adb shell am instrument -w -e class de.ayutv.PlayerCloseTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/schluss.txt
+adb logcat -d -v time > ci-keys/logcat_schluss.txt 2>&1 || true
+grep -E "AyuSchluss|dequeueBuffer failed" ci-keys/logcat_schluss.txt | cut -c1-500
+grep -q "^OK (" ci-keys/schluss.txt || { echo "::error::App steht beim Schließen des Players"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/schluss.txt | tail -40; status=1; }
+adb shell am force-stop de.ayutv
 fi
 # Bildausgabe mitschreiben: Steht sie, liest der Test dort den Grund ab (RandomKeysTest.lookAtDisplay).
 adb root > /dev/null 2>&1 && adb wait-for-device
-adb shell atrace --async_start -c -b 4096 gfx view
+adb shell atrace --async_start -c -b 16384 gfx view
 # Jeder Lauf beginnt mit der App frisch gestartet, aber mit dem Stand (Einstellungen, Verlauf) des vorigen.
 for run in "${runs[@]}"; do
   seed=${run%% *}
@@ -68,7 +75,7 @@ for run in "${runs[@]}"; do
   adb logcat -d -v time > "ci-keys/logcat_$seed.txt" 2>&1 || true
   # Stand die Bildausgabe, die Aufzeichnung der letzten Sekunden gleich sichern: Sie läuft weiter und überschreibt sich.
   if grep -q "dequeueBuffer failed" "ci-keys/logcat_$seed.txt"; then
-    adb shell atrace --async_dump -b 4096 gfx view > "ci-keys/bild_$seed.txt"
+    adb shell atrace --async_dump -b 16384 gfx view > "ci-keys/bild_$seed.txt"
     python3 -I ci/frame-stall.py "ci-keys/bild_$seed.txt" || true
   fi
   { set +x; } 2>/dev/null

@@ -8,12 +8,18 @@ import sys
 
 LINE = re.compile(r"^\s*(.+?)-(\d+)\s+(?:\(\s*[\d-]+\)\s+)?\[\d+\].*?\s(\d+\.\d+): tracing_mark_write: (.*)$")
 
+# Warum surfaceflinger ein fertiges Bild liegen lässt (BufferQueueLayer/BufferLayer, Android 11), so wie es in der Aufzeichnung steht.
+REASONS = ("!frameIsAvailable", "frameIsAvailable", "!fenceHasSignaled()", "!layer->shouldPresentNow()", "sync point")
+
 
 def read(path):
     slices, counters, names, open_ = [], [], {}, collections.defaultdict(list)
     for line in open(path, encoding="utf-8", errors="replace"):
         m = LINE.match(line)
         if not m:
+            # Erst ab hier zeichnen alle Kerne auf. Was vorher begann, hat sein Ende womöglich verloren und gälte sonst als „offen“.
+            if "buffer started" in line:
+                open_.clear()
             continue
         task, tid, at, mark = m[1].strip(), int(m[2]), float(m[3]), m[4]
         names[tid] = task
@@ -55,6 +61,9 @@ def main():
         names = collections.Counter(re.sub(r"\d+", "N", s[5])[:60] for s in flinger if at <= s[0] < at + 0.5)
         print(f"  {at - worst[0]:+.1f} s: " + (", ".join(f"{n}×{c}" for n, c in names.most_common(14)) or "nichts"))
         at += 0.5
+    kept = [s for s in flinger if s[1] > worst[0] and s[0] < worst[1]]
+    print("-- so oft ließ surfaceflinger dabei ein fertiges Bild liegen: " + ", ".join(
+        f"{r}×{sum(s[5] == r if r != 'sync point' else r in s[5] for s in kept)}" for r in REASONS))
     print("-- Bilder in der Warteschlange (Fenster der App)")
     last = {}
     shown = 0

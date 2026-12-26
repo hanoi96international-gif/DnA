@@ -27,6 +27,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -189,6 +190,13 @@ fun Modifier.touchClick(
         }
 }
 
+/** OK löst nur aus, was beim Drücken gewählt war ([OwnPress]). */
+private fun Modifier.ownPressOnly(): Modifier = composed {
+    val press = remember { OwnPress() }
+    onFocusChanged { if (!it.hasFocus) press.reset() }
+        .onPreviewKeyEvent { press.isForeign(it.nativeKeyEvent.action, it.nativeKeyEvent.keyCode, it.nativeKeyEvent.repeatCount) }
+}
+
 /**
  * Anklickbare Fläche (Zeilen, Seitenleiste, kleine Schaltflächen). Auf schwachen Geräten die sparsame [LightSurface], sonst die aus
  * der Bibliothek. [fillsCorners]: Der Inhalt reicht bis in die Ecken (Bilder) und muss rund zugeschnitten werden.
@@ -213,7 +221,7 @@ fun Surface(
     }
     androidx.tv.material3.Surface(
         onClick = onClick,
-        modifier = touch,
+        modifier = touch.ownPressOnly(),
         onLongClick = onLongClick,
         shape = LibraryDefaults.shape(shape),
         colors = LibraryDefaults.colors(
@@ -242,7 +250,7 @@ fun Button(
     modifier: Modifier = Modifier,
     colors: ButtonColors = ButtonDefaults.colors(),
     content: @Composable RowScope.() -> Unit,
-) = androidx.tv.material3.Button(onClick = onClick, modifier = modifier.touchClick(onClick), colors = colors, content = content)
+) = androidx.tv.material3.Button(onClick = onClick, modifier = modifier.touchClick(onClick).ownPressOnly(), colors = colors, content = content)
 
 @Composable
 fun OutlinedButton(
@@ -250,7 +258,7 @@ fun OutlinedButton(
     modifier: Modifier = Modifier,
     colors: ButtonColors = OutlinedButtonDefaults.colors(),
     content: @Composable RowScope.() -> Unit,
-) = androidx.tv.material3.OutlinedButton(onClick = onClick, modifier = modifier.touchClick(onClick), colors = colors, content = content)
+) = androidx.tv.material3.OutlinedButton(onClick = onClick, modifier = modifier.touchClick(onClick).ownPressOnly(), colors = colors, content = content)
 
 /**
  * Kachel. Auf schwachen Geräten die sparsame [LightCard] (sofort in voller Größe statt 0,3 s lang zu wachsen: Jeder Tastendruck
@@ -272,7 +280,7 @@ fun Card(
     val text = de.ayutv.ui.theme.AyuColors.TextPrimary
     androidx.tv.material3.Card(
         onClick = onClick,
-        modifier = modifier.touchClick(onClick, onLongClick),
+        modifier = modifier.touchClick(onClick, onLongClick).ownPressOnly(),
         onLongClick = onLongClick,
         shape = CardDefaults.shape(androidx.compose.foundation.shape.RoundedCornerShape(look.corner)),
         colors = CardDefaults.colors(

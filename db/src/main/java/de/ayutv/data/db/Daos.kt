@@ -34,6 +34,9 @@ interface PlaylistDao {
     @Query("UPDATE playlists SET lastEpgSync = :time WHERE id = :id")
     suspend fun setLastEpgSync(id: Long, time: Long)
 
+    @Query("SELECT id FROM playlists WHERE enabled = 1")
+    suspend fun enabledIds(): List<Long>
+
     @Query("UPDATE playlists SET enabled = :enabled WHERE id = :id")
     suspend fun setEnabled(id: Long, enabled: Boolean)
 
@@ -67,18 +70,9 @@ interface ChannelDao {
     fun countFor(playlistId: Long): Int
 
     @Query("SELECT groupTitle AS name, COUNT(*) AS count FROM visible_channels GROUP BY groupTitle ORDER BY MIN(id)")
-    fun observeGroups(): Flow<List<GroupCount>>
+    suspend fun groups(): List<GroupCount>
 
     /** Gruppe des Anbieters, in eigener Reihenfolge, wenn von Hand sortiert (sonst wie beim Anbieter). */
-    @Query(
-        """SELECT c.* FROM visible_channels c LEFT JOIN group_order o ON o.scope = c.groupTitle AND o.`key` = c.`key`
-           WHERE c.groupTitle = :group ORDER BY o.position IS NULL, o.position, c.playlistId, c.number, c.id"""
-    )
-    fun observeInGroup(group: String): Flow<List<ChannelEntity>>
-
-    @Query("SELECT * FROM visible_channels ORDER BY playlistId, number, id")
-    fun observeAll(): Flow<List<ChannelEntity>>
-
     @Query(
         """SELECT c.* FROM visible_channels c LEFT JOIN group_order o ON o.scope = c.groupTitle AND o.`key` = c.`key`
            WHERE c.groupTitle = :group ORDER BY o.position IS NULL, o.position, c.playlistId, c.number, c.id"""
@@ -106,22 +100,19 @@ interface ChannelDao {
     @Query("UPDATE channels SET number = :number WHERE `key` = :key")
     suspend fun setNumber(key: String, number: Int): Int
 
-    /** Favoriten bleiben, auch wenn ihre Gruppe beim Anbieter ausgeblendet ist ([USABLE_CHANNEL]). */
-    @Query("SELECT c.* FROM channels c INNER JOIN favorites f ON f.`key` = c.`key` WHERE $USABLE_CHANNEL ORDER BY f.position, f.addedAt")
-    fun observeFavorites(): Flow<List<ChannelEntity>>
-
-    @Query("SELECT c.* FROM channels c INNER JOIN favorites f ON f.`key` = c.`key` WHERE $USABLE_CHANNEL ORDER BY f.position, f.addedAt")
+    /**
+     * Favoriten bleiben, auch wenn ihre Gruppe beim Anbieter ausgeblendet ist ([USABLE_CHANNEL]). CROSS JOIN: zuerst die paar Favoriten,
+     * dann deren Sender – SQLite ginge sonst alle Sender durch.
+     */
+    @Query(
+        """SELECT c.* FROM favorites f CROSS JOIN channels c ON c.`key` = f.`key`
+           WHERE $USABLE_CHANNEL ORDER BY f.position, f.addedAt, c.playlistId, c.id"""
+    )
     suspend fun favorites(): List<ChannelEntity>
 
     /** Sender einer eigenen Gruppe, in ihrer Reihenfolge (auch aus ausgeblendeten Gruppen des Anbieters). */
     @Query(
-        """SELECT c.* FROM channels c INNER JOIN custom_group_items i ON i.`key` = c.`key`
-           WHERE i.groupId = :groupId AND $USABLE_CHANNEL ORDER BY i.position, c.number, c.id"""
-    )
-    fun observeInCustom(groupId: Long): Flow<List<ChannelEntity>>
-
-    @Query(
-        """SELECT c.* FROM channels c INNER JOIN custom_group_items i ON i.`key` = c.`key`
+        """SELECT c.* FROM custom_group_items i CROSS JOIN channels c ON c.`key` = i.`key`
            WHERE i.groupId = :groupId AND $USABLE_CHANNEL ORDER BY i.position, c.number, c.id"""
     )
     suspend fun inCustom(groupId: Long): List<ChannelEntity>
@@ -201,10 +192,6 @@ interface ChannelDao {
 
     @Query("SELECT COALESCE(MAX(catchupDays), 0) FROM visible_channels")
     suspend fun maxCatchupDaysAll(): Int
-
-
-    @Query("SELECT COUNT(*) FROM visible_channels")
-    fun observeCount(): Flow<Int>
 }
 
 @Dao
@@ -263,35 +250,52 @@ interface ProgrammeDao {
     @Query("DELETE FROM programmes WHERE stop < :before")
     suspend fun deleteEndedBefore(before: Long)
 
+    /*
+     * Das Programm liegt Sender für Sender in der Datei, und jede Seite davon wird beim Lesen entschlüsselt. Schnell ist deshalb nur der Weg
+     * über Sender und Beginn. Die „+“ halten SQLite davon ab, stattdessen alle Sendungen der Playlist oder alle ab einer Uhrzeit
+     * durchzugehen, quer durch die Datei: Das dauerte je Abfrage Sekunden, und die Startseite fragt jede Minute.
+     */
     @Query(
-        """SELECT * FROM programmes WHERE channelEpgId IN (:epgIds) AND stop > :from AND start < :to
-           AND playlistId IN (SELECT id FROM playlists WHERE enabled = 1) ORDER BY start"""
+        """SELECT * FROM programmes WHERE channelEpgId IN (:epgIds) AND +stop > :from AND start < :to
+           AND +playlistId IN (SELECT id FROM playlists WHERE enabled = 1) ORDER BY start"""
     )
     suspend fun inRange(epgIds: List<String>, from: Long, to: Long): List<ProgrammeEntity>
 
-    /** EPG-Kennungen mit Programm ab jetzt (für die Wahl der Fassung doppelter Sender: TV-Guide nicht verlieren). */
-    @Query("SELECT DISTINCT channelEpgId FROM programmes WHERE stop > :now AND +playlistId > 0")
-    suspend fun epgIdsFrom(now: Long): List<String>
+    /** Wie [inRange], aber nur Sendungen, die nach [since] begannen: So bleibt das Archiv davor ungelesen. */
+    @Query(
+        """SELECT * FROM programmes WHERE channelEpgId IN (:epgIds) AND +stop > :from AND start > :since AND start < :to
+           AND +playlistId IN (SELECT id FROM playlists WHERE enabled = 1) ORDER BY start"""
+    )
+    suspend fun inRangeSince(epgIds: List<String>, since: Long, from: Long, to: Long): List<ProgrammeEntity>
 
-    /** Alles, was gerade läuft: eine Abfrage statt vieler IN-Listen bei großen Senderlisten. */
-    @Query("SELECT * FROM programmes WHERE stop > :now AND start <= :now AND playlistId IN (SELECT id FROM playlists WHERE enabled = 1)")
-    suspend fun airingAt(now: Long): List<ProgrammeEntity>
+    /**
+     * EPG-Kennungen mit Programm ab jetzt (für die Wahl der Fassung doppelter Sender: TV-Guide nicht verlieren). Springt im Index von
+     * Kennung zu Kennung und sieht je Sender zuerst die späteste Sendung an, statt alle durchzugehen.
+     */
+    @Query(
+        """WITH RECURSIVE ids(id) AS (SELECT MIN(channelEpgId) FROM programmes
+           UNION ALL SELECT (SELECT MIN(p.channelEpgId) FROM programmes p WHERE p.channelEpgId > ids.id) FROM ids WHERE ids.id IS NOT NULL)
+           SELECT id FROM ids WHERE id IS NOT NULL AND (SELECT 1 FROM programmes p WHERE p.channelEpgId = ids.id AND +p.stop > :now
+           AND +p.playlistId > 0 ORDER BY p.start DESC LIMIT 1) IS NOT NULL"""
+    )
+    suspend fun epgIdsFrom(now: Long): List<String>
 
     /**
      * Für Abfragen, die Room beim Bauen nicht prüfen soll (lange OR-Ketten bringen dessen SQL-Parser auf über eine
-     * Stunde). Aufruf über [sportBetween].
+     * Stunde). Aufruf über [sportStarting] und [sportRunning].
      */
     @RawQuery
     suspend fun rawProgrammes(query: SupportSQLiteQuery): List<ProgrammeEntity>
 
     @Query(
-        """SELECT * FROM programmes WHERE channelEpgId = :epgId AND stop > :from
-           AND playlistId IN (SELECT id FROM playlists WHERE enabled = 1) ORDER BY start LIMIT :limit"""
+        """SELECT * FROM programmes WHERE channelEpgId = :epgId AND +stop > :from
+           AND +playlistId IN (SELECT id FROM playlists WHERE enabled = 1) ORDER BY start LIMIT :limit"""
     )
     suspend fun upcoming(epgId: String, from: Long, limit: Int): List<ProgrammeEntity>
 
-    @Query("""SELECT * FROM programmes WHERE (title LIKE '%' || :query || '%' OR subtitle LIKE '%' || :query || '%') AND stop > :now
-           AND playlistId IN (SELECT id FROM playlists WHERE enabled = 1) ORDER BY start LIMIT :limit""")
+    /** Sieht alle Sendungen an, der Reihe nach wie in der Datei. */
+    @Query("""SELECT * FROM programmes WHERE +stop > :now AND (title LIKE '%' || :query || '%' OR subtitle LIKE '%' || :query || '%')
+           AND +playlistId IN (SELECT id FROM playlists WHERE enabled = 1) ORDER BY start LIMIT :limit""")
     suspend fun search(query: String, now: Long, limit: Int): List<ProgrammeEntity>
 
     @Query("SELECT COUNT(*) FROM programmes")
@@ -322,20 +326,24 @@ interface VodDao {
     fun countFor(playlistId: Long): Int
 
     @Query("SELECT category AS name, COUNT(*) AS count FROM visible_vod GROUP BY category ORDER BY MIN(id)")
-    fun observeCategories(): Flow<List<GroupCount>>
+    suspend fun categories(): List<GroupCount>
 
     @Query("SELECT * FROM visible_vod WHERE category = :category ORDER BY id")
-    fun observeInCategory(category: String): Flow<List<VodEntity>>
+    suspend fun inCategory(category: String): List<VodEntity>
 
-    @Query("SELECT * FROM visible_vod ORDER BY added DESC, id DESC LIMIT :limit")
-    fun observeRecent(limit: Int): Flow<List<VodEntity>>
+    /** Neueste zuerst, direkt über den Index: Das „+“ hält SQLite davon ab, alle Filme zu lesen und zu sortieren. */
+    @Query(
+        """SELECT v.* FROM vod v WHERE +v.playlistId IN (SELECT id FROM playlists WHERE enabled = 1)
+           $SHOWN_VOD ORDER BY v.added DESC, v.id DESC LIMIT :limit"""
+    )
+    suspend fun recent(limit: Int): List<VodEntity>
 
     @Query("SELECT * FROM vod WHERE url = :url LIMIT 1")
     suspend fun byUrl(url: String): VodEntity?
 
     /** Merkliste: gemerkte Filme, zuletzt gemerkte zuerst. */
-    @Query("SELECT v.* FROM visible_vod v INNER JOIN favorites f ON f.`key` = v.`key` ORDER BY f.addedAt DESC")
-    fun observeFavorites(): Flow<List<VodEntity>>
+    @Query("SELECT v.* FROM favorites f CROSS JOIN visible_vod v ON v.`key` = f.`key` ORDER BY f.addedAt DESC, v.playlistId, v.id")
+    suspend fun favorites(): List<VodEntity>
 
     @Query(
         """SELECT * FROM visible_vod WHERE name LIKE '%' || :query || '%'
@@ -365,17 +373,21 @@ interface SeriesDao {
     fun countFor(playlistId: Long): Int
 
     @Query("SELECT category AS name, COUNT(*) AS count FROM visible_series GROUP BY category ORDER BY MIN(id)")
-    fun observeCategories(): Flow<List<GroupCount>>
+    suspend fun categories(): List<GroupCount>
 
     @Query("SELECT * FROM visible_series WHERE category = :category ORDER BY id")
-    fun observeInCategory(category: String): Flow<List<SeriesEntity>>
+    suspend fun inCategory(category: String): List<SeriesEntity>
 
-    @Query("SELECT * FROM visible_series ORDER BY added DESC, id DESC LIMIT :limit")
-    fun observeRecent(limit: Int): Flow<List<SeriesEntity>>
+    /** Neueste zuerst, direkt über den Index (siehe [VodDao.recent]). */
+    @Query(
+        """SELECT s.* FROM series s WHERE +s.playlistId IN (SELECT id FROM playlists WHERE enabled = 1)
+           $SHOWN_SERIES ORDER BY s.added DESC, s.id DESC LIMIT :limit"""
+    )
+    suspend fun recent(limit: Int): List<SeriesEntity>
 
     /** Merkliste: gemerkte Serien, zuletzt gemerkte zuerst. */
-    @Query("SELECT s.* FROM visible_series s INNER JOIN favorites f ON f.`key` = s.`key` ORDER BY f.addedAt DESC")
-    fun observeFavorites(): Flow<List<SeriesEntity>>
+    @Query("SELECT s.* FROM favorites f CROSS JOIN visible_series s ON s.`key` = f.`key` ORDER BY f.addedAt DESC, s.playlistId, s.id")
+    suspend fun favorites(): List<SeriesEntity>
 
     @Query("SELECT * FROM series WHERE `key` = :key")
     suspend fun byKey(key: String): SeriesEntity?
@@ -394,9 +406,6 @@ interface FavoriteDao {
 
     @Query("DELETE FROM favorites WHERE `key` = :key")
     suspend fun remove(key: String)
-
-    @Query("SELECT `key` FROM favorites")
-    fun observeKeys(): Flow<List<String>>
 
     @Query("SELECT `key` FROM favorites")
     suspend fun keys(): List<String>
@@ -423,7 +432,7 @@ interface CustomGroupDao {
         """SELECT g.id, g.name, (SELECT COUNT(*) FROM custom_group_items i INNER JOIN channels c ON c.`key` = i.`key`
            WHERE i.groupId = g.id) AS count FROM custom_groups g ORDER BY g.position, g.id"""
     )
-    fun observeGroups(): Flow<List<CustomGroupCount>>
+    suspend fun counts(): List<CustomGroupCount>
 
     @Query("SELECT * FROM custom_groups ORDER BY position, id")
     suspend fun groups(): List<CustomGroupEntity>
@@ -500,19 +509,11 @@ interface HistoryDao {
     suspend fun byKey(key: String): HistoryEntity?
 
     @Query("SELECT * FROM history WHERE kind = 'LIVE' ORDER BY watchedAt DESC LIMIT :limit")
-    fun observeRecentLive(limit: Int): Flow<List<HistoryEntity>>
-
-    /** Angefangen, aber nicht zu Ende geschaut (weniger als 95 %). */
-    @Query(
-        """SELECT * FROM history WHERE kind != 'LIVE' AND positionMs > 60000
-           AND (durationMs = 0 OR positionMs < durationMs * 0.95)
-           ORDER BY watchedAt DESC LIMIT :limit"""
-    )
-    fun observeContinueWatching(limit: Int): Flow<List<HistoryEntity>>
+    suspend fun recentLive(limit: Int): List<HistoryEntity>
 
     /** Filme und Folgen, zuletzt geschaute zuerst (für „Weiter schauen“: je Serie nur die neueste Folge). */
     @Query("SELECT * FROM history WHERE kind IN ('VOD', 'EPISODE') ORDER BY watchedAt DESC LIMIT :limit")
-    fun observeRecentVod(limit: Int): Flow<List<HistoryEntity>>
+    suspend fun recentVod(limit: Int): List<HistoryEntity>
 
     @Query(
         """SELECT groupTitle FROM history WHERE kind = 'LIVE' AND groupTitle IS NOT NULL AND groupTitle != ''
@@ -605,11 +606,18 @@ interface LockedGroupDao {
     suspend fun clear()
 }
 
-/** Mögliche Sportsendungen im Zeitraum auf sichtbaren Sendern (auch aus Favoriten und eigenen Gruppen) (grob; genau prüft ProgrammeText.isSportEvent). */
-suspend fun ProgrammeDao.sportBetween(from: Long, to: Long, limit: Int): List<ProgrammeEntity> =
-    rawProgrammes(SimpleSQLiteQuery(SPORT_BETWEEN_SQL, arrayOf<Any>(from, to, limit)))
+/**
+ * Mögliche Sportsendungen auf sichtbaren Sendern (auch aus Favoriten und eigenen Gruppen) (grob; genau prüft ProgrammeText.isSportEvent):
+ * was zwischen [from] und [to] beginnt.
+ */
+suspend fun ProgrammeDao.sportStarting(from: Long, to: Long, limit: Int): List<ProgrammeEntity> =
+    rawProgrammes(SimpleSQLiteQuery(SPORT_SQL, arrayOf<Any>(from, from - 1, to, limit)))
 
-private const val SPORT_BETWEEN_SQL = """SELECT * FROM programmes WHERE stop > ? AND start < ? AND +playlistId > 0 AND (
+/** Wie [sportStarting]: was um [at] läuft. Seit mehr als einem Tag laufende fehlen: So bleibt das Archiv davor ungelesen. */
+suspend fun ProgrammeDao.sportRunning(at: Long, limit: Int): List<ProgrammeEntity> =
+    rawProgrammes(SimpleSQLiteQuery(SPORT_SQL, arrayOf<Any>(at, at - 24 * 3_600_000L, at + 1, limit)))
+
+private const val SPORT_SQL = """SELECT * FROM programmes WHERE +stop > ? AND start > ? AND start < ? AND +playlistId > 0 AND (
            category LIKE '%ball%' OR category LIKE '%sport%' OR category LIKE '%tennis%' OR category LIKE '%darts%'
            OR category LIKE '%hockey%' OR category LIKE '%formel%' OR category LIKE '%box%' OR category LIKE '%golf%'
            OR title LIKE '%ball%' OR title LIKE '%liga%' OR title LIKE '%league%' OR title LIKE '%sport%' OR title LIKE '%live%'
@@ -621,4 +629,4 @@ private const val SPORT_BETWEEN_SQL = """SELECT * FROM programmes WHERE stop > ?
            OR channelEpgId IN (SELECT epgId FROM ($LISTED_CHANNELS_SQL) WHERE name LIKE '%sport%'
               OR name LIKE '%bundesliga%' OR name LIKE '%liga%' OR name LIKE '%football%' OR name LIKE '%fussball%' OR name LIKE '%fußball%'))
            AND channelEpgId IN (SELECT epgId FROM ($LISTED_CHANNELS_SQL) WHERE epgId IS NOT NULL AND epgId != '')
-           ORDER BY start LIMIT ?"""
+           ORDER BY start, stop, id LIMIT ?"""

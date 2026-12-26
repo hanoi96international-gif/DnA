@@ -301,6 +301,7 @@ data class AppSettings(
             route = proxyRoute,
             second = de.ayutv.data.net.ProxyHop(proxy2Type, proxy2Host.trim(), proxy2Port, proxy2User.trim(), proxy2Password),
             subtitles = proxySubtitles,
+            streams = proxyStreams,
         )
 
     /** Einstellung „Proxy“: „Aus“, „Nur Proxy 1“, „Nur Proxy 2“ oder „Proxy 1 + Proxy 2“. */
@@ -462,6 +463,9 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun current(): AppSettings = settings.first()
+
+    /** Zuletzt gelesener Stand, für das erste Bild einer Seite; null, solange noch keiner da ist (hält [de.ayutv.AppContainer] aktuell). */
+    @Volatile var latest: AppSettings? = null
 
     /** Jede Änderung in die zweite Fassung übernehmen (läuft dauernd, siehe [SettingsBackup]). */
     suspend fun keepBackup() = context.settingsDataStore.data.collectLatest { prefs ->

@@ -1,6 +1,7 @@
 package de.ayutv.data.update
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -25,6 +26,17 @@ class UpdateTraceTest {
         assertTrue(text, ", installiert nach 95 s, geöffnet 15 s danach; beendet: " in text)
         assertEquals(2, text.substringAfter("beendet: ").split("; ").size)
         assertTrue(text, text.indexOf("vom System") < text.indexOf("zu wenig Speicher, zu sehen"))
+    }
+
+    /** Der Zeitpunkt kommt von Android selbst, nicht von der Meldung, die auf dem Stick erst nach dem Öffnen eintrifft. */
+    @Test fun jedeInstallationZaehltEinmal() {
+        assertFalse("erste Installation ist kein Update", UpdateTrace.isNewInstall(asked, asked, 0, false))
+        assertTrue("Update", UpdateTrace.isNewInstall(asked - 1, asked, 0, false))
+        assertFalse("steht schon da", UpdateTrace.isNewInstall(asked - 1, asked, asked, true))
+        assertTrue("nächstes Update", UpdateTrace.isNewInstall(asked - 1, asked + 5_000, asked, false))
+        assertTrue("dieselbe Fassung noch einmal", UpdateTrace.isNewInstall(asked - 1, asked + 5_000, asked, true))
+        assertFalse("0.75.0 hat den Zeitpunkt der Meldung eingetragen", UpdateTrace.isNewInstall(asked - 1, asked, asked + 60_000, true))
+        assertTrue("dasselbe, aber von einer früheren Fassung", UpdateTrace.isNewInstall(asked - 1, asked, asked + 60_000, false))
     }
 
     @Test fun nichtInstalliertUndVonAussen() {

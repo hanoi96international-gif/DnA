@@ -430,6 +430,8 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Bis das Bild da ist, macht das Laden von Playlist und TV-Guide Pause.
+        de.ayutv.data.UserFirst.reserve(6_000)
         // Fernseher: ohne Fensteranimation öffnen und schließen – währenddessen gilt die verlangte Bildwiederholrate nicht.
         FrameRateMatcher.withoutTransitionAnimation(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1454,7 +1456,7 @@ class PlayerActivity : ComponentActivity() {
             MimeTypes.VIDEO_MPEG2 -> "MPEG-2"
             MimeTypes.VIDEO_DOLBY_VISION -> "Dolby Vision"
             null -> "dieses Videoformat"
-            else -> format?.sampleMimeType?.substringAfter('/') ?: "dieses Videoformat"
+            else -> format.sampleMimeType?.substringAfter('/') ?: "dieses Videoformat"
         }
         val bits = format?.colorInfo?.lumaBitdepth?.takeIf { it > 8 }?.let { " $it Bit" }.orEmpty()
         val resolution = format?.height?.takeIf { it > 0 }?.let { if (it >= 2000) " in 4K" else " in ${it}p" }.orEmpty()
@@ -2437,7 +2439,7 @@ class PlayerActivity : ComponentActivity() {
         if (wanted != audioAhead.active) {
             audioAhead.active = wanted
             if (wanted) dna?.let { audioAhead.catchUp(it.bufferedAudio()) }
-            Log.i(TAG, if (wanted) "Ton-Auswertung nebenbei an (${format?.sampleMimeType})" else "Ton-Auswertung nebenbei aus")
+            Log.i(TAG, if (wanted) "Ton-Auswertung nebenbei an (${format.sampleMimeType})" else "Ton-Auswertung nebenbei aus")
         }
     }
 
@@ -2921,7 +2923,7 @@ class PlayerActivity : ComponentActivity() {
             val from = minOf(now, event.startMs.takeIf { it > 0 } ?: now) - 10 * 60_000L
             val own = ownStorage?.let { id -> db.programmes().inRange(listOf(id), maxOf(from, now - 3 * 3_600_000L), now + 10 * 60_000L) }.orEmpty()
                 .filter { it.playlistId == channel.playlistId }
-            val airing = db.programmes().airingAt(now).filter { it.playlistId == channel.playlistId }
+            val airing = container.content.airing(now).filter { it.playlistId == channel.playlistId }
             val members = db.channels().forEpgNow(channel.playlistId)
             val guide = container.playlists.guideChannels(channel.playlistId)
             val names = HashMap<String, MutableList<String>>()
@@ -4948,7 +4950,7 @@ class PlayerActivity : ComponentActivity() {
                         else de.ayutv.data.translate.SubtitleSentences.joined(sentenceCues, range) to done.joinToString(" ") { it!!.replace('\n', ' ') }
                     }
                     val texts = chosen.map { de.ayutv.data.translate.SubtitleSentences.joined(sentenceCues, it) }
-                    val result = if (block && onlineOnly != null) {
+                    val result = if (block) {
                         try {
                             onlineOnly.translate(texts, target, sourceLanguage, before)
                         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -4956,7 +4958,7 @@ class PlayerActivity : ComponentActivity() {
                         } catch (e: Exception) {
                             // DeepL ging gerade nicht: eine Weile in kleinen Schritten (auf dem Gerät, solange DeepL nicht kann).
                             blocksPausedUntil = SystemClock.elapsedRealtime() + BLOCK_RETRY_MS
-                            val why = (translator as? de.ayutv.data.translate.DeepLTranslator)?.offlineReason(target) ?: de.ayutv.data.translate.DeepLTranslator.problem
+                            val why = translator.offlineReason(target) ?: de.ayutv.data.translate.DeepLTranslator.problem
                             subLog("DeepL-Block fehlgeschlagen (${why ?: e.message}) – in kleinen Schritten weiter")
                             if (!translator.online(target)) subtitleStatus = "${why ?: "DeepL nicht erreichbar"} – übersetze auf dem Gerät (langsamer)"
                             null
@@ -7650,9 +7652,10 @@ class PlayerActivity : ComponentActivity() {
         @Suppress("DEPRECATION")
         val display = windowManager.defaultDisplay ?: return
         val transfer = video.colorInfo?.colorTransfer
+        @Suppress("DEPRECATION")
+        val shown = display.hdrCapabilities?.supportedHdrTypes
         val hint = when {
-            transfer == C.COLOR_TRANSFER_HLG &&
-                display.hdrCapabilities?.supportedHdrTypes?.contains(android.view.Display.HdrCapabilities.HDR_TYPE_HLG) == false ->
+            transfer == C.COLOR_TRANSFER_HLG && shown?.contains(android.view.Display.HdrCapabilities.HDR_TYPE_HLG) == false ->
                 "Dieser Sender sendet HLG (HDR), dein Fernseher meldet aber kein HLG – das Bild läuft deshalb nur in SDR. " +
                     "Am Fernseher für diesen HDMI-Eingang „HDMI Ultra HD Deep Colour“ / „Erweitertes Format“ einschalten"
             else -> null
@@ -7678,7 +7681,13 @@ class PlayerActivity : ComponentActivity() {
 
     // ---------------------------------------------------------------- Tasten
 
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        de.ayutv.data.UserFirst.touched()
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        de.ayutv.data.UserFirst.touched()
         val code = event.keyCode
         if (code in HOLD_KEYS) {
             keyHeld = event.action == KeyEvent.ACTION_DOWN && event.repeatCount > 0
@@ -8013,6 +8022,7 @@ class PlayerActivity : ComponentActivity() {
     override fun finish() {
         val from = SystemClock.elapsedRealtime()
         handover.leave(menusBehind = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && overMenus) {
+            holdLastPicture()
             super.finish()
             if (SystemClock.elapsedRealtime() - from > 50) de.ayutv.player.dna.engine.DnaLog.i(TAG,
                 "Seitenwechsel: Player schließt nach ${SystemClock.elapsedRealtime() - from} ms, Bildwiederholrate dabei " +
@@ -8030,6 +8040,7 @@ class PlayerActivity : ComponentActivity() {
         val visible = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         openingNext = true
         handover.leave(menusBehind = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && overMenus) {
+            holdLastPicture()
             // Inzwischen die Home-Taste gedrückt: nichts mehr öffnen.
             if (!visible || lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) startActivity(next)
             super.finish()
@@ -8039,7 +8050,21 @@ class PlayerActivity : ComponentActivity() {
     }
 
     /** Sofort schließen: Die App startet neu. */
-    private fun finishNow() = handover.leave(menusBehind = false) { super.finish() }
+    private fun finishNow() = handover.leave(menusBehind = false) { holdLastPicture(); super.finish() }
+
+    /**
+     * Ab hier zeichnet das Fenster nichts mehr, sein letztes Bild bleibt stehen, bis es weg ist. Vor jedem [super.finish] aufrufen.
+     *
+     * Ursache des seltenen Hängers beim Schließen (4–5 s, zuletzt 25.12.): Sobald ein Player, der schließt, angehalten hat, trennt
+     * Android bis Version 11 seine Bildfläche vom Fenster (ActivityRecord.setState(STOPPING) → detachChildren), obwohl er noch zu sehen
+     * ist, bis die Menüs gezeichnet haben. Änderte sich danach noch etwas am Fenster oder an der Lage des Bildes, sollte das mit dem
+     * nächsten Bild des Fensters zusammen erscheinen (deferTransactionUntil) – die abgetrennte Fläche antwortet aber nicht mehr. Dieses
+     * Bild und alle danach blieben liegen, das dritte fand keinen freien Puffer, und die ganze App wartete darauf: auch die Menüs, auf
+     * die Android wartete, um den Player auszublenden. Erst nach 5 s brach das System den Wechsel ab.
+     */
+    private fun holdLastPicture() {
+        window.peekDecorView()?.viewTreeObserver?.addOnPreDrawListener { false }
+    }
 
     override fun onStop() {
         super.onStop()

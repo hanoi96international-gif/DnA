@@ -296,7 +296,7 @@ class SubtitleRepository(
                     // Manche Treffer gehören zu einem anderen Titel (z. B. eine Serienfolge): aussortieren.
                 // Ohne TMDB-Kennung in der Antwort muss wenigstens der Titel passen: Für tmdb_id 899082 (Harry Potter:
                 // Return to Hogwarts) kam „The Bad Seed Returns“ (Kurzbericht 29.11.).
-                }).filter { it.fileId !in bad && (it.tmdbId?.toString() == tmdb || it.tmdbId == null && OpenSubtitlesParsing.titleMatches(it, info?.originalTitle ?: title)) }
+                }).filter { it.fileId !in bad && (it.tmdbId?.toString() == tmdb || it.tmdbId == null && OpenSubtitlesParsing.titleMatches(it, info.originalTitle ?: title)) }
                     // Wie bei der Titelsuche nach Güte ordnen: Sonst kam in der Reihenfolge von OpenSubtitles oft
                     // eine maschinell übersetzte oder selten geladene Datei zuerst (und erst „Falsche Untertitel“ half).
                     .let(OpenSubtitlesParsing::byQuality)

@@ -12,18 +12,21 @@ import de.ayutv.data.db.GroupToggle
 import de.ayutv.data.db.HiddenGroupEntity
 import de.ayutv.data.db.HistoryEntity
 import de.ayutv.data.db.HistoryKind
+import de.ayutv.data.db.Kept
+import de.ayutv.data.db.KeptGroups
 import de.ayutv.data.db.AyuDatabase
 import de.ayutv.data.db.PlaylistType
 import de.ayutv.data.db.ProgrammeEntity
 import de.ayutv.data.db.SeriesEntity
 import de.ayutv.data.db.VodEntity
-import de.ayutv.data.db.sportBetween
+import de.ayutv.data.db.sportRunning
+import de.ayutv.data.db.sportStarting
 import de.ayutv.data.parse.ChannelVariants
 import de.ayutv.data.parse.ChannelQuality
 import de.ayutv.data.db.ProgrammeFlags
 import de.ayutv.data.parse.Countries
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import de.ayutv.data.parse.ProgrammeText
 import de.ayutv.data.parse.Teams
 import de.ayutv.data.parse.XtreamEpisode
@@ -35,11 +38,12 @@ import de.ayutv.data.parse.isSportEvent
 import de.ayutv.data.reminders.Reminder
 import androidx.room.withTransaction
 import de.ayutv.data.toTheEnd
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 
@@ -57,70 +61,129 @@ data class Recommendation(val title: String, val channels: List<ChannelEntity>)
 class ContentRepository(
     private val db: AyuDatabase,
     private val http: OkHttpClient,
+    private val scope: CoroutineScope,
 ) {
-    val groups = db.channels().observeGroups()
-    val favoriteChannels = db.channels().observeFavorites()
-    val favoriteKeys = db.favorites().observeKeys()
-    val channelCount = db.channels().observeCount()
-    val vodCategories = db.vod().observeCategories()
-    val seriesCategories = db.series().observeCategories()
+    // Alles, was Seiten zeigen, bleibt im Speicher, bis sich daran etwas ändert (siehe [Kept]).
+    val groups = Kept(db.changes, *LIVE_TABLES) { db.channels().groups() }
+    /** Alle sichtbaren Sender, mit allen Fassungen. */
+    val channelCount: Flow<Int> = groups.map { list -> list.sumOf { it.count } }
+    val favoriteChannels = Kept(db.changes, "favorites", *LIVE_TABLES) { db.channels().favorites() }
+    val favoriteKeys = Kept(db.changes, "favorites") { db.favorites().keys() }
+    val vodCategories = Kept(db.changes, "vod", *GROUP_TABLES) { db.vod().categories() }
+    val seriesCategories = Kept(db.changes, "series", *GROUP_TABLES) { db.series().categories() }
     /** Angefangene Filme und je Serie die zuletzt geschaute Folge ([ContinueWatching]). */
     // Auswahl aus bis zu 400 Einträgen abseits der Oberfläche (sonst lief sie im Sammler auf dem Hauptthread).
-    val continueWatching = db.history().observeRecentVod(400).map { ContinueWatching.select(it, 20) }
-        .flowOn(kotlinx.coroutines.Dispatchers.Default)
-    val recentLive = db.history().observeRecentLive(20)
-    val recentMovies = db.vod().observeRecent(30)
-    val recentSeries = db.series().observeRecent(30)
+    val continueWatching = Kept(db.changes, "history") { withContext(Dispatchers.Default) { ContinueWatching.select(db.history().recentVod(400), 20) } }
+    val recentLive = Kept(db.changes, "history") { db.history().recentLive(20) }
+    val recentMovies = Kept(db.changes, "vod", *GROUP_TABLES) { db.vod().recent(30) }
+    val recentSeries = Kept(db.changes, "series", *GROUP_TABLES) { db.series().recent(30) }
     /** Merkliste auf der Startseite: gemerkte Filme und Serien. */
-    val watchlistMovies = db.vod().observeFavorites()
-    val watchlistSeries = db.series().observeFavorites()
+    val watchlistMovies = Kept(db.changes, "favorites", "vod", *GROUP_TABLES) { db.vod().favorites() }
+    val watchlistSeries = Kept(db.changes, "favorites", "series", *GROUP_TABLES) { db.series().favorites() }
 
     /** Eigene Gruppen mit Anzahl, in ihrer Reihenfolge. */
-    val customGroups = db.customGroups().observeGroups()
+    val customGroups = Kept(db.changes, "custom_groups", "custom_group_items", "channels") { db.customGroups().counts() }
 
-    fun channelsIn(group: String?) = when {
-        group == null -> db.channels().observeAll()
-        customGroupId(group) != null -> db.channels().observeInCustom(customGroupId(group)!!)
-        else -> db.channels().observeInGroup(group)
+    private val allChannels = Kept(db.changes, *LIVE_TABLES) { db.channels().all() }
+    private val channelGroups = KeptGroups(12) { group ->
+        val custom = customGroupId(group)
+        if (custom != null) Kept(db.changes, "custom_group_items", *LIVE_TABLES) { db.channels().inCustom(custom) }
+        else Kept(db.changes, "group_order", *LIVE_TABLES) { db.channels().inGroup(group) }
     }
-    fun moviesIn(category: String) = db.vod().observeInCategory(category)
-    fun seriesIn(category: String) = db.series().observeInCategory(category)
+    private val movieGroups = KeptGroups(2) { category -> Kept(db.changes, "vod", *GROUP_TABLES) { db.vod().inCategory(category) } }
+    private val seriesGroups = KeptGroups(2) { category -> Kept(db.changes, "series", *GROUP_TABLES) { db.series().inCategory(category) } }
+
+    /** Sender einer Gruppe des Anbieters oder einer eigenen; null = alle. */
+    fun channelsIn(group: String?): Kept<List<ChannelEntity>> = if (group == null) allChannels else channelGroups[group]
+    fun moviesIn(category: String): Kept<List<VodEntity>> = movieGroups[category]
+    fun seriesIn(category: String): Kept<List<SeriesEntity>> = seriesGroups[category]
+
+    /** Alle sichtbaren Sender einer Playlist, mit allen Fassungen. */
+    private suspend fun visibleIn(playlistId: Long): List<ChannelEntity> = allChannels.first().filter { it.playlistId == playlistId }
+
+    /** Speicher freigeben: Die langen Listen werden beim nächsten Öffnen neu gelesen. */
+    fun forget() {
+        allChannels.forget()
+        channelGroups.forget()
+        movieGroups.forget()
+        seriesGroups.forget()
+        sportDays.forget()
+        synchronized(mergedLists) { mergedLists.clear() }
+    }
+
+    /**
+     * Im Hintergrund lesen, was die Seiten gleich brauchen: So stehen Live TV, TV-Guide, Filme und Serien schon beim ersten Öffnen sofort da.
+     * Das Aufwendigste ist, die Namen aller Sender zu vergleichen – einmal je Start.
+     */
+    suspend fun warmUp(merge: Boolean) {
+        groups.first(); customGroups.first(); favoriteKeys.first()
+        val favorites = favoriteChannels.first()
+        // Der TV-Guide beginnt bei den Favoriten, ohne welche bei der ersten Gruppe.
+        if (favorites.isEmpty()) groups.first().firstOrNull()?.let { zapList(it.name, favoritesOnly = false, merge) }
+        zapList(null, favoritesOnly = false, merge)
+        vodCategories.first().firstOrNull()?.let { moviesIn(it.name).first() }
+        seriesCategories.first().firstOrNull()?.let { seriesIn(it.name).first() }
+    }
 
     suspend fun channel(key: String) = db.channels().byKey(key)
     suspend fun channelByNumber(number: Int) = db.channels().byNumber(number)
 
     /** Liste, durch die im Player mit hoch/runter gezappt wird; mit [merge] jeder Sender nur in seiner besten Fassung. */
     suspend fun zapList(group: String?, favoritesOnly: Boolean, merge: Boolean = false): List<ChannelEntity> {
-        val custom = group?.let(::customGroupId)
-        val list = when {
-            favoritesOnly -> db.channels().favorites()
-            custom != null -> db.channels().inCustom(custom)
-            group != null -> db.channels().inGroup(group)
-            else -> db.channels().all()
-        }
+        val list = (if (favoritesOnly) favoriteChannels else channelsIn(group)).first()
         // Favoriten und eigene Gruppen bleiben, wie zusammengestellt.
-        return if (merge && !favoritesOnly && custom == null) mergeVariants(list) else list
+        return if (merge && !favoritesOnly && group?.let(::customGroupId) == null) mergeVariants(list) else list
     }
+
+    /** Zusammengefasste Fassung der Liste [source]; gilt, solange sich an den Senderqualitäten ([quality]) nichts ändert. */
+    private class Merged(val source: List<ChannelEntity>, val quality: Int, val guide: Set<String>, val list: List<ChannelEntity>)
+    private val mergedLists = ArrayDeque<Merged>()
+
+    private fun mergedFrom(channels: List<ChannelEntity>): Merged? =
+        synchronized(mergedLists) { mergedLists.firstOrNull { it.source === channels && it.quality == ChannelQuality.version } }
+
+    /** Wie [mergeVariants], wenn es schon ausgerechnet ist (für das erste Bild einer Seite); sonst null. */
+    fun mergedNow(channels: List<ChannelEntity>): List<ChannelEntity>? = mergedFrom(channels)?.list
 
     /** Jeder Sender einmal, in seiner besten Fassung (SD/HD/4K/RAW/Backup zusammengefasst). */
     suspend fun mergeVariants(channels: List<ChannelEntity>): List<ChannelEntity> = withContext(Dispatchers.Default) {
+        val guide = guideIds()
+        mergedFrom(channels)?.takeIf { it.guide === guide }?.let { return@withContext it.list }
+        val quality = ChannelQuality.version
         // Erst die Mindestqualität (und ausgefallene, falls gewünscht), dann je Sender die beste Fassung.
         val passing = channels.filter { ChannelQuality.passes(it.key, it.name) }
         val merged = ChannelVariants.merge(passing, { it.name }, { it.playlistId }, { ChannelQuality.score(it.key, it.name) })
-        withGuideOfVariant(merged, passing)
+        withGuideOfVariant(merged, passing, guide).also { list ->
+            synchronized(mergedLists) {
+                mergedLists.removeAll { it.source === channels }
+                mergedLists.addFirst(Merged(channels, quality, guide, list))
+                while (mergedLists.size > MERGED_KEPT) mergedLists.removeLast()
+            }
+        }
     }
 
     @Volatile private var guideIds: Set<String> = emptySet()
     @Volatile private var guideIdsAt = 0L
 
-    /** EPG-Kennungen, zu denen es ab jetzt Programm gibt (höchstens alle 5 Minuten neu gelesen). */
+    /**
+     * EPG-Kennungen, zu denen es ab jetzt Programm gibt (höchstens alle 5 Minuten neu gelesen – im Hintergrund, auf die neuen wartet keine
+     * Seite).
+     */
     private suspend fun guideIds(): Set<String> {
         val now = System.currentTimeMillis()
-        if (now - guideIdsAt > 5 * 60_000L || guideIds.isEmpty()) {
-            guideIds = attempt { db.programmes().epgIdsFrom(now).toHashSet() }.getOrDefault(guideIds)
+        if (guideIds.isEmpty()) readGuideIds(now)
+        else if (now - guideIdsAt > 5 * 60_000L) {
             guideIdsAt = now
+            scope.launch { readGuideIds(now) }
         }
         return guideIds
+    }
+
+    private suspend fun readGuideIds(now: Long) {
+        val read = attempt { db.programmes().epgIdsFrom(now).toHashSet() }.getOrNull() ?: return
+        guideIdsAt = now
+        // Unverändert: die bisherige Menge behalten, dann gelten auch die zusammengefassten Listen weiter.
+        if (read != guideIds) guideIds = read
     }
 
     /**
@@ -132,7 +195,7 @@ class ContentRepository(
         val ids = guideIds()
         if (own != null && (ids.isEmpty() || own in ids)) return@withContext own
         val variant = ChannelVariants.key(channel.name) ?: return@withContext own
-        db.channels().visibleInPlaylist(channel.playlistId)
+        visibleIn(channel.playlistId)
             .firstOrNull { it.key != channel.key && !it.epgId.isNullOrBlank() && it.epgId in ids && ChannelVariants.key(it.name) == variant }
             ?.epgId ?: own
     }
@@ -142,8 +205,7 @@ class ContentRepository(
      * Seit 0.61.40 zählt bei gleicher Auflösung die gemessene Datenrate; danach gewann bei DAZN eine Fassung ohne
      * Programmzuordnung, und der TV-Guide war weg (Rückmeldung 29.11.). Bild und Ton kommen weiter von der besten Fassung.
      */
-    private suspend fun withGuideOfVariant(merged: List<ChannelEntity>, all: List<ChannelEntity>): List<ChannelEntity> {
-        val ids = guideIds()
+    private fun withGuideOfVariant(merged: List<ChannelEntity>, all: List<ChannelEntity>, ids: Set<String>): List<ChannelEntity> {
         if (ids.isEmpty()) return merged
         fun hasGuide(c: ChannelEntity) = !c.epgId.isNullOrBlank() && c.epgId in ids
         if (merged.all { hasGuide(it) || ChannelVariants.key(it.name) == null }) return merged
@@ -167,7 +229,7 @@ class ContentRepository(
     suspend fun bestForSport(channel: ChannelEntity): ChannelEntity = withContext(Dispatchers.Default) {
         if (ChannelVariants.key(channel.name) == null) return@withContext channel
         val candidates = listOf(channel) + ChannelVariants.alternatives(
-            channel, db.channels().visibleInPlaylist(channel.playlistId), { it.name }, { it.playlistId },
+            channel, visibleIn(channel.playlistId), { it.name }, { it.playlistId },
             same = { a, b -> a.key == b.key }, score = { ChannelQuality.sportScore(it.key, it.name) },
         )
         candidates.filter { ChannelQuality.passes(it.key, it.name) }.ifEmpty { candidates }
@@ -178,7 +240,7 @@ class ContentRepository(
     suspend fun variantsOf(channel: ChannelEntity): List<ChannelEntity> = withContext(Dispatchers.Default) {
         if (ChannelVariants.key(channel.name) == null) return@withContext emptyList()
         ChannelVariants.alternatives(
-            channel, db.channels().visibleInPlaylist(channel.playlistId), { it.name }, { it.playlistId },
+            channel, visibleIn(channel.playlistId), { it.name }, { it.playlistId },
             same = { a, b -> a.key == b.key }, score = { ChannelQuality.score(it.key, it.name) },
         )
     }
@@ -201,32 +263,39 @@ class ContentRepository(
      * Sport von jetzt bis [hours] Stunden: nur Spiele und Live-Übertragungen (keine Magazine, Wiederholungen).
      * Läuft dasselbe Spiel auf mehreren Sendern, erscheint es einmal (bevorzugt auf einem Favoriten).
      */
-    // Komplett abseits der Oberfläche: Der Sportbereich fragt jede Minute bis zu 65.000 Sendungen ab.
+    // Komplett abseits der Oberfläche: Der Sportbereich sieht alle 5 Minuten zehntausende Sendungen durch.
     suspend fun sportEvents(hours: Int = 36, now: Long = System.currentTimeMillis()): List<SportEvent> =
         withContext(Dispatchers.Default) { sportEventsNow(hours, now) }
 
     private suspend fun sportEventsNow(hours: Int, now: Long): List<SportEvent> {
+        val found = ArrayList<Pair<ProgrammeEntity, ChannelEntity>>()
+        // Alle Fassungen je EPG-Kennung (HD, 4K, SD teilen sich oft eine): daraus die beste wählen. Dazu, ob es ein Sportsender ist.
+        val channels = HashMap<String, List<Pair<ChannelEntity, Boolean>>>()
+        suspend fun keep(programmes: List<ProgrammeEntity>) {
+            val missing = programmes.mapTo(LinkedHashSet()) { it.channelEpgId }.filter { it !in channels }
+            for (chunk in missing.chunked(SQL_CHUNK)) {
+                val read = db.channels().allByEpgIds(chunk).groupBy { it.epgId }
+                for (id in chunk) channels[id] = read[id].orEmpty().map { it to ProgrammeText.isSportChannel(it.name) }
+            }
+            for (p in programmes) {
+                // Das Urteil hängt nur daran, ob es ein Sportsender ist: einmal für alle Fassungen des Senders.
+                val onSportChannel by lazy(LazyThreadSafetyMode.NONE) { p.isSportEvent(true) }
+                val onAnyChannel by lazy(LazyThreadSafetyMode.NONE) { p.isSportEvent(false) }
+                for ((channel, sport) in channels.getValue(p.channelEpgId)) if (if (sport) onSportChannel else onAnyChannel) found += p to channel
+            }
+        }
         // Was jetzt läuft, vollständig (höchstens eine Sendung je Sender); danach die kommenden bis zur Grenze.
         // Vorher war eine gemeinsame Grenze von 4000 bei großen Senderlisten schnell erreicht.
-        val airing = db.programmes().sportBetween(now, now + 1, 50_000)
+        keep(db.programmes().sportRunning(now, 50_000))
         // Die kommenden in Abschnitten von 6 Stunden, je mit eigener Grenze: Bei großen Senderlisten war eine gemeinsame
         // Grenze (15.000) schon nach wenigen Stunden erreicht, spätere Spiele fehlten dann ganz.
-        // Zusammen höchstens etwa 48.000 (Speicher auf dem Stick), je Abschnitt 2.000 bis 8.000.
-        val chunks = (hours + 5) / 6
-        val perChunk = (48_000 / chunks.coerceAtLeast(1)).coerceIn(2_000, 8_000)
-        val upcoming = (0 until hours step 6).flatMap { h ->
-            val from = now + h * HOUR
-            db.programmes().sportBetween(from, minOf(now + hours * HOUR, from + 6 * HOUR), perChunk).filter { it.start >= from || h == 0 }
-        }
-        val programmes = (airing + upcoming).distinctBy { it.id }
-        if (programmes.isEmpty()) return emptyList()
-        // Alle Fassungen je EPG-Kennung (HD, 4K, SD teilen sich oft eine): daraus die beste wählen.
-        val channels = programmes.map { it.channelEpgId }.distinct().chunked(SQL_CHUNK)
-            .flatMap { db.channels().allByEpgIds(it) }.groupBy { it.epgId }
+        // Im Speicher bleiben aus jedem Abschnitt nur die Spiele, nicht alles, was vielleicht Sport ist.
+        val until = now + hours * HOUR
+        for (from in now + 1 until until step 6 * HOUR) keep(db.programmes().sportStarting(from, minOf(until, from + 6 * HOUR), 8_000))
+        if (found.isEmpty()) return emptyList()
         val favorites = db.favorites().keys().toHashSet()
         return withContext(Dispatchers.Default) {
-            programmes.flatMap { p -> channels[p.channelEpgId].orEmpty().map { p to it } }
-                .filter { (p, c) -> p.isSportEvent(ProgrammeText.isSportChannel(c.name)) }
+            found
                 .groupBy { (p, c) ->
                     (p.start / (5 * 60_000L)) to
                         ProgrammeText.sportGroupKey(p.title, p.subtitle, p.description, p.channelEpgId, ChannelVariants.key(c.name) ?: c.key)
@@ -255,6 +324,9 @@ class ContentRepository(
                 }
         }
     }
+
+    /** Sport der nächsten 48 Stunden (Sport-Seite); gelesen wird mit [Kept.since]. */
+    val sportDays = Kept(db.changes, *GROUP_TABLES) { sportEvents(hours = 48) }
 
     /** Spiele der Vereine in [teams] in den nächsten [days] Tagen, als Erinnerungen. */
     suspend fun teamReminders(teams: Set<String>, days: Int = 7): List<Reminder> {
@@ -291,13 +363,18 @@ class ContentRepository(
         return out
     }
 
-    /** Änderungen des Nutzers: ganz oder gar nicht, auch wenn die Seite gleich schließt, und die Listen laden danach nur einmal neu. */
-    private suspend fun <T> change(block: suspend () -> T): T = toTheEnd { db.withTransaction { block() } }
+    /**
+     * Änderungen des Nutzers an [tables]: ganz oder gar nicht, auch wenn die Seite gleich schließt, und die Listen laden danach nur einmal
+     * neu – sofort, wer gleich danach liest, bekommt den neuen Stand.
+     */
+    private suspend fun <T> change(vararg tables: String, block: suspend () -> T): T = toTheEnd {
+        db.withTransaction { block() }.also { db.changes.touch(*tables) }
+    }
 
     suspend fun toggleFavorite(key: String): Boolean = toTheEnd {
         // Vorher lesen, was gerade gilt: Muss das Schreiben warten und der Nutzer drückt noch einmal, meint er dasselbe.
         val favorite = db.favorites().isFavorite(key)
-        change {
+        change("favorites") {
             if (favorite) db.favorites().remove(key) else db.favorites().add(FavoriteEntity(key, System.currentTimeMillis(), db.favorites().maxPosition() + 1))
         }
         !favorite
@@ -310,7 +387,7 @@ class ContentRepository(
         customGroupId(group)?.let { id -> db.customGroups().group(id)?.name?.let { "📁 $it" } } ?: group
 
     /** Neue eigene Gruppe (am Ende), auf Wunsch gleich mit den Sendern [firstKeys]. Liefert die Kennung für die Liste. */
-    suspend fun createGroup(name: String, firstKeys: List<String> = emptyList()): String = change {
+    suspend fun createGroup(name: String, firstKeys: List<String> = emptyList()): String = change("custom_groups", "custom_group_items") {
         val id = db.customGroups().insert(CustomGroupEntity(name = name.trim(), position = db.customGroups().maxGroupPosition() + 1))
         firstKeys.forEachIndexed { index, key -> db.customGroups().addItem(CustomGroupItemEntity(id, key, index + 1)) }
         customGroupKey(id)
@@ -319,7 +396,7 @@ class ContentRepository(
     /** Mehrere Sender in eine eigene Gruppe aufnehmen (ans Ende, schon enthaltene bleiben, wo sie sind). Liefert die Anzahl neuer. */
     suspend fun addToGroup(group: String, keys: List<String>): Int {
         val id = customGroupId(group) ?: return 0
-        return change {
+        return change("custom_group_items") {
             var position = db.customGroups().maxItemPosition(id)
             var added = 0
             for (key in keys) {
@@ -333,11 +410,11 @@ class ContentRepository(
 
     suspend fun removeFromGroup(group: String, keys: List<String>) {
         val id = customGroupId(group) ?: return
-        change { keys.forEach { db.customGroups().removeItem(id, it) } }
+        change("custom_group_items") { keys.forEach { db.customGroups().removeItem(id, it) } }
     }
 
     /** Mehrere Sender zu den Favoriten (ans Ende). Liefert die Anzahl neuer. */
-    suspend fun addFavorites(keys: List<String>): Int = change {
+    suspend fun addFavorites(keys: List<String>): Int = change("favorites") {
         var position = db.favorites().maxPosition()
         var added = 0
         val now = System.currentTimeMillis()
@@ -349,15 +426,15 @@ class ContentRepository(
         added
     }
 
-    suspend fun removeFavorites(keys: List<String>) = change { keys.forEach { db.favorites().remove(it) } }
+    suspend fun removeFavorites(keys: List<String>) = change("favorites") { keys.forEach { db.favorites().remove(it) } }
 
     suspend fun renameGroup(group: String, name: String) {
-        customGroupId(group)?.let { change { db.customGroups().rename(it, name.trim()) } }
+        customGroupId(group)?.let { change("custom_groups") { db.customGroups().rename(it, name.trim()) } }
     }
 
     suspend fun deleteGroup(group: String) {
         val id = customGroupId(group) ?: return
-        change {
+        change("custom_groups", "custom_group_items") {
             db.customGroups().deleteItems(id)
             db.customGroups().deleteGroup(id)
         }
@@ -367,7 +444,7 @@ class ContentRepository(
     suspend fun moveGroup(group: String, delta: Int) {
         val id = customGroupId(group) ?: return
         // Lesen und Schreiben in einem Zug: Bei zweimal schnell Drücken rechnete der zweite Schritt sonst noch mit der alten Reihenfolge.
-        change {
+        change("custom_groups") {
             val ordered = db.customGroups().groups().map { it.id }.toMutableList()
             val from = ordered.indexOf(id)
             val to = (from + delta).coerceIn(0, maxOf(0, ordered.lastIndex))
@@ -386,7 +463,7 @@ class ContentRepository(
         val id = customGroupId(group) ?: return false
         return toTheEnd {
             val inside = id in db.customGroups().groupsOf(key)
-            change {
+            change("custom_group_items") {
                 if (inside) db.customGroups().removeItem(id, key)
                 else db.customGroups().addItem(CustomGroupItemEntity(id, key, db.customGroups().maxItemPosition(id) + 1))
             }
@@ -400,7 +477,7 @@ class ContentRepository(
      */
     suspend fun saveOrder(group: String?, favorites: Boolean, keys: List<String>) {
         val custom = group?.let(::customGroupId)
-        change {
+        change("favorites", "custom_group_items", "group_order") {
             when {
                 favorites -> keys.forEachIndexed { index, key -> db.favorites().setPosition(key, index + 1) }
                 custom != null -> keys.forEachIndexed { index, key -> db.customGroups().setItemPosition(custom, key, index + 1) }
@@ -420,27 +497,32 @@ class ContentRepository(
     private suspend fun nowPlayingNow(channels: List<ChannelEntity>, at: Long): Map<String, ProgrammeEntity> {
         val ids = channels.mapNotNull { it.epgId?.takeIf(String::isNotEmpty) }.distinct()
         if (ids.isEmpty()) return emptyMap()
-        val result = HashMap<String, ProgrammeEntity>()
-        if (ids.size > SQL_CHUNK) {
-            // Große Listen: einmal alles Laufende holen (Index auf stop) und im Speicher zuordnen.
-            val wanted = ids.toHashSet()
-            db.programmes().airingAt(at).forEach { if (it.channelEpgId in wanted) result.putIfAbsent(it.channelEpgId, it) }
-            return result
+        return between(ids, at, at + 1).mapValues { (_, list) -> list.first() }
+    }
+
+    /** Sendungen, die zwischen [from] und [to] laufen, je EPG-Kennung nach Beginn. */
+    private suspend fun between(ids: List<String>, from: Long, to: Long): Map<String, List<ProgrammeEntity>> {
+        val found = HashMap<String, List<ProgrammeEntity>>()
+        for (chunk in ids.chunked(SQL_CHUNK)) {
+            // Fast alles, was läuft, begann in den letzten 24 Stunden: Das Archiv davor (bis zu 7 Tage) bleibt ungelesen.
+            found += db.programmes().inRangeSince(chunk, from - 24 * HOUR, from, to).groupBy { it.channelEpgId }
+            // Außer bei Sendern, auf denen zu Beginn nichts zu laufen scheint: Vielleicht ist es eine noch längere Sendung.
+            val rest = chunk.filter { id -> found[id]?.first()?.let { it.start > from } ?: true }
+            if (rest.isNotEmpty()) found += db.programmes().inRange(rest, from, to).groupBy { it.channelEpgId }
         }
-        ids.chunked(SQL_CHUNK).forEach { chunk ->
-            db.programmes().inRange(chunk, at, at + 1).forEach { result.putIfAbsent(it.channelEpgId, it) }
-        }
-        return result
+        return found
+    }
+
+    /** Alles, was gerade läuft, auf allen Sendern mit TV-Guide. */
+    suspend fun airing(at: Long = System.currentTimeMillis()): List<ProgrammeEntity> = withContext(Dispatchers.Default) {
+        guideIds().chunked(SQL_CHUNK).flatMap { db.programmes().inRangeSince(it, at - 24 * HOUR, at, at + 1) }
     }
 
     suspend fun programmesInRange(channels: List<ChannelEntity>, from: Long, to: Long): Map<String, List<ProgrammeEntity>> {
         val ids = channels.mapNotNull { it.epgId?.takeIf(String::isNotEmpty) }.distinct()
         if (ids.isEmpty()) return emptyMap()
-        val rows = ids.chunked(SQL_CHUNK).flatMap { db.programmes().inRange(it, from, to) }
         // Mehrere Playlists mit denselben Sendern: jede Sendung nur einmal. Abseits der Oberfläche (tausende Sendungen).
-        return withContext(Dispatchers.Default) {
-            rows.groupBy { it.channelEpgId }.mapValues { (_, list) -> list.distinctBy { it.start }.sortedBy { it.start } }
-        }
+        return withContext(Dispatchers.Default) { between(ids, from, to).mapValues { (_, list) -> list.distinctBy { it.start } } }
     }
 
     /** Archiv-Adresse einer vergangenen Sendung oder null (Sender ohne Archiv, zu alt). */
@@ -512,11 +594,13 @@ class ContentRepository(
                 watchedAt = System.currentTimeMillis(),
             )
         )
+        db.changes.touch("history")
     }
 
     suspend fun recordProgress(entry: HistoryEntity) {
         val existing = db.history().byKey(entry.key)
         db.history().upsert(entry.copy(playCount = existing?.playCount ?: 1))
+        db.changes.touch("history")
     }
 
     /**
@@ -528,7 +612,7 @@ class ContentRepository(
         return if (ContinueWatching.isFinished(entry)) 0L else (entry.positionMs - 3_000).coerceAtLeast(0)
     }
 
-    suspend fun clearHistory() = change { db.history().clear() }
+    suspend fun clearHistory() = change("history") { db.history().clear() }
 
     fun historyOf(key: String) = db.history().observeByKey(key)
 
@@ -538,7 +622,7 @@ class ContentRepository(
     /** Von Hand als gesehen / nicht gesehen markieren (lange OK auf einer Folge). */
     suspend fun setWatched(entry: HistoryEntity, watched: Boolean) {
         val duration = entry.durationMs.takeIf { it > 0 } ?: 1L
-        change { db.history().upsert(entry.copy(positionMs = if (watched) duration else 0L, durationMs = duration, watchedAt = System.currentTimeMillis())) }
+        change("history") { db.history().upsert(entry.copy(positionMs = if (watched) duration else 0L, durationMs = duration, watchedAt = System.currentTimeMillis())) }
     }
 
     /** Angaben zum Film beim Anbieter (Handlung, Besetzung, Trailer); null, wenn das Panel keine liefert. */
@@ -559,7 +643,7 @@ class ContentRepository(
 
     val hiddenGroupCount = db.hiddenGroups().observeHiddenCount()
 
-    suspend fun setGroupsHidden(playlistId: Long, kind: GroupKind, names: List<String>, hidden: Boolean) = change {
+    suspend fun setGroupsHidden(playlistId: Long, kind: GroupKind, names: List<String>, hidden: Boolean) = change("hidden_groups") {
         names.chunked(SQL_CHUNK).forEach { chunk ->
             if (hidden) {
                 db.hiddenGroups().hide(chunk.map { HiddenGroupEntity(playlistId, kind, it) })
@@ -593,11 +677,11 @@ class ContentRepository(
     suspend fun setCountryVisible(code: String, visible: Boolean) = toTheEnd {
         val groups = allGroups().filter { (_, _, g) -> Countries.of(g.name)?.code.orEmpty() == code }
             .groupBy({ it.first to it.second }, { it.third.name })
-        change { groups.forEach { (key, names) -> setGroupsHidden(key.first, key.second, names, hidden = !visible) } }
+        change("hidden_groups") { groups.forEach { (key, names) -> setGroupsHidden(key.first, key.second, names, hidden = !visible) } }
     }
 
     /** Schnellaktion aus den Listen: Gruppe in allen Playlists ausblenden, die sie enthalten. */
-    suspend fun hideGroupEverywhere(kind: GroupKind, name: String) = change {
+    suspend fun hideGroupEverywhere(kind: GroupKind, name: String) = change("hidden_groups") {
         when (kind) {
             GroupKind.LIVE -> db.hiddenGroups().hideLiveEverywhere(name)
             GroupKind.VOD -> db.hiddenGroups().hideVodEverywhere(name)
@@ -642,11 +726,16 @@ class ContentRepository(
         return NextEpisode(series, next, url)
     }
 
-    private companion object {
-        val PREFERRED = setOf("DE", "AT", "CH")
-        const val HOUR = 3_600_000L
-        const val SQL_CHUNK = 500
-        const val SEARCH_MAX = 20_000
+    companion object {
+        /** Woran hängt, welche Gruppen zu sehen sind. */
+        val GROUP_TABLES = arrayOf("playlists", "hidden_groups", "locked_groups")
+        /** Woran hängt, welche Sender zu sehen sind. */
+        val LIVE_TABLES = arrayOf("channels", *GROUP_TABLES)
+        private val PREFERRED = setOf("DE", "AT", "CH")
+        private const val HOUR = 3_600_000L
+        private const val MERGED_KEPT = 4
+        private const val SQL_CHUNK = 500
+        private const val SEARCH_MAX = 20_000
     }
 }
 

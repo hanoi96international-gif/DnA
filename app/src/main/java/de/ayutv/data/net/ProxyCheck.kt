@@ -94,10 +94,16 @@ object ProxyCheck {
         config.missing?.let { return@withContext Result(direct, emptyList(), it, directHidden = !askDirect).also { r -> last = r } }
         val ways = plan(config).map { (label, hops) ->
             withProxiedClient(quick(), hops) { client, why ->
-                runCatching { lookup(client) }.fold({ Way(label, key(hops), hops.size, it, null) }, { Way(label, key(hops), hops.size, null, why(it)) })
+                runCatching { lookup(client) }.fold({ Way(label, key(hops), hops.size, it, null) }, { Way(label, key(hops), hops.size, null, withHint(why(it), hops)) })
             }
         }
         Result(direct, ways, directHidden = !askDirect).also { last = it }
+    }
+
+    /** [error] und dazu, falls die eingestellte Art nicht passt, welche der Proxy auf diesem Port versteht. */
+    private fun withHint(error: String, hops: List<ProxyHop>): String {
+        val can = ProxyChain.kinds(hops).takeIf { it.isNotEmpty() && hops.last().type !in it } ?: return error
+        return "$error. Auf diesem Port versteht er ${can.joinToString(" und ") { it.label }}: Stelle die Art darauf um"
     }
 
     /** Muss vor der Anzeige im Player neu geprüft werden (noch nie, gescheitert oder andere Proxys eingestellt)? */

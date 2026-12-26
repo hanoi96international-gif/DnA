@@ -34,8 +34,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
+import de.ayutv.ui.components.restoresFocus
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
@@ -103,9 +104,9 @@ fun GuideScreen() {
     val content = container.content
     val context = LocalContext.current
     val scope = de.ayutv.ui.components.rememberTaskScope()
-    val groups by content.groups.collectAsStateWithLifecycle(emptyList())
-    val favorites by content.favoriteChannels.collectAsStateWithLifecycle(emptyList())
-    val customGroups by content.customGroups.collectAsStateWithLifecycle(emptyList())
+    val groups by content.groups.collectAsStateWithLifecycle(content.groups.now.orEmpty())
+    val favorites by content.favoriteChannels.collectAsStateWithLifecycle(content.favoriteChannels.now.orEmpty())
+    val customGroups by content.customGroups.collectAsStateWithLifecycle(content.customGroups.now.orEmpty())
     val playlists by container.playlists.playlists.collectAsStateWithLifecycle(emptyList())
     var group by rememberSaveable { mutableStateOf<String?>(null) }
     // Zurück aus dem Player: auf den zuletzt gesehenen Sender (auch wenn dort weitergeschaltet wurde).
@@ -122,15 +123,15 @@ fun GuideScreen() {
         g == FAVORITES_GROUP || groups.isEmpty() || (if (own != null) customGroups.isEmpty() || customGroups.any { it.id == own } else groups.any { it.name == g })
     }
     val activeGroup = chosen ?: if (favorites.isNotEmpty()) FAVORITES_GROUP else groups.firstOrNull()?.name
-    val appSettings by container.settings.settings.collectAsStateWithLifecycle(initialValue = null)
-    val rawChannels by remember(activeGroup) {
-        if (activeGroup == FAVORITES_GROUP) content.favoriteChannels else content.channelsIn(activeGroup)
-    }.collectAsStateWithLifecycle(emptyList())
+    val appSettings by container.settings.settings.collectAsStateWithLifecycle(initialValue = container.settings.latest)
+    val groupChannels = remember(activeGroup) { if (activeGroup == FAVORITES_GROUP) content.favoriteChannels else content.channelsIn(activeGroup) }
+    val rawChannels by groupChannels.collectAsStateWithLifecycle(groupChannels.now.orEmpty())
     // Jeder Sender eine Zeile, auch wenn der Anbieter ihn in SD, HD und 4K führt.
-    val channels by produceState(emptyList<ChannelEntity>(), rawChannels, appSettings?.mergeVariants, activeGroup, appSettings?.minQuality, appSettings?.preferUhd) {
+    val merges = appSettings?.mergeVariants != false && activeGroup != FAVORITES_GROUP && activeGroup?.let(::customGroupId) == null
+    val ready = if (merges) content.mergedNow(rawChannels).orEmpty() else rawChannels
+    val channels by produceState(ready, rawChannels, merges, appSettings?.minQuality, appSettings?.preferUhd) {
         appSettings?.let { de.ayutv.data.parse.ChannelQuality.configure(it.minQuality.height, it.preferUhd, it.hideBrokenChannels) }
-        val own = activeGroup == FAVORITES_GROUP || activeGroup?.let(::customGroupId) != null
-        value = if (appSettings?.mergeVariants != false && !own) content.mergeVariants(rawChannels) else rawChannels
+        value = if (merges) content.mergeVariants(rawChannels) else rawChannels
     }
     val minute by rememberMinuteTicker()
     // Nur die Vorschau liest diesen Zustand: Fokuswechsel im Raster bauen das Raster nicht neu auf.
@@ -251,22 +252,28 @@ fun GuideScreen() {
     }
 
     val metrics = if (isPortrait) PORTRAIT_METRICS else TV_METRICS
+    // ▶ oder OK in der Seitenleiste: ins Raster; ▲ aus dem Raster: zur gewählten Gruppe.
+    val gridFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    val groupFocus = remember { androidx.compose.ui.focus.FocusRequester() }
+    fun ifActive(key: String) = if (key == activeGroup) Modifier.focusRequester(groupFocus) else Modifier
     CompositionLocalProvider(LocalGuideMetrics provides metrics) {
-    Column(Modifier.fillMaxSize().padding(top = 20.dp)) {
+    Column(Modifier.fillMaxSize().padding(top = 20.dp).restoresFocus(if (channels.isEmpty()) groupFocus else gridFocus).focusGroup()) {
         LazyRow(
-            modifier = Modifier.focusRestorer(),
+            modifier = Modifier.restoresFocus(groupFocus),
             contentPadding = PaddingValues(horizontal = 48.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (favorites.isNotEmpty()) {
-                item(key = FAVORITES_GROUP) { GroupChip("★ Favoriten", activeGroup == FAVORITES_GROUP) { group = FAVORITES_GROUP } }
+                item(key = FAVORITES_GROUP) {
+                    GroupChip("★ Favoriten", activeGroup == FAVORITES_GROUP, ifActive(FAVORITES_GROUP)) { group = FAVORITES_GROUP }
+                }
             }
             items(customGroups.filter { it.count > 0 }, key = { "eigene-${it.id}" }) { g ->
                 val key = customGroupKey(g.id)
-                GroupChip("📁 ${g.name}", key == activeGroup) { group = key }
+                GroupChip("📁 ${g.name}", key == activeGroup, ifActive(key)) { group = key }
             }
             items(groups, key = { it.name }) { g ->
-                GroupChip(g.name, g.name == activeGroup) { group = g.name }
+                GroupChip(g.name, g.name == activeGroup, ifActive(g.name)) { group = g.name }
             }
         }
 
@@ -342,7 +349,7 @@ fun GuideScreen() {
             }
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize().focusRestorer(),
+                modifier = Modifier.fillMaxSize().focusRequester(gridFocus).restoresFocus(),
                 contentPadding = PaddingValues(start = 48.dp, end = 48.dp, bottom = 48.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -381,9 +388,10 @@ fun GuideScreen() {
 }
 
 @Composable
-private fun GroupChip(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun GroupChip(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
+        modifier = modifier,
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(20.dp)),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = if (selected) AyuColors.AccentSoft else AyuColors.Surface,

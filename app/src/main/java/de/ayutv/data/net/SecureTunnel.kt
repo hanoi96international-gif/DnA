@@ -94,7 +94,7 @@ object SecureTunnel : AppProxy.Gate, Tunnel {
         this.scope = scope
         this.changed = changed
         AppProxy.gate = NetGate
-        ProviderTls.pathEncrypted = { NetGate.required || AppProxy.current.encrypted }
+        ProviderTls.pathEncrypted = { NetGate.required }
     }
 
     /** Einstellungen übernehmen (beim Start, bevor irgendetwas hinausgeht, und bei jeder Änderung). */

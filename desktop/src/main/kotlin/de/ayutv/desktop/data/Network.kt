@@ -77,7 +77,6 @@ object Network {
             ProviderTls.start(http, Learned(File(store.dir, "verbindungen.txt")))
         }
         ProviderTls.onlyEncrypted = store.user.value.onlyEncrypted
-        ProviderTls.pathEncrypted = { AppProxy.current.encrypted }
         AppProxy.configure(config, hosts)
         hide(store, config)
         // Offene Verbindungen nicht weiterverwenden: Sie liefen über den bisherigen Weg.

@@ -4,10 +4,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.unit.DpSize
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPlacement
+import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import de.ayutv.desktop.data.Channel
@@ -41,12 +41,15 @@ object Tour {
         val out = File(output ?: "tour").apply { mkdirs() }
         val log = ArrayList<String>()
         fun note(line: String) { log += line; File(out, "results.txt").writeText(log.joinToString("\n")) }
-        val store = Store(File(out, "data").apply { deleteRecursively(); mkdirs() })
+        val data = File(out, "data").apply { deleteRecursively(); mkdirs() }
+        de.ayutv.desktop.data.WindowsVault.install(data)
+        val store = Store(data)
         fill(store)
         de.ayutv.desktop.ui.Palette.use(store.user.value.uiTheme, store.user.value.accent)
         val input = RemoteInput()
         application {
-            val window = rememberWindowState(size = DpSize(1000.dp, 700.dp), placement = WindowPlacement.Floating)
+            // So groß wie beim Start der App (auf GitHub ist der Bildschirm nur 1024 × 768 groß).
+            val window = rememberWindowState(size = startSize(), position = WindowPosition(Alignment.Center), placement = WindowPlacement.Floating)
             val scope = rememberCoroutineScope()
             val app = remember { AppState(store, Sync(store), scope.guarded(), input) }
             Window(onCloseRequest = { exitApplication() }, state = window, title = "DnA-TV") {

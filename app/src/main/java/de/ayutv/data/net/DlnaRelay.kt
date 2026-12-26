@@ -892,7 +892,7 @@ class DlnaRelay(
                 var loaded = fetchList(url)
                 if (loaded != null && loaded.first.contains("#EXT-X-STREAM-INF")) {
                     val best = bestVariantOnly(loaded.first).lines().firstOrNull { it.isNotBlank() && !it.startsWith("#") }
-                    url = best?.let { runCatching { java.net.URI(loaded!!.second).resolve(it.trim()).toString() }.getOrNull() } ?: url
+                    url = best?.let { runCatching { java.net.URI(loaded.second).resolve(it.trim()).toString() }.getOrNull() } ?: url
                     loaded = fetchList(url)
                 }
                 if (loaded != null && generation == switchGeneration) {
@@ -1521,7 +1521,7 @@ class DlnaRelay(
                     if (!line.startsWith("#EXT-X-STREAM-INF")) return@forEachIndexed
                     val bandwidth = Regex("""(?:^|[:,])BANDWIDTH=(\d+)""").find(line)?.groupValues?.get(1)?.toLongOrNull() ?: 0
                     val uri = lines.getOrNull(i + 1)?.takeIf { !it.startsWith("#") } ?: return@forEachIndexed
-                    if (best == null || bandwidth > best!!.first) best = bandwidth to resolve(uri)
+                    if (best == null || bandwidth > best.first) best = bandwidth to resolve(uri)
                 }
                 return Parsed(best?.second, emptyList(), 0, true, if (best == null) "Keine abspielbare Fassung in der Liste" else null)
             }

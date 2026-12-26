@@ -219,23 +219,30 @@ const val VISIBLE_CHANNELS_SQL = """SELECT * FROM channels c WHERE c.playlistId 
                AND NOT EXISTS (SELECT 1 FROM locked_groups l
                WHERE l.playlistId = c.playlistId AND l.kind = 'LIVE' AND l.name = c.groupTitle)"""
 
-const val VISIBLE_VOD_SQL = """SELECT * FROM vod v WHERE v.playlistId IN (SELECT id FROM playlists WHERE enabled = 1)
-               AND NOT EXISTS (SELECT 1 FROM hidden_groups h
+/** Film v: Kategorie weder ausgeblendet noch gesperrt. */
+const val SHOWN_VOD = """AND NOT EXISTS (SELECT 1 FROM hidden_groups h
                WHERE h.playlistId = v.playlistId AND h.kind = 'VOD' AND h.name = v.category)
                AND NOT EXISTS (SELECT 1 FROM locked_groups l
                WHERE l.playlistId = v.playlistId AND l.kind = 'VOD' AND l.name = v.category)"""
 
-const val VISIBLE_SERIES_SQL = """SELECT * FROM series s WHERE s.playlistId IN (SELECT id FROM playlists WHERE enabled = 1)
-               AND NOT EXISTS (SELECT 1 FROM hidden_groups h
+/** Serie s: Kategorie weder ausgeblendet noch gesperrt. */
+const val SHOWN_SERIES = """AND NOT EXISTS (SELECT 1 FROM hidden_groups h
                WHERE h.playlistId = s.playlistId AND h.kind = 'SERIES' AND h.name = s.category)
                AND NOT EXISTS (SELECT 1 FROM locked_groups l
                WHERE l.playlistId = s.playlistId AND l.kind = 'SERIES' AND l.name = s.category)"""
+
+const val VISIBLE_VOD_SQL = """SELECT * FROM vod v WHERE v.playlistId IN (SELECT id FROM playlists WHERE enabled = 1)
+               $SHOWN_VOD"""
+
+const val VISIBLE_SERIES_SQL = """SELECT * FROM series s WHERE s.playlistId IN (SELECT id FROM playlists WHERE enabled = 1)
+               $SHOWN_SERIES"""
 
 /**
  * Favoriten und eigene Gruppen: Diese Sender bleiben da, auch wenn ihre Gruppe beim Anbieter ausgeblendet ist. Nur eine
  * ausgeschaltete Playlist und die Kindersicherung blenden sie aus.
  */
-const val USABLE_CHANNEL = """c.playlistId IN (SELECT id FROM playlists WHERE enabled = 1)
+// Das „+“ hält SQLite davon ab, dafür alle Sender der Playlist durchzugehen, statt die wenigen gesuchten über ihren Schlüssel zu holen.
+const val USABLE_CHANNEL = """+c.playlistId IN (SELECT id FROM playlists WHERE enabled = 1)
                AND NOT EXISTS (SELECT 1 FROM locked_groups l
                WHERE l.playlistId = c.playlistId AND l.kind = 'LIVE' AND l.name = c.groupTitle)"""
 
@@ -245,9 +252,10 @@ const val USABLE_CHANNEL = """c.playlistId IN (SELECT id FROM playlists WHERE en
  * Gruppe des Anbieters dann ausblendet, will sie in Sport, Suche und Erinnerungen trotzdem finden). Gesperrte Gruppen
  * (Kindersicherung) und ausgeschaltete Playlists bleiben draußen.
  */
-const val LISTED_CHANNELS_SQL = """SELECT * FROM visible_channels
-               UNION SELECT c.* FROM channels c WHERE $USABLE_CHANNEL
-               AND (c.`key` IN (SELECT `key` FROM favorites) OR c.`key` IN (SELECT `key` FROM custom_group_items))"""
+const val LISTED_CHANNELS_SQL = """SELECT c.* FROM channels c WHERE $USABLE_CHANNEL
+               AND (NOT EXISTS (SELECT 1 FROM hidden_groups h
+               WHERE h.playlistId = c.playlistId AND h.kind = 'LIVE' AND h.name = c.groupTitle)
+               OR c.`key` IN (SELECT `key` FROM favorites) OR c.`key` IN (SELECT `key` FROM custom_group_items))"""
 
 @DatabaseView(viewName = "visible_channels", value = VISIBLE_CHANNELS_SQL)
 data class VisibleChannelView(val id: Long)

@@ -63,7 +63,7 @@ object Remux {
         val c = code.trim().lowercase().substringBefore('-')
         BIBLIOGRAPHIC[c]?.let { return it }
         if (c.length == 3) {
-            java.util.Locale.getISOLanguages().firstOrNull { runCatching { java.util.Locale(it).isO3Language == c }.getOrDefault(false) }?.let { return it }
+            java.util.Locale.getISOLanguages().firstOrNull { runCatching { java.util.Locale.forLanguageTag(it).isO3Language == c }.getOrDefault(false) }?.let { return it }
         }
         return c
     }

@@ -66,10 +66,13 @@ class ProviderTlsTest {
         if (".php" in path) Triple(200, "text/html", "{\"user_info\":{}}") else Triple(200, "video/mp2t", "GGG")
     }
 
-    @Before fun start() = ProviderTls.start(http, object : ProviderTls.Memory {
-        override fun all() = HashMap(memory)
-        override fun put(key: String, value: String?) { if (value == null) memory.remove(key) else memory[key] = value }
-    })
+    @Before fun start() {
+        AppProxy.configure(ProxyConfig(), emptySet())
+        ProviderTls.start(http, object : ProviderTls.Memory {
+            override fun all() = HashMap(memory)
+            override fun put(key: String, value: String?) { if (value == null) memory.remove(key) else memory[key] = value }
+        })
+    }
 
     @After fun stop() {
         servers.forEach { it.close() }
@@ -77,6 +80,7 @@ class ProviderTlsTest {
         ProviderTls.silentMs = 4_000
         ProviderTls.onlyEncrypted = false
         ProviderTls.pathEncrypted = { false }
+        ProviderTls.clock = System::currentTimeMillis
         ProviderTls.forget()
     }
 
@@ -186,6 +190,12 @@ class ProviderTlsTest {
         assertEquals("GGG", get(video(plain)).second)
         assertEquals(1, broken.seen.size)
         assertEquals(1, target.seen.size)
+        // Schuld ist nur er: Die Adresse davor trägt Benutzername und Passwort, sie geht weiter nur verschlüsselt hinaus. Und das steht auch da.
+        assertTrue("lesbar: ${plain.seen}", plain.seen.isEmpty())
+        val status = ProviderTls.status(list(plain))
+        assertEquals("$status", ProviderTls.State.LISTS_ONLY, status.state)
+        assertTrue("$status", "anderer Server" in status.detail)
+        assertFalse("$status", ".example" in status.toString())
     }
 
     @Test
@@ -368,6 +378,123 @@ class ProviderTlsTest {
         assertEquals(200 to "{\"user_info\":{}}", get(list(plain)))
         assertEquals(1, secure.seen.size)
         assertTrue(plain.seen.isEmpty())
+    }
+
+    /** Jedes Nein galt früher einen Tag. Oft war nur die vorige Verbindung noch nicht zu, und dann blieben Videos bis zum nächsten Tag lesbar. */
+    @Test
+    fun aRefusalIsRetriedSoonAndThenLessOften() {
+        val works = java.util.concurrent.atomic.AtomicBoolean(false)
+        val plain = Server(null, panel)
+        val secure = Server(first) { if (".php" in it || works.get()) panel(it) else Triple(404, "text/plain", "") }
+        var offset = 0L
+        ProviderTls.clock = { System.currentTimeMillis() + offset }
+        ProviderTls.hint(list(plain), secure.port)
+        get(list(plain))
+        fun tries() = secure.seen.count { ".ts" in it }
+        fun later(minutes: Int) { offset += minutes * 60_000L; repeat(2) { assertEquals("GGG", get(video(plain)).second) } }
+        later(0)
+        assertEquals(1, tries())
+        assertEquals(ProviderTls.State.LISTS_ONLY, ProviderTls.state(list(plain)))
+        later(9)
+        assertEquals("nach 9 Minuten noch nicht", 1, tries())
+        later(2)
+        assertEquals("nach 11 Minuten", 2, tries())
+        later(30)
+        assertEquals("das zweite Mal erst nach einer Stunde", 2, tries())
+        later(31)
+        assertEquals(3, tries())
+        later(120)
+        assertEquals("das dritte Mal erst nach einem Tag", 3, tries())
+        works.set(true)
+        later(24 * 60)
+        assertEquals("und dann bleibt es dabei", 5, tries())
+        assertEquals(ProviderTls.State.SELF_SIGNED, ProviderTls.state(list(plain)))
+        assertEquals("", ProviderTls.status(list(plain)).detail)
+    }
+
+    /** Der HTTPS-Port schweigt gerade nur: Das ist kein „kann kein HTTPS“ und gilt auch keinen Tag. */
+    @Test
+    fun silenceDuringTheProbeIsNotAVerdictForADay() {
+        val plain = Server(null, panel)
+        val silent = ServerSocket(0, 20, InetAddress.getByName("127.0.0.1"))
+        var offset = 0L
+        ProviderTls.clock = { System.currentTimeMillis() + offset }
+        ProviderTls.hint(list(plain), silent.localPort)
+        assertEquals("{\"user_info\":{}}", get(list(plain)).second)
+        val status = ProviderTls.status(list(plain))
+        assertEquals("$status", ProviderTls.State.NO_ANSWER, status.state)
+        val port = silent.localPort
+        silent.close()
+        val until = System.currentTimeMillis() + 5_000
+        var socket: ServerSocket? = null
+        while (socket == null) socket = try { first.serverSocketFactory.createServerSocket(port, 20, InetAddress.getByName("127.0.0.1")) } catch (e: java.net.BindException) {
+            if (System.currentTimeMillis() > until) throw e
+            Thread.sleep(10); null
+        }
+        val back: ServerSocket = socket
+        kotlin.concurrent.thread(isDaemon = true) {
+            while (!back.isClosed) runCatching {
+                back.accept().use {
+                    it.getInputStream().read(ByteArray(2_000))
+                    it.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                }
+            }
+        }
+        offset = 61 * 60_000L
+        assertEquals(ProviderTls.State.SELF_SIGNED, ProviderTls.check(list(plain)).state)
+        back.close()
+    }
+
+    /** Ein Nein von 0.75.0 trägt keinen Grund und keinen Weg: Nach dem Update wird einmal neu geprüft. */
+    @Test
+    fun aRefusalFromTheOldVersionIsForgotten() {
+        val plain = Server(null, panel)
+        val secure = Server(first, panel)
+        ProviderTls.hint(list(plain), secure.port)
+        get(list(plain))
+        val key = memory.keys.first { memory.getValue(it).startsWith("tls") }
+        memory["$key video"] = "nein ${System.currentTimeMillis() + 86_400_000}"
+        start()
+        assertEquals(null, memory["$key video"])
+        assertEquals("GGG", get(video(plain)).second)
+        assertTrue("lesbar: ${plain.seen}", plain.seen.isEmpty())
+    }
+
+    /** M3U-Playlists: Die Sender liegen oft auf ganz anderen Servern als die Liste. Dass die verschlüsselt kommt, sagt über sie nichts. */
+    @Test
+    fun aPlaylistIsOnlyEncryptedIfItsChannelsAreToo() {
+        val plain = Server(null, panel)
+        val secure = Server(first, panel)
+        val other = Server(null, panel)
+        val channel = "http://sender.example:${other.port}/live/1.ts"
+        ProviderTls.hint(list(plain), secure.port)
+        val before = ProviderTls.check(list(plain), listOf(channel))
+        assertEquals("$before", ProviderTls.State.LISTS_ONLY, before.state)
+        // Adressen, die schon mit https:// beginnen, sind immer verschlüsselt – außer, der Anbieter schickt dann woandershin.
+        assertEquals(ProviderTls.State.ENCRYPTED, ProviderTls.state("https://sender.example/live/1.ts"))
+        assertEquals(ProviderTls.State.SELF_SIGNED, ProviderTls.status(list(plain), listOf("https://sender.example/live/1.ts")).state)
+    }
+
+    /** Was in den Einstellungen und im Kurzbericht steht: nie eine Adresse, und solange etwas lesbar ist, was das heißt. */
+    @Test
+    fun theStatusSaysWhatItMeans() {
+        val plain = Server(null, panel)
+        assertEquals(ProviderTls.State.UNKNOWN, ProviderTls.state(list(plain)))
+        assertEquals("", ProviderTls.meaning(ProviderTls.status(list(plain))))
+        val status = ProviderTls.check(list(plain))
+        assertFalse("$status", "example" in status.toString() || "127.0" in status.toString())
+        assertTrue(ProviderTls.meaning(status), "ganzen Weg lesbar" in ProviderTls.meaning(status))
+        ProviderTls.onlyEncrypted = true
+        assertTrue(ProviderTls.meaning(status), "gesperrt" in ProviderTls.meaning(status))
+        ProviderTls.pathEncrypted = { true }
+        assertTrue(ProviderTls.meaning(status), "VPN" in ProviderTls.meaning(status))
+        // Der Server ist weg: Dann ist das zu sagen und nicht „kann kein HTTPS“.
+        plain.close()
+        val until = System.currentTimeMillis() + 5_000
+        while (runCatching { java.net.Socket("127.0.0.1", plain.port).close() }.isSuccess && System.currentTimeMillis() < until) Thread.sleep(10)
+        val gone = ProviderTls.recheck(list(plain))
+        assertEquals("$gone", ProviderTls.State.UNREACHABLE, gone.state)
+        assertFalse("$gone", "example" in gone.toString() || "127.0" in gone.toString())
     }
 
     companion object {

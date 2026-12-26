@@ -131,7 +131,7 @@ object UiPerformance {
      * Anordnung (Compose), Zeichenbefehle erzeugen, an die Grafik übergeben und die Grafik selbst. So zeigt der
      * Kurzbericht, ob die App zu viel rechnet oder der Grafikchip am Limit ist.
      */
-    private object SlowParts {
+    private class SlowParts {
         val frames = AtomicLong()
         val input = AtomicLong()
         val layout = AtomicLong()
@@ -143,7 +143,7 @@ object UiPerformance {
         fun text(): String? {
             val n = frames.get().takeIf { it > 0 } ?: return null
             fun ms(v: AtomicLong) = String.format(java.util.Locale.GERMAN, "%.1f", v.get() / 1000.0 / n)
-            return "langsame Bilder im Mittel: vorher belegt (Hauptthread) ${ms(waiting)} ms, Eingabe/Animation ${ms(input)} ms, Aufbau/Anordnung ${ms(layout)} ms, " +
+            return "$n langsame Bilder im Mittel: vorher belegt (Hauptthread) ${ms(waiting)} ms, Eingabe/Animation ${ms(input)} ms, Aufbau/Anordnung ${ms(layout)} ms, " +
                 "Zeichnen ${ms(draw)} ms, Übergabe ${ms(sync)} ms" +
                 // Ab Android 10 holt das System hier auch den nächsten freien Bildspeicher: Eine lange Übergabe heißt dann
                 // meist, dass der Grafikchip mit dem vorigen Bild noch nicht fertig ist.
@@ -181,6 +181,8 @@ object UiPerformance {
 
     private val calm = Counter()
     private val loading = Counter()
+    private val calmParts = SlowParts()
+    private val loadingParts = SlowParts()
     /**
      * Bilder beim Seitenwechsel (Player öffnet oder schließt) und während der Fernseher die Bildwiederholrate umschaltet.
      * Kurzbericht 10.12.: 31 % der Menü-Bilder langsam, auf „Start“ 88 %, längstes 1445 ms – nach Serien (23,976 Hz) ging
@@ -197,8 +199,13 @@ object UiPerformance {
     @Volatile var inPlayer: Boolean = false
     /** Läuft in Live TV die Mini-Vorschau? Dann zählen Bilder und Tasten dort als „Live TV mit Vorschau“. */
     @Volatile var previewPlaying: Boolean = false
-    /** Bereich für die Zählung: mit laufender Vorschau eigens, weil dann jedes Videobild das Menü neu zeichnet. */
-    private fun area(): String = section.ifEmpty { "Menü" }.let { if (previewPlaying) "$it mit Vorschau" else it }
+    /**
+     * Bereich für die Zählung: mit laufender Vorschau eigens, weil dann jedes Videobild das Menü neu zeichnet. Ebenso, während im
+     * Hintergrund geladen wird ([busy]): Bis 0.75.0 fehlten diese Tasten und Aufgaben ganz, und als die Menüs nach einem Update minutenlang
+     * langsam waren, stand im Kurzbericht nur, wie viele Bilder es betraf, aber nicht, woran es lag (Bericht 26.12.).
+     */
+    private fun area(busy: Boolean = false): String =
+        section.ifEmpty { "Menü" }.let { if (previewPlaying) "$it mit Vorschau" else it }.let { if (busy) it + WHILE_LOADING else it }
 
     /** Lädt gerade etwas im Hintergrund (Playlist, TV-Guide)? Von der App gesetzt. */
     @Volatile var busy: () -> Boolean = { false }
@@ -405,7 +412,7 @@ object UiPerformance {
             val ms = (System.nanoTime() - started) / 1_000_000
             taskStartNs = 0L
             // Bilder selbst (Choreographer) zählen schon oben; hier nur, was dazwischen den Hauptthread belegt.
-            if (ms >= LONG_TASK_MS && "Choreographer" !in taskName.orEmpty() && !busyNow()) {
+            if (ms >= LONG_TASK_MS && "Choreographer" !in taskName.orEmpty()) {
                 // „>>>>> Dispatching to Handler (android.view.Choreographer$FrameHandler) {…} android.view.Choreographer$FrameDisplayEventReceiver@…: 0“
                 // bzw. ohne Runnable „… (android.app.ActivityThread$H) {…} null: 159“ (Nummer des Auftrags).
                 val h = taskName.orEmpty().substringAfter("Handler (")
@@ -462,7 +469,7 @@ object UiPerformance {
             taskSteps.isNotEmpty() -> "Seitenwechsel"
             inPlayer -> "Player"
             else -> section.ifEmpty { "Menü" }
-        }
+        } + if (busyNow()) WHILE_LOADING else ""
         // Schaltete der Fernseher dabei um, wartet der Hauptthread oft nur auf das System (Fenster, Grafik).
         val display = if (displaySwitch.overlaps(startedNs, System.nanoTime())) " (Fernseher schaltete um)" else ""
         val where = if (frozenDuring(startedNs, System.nanoTime())) " @ ganze App stand" else taskSample?.let { " @ $it" } ?: ""
@@ -509,10 +516,10 @@ object UiPerformance {
             taskStartNs = 0L
             keyTask = false
         }
-        if (busyNow() || pageSwitch.overlaps(startedNs, endNs) || displaySwitch.overlaps(startedNs, endNs)) return
+        if (pageSwitch.overlaps(startedNs, endNs) || displaySwitch.overlaps(startedNs, endNs)) return
         val us = (endNs - startedNs) / 1000
         if (down) {
-            val entry = keys.getOrPut(area()) { LongArray(4) }
+            val entry = keys.getOrPut(area(busyNow())) { LongArray(4) }
             synchronized(entry) {
                 entry[0]++
                 entry[1] += us
@@ -565,18 +572,18 @@ object UiPerformance {
                 judgeGlide(startNs, skipped)
             }
             (if (busyNow) loading else calm).add(ms)
-            if (!busyNow && ms > SLOW_MS) {
+            if (ms > SLOW_MS) with(if (busyNow) loadingParts else calmParts) {
                 fun part(id: Int) = runCatching { metrics.getMetric(id) / 1000 }.getOrDefault(0L)
-                SlowParts.frames.incrementAndGet()
-                SlowParts.total.addAndGet(part(FrameMetrics.TOTAL_DURATION))
-                SlowParts.waiting.addAndGet(part(FrameMetrics.UNKNOWN_DELAY_DURATION))
-                SlowParts.input.addAndGet(part(FrameMetrics.INPUT_HANDLING_DURATION) + part(FrameMetrics.ANIMATION_DURATION))
-                SlowParts.layout.addAndGet(part(FrameMetrics.LAYOUT_MEASURE_DURATION))
-                SlowParts.draw.addAndGet(part(FrameMetrics.DRAW_DURATION))
-                SlowParts.sync.addAndGet(part(FrameMetrics.SYNC_DURATION) + part(FrameMetrics.COMMAND_ISSUE_DURATION) + part(FrameMetrics.SWAP_BUFFERS_DURATION))
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) SlowParts.gpu.addAndGet(part(FrameMetrics.GPU_DURATION))
+                frames.incrementAndGet()
+                total.addAndGet(part(FrameMetrics.TOTAL_DURATION))
+                waiting.addAndGet(part(FrameMetrics.UNKNOWN_DELAY_DURATION))
+                input.addAndGet(part(FrameMetrics.INPUT_HANDLING_DURATION) + part(FrameMetrics.ANIMATION_DURATION))
+                layout.addAndGet(part(FrameMetrics.LAYOUT_MEASURE_DURATION))
+                draw.addAndGet(part(FrameMetrics.DRAW_DURATION))
+                sync.addAndGet(part(FrameMetrics.SYNC_DURATION) + part(FrameMetrics.COMMAND_ISSUE_DURATION) + part(FrameMetrics.SWAP_BUFFERS_DURATION))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) gpu.addAndGet(part(FrameMetrics.GPU_DURATION))
             }
-            if (!busyNow && section.isNotEmpty()) bySection.getOrPut(area()) { Counter() }.add(ms)
+            if (section.isNotEmpty()) bySection.getOrPut(area(busyNow)) { Counter() }.add(ms)
         }
         runCatching { window.addOnFrameMetricsAvailableListener(listener, statsHandler()) }.onSuccess { listeners[window] = listener }
     }
@@ -605,12 +612,14 @@ object UiPerformance {
             }
         val modeChanges = displayModeChanges.get().takeIf { it > 0 }?.let { "Fernseher schaltete ${it}× die Bildwiederholrate um" }
         return parts.joinToString(" · ") + (flowText()?.let { " · $it" } ?: "") + (if (worst.isNotEmpty()) " · am langsamsten: $worst" else "") +
-            (if (reduced) " (weniger Bewegung aktiv)" else "") + (SlowParts.text()?.let { " · $it" } ?: "") +
+            (if (reduced) " (weniger Bewegung aktiv)" else "") + (calmParts.text()?.let { " · $it" } ?: "") +
+            (loadingParts.text()?.let { " · beim Laden $it" } ?: "") +
             (keysText()?.let { " · $it" } ?: "") + (modeChanges?.let { " · $it" } ?: "") +
             (freezeText()?.let { " · $it" } ?: "") + (longTasksText()?.let { " · $it" } ?: "")
     }
 
     private const val SLOW_MS = 25L
+    private const val WHILE_LOADING = " beim Laden"
     /** In dieser App-Version gleiten Listen nicht mehr (zu langsam). */
     private const val KEY_NO_GLIDE = "no_glide_version"
     /** Entschieden, solange die App noch nicht übersetzt war. */

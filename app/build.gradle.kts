@@ -8,6 +8,18 @@ composeCompiler {
     stabilityConfigurationFiles.add(layout.projectDirectory.file("stability.conf"))
 }
 
+/**
+ * Nur diese Bausteine der Oberfläche optimiert R8. In den ersten Minuten nach einem Update hat der Stick die App noch nicht übersetzt
+ * (siehe SelfCompile), dann kostet jeder Aufruf: Im Emulator brauchen die Menüs so 35–45 % weniger Rechenzeit.
+ *
+ * Alles andere bleibt, wie der Compiler es schreibt. Mit R8 über die ganze App stürzte der Übersetzer in ONNX Runtime ab („JNI DETECTED
+ * ERROR … java_class == null“, Fire TV 01.11. und wieder 12.11. mit 0.61.16 – trotz Keep-Regeln). ci/check-apk.py prüft beides.
+ */
+val optimizedParts = listOf(
+    "androidx.compose.**", "androidx.tv.**", "androidx.collection.**", "androidx.lifecycle.**", "androidx.savedstate.**",
+    "androidx.activity.**", "androidx.annotation.**", "kotlin.**", "kotlinx.coroutines.**", "coil3.**",
+)
+
 android {
     namespace = "de.ayutv"
     compileSdk = 37
@@ -42,11 +54,10 @@ android {
 
     buildTypes {
         release {
-            // Ohne R8: Mit R8 stürzt der Übersetzer in ONNX Runtime ab („JNI DETECTED ERROR … java_class == null“,
-            // Fire TV 01.11. und wieder 12.11. mit 0.61.16 – trotz Keep-Regeln), und die Menüs wurden dadurch nicht
-            // messbar flüssiger (Kurzbericht 12.11.: 31,6 % statt 28 % langsame Bilder).
-            isMinifyEnabled = false
-            isShrinkResources = false
+            optimization {
+                enable = true
+                packageScope.addAll(optimizedParts)
+            }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("debug")
         }
@@ -56,6 +67,17 @@ android {
         create("phone") {
             initWith(getByName("release"))
             matchingFallbacks += listOf("release")
+        }
+        // Mit dieser Fassung laufen alle Gerätetests: derselbe optimierte Code wie beim Nutzer. „Nicht debuggable“ gilt deshalb nur beim
+        // Bauen (sonst ließe R8 das Optimieren weg); auf dem Gerät ist sie es, siehe src/debug/AndroidManifest.xml.
+        debug {
+            isDebuggable = false
+            optimization {
+                enable = true
+                packageScope.addAll(optimizedParts)
+            }
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro", "proguard-tests.pro")
+            testProguardFiles("proguard-testapk.pro")
         }
     }
 

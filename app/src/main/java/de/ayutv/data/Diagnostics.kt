@@ -107,7 +107,10 @@ object Diagnostics {
         out.append("VPN des Geräts: ${de.ayutv.data.net.DeviceVpn.describe()} (nur mit VPN senden: ${container.settings.current().vpnGuard.label})\n")
         out.append("VPN-Tunnel: ${de.ayutv.data.net.SecureTunnel.describe()}\n")
         runCatching {
-            for (p in container.db.playlists().all()) out.append("Verbindung zum Anbieter ${p.id}: ${de.ayutv.data.net.ProviderTls.state(p.url).label}\n")
+            for (p in container.db.playlists().all()) {
+                val streams = container.db.channels().originsOf(p.id) + container.db.vod().originsOf(p.id)
+                out.append("Verbindung zum Anbieter ${p.id}: ${de.ayutv.data.net.ProviderTls.status(p.url, streams)}\n")
+            }
         }
         de.ayutv.data.net.NetInfo.sample(context).let { out.append("Verbindung jetzt: ${it.label}" + (if (it.rssi < 0) ", Signal ${it.rssi} dBm" else "") + "\n") }
         de.ayutv.data.net.ProxyCheck.last?.let { r ->

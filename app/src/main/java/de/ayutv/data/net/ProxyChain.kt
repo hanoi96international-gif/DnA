@@ -78,7 +78,7 @@ object ProxyChain {
                 val last = i == hops.lastIndex
                 val nextHost = if (last) host else hops[i + 1].host.trim()
                 val nextPort = if (last) port else hops[i + 1].port
-                val nextLabel = if (last) "das Ziel ${host.trim('[', ']')}" else who(hops[i + 1], i + 2)
+                val nextLabel = if (!last) who(hops[i + 1], i + 2) else if (literal(host) != null) "Server ${host.trim('[', ']')}" else host
                 handshake(hops[i], i + 1, input, output, nextHost, nextPort, nextLabel, last)
             }
             socket.soTimeout = 0
@@ -87,6 +87,34 @@ object ProxyChain {
             runCatching { socket.close() }
             throw e
         }
+    }
+
+    /**
+     * Welche Arten versteht der letzte Proxy auf seinem Port? Gefragt wird nur mit einem Gruß, ohne Anmeldung und ohne Ziel. So sagt die App bei
+     * einer falschen Art gleich, welche passt. Leer: keine davon, oder er antwortet gar nicht.
+     */
+    internal fun kinds(hops: List<ProxyHop>, timeoutMs: Int = 3_000): List<ProxyType> {
+        val hop = hops.last()
+        fun ask(greet: (Socket) -> Boolean) = pool.submit(
+            java.util.concurrent.Callable {
+                runCatching {
+                    val before = hops.dropLast(1)
+                    (if (before.isEmpty()) connect(hop, timeoutMs) else open(before, hop.host.trim(), hop.port, timeoutMs, timeoutMs)).use { it.soTimeout = timeoutMs; greet(it) }
+                }.getOrDefault(false)
+            },
+        )
+        val socks = ask { s ->
+            s.getOutputStream().apply { write(byteArrayOf(5, 2, 0, 2)); flush() }
+            s.getInputStream().let { it.read() == 5 && it.read() in listOf(0, 2, 0xFF) }
+        }
+        val https = ask { s -> encrypt(hop, hops.size, s).close(); true }
+        val http = ask { s ->
+            s.getOutputStream().apply { write("OPTIONS * HTTP/1.1\r\nHost: ${hop.host.trim()}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.ISO_8859_1)); flush() }
+            readHead(s.getInputStream()).startsWith("HTTP/")
+        }
+        val tls = https.get()
+        // Mancher Server erklärt auf seinem HTTPS-Port auch ohne TLS noch, dass das der falsche ist.
+        return listOfNotNull(ProxyType.SOCKS5.takeIf { socks.get() }, ProxyType.HTTPS.takeIf { tls }, ProxyType.HTTP.takeIf { http.get() && !tls })
     }
 
     /** Name eines Proxys in Meldungen: „Proxy 1“, „Proxy 2“ (bei „nur Proxy 2“ heißt das einzige Glied Proxy 2). */

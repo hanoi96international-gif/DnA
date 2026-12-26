@@ -93,6 +93,7 @@ class ParentalControl(private val context: Context, private val db: AyuDatabase)
             db.lockedGroups().clear()
             if (active) db.lockedGroups().insertAll(decode(prefs[groupsKey]).map { LockedGroupEntity(it.playlistId, it.kind, it.name) })
         }
+        db.changes.touch("locked_groups")
     } }
 
     private fun hash(pin: String): String =

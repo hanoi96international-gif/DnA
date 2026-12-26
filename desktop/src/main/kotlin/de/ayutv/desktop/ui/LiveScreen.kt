@@ -5,6 +5,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -37,6 +39,8 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
 import de.ayutv.desktop.data.Channel
 import de.ayutv.desktop.data.GroupRef
@@ -186,10 +190,13 @@ fun LiveScreen(app: AppState) {
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        // Schmales Fenster: Die Spalten links und rechts geben Platz ab, sonst bliebe für die Sendernamen nichts übrig.
+        val groupWidth = (maxWidth / 4).coerceIn(170.dp, 250.dp)
+        val infoWidth = (maxWidth * 0.32f).coerceIn(200.dp, 320.dp)
         Row(Modifier.fillMaxSize()) {
             // ------------------------------------------------ Gruppen
-            Panel(Modifier.width(250.dp).fillMaxHeight()) {
+            Panel(Modifier.width(groupWidth).fillMaxHeight()) {
                 LazyColumn {
                     item { GroupRow("★ Favoriten", user.favorites.size, group == GroupRef.Favorites) { group = GroupRef.Favorites } }
                     items(user.customGroups, key = { "c${it.id}" }) { g ->
@@ -322,7 +329,7 @@ fun LiveScreen(app: AppState) {
                 app.showPreview(focused)
             }
             androidx.compose.runtime.DisposableEffect(Unit) { onDispose { app.stopPreview() } }
-            Panel(Modifier.width(320.dp).fillMaxHeight()) { Column {
+            Panel(Modifier.width(infoWidth).fillMaxHeight()) { Column {
                 val preview = app.preview
                 if (focused != null && preview != null && app.previewKey == focused.key) {
                     Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)) {
@@ -378,7 +385,9 @@ fun ChannelInfo(channel: Channel, programmes: List<Programme>) {
 
 @Composable
 fun Empty(text: String) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Label(text, Type.body, Modifier.width(520.dp), maxLines = 4) }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Label(text, Type.body.copy(textAlign = TextAlign.Center), Modifier.widthIn(max = 520.dp), maxLines = 4)
+    }
 }
 
 @Composable

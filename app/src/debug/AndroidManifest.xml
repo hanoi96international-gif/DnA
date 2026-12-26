@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Testfassung: Die Prüfskripte lesen und legen ihre Dateien mit „run-as“ ab, das erlaubt Android nur so. Beim Bauen gilt sie als
+     nicht debuggable, damit R8 sie genauso optimiert wie die veröffentlichte (siehe build.gradle.kts). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <application android:debuggable="true" tools:ignore="HardcodedDebugMode" />
+</manifest>

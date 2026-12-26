@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -70,18 +71,38 @@ abstract class AyuDatabase : RoomDatabase() {
         launch { keep(60_000, "history") }
     }
 
+    /** Woran sich zuletzt etwas geändert hat; „playlists“ zählt nur, wenn eine dazukommt, wegfällt oder umgeschaltet wird. */
+    val changes = TableChanges()
+
     /**
-     * Beobachtet alles, was Seiten anzeigen, solange die App läuft. Öffnet sich sonst eine Seite, deren Tabelle gerade niemand
-     * beobachtet, richtet Room die Beobachtung erst ein – mit einem Schreibzugriff. Trägt gerade ein Abgleich Sender oder Filme
-     * ein, wartet die Seite auf dessen Ende und bleibt so lange leer.
+     * Beobachtet alles, was Seiten anzeigen, solange die App läuft; ohne das bleiben die Listen ([Kept]) leer. Öffnet sich sonst eine Seite,
+     * deren Tabelle gerade niemand beobachtet, richtet Room die Beobachtung erst ein – mit einem Schreibzugriff. Trägt gerade ein Abgleich
+     * Sender oder Filme ein, wartet die Seite auf dessen Ende und bleibt so lange leer.
      */
-    suspend fun keepObserved() = invalidationTracker.createFlow(*OBSERVED, emitInitialState = false).collect {}
+    suspend fun watchChanges() {
+        var enabled: Set<Long>? = null
+        while (true) {
+            try {
+                changes.watch(invalidationTracker.createFlow(*OBSERVED).map { tables ->
+                    if ("playlists" !in tables) return@map tables
+                    // Jede Aktualisierung trägt dort auch ihre Uhrzeit ein. Deshalb gleich alle Listen neu zu lesen, wäre umsonst.
+                    val now = playlists().enabledIds().toSet()
+                    if (now == enabled) tables - "playlists" else tables.also { enabled = now }
+                })
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                android.util.Log.w("AyuDatabase", "Beobachten", e)
+            }
+            // Ging es nicht (Speicher voll, Datei gesperrt), gleich wieder: Sonst sähe keine Seite mehr eine Änderung.
+            delay(1_000)
+        }
+    }
 
     companion object {
         const val VERSION = 5
 
         /** Alle Tabellen außer dem Programm: Das beobachtet keine Seite, und es bekommt beim Einlesen Zehntausende Zeilen. */
-        private val OBSERVED = arrayOf(
+        val OBSERVED = arrayOf(
             "playlists", "channels", "vod", "series", "favorites", "history", "hidden_groups", "locked_groups",
             "custom_groups", "custom_group_items", "group_order",
         )

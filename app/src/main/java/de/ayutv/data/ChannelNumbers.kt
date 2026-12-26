@@ -46,6 +46,7 @@ class ChannelNumbers(context: Context) {
             current[key] = Entry(number, name, restore)
             db.channels().setNumber(key, number)
         }
+        db.changes.touch("channels")
         save(current)
     }
 

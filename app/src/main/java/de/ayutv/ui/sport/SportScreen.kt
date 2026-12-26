@@ -1,11 +1,9 @@
 package de.ayutv.ui.sport
 
 import de.ayutv.data.attempt
-import de.ayutv.ui.components.focusNow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.background
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,7 +31,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
+import de.ayutv.ui.components.restoresFocus
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,14 +41,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.ayutv.ui.components.ClickableSurfaceDefaults
 import androidx.tv.material3.MaterialTheme
 import de.ayutv.ui.components.Surface
-import androidx.tv.material3.SurfaceDefaults
 import androidx.tv.material3.Text
 import de.ayutv.data.parse.ProgrammeText
+import de.ayutv.data.parse.SportKinds
 import de.ayutv.data.parse.Teams
 import de.ayutv.data.parse.pairing
-import de.ayutv.data.parse.sportHeadline
-import de.ayutv.data.parse.headline
 import de.ayutv.data.repo.ContentRepository.SportEvent
+import de.ayutv.data.sport.LiveScores
+import de.ayutv.data.sport.LiveScores.Match
+import de.ayutv.data.sport.MatchHints
 import de.ayutv.player.PlayerActivity
 import de.ayutv.ui.LocalContainer
 import de.ayutv.ui.components.ChannelLogo
@@ -58,10 +57,15 @@ import de.ayutv.ui.components.EmptyHint
 import de.ayutv.ui.components.NoticeBar
 import de.ayutv.ui.components.formatTime
 import de.ayutv.ui.components.rememberMinuteTicker
+import de.ayutv.ui.live.MenuDialog
+import de.ayutv.ui.live.MenuRow
 import de.ayutv.ui.theme.AyuColors
 import de.ayutv.ui.theme.AyuFocus
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import java.util.Calendar
 
 /** Filter: alles, eine Sportart, oder die Spiele der gefolgten Vereine. */
@@ -69,27 +73,75 @@ private sealed interface SportFilter {
     val label: String
     data object All : SportFilter { override val label = "Alles" }
     data object Teams : SportFilter { override val label = "Meine Vereine" }
-    data class Of(val kind: de.ayutv.data.parse.SportKinds.Kind) : SportFilter { override val label = kind.label }
+    data class Of(val kind: SportKinds.Kind) : SportFilter { override val label = kind.label }
     /** Tabelle einer Liga statt der Spiele. */
     data class Table(val league: String, val name: String) : SportFilter { override val label = "📊 $name" }
 }
 
-/**
- * Zuletzt berechnete Liste, damit der Bereich beim Öffnen sofort etwas zeigt (statt leer zu bleiben, bis zehntausende
- * Sendungen durchsucht sind). Nur im Speicher, wird im Hintergrund erneuert.
- */
-private object SportCache {
-    @Volatile var events: List<SportEvent>? = null
-    @Volatile var loadedAt = 0L
+/** Eine Zeile der Liste: die Sendung, ihr Spiel laut Spielplan ([match]) und alles, was die Zeile zeigt. */
+private class SportRow(val event: SportEvent, val match: Match?) {
+    private val p = event.programme
+    /** Paarung aus dem EPG, sonst aus dem Spielplan. */
+    val pairing: String? = p.pairing() ?: match?.pairing
+    val kind = SportKinds.kind(p.title, p.subtitle, p.category, p.description, event.channel.name, match != null)
+
+    // Hinter jedem dieser Texte stecken mehrere Suchmuster. Sie liefen bei jedem Zeichnen im Hauptthread, auch wenn nur die Auswahl
+    // weiterging: jetzt einmal je Zeile, meist schon vorher im Hintergrund ([prepare]).
+    /**
+     * Überschrift, überall gleich aufgebaut: die Paarung („Mainz 05 – Bayern München“), sonst der Wettbewerb ausgeschrieben ohne „Live:“
+     * („Live: BL“ → „Bundesliga“). Der Wettbewerb steht bei Spielen in der Zeile darüber.
+     */
+    val headline by lazy { ProgrammeText.eventTitle(p.title, p.subtitle, p.description, pairing) }
+    /**
+     * Beide Vereine für die Anzeigetafel, sonst leer. Nur aus einer echten Paarung (EPG oder Spielplan), nie aus dem Titel: „BL: Multiview –
+     * 9. Spieltag“ ist kein Spiel.
+     */
+    val sides by lazy {
+        if (match != null) listOf(match.team1, match.team2)
+        else pairing?.let { Teams.ofPairing(it) }?.takeIf { it.size == 2 }?.map { ProgrammeText.niceCase(it) }.orEmpty()
+    }
+    val channel by lazy { ProgrammeText.channelLabel(event.channel.name) }
+    /** Zeile über den Vereinen: Wettbewerb und Sender. */
+    val competition by lazy { (competitionOf(p, match) + "  ·  " + channel).uppercase() }
+    val alsoOn by lazy { event.alsoOn.joinToString(", ") { ProgrammeText.channelLabel(it.name) } }
+    val description by lazy { ProgrammeText.description(p.description) }
+
+    fun prepare() { headline; sides; competition; alsoOn; description }
 }
 
-/** Spiel laut Spielplan und Sportart je Sendung, abseits der Oberfläche berechnet. */
-private class SportInfo(
-    /** Sendungen, dasselbe Spiel nur einmal (auch wenn erst der Spielplan zeigt, dass „Live: BL“ dieses Spiel ist). */
-    val list: List<SportEvent>? = null,
-    val matches: Map<SportEvent, de.ayutv.data.sport.LiveScores.Match?> = emptyMap(),
-    val kinds: Map<SportEvent, de.ayutv.data.parse.SportKinds.Kind> = emptyMap(),
-)
+/** Was der Bereich zuletzt gezeigt hat: Beim nächsten Öffnen steht es im ersten Bild da. Nur im Speicher. */
+private object SportCache {
+    private class Last(val events: List<SportEvent>, val scores: List<Match>, val rows: List<SportRow>)
+    @Volatile private var last: Last? = null
+
+    /** Die Zeilen zu [events], wenn sie schon ausgerechnet sind (mit [scores] nur, wenn auch der Spielplan derselbe war). */
+    fun rows(events: List<SportEvent>?, scores: List<Match>? = null): List<SportRow>? =
+        last?.takeIf { it.events === events && (scores == null || it.scores == scores) }?.rows
+
+    /**
+     * Das Spiel zu jeder Sendung: über die Paarung, sonst über Stadion, Stadt oder Verein in der Beschreibung, sonst per Ausschluss (das
+     * einzige übrige Spiel der Liga zu dieser Zeit). Dazu die Sportart.
+     */
+    fun compute(events: List<SportEvent>, scores: List<Match>, schedule: LiveScores): List<SportRow> {
+        val shows = events.map { e -> e.programme.let { LiveScores.Show(it.title, it.subtitle, it.description, it.start, it.stop, it.pairing()) } }
+        val found = schedule.assign(scores, shows)
+        // Auch für Senderliste, TV-Guide und Vorschau: dort steht dann ebenfalls die Partie statt „Live: BL“.
+        MatchHints.learn(shows)
+        // Dasselbe Spiel nur einmal: „Live: BL“ auf dem einen Sender und „Mainz – Bayern“ auf dem anderen (anderer
+        // Anbieter, leicht andere Anfangszeit) werden zu einem Eintrag mit beiden Sendern.
+        // Wiederholungen schon gespielter Spiele (laut Spielplan) entfallen, auch ohne Kennzeichnung im TV-Guide.
+        val merged = ProgrammeText.mergeSameMatch(
+            events.indices.filterNot { found[it] == null && schedule.isReplay(scores, shows[it].pairing, shows[it].start) }
+                .map { events[it] to found[it] },
+            { it.first.programme.start },
+            { (e, match) -> e.programme.pairing() ?: match?.pairing },
+        ) { a, b -> a.first.mergedWith(b.first) to (a.second ?: b.second) }
+        // Alle 5 Minuten kommt fast dieselbe Liste: Was schon fertig ist, bleibt.
+        val known = last?.rows.orEmpty().associateBy { it.event }
+        return merged.map { (e, match) -> known[e]?.takeIf { it.match == match } ?: SportRow(e, match) }
+            .also { last = Last(events, scores, it) }
+    }
+}
 
 /**
  * Sport auf einen Blick: was jetzt live läuft und was heute und morgen kommt, über alle Sender.
@@ -101,11 +153,13 @@ fun SportScreen() {
     val container = LocalContainer.current
     val context = LocalContext.current
     val scope = de.ayutv.ui.components.rememberTaskScope()
-    val settings by container.settings.settings.collectAsStateWithLifecycle(initialValue = null)
+    val settings by container.settings.settings.collectAsStateWithLifecycle(initialValue = container.settings.latest)
     val minute by rememberMinuteTicker()
-    var events by remember { mutableStateOf(SportCache.events) }
+    val sportDays = container.content.sportDays
+    var events by remember { mutableStateOf(sportDays.now) }
+    var rows by remember { mutableStateOf(SportCache.rows(events)) }
     var filter by remember { mutableStateOf<SportFilter>(SportFilter.All) }
-    var choosing by remember { mutableStateOf<SportEvent?>(null) }
+    var choosing by remember { mutableStateOf<SportRow?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     val teams = settings?.followedTeams.orEmpty()
     // Sport immer in der besten Fassung: 4K vor Full HD, auch wenn sonst Full HD bevorzugt wird.
@@ -119,65 +173,27 @@ fun SportScreen() {
         }
     }
 
-    // Sofort laden (aus dem Speicher, falls schon da), dann alle 5 Minuten neu – nicht jede Minute: Das Durchsuchen
-    // aller Sendungen kostet auf dem Stick mehrere Sekunden Rechenzeit.
-    LaunchedEffect(Unit) {
-        while (true) {
-            if (events == null || System.currentTimeMillis() - SportCache.loadedAt > SPORT_REFRESH_MS) {
-                val fresh = runCatching { container.content.sportEvents(hours = 48) }.getOrNull()
-                if (fresh != null) {
-                    SportCache.events = fresh
-                    SportCache.loadedAt = System.currentTimeMillis()
-                    events = fresh
-                } else if (events == null) events = emptyList()
-            }
-            delay(SPORT_REFRESH_MS)
-        }
+    // Alle 5 Minuten neu, nicht jede Minute: Das Durchsuchen aller Sendungen kostet auf dem Stick mehrere Sekunden Rechenzeit.
+    LaunchedEffect(minute / SPORT_REFRESH_MS) {
+        attempt { events = sportDays.since(minute - minute % SPORT_REFRESH_MS) }.onFailure { if (events == null) events = emptyList() }
     }
     // Spielpläne (OpenLigaDB …), nur für die Paarung, wenn das EPG nur „Live: 2. BL“ nennt – Spielstände zeigt die App
     // nicht. Beim Öffnen und mit der Liste neu; geladen wird höchstens stündlich (siehe LiveScores.current).
-    var scores by remember { mutableStateOf<List<de.ayutv.data.sport.LiveScores.Match>>(emptyList()) }
+    var scores by remember { mutableStateOf(MatchHints.matches) }
     LaunchedEffect(minute / SPORT_REFRESH_MS) {
         // Kein Netz: die bisherigen Paarungen behalten.
         scores = attempt { container.liveScores.current() }.getOrDefault(scores)
-        de.ayutv.data.sport.MatchHints.update(scores)
+        MatchHints.update(scores)
     }
-    /**
-     * Das Spiel zu jeder Sendung: über die Paarung, sonst über Stadion, Stadt oder Verein in der Beschreibung, sonst
-     * per Ausschluss (das einzige übrige Spiel der Liga zu dieser Zeit). Dazu die Sportart. Abseits der Oberfläche
-     * (vorher in der Darstellung selbst: Das hielt die Bedienung bei vielen Sendungen spürbar an).
-     */
-    var info by remember { mutableStateOf(SportInfo()) }
+    // Abseits der Oberfläche (vorher in der Darstellung selbst: Das hielt die Bedienung bei vielen Sendungen spürbar an).
     LaunchedEffect(events, scores) {
-        val list = events.orEmpty()
-        info = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            val shows = list.map { e -> e.programme.let { de.ayutv.data.sport.LiveScores.Show(it.title, it.subtitle, it.description, it.start, it.stop, it.pairing()) } }
-            val result = container.liveScores.assign(scores, shows)
-            // Auch für Senderliste, TV-Guide und Vorschau: dort steht dann ebenfalls die Partie statt „Live: BL“.
-            de.ayutv.data.sport.MatchHints.learn(shows)
-            // Dasselbe Spiel nur einmal: „Live: BL“ auf dem einen Sender und „Mainz – Bayern“ auf dem anderen (anderer
-            // Anbieter, leicht andere Anfangszeit) werden zu einem Eintrag mit beiden Sendern.
-            // Wiederholungen schon gespielter Spiele (laut Spielplan) entfallen, auch ohne Kennzeichnung im TV-Guide.
-            val merged = ProgrammeText.mergeSameMatch(
-                list.indices.filterNot { result[it] == null && container.liveScores.isReplay(scores, shows[it].pairing, shows[it].start) }
-                    .map { list[it] to result[it] },
-                { it.first.programme.start },
-                { (e, match) -> e.programme.pairing() ?: match?.pairing },
-            ) { a, b -> a.first.mergedWith(b.first) to (a.second ?: b.second) }
-            SportInfo(
-                list = merged.map { it.first },
-                matches = merged.associate { it.first to it.second },
-                kinds = merged.associate { (e, match) ->
-                    val p = e.programme
-                    e to de.ayutv.data.parse.SportKinds.kind(p.title, p.subtitle, p.category, p.description, e.channel.name, match != null)
-                },
-            )
+        val list = events ?: return@LaunchedEffect
+        withContext(Dispatchers.Default) {
+            val found = SportCache.rows(list, scores) ?: SportCache.compute(list, scores, container.liveScores)
+            rows = found
+            for (row in found) { row.prepare(); yield() }
         }
     }
-    val matches = info.matches
-    fun matchOf(e: SportEvent): de.ayutv.data.sport.LiveScores.Match? = matches[e]
-    /** Paarung aus dem EPG, sonst aus dem Spielplan. */
-    fun pairingOf(e: SportEvent): String? = e.programme.pairing() ?: matchOf(e)?.pairing
     LaunchedEffect(notice) {
         if (notice != null) {
             delay(5_000)
@@ -201,9 +217,9 @@ fun SportScreen() {
 
     val now = minute
     // Sportarten, die gerade vorkommen (Fußball zuerst, dann nach Anzahl): je ein Filter.
-    val kindsPresent = remember(info) {
-        info.kinds.values.groupingBy { it }.eachCount().entries
-            .sortedWith(compareBy({ it.key != de.ayutv.data.parse.SportKinds.Kind.FOOTBALL }, { it.key == de.ayutv.data.parse.SportKinds.Kind.OTHER }, { -it.value }))
+    val kindsPresent = remember(rows) {
+        rows.orEmpty().groupingBy { it.kind }.eachCount().entries
+            .sortedWith(compareBy({ it.key != SportKinds.Kind.FOOTBALL }, { it.key == SportKinds.Kind.OTHER }, { -it.value }))
             .map { it.key }
     }
     val filters: List<SportFilter> = listOf<SportFilter>(SportFilter.All) + kindsPresent.map { SportFilter.Of(it) } + SportFilter.Teams
@@ -214,33 +230,39 @@ fun SportScreen() {
         val f = filter as? SportFilter.Table ?: return@LaunchedEffect
         table = de.ayutv.data.sport.LeagueTable.load(container.http, f.league)
     }
-    val shown = (info.list ?: events.orEmpty()).filter { e ->
-        val p = e.programme
-        when (val f = filter) {
-            SportFilter.All -> true
-            is SportFilter.Of -> info.kinds[e] == f.kind
-            SportFilter.Teams -> pairingOf(e)?.let { pairing -> teams.any { Teams.plays(it, pairing, p.title) } } == true
-            is SportFilter.Table -> false
+    val shown = remember(rows, filter, teams) {
+        rows.orEmpty().filter { row ->
+            when (val f = filter) {
+                SportFilter.All -> true
+                is SportFilter.Of -> row.kind == f.kind
+                SportFilter.Teams -> row.pairing?.let { pairing -> teams.any { Teams.plays(it, pairing, row.event.programme.title) } } == true
+                is SportFilter.Table -> false
+            }
         }
     }
-    val live = shown.filter { it.programme.start <= now && it.programme.stop > now }
-    val later = shown.filter { it.programme.start > now }
+    val live = shown.filter { it.event.programme.start <= now && it.event.programme.stop > now }
+    val later = shown.filter { it.event.programme.start > now }
     val tomorrow = Calendar.getInstance().apply {
         timeInMillis = now
         add(Calendar.DAY_OF_YEAR, 1)
         set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
     }.timeInMillis
 
+    // ▶ oder OK in der Seitenleiste: zuletzt gewähltes Spiel, sonst das oberste; gibt es keins, zu den Filtern.
+    val eventsFocus = remember { FocusRequester() }
+    val filtersFocus = remember { FocusRequester() }
     Box(Modifier.fillMaxSize()) {
-        // Solange der Dialog offen ist, steht nur er auf dem Bildschirm (der Fokus kann nicht in die Liste fallen).
-        if (choosing == null) Column(Modifier.fillMaxSize().padding(start = 32.dp, top = 24.dp, end = 32.dp)) {
+        Column(
+            Modifier.fillMaxSize().padding(start = 32.dp, top = 24.dp, end = 32.dp)
+                .restoresFocus(if (live.isEmpty() && later.isEmpty()) filtersFocus else eventsFocus).focusGroup(),
+        ) {
             Text("Sport", style = MaterialTheme.typography.headlineMedium)
             Text(
                 "Spiele und Live-Übertragungen aller Sender · OK: einschalten · OK halten: anderer Sender oder Verein folgen",
                 color = AyuColors.TextSecondary, fontSize = 14.sp,
             )
             Spacer(Modifier.height(12.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.focusRestorer()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.focusRequester(filtersFocus).restoresFocus()) {
                 items(filters, key = { it.label }) { f -> Pill(f.label, selected = f == filter) { if (f != filter) table = null; filter = f } }
                 items(teams.sorted()) { team -> Pill("★ $team  ✕", selected = false) { unfollow(team) } }
             }
@@ -251,7 +273,7 @@ fun SportScreen() {
                     color = AyuColors.Accent, fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                     modifier = Modifier.padding(end = 14.dp),
                 )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.focusRestorer()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.restoresFocus()) {
                     items(tables, key = { it.league }) { f ->
                         Pill(f.name, selected = f == filter, outlined = true) {
                             if (f != filter) table = null
@@ -271,43 +293,38 @@ fun SportScreen() {
                     )
                     TableView(table, teams, (filter as SportFilter.Table).league)
                 }
-                events == null -> Text("Spiele werden gesucht …", color = AyuColors.TextSecondary, fontSize = 16.sp, modifier = Modifier.padding(top = 12.dp))
+                rows == null -> Text("Spiele werden gesucht …", color = AyuColors.TextSecondary, fontSize = 16.sp, modifier = Modifier.padding(top = 12.dp))
                 shown.isEmpty() -> EmptyHint(
                     if (filter == SportFilter.Teams && teams.isEmpty()) "Noch keinem Verein gefolgt" else "Gerade keine Spiele im TV-Guide",
                     if (filter == SportFilter.Teams && teams.isEmpty()) "Auf einem Spiel OK gedrückt halten und einen der beiden Vereine wählen."
                     else "Sport erscheint hier, sobald der TV-Guide ihn kennt (Einstellungen → Bedienung → TV-Guide).",
                 )
                 else -> LazyColumn(
-                    modifier = Modifier.fillMaxSize().focusRestorer(),
+                    modifier = Modifier.fillMaxSize().focusRequester(eventsFocus).restoresFocus(),
                     contentPadding = PaddingValues(bottom = 32.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    fun section(title: String, list: List<SportEvent>) {
+                    fun section(title: String, list: List<SportRow>) {
                         if (list.isEmpty()) return
                         item(key = "h-$title") {
                             Text(title, style = MaterialTheme.typography.titleMedium, color = AyuColors.Accent, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
                         }
-                        items(list, key = { "${it.programme.id}-${it.channel.key}" }) { e ->
-                            EventRow(
-                                e, now, matchOf(e), headlineOf(e.programme, pairingOf(e)), pairingOf(e),
-                                onClick = { watch(e.channel, e) },
-                                onLongClick = { choosing = e },
-                            )
+                        items(list, key = { "${it.event.programme.id}-${it.event.channel.key}" }) { row ->
+                            EventRow(row, now, onClick = { watch(row.event.channel, row.event) }, onLongClick = { choosing = row })
                         }
                     }
                     section("● Jetzt live", live)
-                    section("Heute", later.filter { it.programme.start < tomorrow })
-                    section("Morgen", later.filter { it.programme.start >= tomorrow && it.programme.start < tomorrow + DAY })
-                    section("Später", later.filter { it.programme.start >= tomorrow + DAY })
+                    section("Heute", later.filter { it.event.programme.start < tomorrow })
+                    section("Morgen", later.filter { it.event.programme.start in tomorrow until tomorrow + DAY })
+                    section("Später", later.filter { it.event.programme.start >= tomorrow + DAY })
                 }
             }
         }
-        choosing?.let { e ->
-            val pairing = pairingOf(e)
-            val sides = pairing?.let { Teams.ofPairing(it) }.orEmpty()
+        choosing?.let { row ->
+            val e = row.event
             FollowDialog(
-                title = headlineOf(e.programme, pairing),
-                teams = sides,
+                title = row.headline,
+                teams = row.pairing?.let { Teams.ofPairing(it) }.orEmpty(),
                 followed = teams,
                 channels = listOf(e.channel) + e.alsoOn,
                 onPick = { team ->
@@ -329,28 +346,14 @@ private const val DAY = 24 * 3_600_000L
 private const val SPORT_REFRESH_MS = 5 * 60_000L
 
 /**
- * Überschrift einer Sport-Sendung, überall gleich aufgebaut: die Paarung („Mainz 05 – Bayern München“, aus dem EPG oder
- * dem Spielplan), sonst der Wettbewerb ausgeschrieben ohne „Live:“ („Live: BL“ → „Bundesliga“). Der Wettbewerb steht bei
- * Spielen in der Zeile darüber.
- */
-private fun headlineOf(p: de.ayutv.data.db.ProgrammeEntity, pairing: String?): String =
-    ProgrammeText.eventTitle(p.title, p.subtitle, p.description, pairing)
-
-/**
  * Eine Zeile pro Spiel. Markiert (Fokus) klappt sie auf: ganzer Titel, Beschreibung und alle Sender,
  * auf denen es läuft. Laufende Spiele zeigen, wie weit sie sind.
  */
 @Composable
-private fun EventRow(
-    e: SportEvent,
-    now: Long,
-    match: de.ayutv.data.sport.LiveScores.Match?,
-    headline: String,
-    pairing: String?,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
-) {
+private fun EventRow(row: SportRow, now: Long, onClick: () -> Unit, onLongClick: () -> Unit) {
+    val e = row.event
     val p = e.programme
+    val match = row.match
     val running = p.start <= now && p.stop > now
     var focused by remember { mutableStateOf(false) }
     Surface(
@@ -373,12 +376,10 @@ private fun EventRow(
             }
             Column(Modifier.weight(1f)) {
                 // Fußball mit bekannter Partie: Anzeigetafel (Verein – Wappen – Anstoß – Wappen – Verein).
-                // Nur aus einer echten Paarung (EPG oder Spielplan), nie aus dem Titel: „BL: Multiview – 9. Spieltag“ ist kein Spiel.
-                val sides = if (match != null) listOf(match.team1, match.team2)
-                    else pairing?.let { Teams.ofPairing(it) }?.takeIf { it.size == 2 }?.map { ProgrammeText.niceCase(it) }.orEmpty()
+                val sides = row.sides
                 if (sides.size == 2) {
                     Text(
-                        (competitionOf(p, match) + "  ·  " + ProgrammeText.channelLabel(e.channel.name)).uppercase(),
+                        row.competition,
                         color = if (focused) Color.White else AyuColors.Accent, fontSize = 11.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
                     Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -399,7 +400,7 @@ private fun EventRow(
                         Text(sides[1], modifier = Modifier.weight(1f), fontSize = 18.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 21.sp)
                     }
                 } else {
-                    Text(headline, fontSize = 16.sp, maxLines = if (focused) 3 else 2, overflow = TextOverflow.Ellipsis)
+                    Text(row.headline, fontSize = 16.sp, maxLines = if (focused) 3 else 2, overflow = TextOverflow.Ellipsis)
                 }
                 if (running) {
                     val done = ((now - p.start).toFloat() / (p.stop - p.start).coerceAtLeast(1)).coerceIn(0f, 1f)
@@ -408,16 +409,16 @@ private fun EventRow(
                     }
                 }
                 if (focused) {
-                    ProgrammeText.description(p.description)?.let {
+                    row.description?.let {
                         Text(it, color = AyuColors.TextSecondary, fontSize = 13.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
                     Text(
-                        ProgrammeText.channelLabel(e.channel.name) + if (e.alsoOn.isNotEmpty()) "  ·  auch auf: " + e.alsoOn.joinToString(", ") { ProgrammeText.channelLabel(it.name) } else "",
+                        row.channel + if (e.alsoOn.isNotEmpty()) "  ·  auch auf: " + row.alsoOn else "",
                         color = AyuColors.TextSecondary, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
                 } else {
                     Text(
-                        ProgrammeText.channelLabel(e.channel.name) + if (e.otherChannels > 0) "  ·  auch auf ${e.otherChannels} weiteren" else "",
+                        row.channel + if (e.otherChannels > 0) "  ·  auch auf ${e.otherChannels} weiteren" else "",
                         color = AyuColors.TextSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -429,12 +430,12 @@ private fun EventRow(
 }
 
 /** Wettbewerb für die Anzeigetafel: Liga laut Spielplan, sonst der Titel ohne „Live:“ und Sportart davor. */
-private fun competitionOf(p: de.ayutv.data.db.ProgrammeEntity, match: de.ayutv.data.sport.LiveScores.Match?): String = when (match?.league) {
+private fun competitionOf(p: de.ayutv.data.db.ProgrammeEntity, match: Match?): String = when (match?.league) {
     "bl1" -> "Bundesliga"
     "bl2" -> "2. Bundesliga"
     "bl3" -> "3. Liga"
     else -> match?.league?.let { de.ayutv.data.sport.IntlScores.NAMES[it] } ?: ProgrammeText.competition(p.title).substringBefore(" – ").substringBefore(" - ").trim()
-        .ifEmpty { de.ayutv.data.parse.SportKinds.kind(p.title, p.subtitle, p.category, p.description, "", false).label }
+        .ifEmpty { SportKinds.kind(p.title, p.subtitle, p.category, p.description, "", false).label }
 }
 
 /** Wappen: aus dem Spielplan, sonst gemerkt oder (einmal je Verein) nachgeschlagen. */
@@ -468,7 +469,7 @@ private fun TableView(rows: List<de.ayutv.data.sport.LeagueTable.Row>?, followed
         rows == null -> Text("Tabelle wird geladen …", color = AyuColors.TextSecondary, fontSize = 16.sp, modifier = Modifier.padding(top = 12.dp))
         rows.isEmpty() -> EmptyHint("Keine Tabelle", "OpenLigaDB ist gerade nicht erreichbar. Gleich noch einmal versuchen.")
         else -> LazyColumn(
-            modifier = Modifier.fillMaxSize().focusRestorer(),
+            modifier = Modifier.fillMaxSize().restoresFocus(),
             contentPadding = PaddingValues(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
@@ -538,7 +539,10 @@ private fun Pill(label: String, selected: Boolean, modifier: Modifier = Modifier
     }
 }
 
-/** Auf welchem Sender schauen, welchem der beiden Vereine folgen? (Oder nicht mehr folgen, wenn schon gefolgt.) */
+/**
+ * Auf welchem Sender schauen, welchem der beiden Vereine folgen? (Oder nicht mehr folgen, wenn schon gefolgt.) Eigenes Fenster wie in
+ * Live TV: Die Liste dahinter behält ihre Stelle, und das Loslassen der gehaltenen Taste wählt nicht gleich den ersten Punkt.
+ */
 @Composable
 private fun FollowDialog(
     title: String,
@@ -549,44 +553,25 @@ private fun FollowDialog(
     onWatch: (de.ayutv.data.db.ChannelEntity) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    androidx.activity.compose.BackHandler(onBack = onDismiss)
-    val first = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        repeat(20) {
-            if (first.focusNow()) return@LaunchedEffect
-            delay(16)
-        }
-    }
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Surface(
-            modifier = Modifier.width(560.dp),
-            shape = RoundedCornerShape(14.dp),
-            colors = SurfaceDefaults.colors(containerColor = AyuColors.SurfaceRaised),
-        ) {
-            Column(Modifier.padding(24.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                if (channels.size > 1) {
-                    Text("Schauen auf", color = AyuColors.TextSecondary, fontSize = 13.sp)
-                    channels.forEach { channel ->
-                        Pill("▶ ${channel.name}", selected = false, onClick = { onWatch(channel) })
-                    }
-                }
-                Text("Verein folgen", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 6.dp))
-                Text(
-                    "Vor jedem Spiel des Vereins kommt eine Erinnerung, auf welchem Sender es läuft.",
-                    color = AyuColors.TextSecondary, fontSize = 13.sp,
-                )
-                if (teams.isEmpty()) Text("Hier ist keine Paarung erkennbar.", fontSize = 15.sp)
-                teams.forEachIndexed { index, team ->
-                    Pill(
-                        if (team in followed) "★ $team – nicht mehr folgen" else "☆ $team folgen",
-                        selected = false,
-                        modifier = if (index == 0) Modifier.focusRequester(first) else Modifier,
-                        onClick = { onPick(team) },
-                    )
-                }
-                Pill("Abbrechen", selected = false, modifier = if (teams.isEmpty()) Modifier.focusRequester(first) else Modifier, onClick = onDismiss)
+    MenuDialog(title, onDismiss) { first ->
+        val choice = channels.size > 1
+        if (choice) {
+            Text("Schauen auf", color = AyuColors.TextSecondary, fontSize = 13.sp)
+            channels.forEachIndexed { index, channel ->
+                MenuRow("▶ ${channel.name}", if (index == 0) Modifier.focusRequester(first) else Modifier) { onWatch(channel) }
             }
         }
+        Text("Verein folgen", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 6.dp))
+        Text(
+            if (teams.isEmpty()) "Hier ist keine Paarung erkennbar." else "Vor jedem Spiel des Vereins kommt eine Erinnerung, auf welchem Sender es läuft.",
+            color = AyuColors.TextSecondary, fontSize = 13.sp,
+        )
+        teams.forEachIndexed { index, team ->
+            MenuRow(
+                if (team in followed) "★ $team – nicht mehr folgen" else "☆ $team folgen",
+                if (index == 0 && !choice) Modifier.focusRequester(first) else Modifier,
+            ) { onPick(team) }
+        }
+        MenuRow("Abbrechen", if (teams.isEmpty() && !choice) Modifier.focusRequester(first) else Modifier) { onDismiss() }
     }
 }

@@ -2409,7 +2409,7 @@ class DnaEngineCore(
                     override fun onError(c: MediaCodec, e: MediaCodec.CodecException) {
                         DnaLog.w(TAG, "Video-Decoder-Fehler $name: ${e.diagnosticInfo}")
                         if (released) return
-                        failed(e.diagnosticInfo ?: "Fehler")
+                        failed(e.diagnosticInfo)
                     }
                     override fun onOutputFormatChanged(c: MediaCodec, format: MediaFormat) = formatChanged(format)
                 }, videoHandler)
@@ -3262,7 +3262,7 @@ class DnaEngineCore(
             // Durchreichen, das lief: für den nächsten Sender aufheben statt schließen (siehe [ParkedOutput]).
             val keep = park && t != null && passthroughMode && !tunnelActive && started && format != null &&
                 runCatching { (t.playbackHeadPosition.toLong() and 0xFFFFFFFFL) > 0 }.getOrDefault(false)
-            if (keep && t != null) ParkedOutput.park(t, parkedKey(codecTrack?.codec, format!!))
+            if (keep) ParkedOutput.park(t, parkedKey(codecTrack?.codec, format!!))
             else runCatching { t?.pause(); t?.flush(); t?.release() }
             runCatching { native?.release() }
             decoder = null
@@ -4440,6 +4440,7 @@ class DnaEngineCore(
             (softVideoAllowed || (cfg.h264HighProfile || NativeVideo.preferred(cfg.mime)) && cfg.width.toLong() * cfg.height <= 1920L * 1088)
 
         /** Kann das eingebaute Display HDR10 zeigen (Handy mit HDR-Bildschirm)? */
+        @Suppress("DEPRECATION")
         fun displayHdr10(): Boolean = runCatching {
             val dm = appContext?.getSystemService(android.content.Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager
             val types = dm?.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.hdrCapabilities?.supportedHdrTypes
@@ -4779,6 +4780,7 @@ class DnaEngineCore(
             return plug.getIntArrayExtra(android.media.AudioManager.EXTRA_ENCODINGS)?.contains(encoding) == true
         }
 
+        @Suppress("DEPRECATION")
         fun passthroughSupported(encoding: Int): Boolean = receiver.supported(encoding, SystemClock.elapsedRealtime()) {
             if (android.os.Build.VERSION.SDK_INT < 29) legacyPassthrough(encoding) else runCatching {
                 AudioTrack.isDirectPlaybackSupported(

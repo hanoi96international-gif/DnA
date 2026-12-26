@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -22,6 +23,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import de.ayutv.data.net.AppProxy
+import de.ayutv.data.net.ProviderTls
 import de.ayutv.data.net.ProxyCheck
 import de.ayutv.desktop.data.Network
 import de.ayutv.desktop.data.Playlist
@@ -246,13 +249,13 @@ fun SettingsScreen(app: AppState) {
                     app.applyProxy()
                 }
                 Label(
-                    "Zum Anbieter nimmt DnA-TV HTTPS, sobald er es kann. An: Kann er es nicht, wird gesperrt statt unverschlüsselt gesendet " +
-                        "(außer über einen Proxy der Art „HTTPS“). Für den ganzen Weg hilft ein VPN: Die kostenlose WireGuard-App für Windows " +
-                        "nimmt dieselbe Datei wie der VPN-Tunnel auf dem Fire TV.",
+                    "Zum Anbieter nimmt DnA-TV HTTPS, sobald er es kann. An: Kann er es nicht, wird gesperrt statt unverschlüsselt gesendet. " +
+                        "Für den ganzen Weg hilft ein VPN: Die kostenlose WireGuard-App für Windows nimmt dieselbe Datei wie der VPN-Tunnel " +
+                        "auf dem Fire TV.",
                     Type.small, maxLines = 4,
                 )
                 val playlists by app.store.playlists.collectAsState()
-                for (p in playlists) Label("${p.name}: ${de.ayutv.data.net.ProviderTls.state(p.url).label}", Type.small)
+                for (p in playlists) ProviderConnection(app, p)
             }
         }
 
@@ -483,6 +486,37 @@ internal fun SubtitlePreview(user: de.ayutv.desktop.data.UserData, modifier: Mod
                 )
                 .padding(horizontal = 8.dp, vertical = 2.dp),
         ) { Label("So sehen die Untertitel aus.", style) }
+    }
+}
+
+/** Wie verschlüsselt der Anbieter einer Playlist sendet. Was noch offen ist, prüft die Zeile selbst, etwa nach einem Wechsel des Proxys. */
+@Composable
+private fun ProviderConnection(app: AppState, playlist: Playlist) {
+    val proxy = app.store.user.collectAsState().value.proxy
+    var status by remember { mutableStateOf<ProviderTls.Status?>(null) }
+    var checking by remember { mutableStateOf(false) }
+    suspend fun look(ask: (List<String>) -> ProviderTls.Status) = withContext(Dispatchers.IO) {
+        checking = true
+        try {
+            // Je Server eine Adresse genügt.
+            val content = app.store.content.value[playlist.id]
+            val streams = LinkedHashMap<String, String>()
+            content?.channels?.forEach { c -> AppProxy.hostOf(c.url)?.let { streams.putIfAbsent(it, c.url) } }
+            content?.movies?.forEach { m -> AppProxy.hostOf(m.url)?.let { streams.putIfAbsent(it, m.url) } }
+            status = ask(streams.values.toList())
+        } finally {
+            checking = false
+        }
+    }
+    LaunchedEffect(playlist.url, proxy) {
+        look { ProviderTls.status(playlist.url, it) }
+        if (status?.state == ProviderTls.State.UNKNOWN || status?.state == ProviderTls.State.UNREACHABLE) look { ProviderTls.check(playlist.url, it) }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        val text = if (checking) "wird geprüft …" else status?.let { listOf(it.toString(), ProviderTls.meaning(it)).filter(String::isNotEmpty).joinToString(". ") }.orEmpty()
+        Label("${playlist.name}: $text", Type.small, Modifier.weight(1f), maxLines = 3)
+        Spacer(Modifier.width(8.dp))
+        TextButton("Neu prüfen", { if (!checking) app.scope.launch { look { ProviderTls.recheck(playlist.url, it) } } })
     }
 }
 

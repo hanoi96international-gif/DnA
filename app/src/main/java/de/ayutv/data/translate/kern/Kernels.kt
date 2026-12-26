@@ -177,7 +177,7 @@ class Kernels(private val threads: Int, private val pool: ExecutorService?) {
         for (i in 0 until m) {
             val f = scales[i] * b.scale
             val correction = b.zeroPoint * sums[i]
-            for (j in 0 until n) c[i * n + j] = ((acc[i * n + j] - correction) * f).toFloat()
+            for (j in 0 until n) c[i * n + j] = (acc[i * n + j] - correction) * f
         }
         return c
     }

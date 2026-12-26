@@ -88,8 +88,15 @@ class MainActivity : ComponentActivity() {
     /** Für den Ruhebildschirm: wann zuletzt bedient wurde, und ob er gerade zu sehen ist. */
     internal val idle = de.ayutv.ui.home.Idle()
 
+    /** Berührung oder Maus; Tasten siehe [dispatchKeyEvent]. */
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        de.ayutv.data.UserFirst.touched()
+    }
+
     /** Suchtaste der Fernbedienung öffnet die Suche. */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        de.ayutv.data.UserFirst.touched()
         // Ruhebildschirm sichtbar: Die Taste beendet ihn nur (und wirkt nicht im Menü dahinter).
         if (idle.touch()) {
             idle.swallowUntilUp = event.action == KeyEvent.ACTION_DOWN

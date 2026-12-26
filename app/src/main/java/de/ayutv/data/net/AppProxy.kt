@@ -72,6 +72,8 @@ data class ProxyConfig(
     val second: ProxyHop = ProxyHop(),
     /** Auch Untertitel (OpenSubtitles) und Übersetzung (DeepL). Aus: diese beiden direkt, sie sehen dann die eigene Adresse. */
     val subtitles: Boolean = true,
+    /** Auch die Videos. Aus: Der Player verbindet sich selbst direkt; hier steht es nur, damit [ProviderTls] den Weg richtig beurteilt. */
+    val streams: Boolean = true,
 ) {
     /** Proxy 1 (die Felder oben). */
     val first: ProxyHop get() = ProxyHop(type, host.trim(), port, user, password, "Proxy 1")
@@ -116,6 +118,12 @@ data class ProxyConfig(
 
     /** Für OkHttp (ein Proxy; die Kette läuft über [ProxyChain.Relay]). */
     fun toProxy(): Proxy = hops.first().toProxy()
+
+    /** Erkennt den Weg ins Internet wieder, ohne ihn zu verraten: „direkt“ oder eine Prüfsumme (Proxys, wofür sie gelten; nie ein Passwort). */
+    internal val fingerprint: String
+        get() = if (mode == ProxyMode.OFF) "direkt" else java.security.MessageDigest.getInstance("SHA-256")
+            .digest(listOf(mode, complete, ProxyCheck.key(hops), streams, if (mode == ProxyMode.SELECTED) playlists.sorted() else "").joinToString("|").toByteArray())
+            .take(8).joinToString("") { "%02x".format(it) }
 }
 
 /**
@@ -171,6 +179,12 @@ object AppProxy {
         return true
     }
 
+    /** Ziele („name:port“), zu denen ein Proxy die Verbindung ausdrücklich nicht zuließ, und wann. */
+    private val denials = ConcurrentHashMap<String, Long>()
+
+    /** Hat eben ein Proxy den Weg dorthin gesperrt? Aus der Fehlermeldung allein geht das nicht immer hervor. */
+    internal fun denied(host: String, port: Int): Boolean = denials["$host:$port"]?.let { System.currentTimeMillis() - it < 15_000 } == true
+
     /** Letzter Fehler am Proxy (nicht erreichbar, Anmeldung abgelehnt). */
     @Volatile var lastFailure: Failure? = null
         private set
@@ -189,10 +203,12 @@ object AppProxy {
         hosts = playlistHosts.map { it.lowercase() }.toSet()
         if (changed) {
             learned.clear()
+            denials.clear()
             lastFailure = null
         }
         for (hop in listOf(next.first, next.secondHop)) de.ayutv.data.Redaction.name(hop.host, hop.name)
         config = next
+        ProviderTls.wayIs(next.fingerprint)
         // Kette aus: Eingang schließen (laufende Verbindungen laufen über ihn zu Ende).
         if (!viaRelay(next)) synchronized(this) {
             relay?.close()
@@ -218,6 +234,7 @@ object AppProxy {
             relay?.takeIf { it.isOpen }?.let { return it.proxy }
             return try {
                 ProxyChain.Relay({ current.takeIf { it.active }?.hops.orEmpty() }) { target, e ->
+                    if (e.beyond && (e.reason == ProxyChain.Reason.DENIED || e.reason == ProxyChain.Reason.PROTOCOL)) denials[target] = System.currentTimeMillis()
                     if (!onlyTrying(target, wayBroken = !e.beyond, late = true)) fail(e.message.orEmpty(), byProxy = !e.byTarget)
                 }.also { relay = it }.proxy
             } catch (e: IOException) {
@@ -457,6 +474,30 @@ object AppProxy {
                 else -> fail("$name nicht erreichbar (${ioe?.message ?: "keine Antwort"})" + (target?.let { " · Ziel $it" } ?: ""))
             }
         }
+    }
+
+    /**
+     * Verbindet zu [host] auf genau dem Weg, den auch jede Anfrage nähme (Proxys, VPN, Sperren), und sendet dem Server nichts. [find]:
+     * Namensauflösung, falls es direkt hinausgeht.
+     */
+    internal fun reach(host: String, port: Int, timeoutMs: Int, find: (String) -> List<java.net.InetAddress>): java.net.Socket {
+        val c = config ?: throw IOException("Einstellungen noch nicht geladen")
+        if (c.mode != ProxyMode.OFF && !c.complete && wanted(c, host)) throw IOException(c.missing.orEmpty())
+        if (proxies(host)) return ProxyChain.open(c.hops, host, port, timeoutMs, timeoutMs)
+        requireGate(host)
+        val plain = host.trim('[', ']')
+        val addresses = ProxyChain.literal(host)?.let { listOf(java.net.InetAddress.getByAddress(plain, it)) } ?: find(plain)
+        var failure: IOException? = null
+        for (address in addresses) {
+            val socket = sockets.createSocket()
+            try {
+                return socket.apply { connect(InetSocketAddress(address, port), timeoutMs) }
+            } catch (e: IOException) {
+                runCatching { socket.close() }
+                failure = e
+            }
+        }
+        throw failure ?: java.net.UnknownHostException(plain)
     }
 
     /** HTTP-Proxy mit Anmeldung (Antwort 407). Bei der Kette meldet sich [ProxyChain] selbst an. */

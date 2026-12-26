@@ -18,8 +18,10 @@ import java.util.concurrent.TimeUnit
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val container = (applicationContext as AyuApp).container
-        // Läuft gerade etwas im Player: später (der Import würde Speicher und Rechner mit der Wiedergabe teilen).
-        if (container.watching && runAttemptCount < 8) return Result.retry()
+        // Läuft gerade etwas im Player oder geht jemand durch die Menüs: später (der Import würde Speicher und Rechner mit ihnen teilen).
+        // Bis 0.75.0 begann er sofort beim Öffnen der App, wenn er überfällig war: genau dann, wenn alles am langsamsten ist. Zuerst nach
+        // 30 Sekunden, dann immer später (nach zwei Stunden auf jeden Fall).
+        if (container.inUse && runAttemptCount < 8) return Result.retry()
         return runCatching {
             container.playlists.syncAll()
             container.refreshTeamReminders()

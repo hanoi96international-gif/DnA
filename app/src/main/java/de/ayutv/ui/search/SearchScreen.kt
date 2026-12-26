@@ -29,7 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRestorer
+import de.ayutv.ui.components.restoresFocus
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,6 +49,7 @@ import de.ayutv.ui.components.ChannelCard
 import de.ayutv.ui.components.PosterCard
 import de.ayutv.ui.components.SectionTitle
 import de.ayutv.ui.components.TvTextField
+import de.ayutv.ui.components.entersAtTop
 import de.ayutv.ui.components.formatTime
 import de.ayutv.ui.theme.AyuColors
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -131,7 +132,7 @@ fun SearchScreen(onOpenSeries: (SeriesEntity) -> Unit) {
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().entersAtTop(),
         contentPadding = PaddingValues(32.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
@@ -212,7 +213,7 @@ fun SearchScreen(onOpenSeries: (SeriesEntity) -> Unit) {
             item {
                 // Stichwort-Alarm: künftig an jede Sendung mit diesem Begriff erinnern.
                 val term = query.trim()
-                val settingsNow by container.settings.settings.collectAsStateWithLifecycle(null)
+                val settingsNow by container.settings.settings.collectAsStateWithLifecycle(container.settings.latest)
                 val following = settingsNow?.alertKeywords.orEmpty().any { it.equals(term, ignoreCase = true) }
                 Chip(if (following) "🔔 „$term“: Erinnerung an" else "🔔 An Sendungen mit „$term“ erinnern") {
                     scope.launch {
@@ -273,7 +274,7 @@ private fun ResultRow(title: String, count: Int, content: androidx.compose.found
     Column {
         SectionTitle("$title · $count Treffer")
         LazyRow(
-            modifier = Modifier.focusRestorer(),
+            modifier = Modifier.restoresFocus(),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
             content = content,

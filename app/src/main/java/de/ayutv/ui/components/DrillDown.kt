@@ -10,15 +10,22 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInputModeManager
@@ -53,11 +60,14 @@ class DrillDown(initiallyOpen: Boolean = false) {
         backTick++
     }
 
-    /** OK auf einer Gruppe: in den Inhalt wechseln, sobald er geladen ist. */
+    /** OK oder ▶ auf einer Gruppe: in den Inhalt wechseln, sobald er geladen ist. */
     fun enter() {
-        enterUntil = System.currentTimeMillis() + 2_500
+        enterUntil = System.currentTimeMillis() + 5_000
         enterTick++
     }
+
+    /** Der Fokus ist inzwischen woanders: Das frühere OK gilt nicht mehr. Sonst ginge plötzlich die nächste Gruppe auf. */
+    internal fun stay() { enterUntil = 0L }
 
     internal fun opened() { isOpen = true }
 
@@ -72,12 +82,13 @@ fun rememberDrillDown(): DrillDown = rememberSaveable(saver = DrillDown.SAVER) {
 /**
  * Für den Inhalt: Bekommt er den Fokus, gilt er als geöffnet. ◀ hinaus führt zurück zu den Gruppen statt in die
  * Seitenleiste. [backEnabled]: Zurück darf schließen (nicht, solange der Inhalt Zurück selbst braucht, z. B. beim
- * Verschieben).
+ * Verschieben). [ready]: Es steht schon der Inhalt der gewählten Gruppe da, nicht mehr der vorige; vorher führt OK nicht hinein.
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun Modifier.drillContent(state: DrillDown, backEnabled: Boolean = true): Modifier {
+fun Modifier.drillContent(state: DrillDown, backEnabled: Boolean = true, ready: Boolean = true): Modifier {
     BackHandler(enabled = state.isOpen && backEnabled) { state.close() }
+    val currentReady by rememberUpdatedState(ready)
     val focusManager = LocalFocusManager.current
     val inputMode = LocalInputModeManager.current
     LaunchedEffect(state.enterTick) {
@@ -85,7 +96,13 @@ fun Modifier.drillContent(state: DrillDown, backEnabled: Boolean = true): Modifi
         while (System.currentTimeMillis() < state.enterUntil) {
             // Per Touch gibt es keinen Fokus, der hineinwandern könnte: gleich öffnen.
             if (inputMode.inputMode == InputMode.Touch) state.opened()
-            if (state.isOpen || focusManager.moveFocus(FocusDirection.Right)) break
+            if (state.isOpen) break
+            if (currentReady) {
+                // Ein Bild abwarten: Erst mit ihm stehen die neuen Zeilen da. Vorher nähme eine alte den Fokus, verschwände gleich
+                // darauf, und er läge in der Seitenleiste.
+                withFrameNanos {}
+                if (state.isOpen || currentReady && focusManager.moveFocus(FocusDirection.Right)) break
+            }
             delay(50)
         }
         state.enterUntil = 0L
@@ -104,6 +121,13 @@ fun Modifier.drillContent(state: DrillDown, backEnabled: Boolean = true): Modifi
         }
         .focusGroup()
 }
+
+/**
+ * Für die Gruppenspalte: ▶ öffnet die Gruppe, auf der der Fokus steht. Gewählt wird sie erst nach kurzem Verweilen, und ihr Inhalt muss
+ * erst laden; kam ▶ schneller, ging die vorige auf. [openFocused] liefert true, wenn es die Gruppe selbst öffnet, sobald sie da ist.
+ */
+fun Modifier.opensFocusedGroup(openFocused: () -> Boolean): Modifier =
+    onKeyEvent { it.type == KeyEventType.KeyDown && it.key == Key.DirectionRight && openFocused() }
 
 /** Überschrift über dem geöffneten Inhalt: welche Gruppe gerade offen ist, und wie es zurückgeht. */
 @Composable

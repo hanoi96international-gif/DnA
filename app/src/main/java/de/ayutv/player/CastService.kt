@@ -30,6 +30,7 @@ class CastService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        @Suppress("DEPRECATION")
         wifiLock = runCatching {
             applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
                 ?.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "dna-cast")?.apply { acquire() }
