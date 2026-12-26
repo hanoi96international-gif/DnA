@@ -66,7 +66,8 @@ class AppContainer(val context: Context) {
             scope.launch { de.ayutv.data.Diagnostics.registerNames(this@AppContainer) }
         }
     }
-    val content = ContentRepository(db, http)
+    val content = ContentRepository(db, http, scope)
+    val startRows = de.ayutv.data.repo.StartRows(content, db.changes)
     /** Spielpläne (keine Spielstände): Paarung hinter „Live: BL“ im Sport-Bereich und im TV-Guide. */
     val liveScores = de.ayutv.data.sport.LiveScores(http)
     /** Vereinswappen für die Anzeigetafel im Sport-Bereich (gemerkt in crests.tsv). */
@@ -116,27 +117,32 @@ class AppContainer(val context: Context) {
         }
     }
 
-    /** Spiele der gefolgten Vereine als Erinnerungen vormerken (nach jedem TV-Guide-Update). */
     /** Läuft gerade ein Sender oder Film im Player? */
     val watching: Boolean get() = foreground?.get().let { it is de.ayutv.player.PlayerActivity }
 
+    /** Schaut gerade jemand, oder geht er durch die Menüs (auch: App eben erst geöffnet)? Dann hat alles andere Zeit. */
+    val inUse: Boolean get() = watching || de.ayutv.data.UserFirst.quietMs() < 60_000L
+
     /**
-     * Playlists und TV-Guide auffrischen, ohne das Schauen zu stören: Ein Import schreibt zehntausende Sendungen in
+     * Playlists und TV-Guide auffrischen, ohne jemanden zu stören: Ein Import schreibt zehntausende Sendungen in
      * die Datenbank, und das gleichzeitig mit der Live-Pause auf denselben Speicher – auf dem Stick hakt dann das
-     * Bild. Deshalb erst eine Minute nach dem Start und nicht, solange der Player läuft. Sofort nur, wenn noch gar
-     * nichts geladen ist oder der TV-Guide älter als 36 Stunden ist.
+     * Bild. Deshalb erst eine Minute nach dem Start, nicht, solange der Player läuft, und erst wenn niemand mehr durch die Menüs
+     * geht (danach macht er Pause, sobald wieder jemand drückt, siehe [de.ayutv.data.UserFirst]). Sofort nur, wenn noch gar
+     * nichts geladen ist oder der TV-Guide so alt, dass bald nichts mehr drinsteht.
      */
     suspend fun syncWhenIdle(startDelayMs: Long = 60_000) {
         val now = System.currentTimeMillis()
-        val urgent = db.playlists().all().filter { it.enabled }.any { it.lastSync == 0L || now - it.lastEpgSync > 36 * 3_600_000L }
+        val urgent = db.playlists().all().filter { it.enabled }.any { it.lastSync == 0L || now - it.lastEpgSync > 3 * 24 * 3_600_000L }
         if (!urgent) {
             kotlinx.coroutines.delay(startDelayMs)
             while (watching) kotlinx.coroutines.delay(30_000)
+            de.ayutv.data.UserFirst.awaitQuiet(10_000, atMostMs = 10 * 60_000L)
         }
         playlists.syncAll()
         refreshTeamReminders()
     }
 
+    /** Spiele der gefolgten Vereine als Erinnerungen vormerken (nach jedem TV-Guide-Update). */
     suspend fun refreshTeamReminders() {
         runCatching {
             val current = settings.current()
@@ -149,10 +155,10 @@ class AppContainer(val context: Context) {
         // SOCKS5 mit Anmeldung: Java holt die Zugangsdaten über den systemweiten Authenticator.
         java.net.Authenticator.setDefault(AppProxy.socksAuthenticator)
         de.ayutv.data.net.SecureTunnel.install(context, scope) { http.connectionPool.evictAll() }
-        de.ayutv.data.net.DeviceVpn.install(context, scope) { long ->
+        de.ayutv.data.net.DeviceVpn.install(context, scope) { catchUp ->
             http.connectionPool.evictAll()
             // Was ohne VPN nicht ging (Senderliste, TV-Guide), jetzt nachholen.
-            if (long && de.ayutv.data.net.DeviceVpn.required) scope.launch { runCatching { syncWhenIdle(10_000) } }
+            if (catchUp) scope.launch { runCatching { syncWhenIdle(10_000) } }
         }
         val servers = context.securePrefs("secure_hosts")
         scope.launch(Dispatchers.IO) {
@@ -181,7 +187,7 @@ class AppContainer(val context: Context) {
             }
         }
         scope.launch { de.ayutv.data.Diagnostics.registerNames(this@AppContainer) }
-        scope.launch { runCatching { db.keepObserved() }.onFailure { de.ayutv.Log.w("AyuDatabase", "Beobachten", it) } }
+        scope.launch { db.watchChanges() }
         scope.launch { db.keepSafeCopy() }
         scope.launch { runCatching { settings.keepBackup() }.onFailure { de.ayutv.Log.w("AyuSettings", "Zweite Fassung", it) } }
         Translators.onDevice = OnDeviceTranslator(context.filesDir, http)
@@ -194,6 +200,7 @@ class AppContainer(val context: Context) {
         scope.launch(Dispatchers.IO) { de.ayutv.data.parse.ChannelQuality.load(qualityFile) }
         scope.launch {
             settings.settings.collect { s ->
+                settings.latest = s
                 de.ayutv.data.parse.ChannelQuality.configure(s.minQuality.height, s.preferUhd, s.hideBrokenChannels)
                 de.ayutv.data.net.SecureDns.enabled = s.secureDns || s.proxyConfig.active
                 // Bei aktivem Proxy immer DoH, auch wenn der Nutzer es abgeschaltet hat

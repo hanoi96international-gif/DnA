@@ -49,6 +49,18 @@ class DeviceVpnTest {
         }
     }
 
+    /** Den Knopf mit dieser Aufschrift drücken. */
+    private fun press(label: String) {
+        fun find(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            node ?: return null
+            if (node.text?.toString() == label) return generateSequence(node) { it.parent }.firstOrNull { it.isClickable }
+            for (i in 0 until node.childCount) find(node.getChild(i))?.let { return it }
+            return null
+        }
+        inst.uiAutomation.serviceInfo = inst.uiAutomation.serviceInfo
+        assertTrue("Knopf „$label“", find(inst.uiAutomation.rootInActiveWindow)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
+    }
+
     private fun screen(): String {
         val out = StringBuilder()
         fun walk(node: AccessibilityNodeInfo?) {
@@ -107,7 +119,7 @@ class DeviceVpnTest {
         assertTrue(runCatching { get() }.isFailure)
         assertTrue("wartet zu lange", System.currentTimeMillis() - again < 3_000)
         ActivityScenario.launch(MainActivity::class.java).use {
-            waitFor("Hinweis auf der Startseite", 30) { screen().let { s -> "Dein VPN ist aus" in s && "Test-VPN öffnen" in s && "Ohne VPN weiter" in s } }
+            waitFor("Hinweis auf der Startseite", 30) { screen().let { s -> "Dein VPN ist aus" in s && "Test-VPN öffnen" in s && "Dieses Mal ohne VPN" in s } }
             inst.uiAutomation.takeScreenshot()?.let { shot -> java.io.File(app.getExternalFilesDir(null), "vpn.png").outputStream().use { o -> shot.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, o) } }
         }
 
@@ -118,6 +130,29 @@ class DeviceVpnTest {
         waitFor("Hinweis weg") { DeviceVpn.blocking.value == null }
         val report = runBlocking { de.ayutv.data.Diagnostics.build(app, container, short = true) }
         assertTrue(report.lines().firstOrNull { "VPN des Geräts" in it }.orEmpty(), "VPN des Geräts: läuft" in report)
+    }
+
+    /** „Dieses Mal ohne VPN“ gilt nur, bis es wieder läuft: Der nächste Ausfall sperrt wieder, ohne dass jemand daran denken muss. */
+    @Test
+    fun withoutVpnOnlyThisTime() {
+        vpn("AN")
+        waitFor("gemerkt") { DeviceVpn.required }
+        vpn("AUS")
+        waitFor("Hinweis", 40) { DeviceVpn.blocking.value != null }
+        assertFalse("nicht gesperrt", AppProxy.gateOpen())
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitFor("Knopf auf der Startseite", 30) { "Dieses Mal ohne VPN" in screen() }
+            press("Dieses Mal ohne VPN")
+            waitFor("frei") { AppProxy.gateOpen() }
+            waitFor("Hinweis weg") { DeviceVpn.blocking.value == null && "Dieses Mal ohne VPN" !in screen() }
+        }
+        assertEquals("Einstellung verstellt", VpnGuard.AUTO, runBlocking { container.settings.current() }.vpnGuard)
+        vpn("AN")
+        waitFor("wieder Pflicht") { DeviceVpn.required }
+        assertEquals("10.9.0.2", get())
+        vpn("AUS")
+        waitFor("Ausfall bemerkt") { !DeviceVpn.active.value }
+        assertTrue("nächster Ausfall sperrt nicht mehr", DeviceVpn.required && !AppProxy.gateOpen())
     }
 
     /** Das VPN fällt mitten im Film länger aus: Der Player wartet und setzt ohne Tastendruck fort, sobald es wieder da ist. */

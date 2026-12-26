@@ -1,8 +1,11 @@
 package de.ayutv.ui.home
 
 import de.ayutv.data.attempt
+import de.ayutv.ui.components.RowPadding
+import de.ayutv.ui.components.rowEdge
 import de.ayutv.ui.components.focusNow
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.foundation.layout.Arrangement
@@ -33,7 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.focusRestorer
+import de.ayutv.ui.components.restoresFocus
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.padding
@@ -66,18 +69,36 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
     val context = LocalContext.current
     val scope = de.ayutv.ui.components.rememberTaskScope()
 
-    val continueWatching by content.continueWatching.collectAsStateWithLifecycle(emptyList())
-    val recentLive by content.recentLive.collectAsStateWithLifecycle(emptyList())
-    val favorites by content.favoriteChannels.collectAsStateWithLifecycle(emptyList())
-    val recentMovies by content.recentMovies.collectAsStateWithLifecycle(emptyList())
-    val recentSeries by content.recentSeries.collectAsStateWithLifecycle(emptyList())
-    val watchMovies by content.watchlistMovies.collectAsStateWithLifecycle(emptyList())
-    val watchSeries by content.watchlistSeries.collectAsStateWithLifecycle(emptyList())
+    val rows = container.startRows
+
+    // Was schon im Speicher liegt, steht im ersten Bild da: Sonst baut sich die Seite nach jedem Öffnen Reihe für Reihe auf. null = noch
+    // nicht gelesen.
+    val continued by content.continueWatching.collectAsStateWithLifecycle(content.continueWatching.now)
+    val recent by rows.recentChannels.collectAsStateWithLifecycle(rows.recentChannels.now)
+    val favored by content.favoriteChannels.collectAsStateWithLifecycle(content.favoriteChannels.now)
+    val newMovies by content.recentMovies.collectAsStateWithLifecycle(content.recentMovies.now)
+    val newSeries by content.recentSeries.collectAsStateWithLifecycle(content.recentSeries.now)
+    val savedMovies by content.watchlistMovies.collectAsStateWithLifecycle(content.watchlistMovies.now)
+    val savedSeries by content.watchlistSeries.collectAsStateWithLifecycle(content.watchlistSeries.now)
+    val recommended by rows.recommendations.collectAsStateWithLifecycle(rows.recommendations.now)
+    val continueWatching = continued.orEmpty()
+    val recentChannels = recent.orEmpty()
+    val favorites = favored.orEmpty()
+    val recentMovies = newMovies.orEmpty()
+    val recentSeries = newSeries.orEmpty()
+    val watchMovies = savedMovies.orEmpty()
+    val watchSeries = savedSeries.orEmpty()
+    val recommendations = recommended.orEmpty()
     val sync by container.playlists.state.collectAsStateWithLifecycle()
     val minute by rememberMinuteTicker()
     val recordings by container.recordings.all.collectAsStateWithLifecycle()
     var pendingDelete by remember { mutableStateOf<String?>(null) }
     var pickingProfile by remember { mutableStateOf(false) }
+    // ▶ oder OK auf „Start“ in der Leiste führt dorthin, wo man zuletzt war, sonst zum großen Vorschlag oder zur obersten Reihe – nicht zum
+    // Profil-Knopf ganz rechts in derselben Höhe. Fehlt das VPN, zuerst zu dessen Hinweis: Ohne es geht sonst nichts.
+    val topFocus = remember { FocusRequester() }
+    val vpnFocus = remember { FocusRequester() }
+    val vpnDown by de.ayutv.data.net.DeviceVpn.blocking.collectAsStateWithLifecycle()
     // Nach der Auswahl zurück auf den Profil-Knopf (sonst sprang der Fokus in die Seitenleiste).
     val profileFocus = remember { FocusRequester() }
     var profileClosed by remember { mutableIntStateOf(0) }
@@ -92,57 +113,25 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
         }
     }
 
-    var recentChannels by remember { mutableStateOf<List<ChannelEntity>>(emptyList()) }
-    var recommendations by remember { mutableStateOf<List<Recommendation>>(emptyList()) }
-    var nowMap by remember { mutableStateOf<Map<String, ProgrammeEntity>>(emptyMap()) }
-
-    LaunchedEffect(recentLive) {
-        recentChannels = recentLive.mapNotNull { content.channel(it.key) }
-        recommendations = content.recommendations()
+    // Was gerade läuft, jede Minute neu; „Jetzt live im Sport“ und „Heute um 20:15“ alle 5 Minuten, damit die Startseite beim Bedienen nichts
+    // kostet. Im ersten Bild steht der Stand vom letzten Mal, soweit er noch gilt. attempt: Lässt sich etwas nicht lesen, bleibt er stehen.
+    val read = recent != null && favored != null && recommended != null
+    val fiveMinutes = minute - minute % REFRESH_MS
+    var nowMap by remember { mutableStateOf(rows.playing.now.orEmpty().filterValues { it.stop > minute }) }
+    LaunchedEffect(read, recentChannels, favorites, recommendations, minute) {
+        if (read) attempt { nowMap = rows.playing.since(System.currentTimeMillis()) }
     }
-    LaunchedEffect(recentChannels, favorites, recommendations, minute) {
-        // Titel und Partien entstehen im Hintergrund, bevor die Kacheln sie zeigen (siehe ProgrammeLabels).
-        nowMap = content.nowPlaying(recentChannels + favorites + recommendations.flatMap { it.channels })
-            .also { de.ayutv.data.parse.ProgrammeLabels.prepare(it.values) }
-    }
-
-    // „Jetzt live im Sport“: laufende Spiele aller Sender (auch Event-Sender mit Spiel im Namen). Abseits der
-    // Oberfläche berechnet und nur alle 5 Minuten, damit die Startseite beim Bedienen nichts kostet.
-    var liveSport by remember { mutableStateOf<List<de.ayutv.data.repo.ContentRepository.SportEvent>>(emptyList()) }
-    LaunchedEffect(minute / SPORT_REFRESH_MS) {
-        val now = System.currentTimeMillis()
-        liveSport = attempt { content.sportEvents(hours = 1, now = now) }.getOrDefault(emptyList())
-            .filter { it.programme.start <= now && it.programme.stop > now }
-            .distinctBy { it.channel.key } // Schlüssel der Reihe müssen eindeutig sein
-            .take(20)
-            .also { list -> de.ayutv.data.parse.ProgrammeLabels.prepare(list.map { it.programme }) }
-    }
-
-    // „Heute um 20:15“: was am Abend auf den eigenen Sendern (Favoriten, zuletzt gesehen, Vorschläge) beginnt.
+    var liveSport by remember { mutableStateOf(rows.sport.now.orEmpty().filter { it.programme.stop > minute }) }
+    LaunchedEffect(fiveMinutes) { attempt { liveSport = rows.sport.since(fiveMinutes) } }
     // OK setzt eine Erinnerung, lange OK schaltet gleich um. Nur bis 20:15 sichtbar, danach zählt „Jetzt“.
-    var primetime by remember { mutableStateOf<List<Pair<ChannelEntity, ProgrammeEntity>>>(emptyList()) }
-    LaunchedEffect(recentChannels, favorites, recommendations, minute / SPORT_REFRESH_MS) {
-        val evening = java.util.Calendar.getInstance().apply {
-            set(java.util.Calendar.HOUR_OF_DAY, 20); set(java.util.Calendar.MINUTE, 15)
-            set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
-        }.timeInMillis
-        val now = System.currentTimeMillis()
-        // attempt: Ein abgelöster Lauf (Favoriten geändert) räumte die Reihe sonst leer, bis der neue fertig war.
-        primetime = if (now >= evening) emptyList() else attempt {
-            val channels = (favorites + recentChannels + recommendations.flatMap { it.channels }).distinctBy { it.key }
-            val shows = content.nowPlaying(channels, evening + 60_000)
-            channels.mapNotNull { c -> c.epgId?.let { shows[it] }?.let { c to it } }
-                // Echte Abendsendungen: beginnen zwischen 19:55 und 20:30 (keine Sendung, die schon seit Stunden läuft).
-                .filter { (_, p) -> p.start in (evening - 20 * 60_000)..(evening + 15 * 60_000) && p.stop - p.start >= 25 * 60_000 }
-                .distinctBy { (_, p) -> p.title to p.start }
-                .take(20)
-                .also { list -> de.ayutv.data.parse.ProgrammeLabels.prepare(list.map { it.second }) }
-        }.getOrDefault(emptyList())
+    var primetime by remember { mutableStateOf(rows.evening.now.orEmpty().filter { (_, p) -> p.start > minute }) }
+    LaunchedEffect(read, recentChannels, favorites, recommendations, fiveMinutes) {
+        if (read) attempt { primetime = rows.evening.since(System.currentTimeMillis()) }
     }
     val reminderSet = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
 
-    val nothingYet = continueWatching.isEmpty() && recentChannels.isEmpty() && favorites.isEmpty() &&
-        recentMovies.isEmpty() && recentSeries.isEmpty() && watchMovies.isEmpty() && watchSeries.isEmpty()
+    // Erst wenn alles gelesen ist: Vorher blitzte der Hinweis beim Start kurz auf.
+    val nothingYet = listOf(continued, recent, favored, newMovies, newSeries, savedMovies, savedSeries).all { it != null && it.isEmpty() }
 
     // „Jetzt“-Kachel oben: das, womit man am wahrscheinlichsten weitermacht (fest, folgt nicht dem Fokus – sonst
     // würde die ganze Seite bei jeder Bewegung neu aufgebaut).
@@ -215,12 +204,17 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
 
     androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().restoresFocus(if (vpnDown != null) vpnFocus else topFocus),
         contentPadding = PaddingValues(start = 48.dp, end = 48.dp, top = 32.dp, bottom = 48.dp),
         verticalArrangement = Arrangement.spacedBy(28.dp),
     ) {
+        // Für die oberste Reihe, die es gerade gibt.
+        var topTaken = false
+        fun top(): Modifier = if (topTaken) Modifier else Modifier.focusRequester(topFocus).also { topTaken = true }
+
         item(key = "header", contentType = "header") {
-            Row(Modifier.fillMaxWidth()) {
+            // Eigene Gruppe: Den Profil-Knopf merkt sich die Liste so nicht als „zuletzt“.
+            Row(Modifier.fillMaxWidth().focusGroup()) {
                 Column(Modifier.weight(1f)) {
                     Text(greeting(minute), style = MaterialTheme.typography.headlineMedium)
                     Text(
@@ -228,7 +222,7 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
                         style = MaterialTheme.typography.bodyMedium, color = AyuColors.TextSecondary,
                     )
                     SyncBanner(sync)
-                    de.ayutv.ui.components.VpnBanner(Modifier.padding(top = 8.dp))
+                    de.ayutv.ui.components.VpnBanner(Modifier.padding(top = 8.dp).focusRequester(vpnFocus))
                     de.ayutv.ui.components.UpdateBanner(Modifier.padding(top = 8.dp))
                 }
                 ProfileChip(Modifier.focusRequester(profileFocus)) { pickingProfile = true }
@@ -238,7 +232,8 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
         }
 
         if (spotlights.isNotEmpty()) {
-            item(key = "spotlight", contentType = "spotlight") { SpotlightCarousel(spotlights) }
+            val top = top()
+            item(key = "spotlight", contentType = "spotlight") { SpotlightCarousel(spotlights, top) }
         }
 
         if (liveSport.isNotEmpty()) {
@@ -257,9 +252,9 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
                 Column {
                     SectionTitle("Heute um 20:15")
                     LazyRow(
-                        modifier = Modifier.focusRestorer(),
+                        modifier = Modifier.rowEdge().restoresFocus(),
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                        contentPadding = RowPadding,
                     ) {
                         items(primetime, key = { (c, p) -> "${c.key}@${p.start}" }) { (channel, programme) ->
                             val id = "${channel.key}@${programme.start}"
@@ -333,9 +328,10 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
         }
 
         if (watchMovies.isNotEmpty() || watchSeries.isNotEmpty()) {
+            val top = top()
             item(key = "watchlist", contentType = "posterRow") {
                 // Merkliste: gemerkte Filme und Serien (☆ Merken auf der Detailseite; lange OK entfernt).
-                PosterRow("☆ Meine Liste") {
+                PosterRow("☆ Meine Liste", top) {
                     items(watchMovies, key = { "m-" + it.key }) { movie ->
                         PosterCard(
                             title = movie.name,
@@ -361,8 +357,9 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
         }
 
         if (recordings.isNotEmpty()) {
+            val top = top()
             item(key = "recordings", contentType = "posterRow") {
-                PosterRow("⏺ Aufnahmen & Downloads") {
+                PosterRow("⏺ Aufnahmen & Downloads", top) {
                     items(recordings, key = { it.id }) { r ->
                         PosterCard(
                             title = r.title,
@@ -404,14 +401,16 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
         }
 
         recommendations.forEach { rec ->
+            val top = top()
             item(key = "rec-${rec.title}", contentType = "channelRow") {
-                ChannelRow(rec.title, rec.channels, nowMap, onPlay = { PlayerActivity.startLive(context, it.key, it.groupTitle) })
+                ChannelRow(rec.title, rec.channels, nowMap, onPlay = { PlayerActivity.startLive(context, it.key, it.groupTitle) }, modifier = top)
             }
         }
 
         if (recentMovies.isNotEmpty()) {
+            val top = top()
             item(key = "movies", contentType = "posterRow") {
-                PosterRow("Neue Filme") {
+                PosterRow("Neue Filme", top) {
                     items(recentMovies, key = { it.key }) { movie ->
                         PosterCard(
                             title = movie.name,
@@ -430,8 +429,9 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
         }
 
         if (recentSeries.isNotEmpty()) {
+            val top = top()
             item(key = "series", contentType = "posterRow") {
-                PosterRow("Neue Serien") {
+                PosterRow("Neue Serien", top) {
                     items(recentSeries, key = { it.key }) { series ->
                         PosterCard(title = series.name, image = series.cover, onClick = { onOpenSeries(series) })
                     }
@@ -444,13 +444,13 @@ fun HomeScreen(onOpenSeries: (SeriesEntity) -> Unit) {
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun PosterRow(title: String, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
+private fun PosterRow(title: String, modifier: Modifier = Modifier, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
     Column {
         SectionTitle(title)
         LazyRow(
-            modifier = Modifier.focusRestorer(),
+            modifier = modifier.rowEdge().restoresFocus(),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+            contentPadding = RowPadding,
             content = content,
         )
     }
@@ -463,14 +463,15 @@ private fun ChannelRow(
     channels: List<ChannelEntity>,
     nowMap: Map<String, ProgrammeEntity>,
     onPlay: (ChannelEntity) -> Unit,
+    modifier: Modifier = Modifier,
     onLongClick: ((ChannelEntity) -> Unit)? = null,
 ) {
     Column {
         SectionTitle(title)
         LazyRow(
-            modifier = Modifier.focusRestorer(),
+            modifier = modifier.rowEdge().restoresFocus(),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+            contentPadding = RowPadding,
         ) {
             items(channels, key = { it.key }) { channel ->
                 val now = channel.epgId?.let { nowMap[it] }
@@ -509,8 +510,8 @@ private class Spotlight(
     val play: () -> Unit,
 )
 
-/** Wie oft die Reihe „Jetzt live im Sport“ neu berechnet wird. */
-private const val SPORT_REFRESH_MS = 5 * 60_000L
+/** Wie oft „Jetzt live im Sport“ und „Heute um 20:15“ neu berechnet werden. */
+private const val REFRESH_MS = 5 * 60_000L
 
 private fun greeting(now: Long): String = when (java.util.Calendar.getInstance().apply { timeInMillis = now }.get(java.util.Calendar.HOUR_OF_DAY)) {
     in 5..10 -> "Guten Morgen"
@@ -520,17 +521,11 @@ private fun greeting(now: Long): String = when (java.util.Calendar.getInstance()
 }
 
 /**
- * Große Kachel oben wie ein Kino-Plakat: das Bild (Poster oder Sendungsbild) füllt die ganze Kachel, von links legt
- * sich ein dunkler Verlauf darüber, darauf Kennzeichen, großer Titel, Untertitel, Fortschritt und „Abspielen“. Ohne Bild
- * steht das Senderlogo rechts in einem weichen Lichtkegel der Akzentfarbe. Ein einziges Bild, keine Überblendung:
- * kostet beim Scrollen nichts.
- */
-/**
  * Mehrere Titelbilder nacheinander: wechselt alle 9 Sekunden, solange die Kachel nicht gewählt ist; gewählt blättern
  * ◀ ▶ (◀ auf dem ersten Bild geht wie gewohnt zur Seitenleiste). Punkte unten zeigen, wie viele es gibt.
  */
 @Composable
-private fun SpotlightCarousel(spots: List<Spotlight>) {
+private fun SpotlightCarousel(spots: List<Spotlight>, modifier: Modifier = Modifier) {
     var index by remember { mutableStateOf(0) }
     var focused by remember { mutableStateOf(false) }
     val count = spots.size
@@ -545,7 +540,7 @@ private fun SpotlightCarousel(spots: List<Spotlight>) {
         }
     }
     androidx.compose.foundation.layout.Box(
-        Modifier.fillMaxWidth()
+        modifier.fillMaxWidth()
             .onFocusChanged { focused = it.hasFocus }
             .onPreviewKeyEvent { event ->
                 if (count < 2 || event.nativeKeyEvent.action != android.view.KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
@@ -577,6 +572,12 @@ private fun SpotlightCarousel(spots: List<Spotlight>) {
     }
 }
 
+/**
+ * Große Kachel oben wie ein Kino-Plakat: das Bild (Poster oder Sendungsbild) füllt die ganze Kachel, von links legt
+ * sich ein dunkler Verlauf darüber, darauf Kennzeichen, großer Titel, Untertitel, Fortschritt und „Abspielen“. Ohne Bild
+ * steht das Senderlogo rechts in einem weichen Lichtkegel der Akzentfarbe. Ein einziges Bild, keine Überblendung:
+ * kostet beim Scrollen nichts.
+ */
 @Composable
 private fun SpotlightCard(spot: Spotlight) {
     val context = coil3.compose.LocalPlatformContext.current

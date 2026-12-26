@@ -5,6 +5,7 @@ import de.ayutv.AppContainer
 import de.ayutv.data.AppSettings
 import de.ayutv.data.db.PlaylistEntity
 import de.ayutv.data.db.PlaylistType
+import de.ayutv.data.net.HomeNetwork
 import de.ayutv.data.repo.XtreamClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,8 +25,6 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import java.io.BufferedInputStream
 import java.io.IOException
 import java.io.InputStream
-import java.net.Inet4Address
-import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
@@ -68,7 +67,7 @@ class PhoneSetupServer(private val container: AppContainer) {
         val newScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> Log.w(TAG, "Setup-Client", e) })
         scope = newScope
         newScope.launch {
-            val ip = localAddress()
+            val ip = HomeNetwork.address()
             // Nur im Heimnetz lauschen (nicht auf allen Schnittstellen).
             val bind = ip?.let { InetAddress.getByName(it) }
             val server = runCatching { ServerSocket(PORT, 8, bind) }.recoverCatching { ServerSocket(0, 8, bind) }.getOrElse {
@@ -146,13 +145,13 @@ class PhoneSetupServer(private val container: AppContainer) {
         dispatch(request)
     }
 
-    /** Eine (entschlüsselte) Anfrage der Seite beantworten. */
     private fun proxyType(value: String?) = de.ayutv.data.net.ProxyType.entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: de.ayutv.data.net.ProxyType.HTTP
 
     private fun proxyTypes(current: de.ayutv.data.net.ProxyType) = de.ayutv.data.net.ProxyType.entries.joinToString("") {
         "<option value=${it.name.lowercase()}${if (it == current) " selected" else ""}>${it.label}</option>"
     }
 
+    /** Eine (entschlüsselte) Anfrage der Seite beantworten. */
     private suspend fun dispatch(request: LocalLink.Server.Request): LocalLink.Answer = when (request.path) {
         "/" -> LocalLink.Answer(200, page(container.settings.current(), null) + guideReport())
         "/save" -> LocalLink.Answer(200, save(parseForm(request.text)).let { page(container.settings.current(), it) } + guideReport())
@@ -256,6 +255,9 @@ class PhoneSetupServer(private val container: AppContainer) {
         val lines = mutableListOf<KeyCheck.Line>()
         if (tunnel.isNotEmpty()) lines += when {
             tunnelProblem != null -> KeyCheck.Line(false, "VPN-Tunnel: $tunnelProblem")
+            !container.settings.current().tunnelOn ->
+                KeyCheck.Line(true, "VPN-Tunnel gespeichert, aber nicht eingeschaltet" +
+                    if (de.ayutv.data.net.DeviceVpn.foreign) ": Auf dem Fernseher läuft schon ein VPN, das auch DnA-TV schützt" else "")
             de.ayutv.data.net.SecureTunnel.permission(container.context) != null ->
                 KeyCheck.Line(true, "VPN-Tunnel gespeichert. Jetzt am Fernseher erlauben: Einstellungen → Netz & Daten → VPN-Tunnel. Bis dahin ist die Verbindung gesperrt")
             else -> KeyCheck.Line(true, "VPN-Tunnel gespeichert und eingeschaltet")
@@ -435,14 +437,6 @@ class PhoneSetupServer(private val container: AppContainer) {
     }.toMap()
 
     private fun esc(text: String) = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
-
-    private fun localAddress(): String? = runCatching {
-        NetworkInterface.getNetworkInterfaces().toList()
-            .filter { it.isUp && !it.isLoopback }
-            .flatMap { it.inetAddresses.toList() }
-            .filterIsInstance<Inet4Address>()
-            .firstOrNull { it.isSiteLocalAddress }?.hostAddress
-    }.getOrNull()
 
     private companion object {
         private const val STYLE = """body{font-family:system-ui,sans-serif;background:#0d0f14;color:#e8eaf0;margin:0 auto;max-width:640px;padding:16px}

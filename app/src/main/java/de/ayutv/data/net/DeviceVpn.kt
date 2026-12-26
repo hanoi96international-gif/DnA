@@ -256,8 +256,8 @@ object DeviceVpn : AppProxy.Gate {
     @Volatile private var guard: VpnGuard? = null
     @Volatile private var known = false
     @Volatile private var interruptions = 0
-    /** War das VPN lange weg, holt die App danach nach, was in der Zeit nicht ging. */
-    private var back: (long: Boolean) -> Unit = {}
+    /** Es geht wieder hinaus. War es länger gesperrt, holt die App nach, was in der Zeit nicht ging. */
+    private var back: (catchUp: Boolean) -> Unit = {}
 
     val active: MutableStateFlow<Boolean> get() = watch.active
     /** Läuft ein fremdes VPN (nicht der eigene Tunnel)? */
@@ -266,18 +266,24 @@ object DeviceVpn : AppProxy.Gate {
     val blocking = MutableStateFlow<String?>(null)
     private var notice: Job? = null
 
-    override val required: Boolean get() = when (guard) {
+    /** [waive]: „Dieses Mal ohne VPN“. */
+    @Volatile private var waived = false
+
+    override val required: Boolean get() = !waived && when (guard) {
         VpnGuard.ON -> true
         VpnGuard.AUTO -> known
         VpnGuard.OFF, null -> false
     }
+
+    /** Die ersten Sekunden mit einem VPN, das die App noch nicht kennt ([learn]): Pflicht ist es noch nicht, aber was hinausgeht, bleibt darin. */
+    override val holds: Boolean get() = required || guard == VpnGuard.AUTO && watch.isUp()
 
     private class Watch(context: Context) : VpnWatch(context) {
         override fun changed(up: Boolean, goneMs: Long) = DeviceVpn.changed(up, goneMs)
         override fun astray() = show()
     }
 
-    fun install(context: Context, scope: CoroutineScope, back: (long: Boolean) -> Unit) {
+    fun install(context: Context, scope: CoroutineScope, back: (catchUp: Boolean) -> Unit) {
         this.context = context.applicationContext
         this.scope = scope
         this.back = back
@@ -292,8 +298,25 @@ object DeviceVpn : AppProxy.Gate {
         // Von Hand zurück auf „Automatisch“: neu lernen. Sonst bliebe die Sperre, obwohl hier längst kein VPN mehr läuft.
         if (before == null) known = prefs.getBoolean(KNOWN, false) else if (next == VpnGuard.AUTO) remember(foreign && watch.isUp())
         guard = next
+        waived = false
         if (watch.active.value) learn()
         show()
+    }
+
+    /**
+     * Auf Wunsch trotzdem weiter, solange das VPN aus ist. Läuft wieder eines oder startet die App neu, gilt die Sperre von selbst wieder: Wer
+     * bei einem Ausfall einmal weiterschauen will, soll nicht beim nächsten ahnungslos mit der eigenen Adresse dastehen.
+     */
+    fun waive() {
+        waived = true
+        Log.w("AyuVpn", "Auf Wunsch dieses Mal ohne VPN")
+        show()
+        back(true)
+        // Nicht jede Rückkehr meldet Android (siehe [VpnWatch.isUp]).
+        scope.launch {
+            while (waived && !watch.isUp()) delay(3_000)
+            waived = false
+        }
     }
 
     private fun remember(value: Boolean) {
@@ -303,8 +326,9 @@ object DeviceVpn : AppProxy.Gate {
 
     private fun changed(up: Boolean, goneMs: Long) {
         if (up) {
+            waived = false
             learn()
-            back(goneMs > 15_000)
+            back(goneMs > 15_000 && required)
         } else {
             interruptions++
             // Der eigene Tunnel hatte dem anderen VPN den Vortritt gelassen: jetzt ist er dran.
@@ -369,6 +393,7 @@ object DeviceVpn : AppProxy.Gate {
         foreign -> "läuft"
         watch.active.value -> "eigener Tunnel"
         required -> "aus, DnA-TV sendet nichts, bis es wieder läuft"
+        waived -> "aus, auf Wunsch dieses Mal ohne"
         else -> "keins erkannt"
     } + if (interruptions > 0) ", seit dem Start $interruptions-mal ausgefallen" else ""
 
@@ -380,6 +405,7 @@ object DeviceVpn : AppProxy.Gate {
 object NetGate : AppProxy.Gate {
     private val current: AppProxy.Gate get() = if (SecureTunnel.required) SecureTunnel else DeviceVpn
     override val required: Boolean get() = current.required
+    override val holds: Boolean get() = current.holds
     override fun isUp() = current.isUp()
     override fun awaitUp(timeoutMs: Long) = current.awaitUp(timeoutMs)
     override fun covers(local: InetAddress?) = current.covers(local)

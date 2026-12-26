@@ -76,7 +76,7 @@ private const val IDLE_MS = 3 * 60_000L
 @Composable
 fun AmbientScreen(idle: Idle) {
     val container = LocalContainer.current
-    val settings by container.settings.settings.collectAsStateWithLifecycle(initialValue = null)
+    val settings by container.settings.settings.collectAsStateWithLifecycle(initialValue = container.settings.latest)
     val enabled = settings?.ambient == true
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(enabled, idle.showing, lifecycle) {
@@ -97,7 +97,7 @@ fun AmbientScreen(idle: Idle) {
     }
     if (!idle.showing) return
 
-    val movies by container.content.recentMovies.collectAsStateWithLifecycle(emptyList())
+    val movies by container.content.recentMovies.collectAsStateWithLifecycle(container.content.recentMovies.now.orEmpty())
     val posters = remember(movies) { movies.mapNotNull { it.poster?.takeIf(String::isNotBlank) }.take(12) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     // Nur die Uhr: keine Abfragen im Netz, auch wenn der Ruhebildschirm stundenlang steht.

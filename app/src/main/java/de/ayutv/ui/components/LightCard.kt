@@ -243,7 +243,7 @@ internal class CardKeys(private val click: () -> Unit, private val longClick: ()
 
     /** Liefert true, wenn die Taste hier verbraucht ist. */
     fun handle(action: Int, keyCode: Int, repeat: Int): Boolean {
-        if (keyCode != KeyEvent.KEYCODE_DPAD_CENTER && keyCode != KeyEvent.KEYCODE_ENTER && keyCode != KeyEvent.KEYCODE_NUMPAD_ENTER) return false
+        if (!isOk(keyCode)) return false
         when (action) {
             KeyEvent.ACTION_DOWN -> {
                 if (repeat == 0) {
@@ -263,3 +263,27 @@ internal class CardKeys(private val click: () -> Unit, private val longClick: ()
         return true
     }
 }
+
+/**
+ * Für die Elemente der Bibliothek, die beim Loslassen auslösen, egal wo OK gedrückt wurde: Kam der Fokus erst mit gedrückter Taste hierher
+ * (Seite gewechselt, gewählter Eintrag verschwunden), löste das Loslassen sonst dieses Element aus.
+ */
+internal class OwnPress {
+    private var down = false
+
+    fun reset() {
+        down = false
+    }
+
+    /** Liefert true, wenn die Taste woanders gedrückt wurde und hier nichts auslösen darf. */
+    fun isForeign(action: Int, keyCode: Int, repeat: Int): Boolean {
+        if (!isOk(keyCode)) return false
+        if (action == KeyEvent.ACTION_DOWN && repeat == 0) down = true
+        val foreign = !down
+        if (action == KeyEvent.ACTION_UP) down = false
+        return foreign
+    }
+}
+
+private fun isOk(keyCode: Int) =
+    keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER

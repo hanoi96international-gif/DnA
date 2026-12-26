@@ -23,7 +23,7 @@ class VariantCompare(private val db: AyuDatabase, private val check: LineCheck) 
         val best: Candidate? get() = candidates.filter { it.kbps > 0 }.maxByOrNull { it.kbps }
         /** Die beste ist klar besser (mehr als 10 %) als die gerade geschaute. */
         val better: Candidate? get() = best?.takeIf { b -> current == null || b.kbps > current.kbps * 11 / 10 }
-            ?.takeIf { b -> b.channel.key != current?.channel?.key || b.hls != current?.hls }
+            ?.takeIf { b -> b.channel.key != current?.channel?.key || b.hls != current.hls }
         /**
          * HLS ist beim selben Sender klar besser als MPEG-TS (mindestens 20 % mehr Datenrate, oder TS kommt gar nicht
          * an): Nur dann lohnt die Einstellung „Live-Format: HLS“ (sie kostet Pause/Zurückspulen im Live-Bild).

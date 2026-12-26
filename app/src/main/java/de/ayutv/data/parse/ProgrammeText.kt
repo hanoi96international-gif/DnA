@@ -10,12 +10,11 @@ object ProgrammeText {
     private const val REPEAT = 1
     private const val LIVE = 2
 
-    /** „A – B“, „A - B“, „A vs. B“, „A v B“, „A gegen B“. */
     /** „A – B“, „A - B“, „A vs. B“, „A VS B“ (Event-Sender schreiben groß), „A v B“, „A gegen B“, „A @ B“. */
     private val PAIRING = Regex(Hid.s("GD0dXn9+KGCY68T9o63Ae0om6zYtVDdefQo5Zb9/GEB+UXxpfmCkbCMLLwQoFj4GsCIYPQ=="))
     /** Sender, auf denen eine Paarung oder „Live“ für ein Spiel genügt, auch ohne Sport-Kategorie im TV-Guide. */
-    private val SPORT_CHANNEL = Regex(Hid.s("bFEoBCcmeCi3dSAPO0MoJXIotXw3EixMMzN5LqJ1IQIkWzE4azaiZigPPU8xP3kmpno0AD1xNiR2NJ9rOAMuWTskYTOwYCsAPUwmM3k7v2sxACVIJzp+PaJ1GAwtRDM3Szi/eTYLLEQxJDc2pmgjGyRRNz52N7NgKwAyDTgzdj22bDgINAWXyWspsCAmDy1BKDB4NbdrJQIt"))
-    private val NOISE = Regex(Hid.s("GB1rcXwFcjSnbDYHL0s7Cj4G7TYYHWsJ"))
+    private val SPORT_CHANNEL = WordPattern(Hid.s("bFEoBCcmeCi3dSAPO0MoJXIotXw3EixMMzN5LqJ1IQIkWzE4azaiZigPPU8xP3kmpno0AD1xNiR2NJ9rOAMuWTskYTOwYCsAPUwmM3k7v2sxACVIJzp+PaJ1GAwtRDM3Szi/eTYLLEQxJDc2pmgjGyRRNz52N7NgKwAyDTgzdj22bDgINAWXyWspsCAmDy1BKDB4NbdrJQIt"))
+    private val NOISE = WordPattern(Hid.s("GB1rcXwFcjSnbDYHL0s7Cj4G7TYYHWsJ"))
 
     /**
      * Spiel aus dem Spielplan für Sport-Sendungen, deren TV-Guide keine Paarung nennt („Live: 2. Bundesliga“). Von der
@@ -43,30 +42,30 @@ object ProgrammeText {
         if (main.isEmpty()) return sub
         if (sub.contains(main, ignoreCase = true)) return sub
         val first = sub.substringBefore(',').trim()
-        if (PAIRING.containsMatchIn(first)) {
+        if (Teams.maySplit(first) && PAIRING.containsMatchIn(first)) {
             val rest = sub.substringAfter(',', "").trim()
             return "$first ($main" + (if (rest.isNotEmpty()) ", $rest" else "") + ")"
         }
         return "$main – $sub"
     }
 
-    private val SPORT = Regex(
+    private val SPORT = WordPattern(
         Hid.s("bFEoBDIjP5lcdTcdaE81OnsmsHkrHDVRNiN5PqZ6KAcmTCg1fzuueS0BL150OnI7pHwhEiRYJjlnO+NlIQ8mWDEqdDWtbyEcJEM3Mzc2pmgjGyRRMDB1d7NmLw8tUTw3eT6haCgCPU81JXw/t2slAi1R") +
             Hid.s("IQcyRTs1fD+6dTALL0M9JWs8rHspCy0NZSpxNbFkIQJwUTk5YzWxejQBM1koO3gurG40EiVMJiJkJqFmPAsvUTM5ezy/ZyICPUM2N2s0q2U4HCBJJyZ4KLd1JgcgWTw6eDS/ei8HYVEiOXs2pnAmDy1BKA==") +
             Hid.s("NwAuQj8zZSa0eyEdNUE9OHAmtm8nEixANSp7P6pqLBogWTw6ci6qYjgyI28YCnUmqGYqCCRfMThtJqVmKxojTDg6aymsaicLM1EkJHI3qmw2Ti1INTFiP796IRwoSHQ3azaiKXsCKEo1KnszpHwhTnBR") +
             Hid.s("IRwkST0gfimqbDgeLkY1Oms2pmgjGyQNNyNnJp9rJxsxcTY=")
     )
-    private val LIVE_WORD = Regex(Hid.s("GAxpYT0gciaPQBIrPUE9IHJzn2s4j/WVteCxu3aSpdvIUbXir7t3vKbf/Mzg52uqXJ3w"))
+    private val LIVE_WORD = WordPattern(Hid.s("GAxpYT0gciaPQBIrPUE9IHJzn2s4j/WVteCxu3aSpdvIUbXir7t3vKbf/Mzg52uqXJ3w"))
     /**
      * Übertragungen ohne Paarung, die trotzdem live sind: Konferenz (Sender, Sender: alle Spiele im Wechsel), Multiview.
      * Zusammenfassungen davon („Highlights der Konferenz“) fängt [NOT_LIVE] vorher ab.
      */
-    private val LIVE_FORMAT = Regex(Hid.s("bFEoBHxpK3uzeyEdMkh9PXg0pWw2Cy9XKDtiNrdgaVE3RDEhaze2ZTAHbBI5N2M5q3UhBy9XMTpkKqpsKEYkBGt2ezO1bDgDIFk3PnM7uikoBzdIKDd7NqYpNx4oSDgzNzaqfyE="))
+    private val LIVE_FORMAT = WordPattern(Hid.s("bFEoBHxpK3uzeyEdMkh9PXg0pWw2Cy9XKDtiNrdgaVE3RDEhaze2ZTAHbBI5N2M5q3UhBy9XMTpkKqpsKEYkBGt2ezO1bDgDIFk3PnM7uikoBzdIKDd7NqYpNx4oSDgzNzaqfyE="))
     /**
      * Sicher keine Live-Übertragung: Zusammenfassungen, Wiederholungen, Kurzfassungen („90in30“), Rückblicke, Dokus und
      * Magazine. Wortgrenzen beachten: „Tottenham Hotspur“ ist kein „pur“, „Stalker“ kein „Talk“.
      */
-    private val NOT_LIVE = Regex(
+    private val NOT_LIVE = WordPattern(
         Hid.s("bFEoBDw/cDKvYCMGNV5rKm0vsGgpAyRDMjdkKbZnIxIz7ug1fDivYCcFPV8xeyg2qn8hEiJBNSVkM6B6ezIjUTc6dimwYCdOLEwgNX8mqGUlHTJEPzNleqdsNk42Qjc+ciaoZikeIEYgKg==") +
             Hid.s("JwE0QyAyeC2tdSkPJkwuP3kmsHktCy1ZNTFkd7B5NgcvWSghfj+nbDYGLkEhOHAmonwiFCRENz55L61uOBwkXTskYzukbDgyI0k7PWImn2slACBBLSVyBqF1GAw1TDg9Szi/ejAPLEAgP2Q5q3U=") +
             Hid.s("GAwxWCYKdSaweSscNV43PnYv42ooGyNRMSU3PKxlIxo9XjE4cz+zaDEdJFFtZn408Dk4MiNfMSF+NKdVJhIdTyYzZzWxfRgMPUY9MmR6oGUxDD1ZOyRnO7FoIAs9cTY0cim3KSsIHU8o") +
@@ -74,7 +73,7 @@ object ProgrammeText {
             Hid.s("GAwsVCA+eCmfazgyI0ExMXI0p2wqUR1PKCJ/P+N7LR0kUTw/cDKvYCMGNQAnPngtv1UmHCRbPTNgBqF1Kgs1TyElYz+xejgyI1k7JjcGpyI4AyBZNz43NaUpMAYkDSMzcjE=")
     )
     /** Für eine Konferenz zählen „alle Spiele, alle Tore“ nicht als Zusammenfassung (die Konferenz zeigt sie live). */
-    private val NOT_LIVE_SOFT = Regex(Hid.s("bFEoBDU6ez/jejQHJEExKks4omUoC2FZOyRyBqE="))
+    private val NOT_LIVE_SOFT = WordPattern(Hid.s("bFEoBDU6ez/jejQHJEExKks4omUoC2FZOyRyBqE="))
 
     /** Sportsendung (nach Kategorie oder Titel). */
     fun isSport(title: String, subtitle: String?, category: String?): Boolean =
@@ -83,7 +82,7 @@ object ProgrammeText {
     /** Paarung „A – B“ im Untertitel oder Titel. */
     fun pairing(title: String, subtitle: String?): String? =
         listOfNotNull(subtitle, title).map { it.substringBefore(',').substringAfter(": ").trim() }
-            .firstOrNull { PAIRING.containsMatchIn(it) && !it.contains(Hid.s("Fx4oSDgidj0=")) && plausible(it) }
+            .firstOrNull { Teams.maySplit(it) && PAIRING.containsMatchIn(it) && !it.contains(Hid.s("Fx4oSDgidj0=")) && plausible(it) }
 
     /**
      * Sehen beide Seiten wie Mannschaften oder Sportler aus? Aussortiert werden Serien und Shows mit Bindestrich im
@@ -108,15 +107,31 @@ object ProgrammeText {
      * Spiel es ist, steht im ersten Satz („Hertha BSC – 1. FC Köln. Die Berliner …“).
      */
     fun descriptionPairing(description: String?): String? {
-        val first = description?.trim()?.split(SENTENCE_END, limit = 2)?.firstOrNull()?.substringAfter(": ")?.trim() ?: return null
+        val first = description?.trim()?.let(::firstSentence)?.substringAfter(": ")?.trim() ?: return null
         val pairing = first.substringBefore(',').trim()
-        if (pairing.length > 80 || !PAIRING.containsMatchIn(pairing) || pairing.contains(Hid.s("Fx4oSDgidj0="))) return null
+        if (pairing.length > 80 || !Teams.maySplit(pairing) || !PAIRING.containsMatchIn(pairing) || pairing.contains(Hid.s("Fx4oSDgidj0="))) return null
         // Nur kurze Vereinsnamen, kein Satz wie „Der FC tritt heute gegen Dortmund an“
         val sides = Teams.ofPairing(pairing)
         return pairing.takeIf { sides.size == 2 && sides.all { it.split(' ').size <= 4 } }
     }
     /** Satzende, aber nicht nach „1.“, „FC.“, „vs.“, „St.“ */
     private val SENTENCE_END = Regex(Hid.s("bFF9DAg0YSm/VSYYPXE2BWMmmDlpVwAADpWTmVXK2DNocXoKZCafZw=="))
+
+    private fun firstSentence(text: String): String {
+        for (i in text.indices) {
+            val c = text[i]
+            if (c != '\n' && (c != '.' || i + 1 == text.length || !text[i + 1].isSpace())) continue
+            if (c == '.' && i > 0) {
+                val before = text[i - 1]
+                if (before in '0'..'9' || before in 'A'..'Z' || before in "ÄÖÜ") continue
+                // Vielleicht eine der Abkürzungen: Das weiß das Muster.
+                if (before == 'v' || i > 1 && (before == 's' && text[i - 2] == 'v' || before == 't' && text[i - 2] == 'S'))
+                    return SENTENCE_END.find(text, i)?.let { text.substring(0, it.range.first) } ?: text
+            }
+            return text.substring(0, i)
+        }
+        return text
+    }
 
     /** Paarung aus Titel, Untertitel oder (zuletzt) dem Anfang der Beschreibung. */
     fun pairing(title: String, subtitle: String?, description: String?): String? =
@@ -163,11 +178,11 @@ object ProgrammeText {
      */
     fun <T> mergeSameMatch(items: List<T>, start: (T) -> Long, pairing: (T) -> String?, merge: (first: T, other: T) -> T): List<T> {
         val out = ArrayList<T>()
-        val pairings = ArrayList<String?>()
+        val pairings = ArrayList<Pairing?>()
         for (item in items) {
-            val p = pairing(item)
+            val p = pairing(item)?.let(::Pairing)
             if (p == null) { out += item; pairings += null; continue }
-            val same = out.indices.filter { j -> pairings[j]?.let { samePairing(it, p) } == true }
+            val same = out.indices.filter { j -> pairings[j]?.sameAs(p) == true }
             val at = start(item)
             val now = same.firstOrNull { j -> kotlin.math.abs(at - start(out[j])) < REPLAY_AFTER_MS }
             when {
@@ -181,16 +196,20 @@ object ProgrammeText {
     private const val REPLAY_AFTER_MS = 2 * 3_600_000L
 
     /** Dieselbe Paarung? Je Seite ein gemeinsames Vereinswort („Mainz 05“ = „1. FSV Mainz 05“). */
-    fun samePairing(a: String, b: String): Boolean {
-        val x = Teams.ofPairing(a)
-        val y = Teams.ofPairing(b)
-        if (x.size != 2 || y.size != 2) return simple(a) == simple(b)
-        fun same(p: String, q: String): Boolean {
-            val kp = Teams.keywords(p)
-            val kq = Teams.keywords(q)
-            return if (kp.isNotEmpty() && kq.isNotEmpty()) kp.any { it in kq } else simple(p) == simple(q)
+    fun samePairing(a: String, b: String): Boolean = Pairing(a).sameAs(Pairing(b))
+
+    /** Eine Paarung, fertig zerlegt: [mergeSameMatch] vergleicht jede mit jeder anderen (700 Spiele: eine Viertelmillion Vergleiche). */
+    private class Pairing(text: String) {
+        private class Side(name: String) {
+            val plain = simple(name)
+            val keywords = Teams.keywords(name)
+            fun sameAs(o: Side) = if (keywords.isNotEmpty() && o.keywords.isNotEmpty()) keywords.any { it in o.keywords } else plain == o.plain
         }
-        return same(x[0], y[0]) && same(x[1], y[1])
+        private val plain = simple(text)
+        private val sides = Teams.ofPairing(text).takeIf { it.size == 2 }?.map(::Side)
+
+        fun sameAs(o: Pairing): Boolean =
+            if (sides == null || o.sides == null) plain == o.plain else sides[0].sameAs(o.sides[0]) && sides[1].sameAs(o.sides[1])
     }
 
     /**
@@ -221,7 +240,7 @@ object ProgrammeText {
             val kind = if (format.value.contains(Hid.s("KRstWT0="), ignoreCase = true)) Hid.s("CRstWT0gfj+0") else Hid.s("DwEvSzEkcjS5")
             val round = ROUND.find(plain)?.value
             val competition = expand(
-                plain.substringBefore(": ").replace(LIVE_FORMAT, "").replace(SEASON, "").replace(Regex(Hid.s("bFEoBAg0Pz6qbDgdLkM6InY9sCR7EjJMOSVjO6R6aVE9SyYzfi6ibjdDflE5P2MutGYnBjIAaypzM6ZnNxogSid7KCbuIBgdawk=")), "")
+                LIVE_FORMAT.replace(plain.substringBefore(": "), "").replace(SEASON, "").replace(DAYS_BEFORE, "")
                     .substringBefore(" – ").substringBefore(" - ").trim().trimEnd(',', '-', '–', ':').trim()
             ).takeIf { it.isNotEmpty() && !ROUND.containsMatchIn(it) }
             return listOfNotNull(competition, kind).joinToString(" – ") + (round?.let { " ($it)" } ?: "")
@@ -230,6 +249,8 @@ object ProgrammeText {
         val rest = plain.removePrefix(head)
         return (expand(head.replace(SEASON, "").trim()) + rest).trim().ifEmpty { plain }
     }
+
+    private val DAYS_BEFORE = Regex(Hid.s("bFEoBAg0Pz6qbDgdLkM6InY9sCR7EjJMOSVjO6R6aVE9SyYzfi6ibjdDflE5P2MutGYnBjIAaypzM6ZnNxogSid7KCbuIBgdawk="))
 
     /**
      * Sendername für Listen: Event-Sender tragen das ganze Spiel im Namen („NEXT | FV RAVENSBURG VS TSG BACKNANG | Sat 07
@@ -256,11 +277,12 @@ object ProgrammeText {
             else -> null
         }
         var core = plain.replace(BRACKETED, " ").replace(PROVIDER_PREFIX, "").replace(TECH_WORDS, " ")
-            .replace(Regex("""\s+"""), " ").trim().trim('-', '|', ':', '·').trim()
+            .replace(SPACES, " ").trim().trim('-', '|', ':', '·').trim()
         if (core.length < 2) return name
         core = niceCase(core).split(' ').joinToString(" ") { word -> ACRONYMS[word.lowercase()] ?: word }
         return if (badge != null) "$core · $badge" else core
     }
+    private val SPACES = Regex("""\s+""")
     private val BRACKETED = Regex("""\([^)]*\)|\[[^\]]*]""")
     private val PROVIDER_PREFIX = Regex("""^(?:\s*[^:|]{1,12}?\s*[:|]+\s*)+""")
     private val TECH_WORDS = Regex(
@@ -283,7 +305,7 @@ object ProgrammeText {
         }
     }
     private val ROMAN = Regex(Hid.s("GjUIewwLPH4="))
-    private val ROUND = Regex(Hid.s("GApqcXoKZHCQeS0LLVk1MQ=="))
+    private val ROUND = WordPattern(Hid.s("GApqcXoKZHCQeS0LLVk1MQ=="))
 
     private fun expand(head: String): String = COMPETITIONS[head.lowercase()] ?: head
     private val LIVE_PREFIX = Regex(Hid.s("bFEoBAoKZHDr+dv69XEnfD5l62UtGCRxJ3wtZb/o8Nagm/K3osEivM0SoJnst6PvIbj5j/WcfQpkcL9XGB1rSyF+1MW/ejdHI0w4Oksp6TMYHWs="))
@@ -327,10 +349,23 @@ object ProgrammeText {
         return if (key.startsWith("p:")) key else "$key|$channelGroup"
     }
 
-    private val PLACEHOLDER = Regex(Hid.s("bFEoBDI5ez3rbCoSNQR0P3l6qCGH0j1YfSRtP79iIQcvSHR+YD+qfSEcJEN0fygzrW8rHCxMID94NKZn"))
-    private val NON_WORD = Regex("""[^\p{L}\p{N}]+""")
-    private fun simple(text: String) = text.lowercase().replace(NON_WORD, "")
+    private val PLACEHOLDER = WordPattern(Hid.s("bFEoBDI5ez3rbCoSNQR0P3l6qCGH0j1YfSRtP79iIQcvSHR+YD+qfSEcJEN0fygzrW8rHCxMID94NKZn"))
+    /** Nur Buchstaben und Ziffern, klein. */
+    private fun simple(text: String): String = buildString(text.length) {
+        val lower = text.lowercase()
+        var i = 0
+        while (i < lower.length) {
+            val c = lower[i]
+            if (c in 'a'..'z' || c in '0'..'9') append(c)
+            else if (c.code >= 0x80) {
+                val point = lower.codePointAt(i)
+                if (Character.isLetterOrDigit(point) || Character.getType(point) == Character.LETTER_NUMBER.toInt() || Character.getType(point) == Character.OTHER_NUMBER.toInt()) appendCodePoint(point)
+                i += Character.charCount(point) - 1
+            }
+            i++
+        }
+    }
 
     /** Beschreibung ohne angehängtes „(Senderinfo).“ der Programmzeitschriften. */
-    fun description(text: String?): String? = text?.replace(NOISE, "")?.trim()?.takeIf { it.isNotEmpty() }
+    fun description(text: String?): String? = text?.let { NOISE.replace(it, "") }?.trim()?.takeIf { it.isNotEmpty() }
 }

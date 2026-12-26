@@ -123,8 +123,8 @@ class SelfCompile internal constructor(
 
         /** true = jetzt übersetzt. Dauert je nach Gerät eine bis mehrere Minuten. */
         private fun translate(context: Context): Boolean {
-            // Debug-Fassungen übersetzt Android nie so; Testläufe soll es nicht stören.
-            if (BuildConfig.DEBUG) return false
+            // Testfassungen übersetzt Android nie so; Testläufe soll es nicht stören.
+            if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) return false
             if (Precompiled.translated(context) != false) return false
             // Ohne Profil übersetzte Android nichts. Von selbst läge es erst einige Sekunden nach dem ersten Öffnen bereit.
             runCatching { ProfileInstaller.writeProfile(context) }

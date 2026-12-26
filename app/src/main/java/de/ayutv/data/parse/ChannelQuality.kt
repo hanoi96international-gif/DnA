@@ -5,6 +5,7 @@ import de.ayutv.data.security.writeSealed
 import java.io.File
 import java.text.Normalizer
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Was über die Qualität jeder Senderfassung bekannt ist: gemessene Auflösung (beim Schauen oder vom
@@ -24,6 +25,18 @@ object ChannelQuality {
 
     private val known = ConcurrentHashMap<String, Info>()
     @Volatile private var dirty = false
+    private val changes = AtomicInteger()
+    /** Zählt hoch, sobald sich eine Bewertung ([score], [passes]) ändern kann: Zusammengefasste Senderlisten gelten nur für diesen Stand. */
+    val version: Int get() = changes.get()
+
+    private fun remember(key: String, info: Info) {
+        val before = known.put(key, info)
+        dirty = true
+        if (before == null || before.weight() != info.weight()) changes.incrementAndGet()
+    }
+
+    /** Was davon in [score] und [passes] eingeht. Schauen allein ändert daran nichts. */
+    private fun Info.weight() = listOf(height, minOf(kbps / 1000, 40), startupMs > SLOW_START_MS, broken)
 
     /** 4K bevorzugen (sonst gilt Full HD als beste Fassung: stabiler, weniger Daten). */
     @Volatile var preferUhd = false
@@ -33,9 +46,11 @@ object ChannelQuality {
     @Volatile var hideBroken = false
 
     fun configure(minHeight: Int, preferUhd: Boolean, hideBroken: Boolean) {
+        if (this.minHeight == minHeight && this.preferUhd == preferUhd && this.hideBroken == hideBroken) return
         this.minHeight = minHeight
         this.preferUhd = preferUhd
         this.hideBroken = hideBroken
+        changes.incrementAndGet()
     }
 
     fun info(key: String): Info? = known[key]
@@ -46,8 +61,7 @@ object ChannelQuality {
     fun recordPlayback(key: String, height: Int, startupMs: Long, now: Long = System.currentTimeMillis()) {
         if (height <= 0) return
         val previous = known[key]
-        known[key] = Info(height, startupMs.takeIf { it > 0 } ?: previous?.startupMs ?: 0, 0, now, previous?.watchedMs ?: 0, previous?.drops ?: 0, previous?.kbps ?: 0)
-        dirty = true
+        remember(key, Info(height, startupMs.takeIf { it > 0 } ?: previous?.startupMs ?: 0, 0, now, previous?.watchedMs ?: 0, previous?.drops ?: 0, previous?.kbps ?: 0))
     }
 
     /**
@@ -58,16 +72,17 @@ object ChannelQuality {
         if (kbps <= 100) return
         val previous = known[key] ?: Info(0, 0, 0, now)
         val mixed = if (previous.kbps > 0) (previous.kbps * 2 + kbps) / 3 else kbps
-        known[key] = previous.copy(kbps = mixed)
-        dirty = true
+        remember(key, previous.copy(kbps = mixed))
     }
 
     /** Vom Check gemessen oder ausgefallen ([height] 0). */
     fun recordCheck(key: String, height: Int, startupMs: Long, now: Long = System.currentTimeMillis()) {
         val previous = known[key]
-        known[key] = if (height > 0) Info(height, startupMs, 0, now, previous?.watchedMs ?: 0, previous?.drops ?: 0, previous?.kbps ?: 0)
-        else Info(previous?.height ?: 0, previous?.startupMs ?: 0, (previous?.failures ?: 0) + 1, now, previous?.watchedMs ?: 0, previous?.drops ?: 0, previous?.kbps ?: 0)
-        dirty = true
+        remember(
+            key,
+            if (height > 0) Info(height, startupMs, 0, now, previous?.watchedMs ?: 0, previous?.drops ?: 0, previous?.kbps ?: 0)
+            else Info(previous?.height ?: 0, previous?.startupMs ?: 0, (previous?.failures ?: 0) + 1, now, previous?.watchedMs ?: 0, previous?.drops ?: 0, previous?.kbps ?: 0),
+        )
     }
 
     /**
@@ -83,8 +98,7 @@ object ChannelQuality {
             watched /= 2
             dropped /= 2
         }
-        known[key] = previous.copy(watchedMs = watched, drops = dropped, failures = if (drops == 0) 0 else previous.failures)
-        dirty = true
+        remember(key, previous.copy(watchedMs = watched, drops = dropped, failures = if (drops == 0) 0 else previous.failures))
     }
 
     /**
@@ -112,21 +126,30 @@ object ChannelQuality {
     fun recordWorks(key: String, now: Long = System.currentTimeMillis()) {
         val previous = known[key] ?: return
         if (previous.failures == 0) return
-        known[key] = previous.copy(failures = 0, checkedAt = now)
-        dirty = true
+        remember(key, previous.copy(failures = 0, checkedAt = now))
     }
 
     /** Auflösung aus dem Namen: „4K/UHD/2160“, „FHD/1080“, „HD/720“, „SD/576/480“; sonst 0 (unbekannt). */
     fun heightFromName(name: String): Int {
-        val n = " " + Normalizer.normalize(name, Normalizer.Form.NFKD).lowercase() + " "
+        val n = " " + simplified(name) + " "
         return when {
-            UHD.containsMatchIn(n) -> 2160
-            FHD.containsMatchIn(n) -> 1080
-            HD.containsMatchIn(n) -> 720
-            SD.containsMatchIn(n) -> 576
+            isUhd(n) -> 2160
+            ("fhd" in n || "1080" in n || "full" in n) && FHD.containsMatchIn(n) -> 1080
+            ("hd" in n || "720" in n) && HD.containsMatchIn(n) -> 720
+            isSd(n) -> 576
             else -> 0
         }
     }
+
+    /** Klein geschrieben, Hochgestelltes wird normal: „ᴴᴰ“, „ᵁᴴᴰ“ & Co. werden so zu „hd“, „uhd“. */
+    internal fun simplified(name: String): String =
+        (if (name.all { it.code < 0x80 }) name else Normalizer.normalize(name, Normalizer.Form.NFKD)).lowercase()
+
+    // Senderlisten fragen das für jeden Namen: Erst nachsehen, ob die Buchstaben überhaupt vorkommen, die Suche mit Muster ist auf dem Stick teuer.
+    // [n]: Name aus [simplified], mit einem Leerzeichen davor und dahinter.
+    internal fun isUhd(n: String): Boolean = ("uhd" in n || "4k" in n || "2160" in n) && UHD.containsMatchIn(n)
+    internal fun isSd(n: String): Boolean = ("sd" in n || "576" in n || "480" in n) && SD.containsMatchIn(n)
+    internal fun isBackup(n: String): Boolean = BACKUP_WORDS.any { it in n } && BACKUP.containsMatchIn(n)
 
     /** Gemessene oder aus dem Namen geschätzte Auflösung, 0 = unbekannt. */
     fun height(key: String, name: String): Int = known[key]?.height?.takeIf { it > 0 } ?: heightFromName(name)
@@ -143,8 +166,8 @@ object ChannelQuality {
         val h = if (measured > 0) measured else 700
         var score = 3000 - minOf(h, cap)
         if (h > cap) score += 900
-        if (BACKUP.containsMatchIn(" " + name.lowercase() + " ")) score += 600
-        if (info != null && info.startupMs > 4_000) score += 60
+        if (isBackup(" " + name.lowercase() + " ")) score += 600
+        if (info != null && info.startupMs > SLOW_START_MS) score += 60
         // Gleiche Auflösung: höhere Datenrate des Senders zuerst (je Mbit/s ein Punkt, höchstens 40; Auflösung zählt
         // in Hunderten und bleibt deshalb vorrangig).
         if (info != null && info.kbps > 0) score -= minOf(info.kbps / 1000, 40)
@@ -183,6 +206,7 @@ object ChannelQuality {
                 )
             }
         }
+        changes.incrementAndGet()
     }
 
     fun saveIfChanged(file: File) {
@@ -200,13 +224,18 @@ object ChannelQuality {
     }
 
     /** Nur für Tests. */
-    fun clear() = known.clear()
+    fun clear() {
+        known.clear()
+        changes.incrementAndGet()
+    }
 
     private const val HOUR = 3_600_000L
+    private const val SLOW_START_MS = 4_000L
 
     private val UHD = Regex("""\b(uhd|4k|2160p?)\b""")
     private val FHD = Regex("""\b(fhd|1080[ip]?|full ?hd)\b""")
     private val HD = Regex("""\b(hd|720p?)\b""")
     private val SD = Regex("""\b(sd|576[ip]?|480[ip]?)\b""")
     private val BACKUP = Regex("""\b(backup|alt|bkp|reserve|test|bar)\b|\(2\)""")
+    private val BACKUP_WORDS = arrayOf("backup", "alt", "bkp", "reserve", "test", "bar", "(2)")
 }

@@ -94,6 +94,11 @@ object StorageCleaner {
             freed += size(it)
             it.deleteRecursively()
         }
+        // Eine beschädigte Datenbank, von der sich nichts retten ließ: nach 30 Tagen (von Hand oder bei wenig Platz nach 7).
+        val shelved = de.ayutv.data.security.Vault.shelvedDatabases(context)
+        if (shelved.isNotEmpty() && now - shelved.maxOf { it.lastModified() } > (if (low || manual) 7 * DAY else 30 * DAY)) {
+            shelved.forEach { freed += it.length(); it.delete() }
+        }
         var images = 0L
         var compacted = 0L
         if (manual) {

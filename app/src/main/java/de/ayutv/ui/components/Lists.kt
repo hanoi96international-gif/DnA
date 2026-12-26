@@ -28,8 +28,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
@@ -168,11 +169,12 @@ fun CategoryColumn(
     /** Langes Drücken auf eine echte Gruppe (nicht "Alle"/"Favoriten"), z. B. zum Ausblenden. */
     onLongClick: ((String) -> Unit)? = null,
     onAction: ((String) -> Unit)? = null,
-    /** OK auf einer Gruppe: sie öffnen (Inhalt statt Gruppenspalte), siehe [DrillDown]. */
-    onOpen: ((String?) -> Unit)? = null,
-    /** Ändert sich der Wert, kommt der Fokus auf die gewählte Gruppe (nach Zurück aus dem Inhalt). */
-    focusSelectedTick: Int = 0,
+    /** OK und ▶ öffnen die Gruppe (Inhalt statt Gruppenspalte), nach Zurück liegt der Fokus wieder auf ihr. */
+    drill: DrillDown,
+    /** Rechts steht schon der Inhalt der gewählten Gruppe, nicht mehr der vorige. */
+    ready: () -> Boolean,
 ) {
+    val focusSelectedTick = drill.backTick
     val focusedId = remember { mutableStateOf<Any?>(Unset) }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState(
         initialFirstVisibleItemIndex = if (focusSelectedTick > 0) (entries.indexOfFirst { it.id == selected } - 3).coerceAtLeast(0) else 0,
@@ -199,9 +201,22 @@ fun CategoryColumn(
             select.value(id as String?)
         }
     }
+    val chosen = androidx.compose.runtime.rememberUpdatedState(selected)
     LazyColumn(
         state = listState,
-        modifier = modifier.width(width).fillMaxHeight().keepVerticalFocus().focusRestorer(),
+        modifier = modifier.width(width).fillMaxHeight()
+            .onFocusChanged { if (!it.hasFocus) drill.stay() }
+            .opensFocusedGroup {
+                val id = focusedId.value
+                val open = id !== Unset && (id != chosen.value || !ready())
+                if (open) {
+                    select.value(id as String?)
+                    drill.enter()
+                }
+                open
+            }
+            // Aus der Seitenleiste zur gewählten Gruppe, nicht zu der auf gleicher Höhe (die sonst gleich gewählt wäre).
+            .keepVerticalFocus().restoresFocus(selectedFocus),
         contentPadding = PaddingValues(vertical = 24.dp, horizontal = 8.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
@@ -213,7 +228,7 @@ fun CategoryColumn(
                     if (entry.action && id != null) onAction?.invoke(id)
                     else {
                         onSelect(entry.id)
-                        onOpen?.invoke(entry.id)
+                        drill.enter()
                     }
                 },
                 onLongClick = if (onLongClick != null && id != null && entry.removable) ({ onLongClick(id) }) else null,
@@ -221,6 +236,7 @@ fun CategoryColumn(
                     .then(if (entry.id == selected && !entry.action) Modifier.focusRequester(selectedFocus) else Modifier)
                     .onFocusChanged {
                         focused = it.isFocused
+                        if (it.isFocused) drill.stay()
                         if (it.isFocused && !entry.action) focusedId.value = entry.id
                     },
                 shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
@@ -270,6 +286,21 @@ fun rememberMinuteTicker(): State<Long> = produceState(System.currentTimeMillis(
 }
 
 /** Kurzer Hinweis am unteren Bildrand, z. B. nach dem Ausblenden einer Gruppe. */
+private val ROW_EDGE = 16.dp
+
+/** Innenabstand für Reihen mit Bildern, immer zusammen mit [rowEdge]. */
+val RowPadding = PaddingValues(horizontal = 4.dp + ROW_EDGE, vertical = 6.dp)
+
+/**
+ * Reihe mit Bildern und [RowPadding]: Sie ragt links und rechts etwas über ihren Platz hinaus. So steht das erste Bild unter der Überschrift
+ * wie bisher, und sein Rand wird nicht mehr abgeschnitten, wenn es gewählt und damit ein Zehntel größer ist.
+ */
+fun Modifier.rowEdge(): Modifier = layout { measurable, constraints ->
+    val edge = ROW_EDGE.roundToPx()
+    val row = measurable.measure(constraints.offset(horizontal = 2 * edge))
+    layout((row.width - 2 * edge).coerceAtLeast(0), row.height) { row.place(-edge, 0) }
+}
+
 @Composable
 fun NoticeBar(text: String) {
     Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.BottomCenter) {

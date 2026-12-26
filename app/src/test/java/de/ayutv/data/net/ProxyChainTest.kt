@@ -254,7 +254,7 @@ class ProxyChainTest {
         val denied = runCatching { ProxyChain.open(hops, "provider.example", 80) }.exceptionOrNull() as ProxyChain.ChainException
         assertEquals(2, denied.hop)
         assertEquals(ProxyChain.Reason.DENIED, denied.reason)
-        assertTrue(denied.message!!, denied.message!!.contains("das Ziel provider.example"))
+        assertTrue(denied.message!!, denied.message!!.contains("lässt keinen Tunnel zu provider.example zu"))
         // HTTP-Proxy als SOCKS5 eingetragen: Er wartet stumm auf eine Zeile.
         val wrong = runCatching {
             ProxyChain.open(listOf(ProxyHop(ProxyType.SOCKS5, "127.0.0.1", p2.port)), "provider.example", 80, handshakeTimeoutMs = 1_000)
@@ -263,6 +263,58 @@ class ProxyChainTest {
         // SOCKS5-Proxy als HTTP eingetragen: Er trennt sofort.
         val wrongHttp = runCatching { ProxyChain.open(listOf(ProxyHop(ProxyType.HTTP, "127.0.0.1", p1.port)), "provider.example", 80) }.exceptionOrNull()
         assertTrue(wrongHttp?.message.orEmpty(), wrongHttp?.message.orEmpty().contains("Art HTTP richtig?"))
+    }
+
+    /** Der Server hinter der Kette lehnt ab: Im Player hieß es „Proxy 2 …“, und der Nutzer suchte den Fehler bei den Proxys. */
+    @Test
+    fun aRefusingServerIsNotBlamedOnTheProxies() {
+        val p2 = FakeProxy(ProxyType.SOCKS5, null, null, emptyMap(), deny = setOf("provider.example"), refusal = 5).closeLater()
+        val p1 = FakeProxy(ProxyType.HTTP, null, null, mapOf("proxy2.example" to p2.port)).closeLater()
+        val second = ProxyHop(ProxyType.SOCKS5, "proxy2.example", 1080)
+        val refused = runCatching { ProxyChain.open(listOf(ProxyHop(ProxyType.HTTP, "127.0.0.1", p1.port), second), "provider.example", 80) }.exceptionOrNull() as ProxyChain.ChainException
+        assertTrue(refused.message!!, refused.beyond && refused.byTarget)
+        AppProxy.configure(ProxyConfig(ProxyMode.ALL, ProxyType.HTTP, "127.0.0.1", p1.port, route = ProxyRoute.CHAIN, second = second), emptySet())
+        fun call() = runCatching { client().newCall(Request.Builder().url("https://provider.example/").build()).execute().close() }
+        // Nur ein Versuch, ob es dort HTTPS gibt: gar keine Meldung.
+        AppProxy.trying("provider.example", 443) { trial ->
+            assertTrue(call().isFailure)
+            assertFalse("Der Weg bis zum Server ging", trial.wayBroken)
+        }
+        assertNull(AppProxy.lastFailure?.message)
+        assertTrue(call().isFailure)
+        assertNull("Der Player nennt den Proxy nicht", AppProxy.recentFailure())
+        assertTrue(AppProxy.lastFailure!!.message, AppProxy.lastFailure!!.message.endsWith("lehnt die Verbindung ab"))
+        // Erreicht Proxy 1 den zweiten nicht, liegt es an den Proxys, und der Versuch sagt nichts über den Server.
+        p2.close()
+        AppProxy.trying("provider.example", 443) { trial ->
+            assertTrue(call().isFailure)
+            assertTrue("Der Weg war gestört", trial.wayBroken)
+        }
+        assertTrue(call().isFailure)
+        assertNotNull(AppProxy.recentFailure())
+    }
+
+    /** Das VPN ist weg: Der Eingang sagt richtig ab, statt nur aufzulegen. Den Grund hat schon die Sperre genannt, nicht „Proxy nicht erreichbar“. */
+    @Test
+    fun relayAnswersWhenTheVpnIsGone() {
+        val blamed = Collections.synchronizedList(ArrayList<String>())
+        val relay = ProxyChain.Relay({ listOf(ProxyHop(ProxyType.SOCKS5, "203.0.113.5", 1080)) }, { target, e -> blamed += "$target ${e.message}" }).closeLater()
+        AppProxy.gate = object : AppProxy.Gate {
+            override val required = true
+            override val problem = "Kein VPN"
+            override fun isUp() = false
+            override fun awaitUp(timeoutMs: Long) = false
+            override fun covers(local: InetAddress?) = false
+            override fun source(target: InetAddress): InetAddress? = null
+        }
+        try {
+            val error = runCatching { Socket(relay.proxy).use { it.connect(InetSocketAddress.createUnresolved("provider.example", 80), 5_000) } }.exceptionOrNull()
+            assertEquals("SOCKS: Host unreachable", error?.message)
+            assertEquals("Kein VPN", AppProxy.lastFailure?.message)
+            assertTrue("$blamed", blamed.isEmpty())
+        } finally {
+            AppProxy.gate = null
+        }
     }
 
     @Test
@@ -380,6 +432,140 @@ class ProxyChainTest {
         assertNull(AppProxy.recentFailure())
     }
 
+    /**
+     * Mit der Proxy-Art „HTTPS“ hieß es „der Anbieter kann kein HTTPS“, obwohl nur der Proxy nichts durchließ (Fotos vom 26.12.). Jede Art, auf die
+     * ein Proxy nicht passen kann: Dem Anbieter wird nur zugeschrieben, was an ihm liegt.
+     */
+    @Test
+    fun aProxyThatDoesNotFitIsNotBlamedOnTheProvider() {
+        val store = ProviderTlsTest.certificate("localhost")
+        trust(store)
+        fun raw(tls: javax.net.ssl.SSLContext?, answer: (Socket) -> Unit): Int {
+            val server = tls?.serverSocketFactory?.createServerSocket(0, 16, InetAddress.getLoopbackAddress()) ?: ServerSocket(0, 16, InetAddress.getLoopbackAddress())
+            closing += server
+            thread(isDaemon = true) { while (!server.isClosed) { val c = runCatching { server.accept() }.getOrNull() ?: break; thread(isDaemon = true) { runCatching { answer(c) } } } }
+            return server.localPort
+        }
+        // Der Anbieter: ein gewöhnlicher Webserver, der auf jedem Port nur HTTP spricht.
+        val names = mapOf("provider.example" to raw(null) {
+            if (it.getInputStream().read() >= 0) it.getOutputStream().write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n".toByteArray())
+            it.close()
+        })
+        fun https(user: String = "anna", password: String = "geheim", deny: Set<String> = emptySet()) =
+            FakeProxy(ProxyType.HTTPS, user, password, names, deny, tls = ProviderTlsTest.serving(store)).closeLater().port
+        class Case(val name: String, val port: Int, val state: ProviderTls.State, val detail: String)
+        val nothing = ProviderTls.State.UNREACHABLE
+        val cases = listOf(
+            Case("SOCKS5-Proxy, trennt", FakeProxy(ProxyType.SOCKS5, "anna", "geheim", names).closeLater().port, nothing, "Proxy 1"),
+            Case("spricht kein TLS, schweigt", raw(null) { Thread.sleep(20_000) }, nothing, "antwortet nicht auf HTTPS"),
+            Case("HTTP-Proxy ohne TLS", raw(null) { it.getOutputStream().write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n".toByteArray()); it.close() }, nothing, "keine gesicherte Verbindung"),
+            Case("falsche Anmeldung", https(password = "anders"), nothing, "Anmeldung"),
+            Case("sperrt den Anbieter ganz", https(deny = setOf("provider.example")), nothing, "lässt keinen Tunnel"),
+            Case("sagt Ja und trennt", raw(ProviderTlsTest.serving(store)) { readHead(it.getInputStream()); it.getOutputStream().write("HTTP/1.1 200 OK\r\n\r\n".toByteArray()); it.close() }, nothing, "trennt jede Verbindung"),
+            Case("sperrt nur die HTTPS-Ports", https(deny = setOf("provider.example:443", "provider.example:8443")), ProviderTls.State.BLOCKED, "Proxy"),
+            // Hier liegt es wirklich am Anbieter: Er ist da, auf den üblichen Ports spricht er nur kein TLS.
+            Case("lässt alles durch", https(), ProviderTls.State.PLAIN, "spricht kein HTTPS"),
+        )
+        try {
+            // Nebeneinander geht nicht: Es gibt nur einen Proxy.
+            for (case in cases) {
+                AppProxy.configure(ProxyConfig(ProxyMode.ALL, ProxyType.HTTPS, "localhost", case.port, "anna", "geheim"), emptySet())
+                learning()
+                val status = ProviderTls.recheck("http://provider.example:8080/get.php")
+                assertEquals("${case.name}: $status", case.state, status.state)
+                assertTrue("${case.name}: $status", case.detail in status.detail)
+                assertFalse("Server im Klartext: $status", "provider.example" in status.toString())
+                // Der Versuch ist keine Störung, die im Player oder im Bericht stehen dürfte.
+                assertNull(case.name, AppProxy.lastFailure)
+            }
+            // Zurück auf einen Proxy, der passt: Vom vorigen Nein bleibt nichts.
+            val blocked = https(deny = setOf("provider.example:443", "provider.example:8443"))
+            AppProxy.configure(ProxyConfig(ProxyMode.ALL, ProxyType.HTTPS, "localhost", blocked, "anna", "geheim"), emptySet())
+            val memory = learning()
+            ProviderTls.learn("http://provider.example:8080/get.php")
+            assertEquals(ProviderTls.State.BLOCKED, ProviderTls.state("http://provider.example:8080/get.php"))
+            val before = HashMap(memory)
+            val fits = FakeProxy(ProxyType.SOCKS5, "anna", "geheim", names).closeLater()
+            val next = ProxyConfig(ProxyMode.ALL, ProxyType.SOCKS5, "localhost", fits.port, "anna", "geheim")
+            AppProxy.configure(next, emptySet())
+            assertEquals(ProviderTls.State.UNKNOWN, ProviderTls.state("http://provider.example:8080/get.php"))
+            assertFalse("$memory", memory.values.any { it.startsWith("nein") })
+            // Auch wenn die App dazwischen beendet war: Das Gemerkte gehört zum alten Proxy.
+            ProviderTls.forget()
+            memory.clear()
+            memory.putAll(before)
+            learning(memory)
+            assertEquals(ProviderTls.State.UNKNOWN, ProviderTls.state("http://provider.example:8080/get.php"))
+        } finally {
+            ProviderTls.forget()
+        }
+    }
+
+    /** Falsche Art eingestellt: „Proxy testen“ sagt gleich, welche der Proxy auf diesem Port versteht. Das Passwort sieht er dabei nicht. */
+    @Test
+    fun theCheckNamesTheTypeThatFits() {
+        val store = ProviderTlsTest.certificate("localhost")
+        trust(store)
+        val proxies = listOf(
+            FakeProxy(ProxyType.SOCKS5, "anna", "geheim", emptyMap()),
+            FakeProxy(ProxyType.HTTP, "anna", "geheim", emptyMap()),
+            FakeProxy(ProxyType.HTTPS, "anna", "geheim", emptyMap(), tls = ProviderTlsTest.serving(store)),
+        ).map { it.closeLater() }
+        AppProxy.configure(ProxyConfig(), emptySet())
+        for (proxy in proxies) {
+            val hop = ProxyHop(ProxyType.HTTP, "localhost", proxy.port, "anna", "geheim", "Proxy 1")
+            assertEquals(listOf(proxy.type), ProxyChain.kinds(listOf(hop), 1_000))
+            // Auch als zweites Glied einer Kette: Gefragt wird durch den ersten.
+            val first = FakeProxy(ProxyType.SOCKS5, null, null, emptyMap()).closeLater()
+            assertEquals(listOf(proxy.type), ProxyChain.kinds(listOf(ProxyHop(ProxyType.SOCKS5, "localhost", first.port), hop), 1_000))
+        }
+        val wrong = ProxyConfig(ProxyMode.ALL, ProxyType.HTTP, "localhost", proxies[0].port, "anna", "geheim")
+        val result = kotlinx.coroutines.runBlocking { ProxyCheck.run(client(), wrong, askDirect = false) }
+        assertTrue("${result.error}", result.error!!.endsWith("Auf diesem Port versteht er SOCKS5: Stelle die Art darauf um"))
+    }
+
+    /** Wie beim Start der App, mit einem Gedächtnis, das man ansehen kann. */
+    private fun learning(memory: MutableMap<String, String> = java.util.concurrent.ConcurrentHashMap()): MutableMap<String, String> {
+        ProviderTls.start(with(ProviderTls) { client().newBuilder().withProviderTls().build() }, object : ProviderTls.Memory {
+            override fun all() = HashMap(memory)
+            override fun put(key: String, value: String?) { if (value == null) memory.remove(key) else memory[key] = value }
+        })
+        return memory
+    }
+
+    /**
+     * „Nur verschlüsselt“ mit einem Proxy der Art „HTTPS“: Der schützt nur, was wirklich über ihn läuft. Gehen die Videos am Proxy vorbei, darf
+     * davon nichts lesbar hinaus – bis 0.75.0 galt der ganze Weg als verschlüsselt.
+     */
+    @Test
+    fun onlyWhatRunsThroughTheEncryptedProxyCountsAsEncrypted() {
+        val store = ProviderTlsTest.certificate("localhost")
+        trust(store)
+        val site = Target().closeLater()
+        val proxy = FakeProxy(ProxyType.HTTPS, null, null, mapOf("provider.example" to site.port), tls = ProviderTlsTest.serving(store)).closeLater()
+        val config = ProxyConfig(ProxyMode.ALL, ProxyType.HTTPS, "localhost", proxy.port)
+        val local = object : okhttp3.Dns { override fun lookup(hostname: String) = listOf(InetAddress.getByAddress(hostname, byteArrayOf(127, 0, 0, 1))) }
+        fun video(url: String, direct: Boolean) = runCatching {
+            with(ProviderTls) { client().newBuilder().dns(local).withProviderTls().build() }.let { if (direct) it.newBuilder().proxy(Proxy.NO_PROXY).build() else it }
+                .newCall(Request.Builder().url(url).build()).execute().use { it.body.string() }
+        }
+        try {
+            ProviderTls.onlyEncrypted = true
+            AppProxy.configure(config, emptySet())
+            assertEquals("stream", video("http://provider.example/live/a/b/1.ts", direct = false).getOrThrow())
+            // Die Videos laufen direkt: weder nach der Einstellung noch, wenn die Einstellung nichts davon weiß.
+            for (streams in listOf(false, true)) {
+                AppProxy.configure(config.copy(streams = streams), emptySet())
+                val error = video("http://provider.example:${site.port}/live/a/b/1.ts", direct = true).exceptionOrNull()
+                assertTrue("$error", "Nur verschlüsselt" in error?.message.orEmpty())
+            }
+            assertEquals("lesbar gesendet", 1, site.requests.size)
+        } finally {
+            ProviderTls.onlyEncrypted = false
+            ProviderTls.forget()
+        }
+    }
+
     /** Wer sich nur als der Proxy ausgibt (anderer Name oder fremdes Zertifikat), bekommt die Anmeldung nicht zu sehen. */
     @Test
     fun httpsProxyNeedsItsOwnCertificate() {
@@ -463,7 +649,12 @@ class ProxyChainTest {
                     val c = runCatching { server.accept() }.getOrNull() ?: break
                     thread(isDaemon = true) {
                         c.use {
-                            val head = readHead(c.getInputStream())
+                            val input = java.io.PushbackInputStream(c.getInputStream())
+                            val start = input.read()
+                            // HTTPS (die App fragt im Hintergrund danach) kann er nicht: auflegen.
+                            if (start < 0 || start == 0x16) return@use
+                            input.unread(start)
+                            val head = readHead(input)
                             requests += head.lineSequence().first()
                             c.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray() + body)
                         }
@@ -484,8 +675,11 @@ class ProxyChainTest {
         val user: String?,
         val password: String?,
         val names: Map<String, Int>,
+        /** Gesperrte Ziele: „Name“ oder „Name:Port“. */
         val deny: Set<String> = emptySet(),
         tls: javax.net.ssl.SSLContext? = null,
+        /** Absage bei SOCKS5: 2 = gesperrt, 5 = der Server lehnt ab. */
+        val refusal: Int = 2,
     ) : AutoCloseable {
         private val server = tls?.serverSocketFactory?.createServerSocket(0, 16, InetAddress.getLoopbackAddress()) ?: ServerSocket(0, 16, InetAddress.getLoopbackAddress())
         val port: Int get() = server.localPort
@@ -501,7 +695,7 @@ class ProxyChainTest {
         }
 
         private fun connect(host: String, port: Int): Socket? {
-            if (host in deny) return null
+            if (host in deny || "$host:$port" in deny) return null
             return runCatching { Socket(Proxy.NO_PROXY).apply { connect(InetSocketAddress(InetAddress.getLoopbackAddress(), names[host] ?: port), 2_000) } }.getOrNull()
         }
 
@@ -510,7 +704,10 @@ class ProxyChainTest {
             val lines = head.lines()
             val parts = lines.first().split(' ')
             val out = c.getOutputStream()
-            if (parts.getOrNull(0) != "CONNECT") return c.close()
+            if (parts.getOrNull(0) != "CONNECT") {
+                out.write("HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\r\n".toByteArray())
+                return c.close()
+            }
             val expected = user?.let { okhttp3.Credentials.basic(it, password.orEmpty()) }
             val auth = lines.firstOrNull { it.startsWith("Proxy-Authorization:", ignoreCase = true) }?.substringAfter(':')?.trim()
             if (expected != null && auth != expected) {
@@ -557,7 +754,7 @@ class ProxyChainTest {
             targets += "$host:$port"
             val upstream = connect(host, port)
             if (upstream == null) {
-                out.write(byteArrayOf(5, 2, 0, 1, 0, 0, 0, 0, 0, 0))
+                out.write(byteArrayOf(5, refusal.toByte(), 0, 1, 0, 0, 0, 0, 0, 0))
                 return c.close()
             }
             out.write(byteArrayOf(5, 0, 0, 1, 127, 0, 0, 1, 0, 0))

@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPlacement
+import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.WindowState
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
@@ -87,11 +88,24 @@ import de.ayutv.desktop.ui.Type
 import java.awt.event.WindowEvent
 import java.awt.event.WindowFocusListener
 
+/** Fenster beim Öffnen: 1280 × 780, höchstens aber der freie Platz ohne Taskleiste (bei 150 % Anzeigegröße ragte es unten hinaus). */
+internal fun startSize(): DpSize {
+    val free = java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
+    return DpSize(minOf(1280, free.width).dp, minOf(780, free.height).dp)
+}
+
 fun main(args: Array<String>) {
     if (args.firstOrNull() == "--selftest") return SelfTest.run(args.getOrNull(1))
     if (args.firstOrNull() == "--tour") return Tour.run(args.getOrNull(1))
     // Schlüssel zuerst: Alles, was die App liest und schreibt, ist verschlüsselt.
-    de.ayutv.desktop.data.WindowsVault.install(Store.defaultDir())
+    try {
+        de.ayutv.desktop.data.WindowsVault.install(Store.defaultDir())
+    } catch (e: de.ayutv.desktop.data.WindowsVault.Unavailable) {
+        javax.swing.JOptionPane.showMessageDialog(
+            null, "DnA-TV kann deine Daten gerade nicht öffnen. Verloren ist nichts.\n\n${e.message}", "DnA-TV", javax.swing.JOptionPane.ERROR_MESSAGE,
+        )
+        return
+    }
     Log.init(Store.defaultDir())
     val store = Store(Store.defaultDir())
     de.ayutv.DispatcherNudge.start { 2_000 }
@@ -104,7 +118,7 @@ fun main(args: Array<String>) {
     val input = RemoteInput().also { it.start() }
     application {
         val window = rememberWindowState(
-            size = DpSize(1280.dp, 780.dp),
+            size = startSize(), position = WindowPosition(Alignment.Center),
             // TV-Modus (oder Start mit --tv aus dem Autostart): immer im Vollbild.
             placement = if (store.user.value.fullscreen || store.user.value.tvMode || "--tv" in args) WindowPlacement.Fullscreen else WindowPlacement.Floating,
         )

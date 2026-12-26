@@ -136,6 +136,18 @@ class SealedFiles(val seal: Seal) {
         file.inputStream().use { input -> ByteArray(64).let { head -> Seal.isSealed(head.copyOf(input.read(head).coerceAtLeast(0))) } }
     }.getOrDefault(false)
 
+    /**
+     * Mit einem Schlüssel verschlüsselt, den es nicht mehr gibt (oder zerstört)? Dann kann sie nie wieder jemand lesen: löschen.
+     * true, wenn es so war.
+     */
+    fun dropIfLost(file: File): Boolean = synchronized(lock(file)) {
+        // Erst nur den Anfang ansehen: Aufnahmen sind viele Gigabyte groß.
+        if (!isSealed(file)) return false
+        // Lässt sich der Speicher gerade nicht lesen, sagt das nichts über den Inhalt.
+        val raw = runCatching { file.readBytes() }.getOrNull() ?: return false
+        seal.open(file.name, raw) == null && file.delete()
+    }
+
     /** Datei einer älteren Version (noch lesbar) nachträglich verschlüsseln. true, wenn etwas zu tun war. */
     fun protect(file: File): Boolean = synchronized(lock(file)) {
         val raw = runCatching { if (file.isFile) file.readBytes() else null }.getOrNull() ?: return false
@@ -250,6 +262,9 @@ object SealedStore {
 fun File.readSealed(): String = SealedStore.files.readText(this) ?: throw IOException("$name nicht lesbar")
 
 fun File.readSealedLines(): List<String> = readSealed().lines().let { if (it.lastOrNull()?.isEmpty() == true) it.dropLast(1) else it }
+
+/** Zeilen einer eigenen Datei, die auch fehlen oder unlesbar sein darf: Dann sind es keine, und sie wird neu geschrieben. */
+fun File.sealedLines(): List<String> = runCatching { readSealedLines() }.getOrDefault(emptyList())
 
 /** Verschlüsselt speichern (unteilbar, siehe [SealedFiles]). */
 fun File.writeSealed(text: String, sync: Boolean = true) = SealedStore.files.write(this, text, sync)

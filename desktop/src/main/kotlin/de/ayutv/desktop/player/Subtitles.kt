@@ -50,7 +50,8 @@ class Subtitles(private val http: OkHttpClient, private val dir: File) {
         withContext(Dispatchers.IO) {
             dir.mkdirs()
             val cached = File(dir, "${de.ayutv.data.security.SealedStore.files.hiddenName(safe(key))}.$language${if (variant > 0) ".$variant" else ""}.srt")
-            if (cached.isFile && cached.length() > 0) return@withContext Found(cached, "gespeichert")
+            // Fehlt sie oder ist sie nicht mehr zu lesen: neu suchen.
+            if (!de.ayutv.data.security.SealedStore.files.readText(cached).isNullOrBlank()) return@withContext Found(cached, "gespeichert")
             if (account.apiKey.isBlank()) throw IOException("Kein OpenSubtitles-Schlüssel. Bitte unter Einstellungen eintragen oder die Sicherung vom Fire TV übernehmen.")
 
             progress("Suche Untertitel bei OpenSubtitles …")

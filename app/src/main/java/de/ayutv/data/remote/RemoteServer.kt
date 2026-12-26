@@ -1,5 +1,6 @@
 package de.ayutv.data.remote
 
+import de.ayutv.data.net.HomeNetwork
 import de.ayutv.data.security.securePrefs
 import android.content.Context
 import android.content.Intent
@@ -26,9 +27,7 @@ import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
 import java.io.IOException
 import java.io.InputStream
-import java.net.Inet4Address
 import java.net.InetAddress
-import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
@@ -78,7 +77,7 @@ class RemoteServer(private val context: Context, private val container: AppConta
         newScope.launch {
             // Nach dem Einschalten ist das WLAN oft noch nicht da: warten statt aufgeben.
             while (true) {
-                val ip = localAddress()
+                val ip = HomeNetwork.address()
                 // Port noch belegt (App eben erst neu gestartet): ebenfalls gleich noch einmal, nicht bis zum Neustart aufgeben.
                 val server = ip?.let {
                     runCatching { ServerSocket(PORT, 8, InetAddress.getByName(it)) }.onFailure { e -> Log.w(TAG, "Port $PORT belegt", e) }.getOrNull()
@@ -97,7 +96,7 @@ class RemoteServer(private val context: Context, private val container: AppConta
                 announce()
                 // Neue Adresse vom Router (WLAN kurz weg): Der alte Anschluss hört dann auf niemanden mehr – neu öffnen.
                 val guard = launch {
-                    while (localAddress().let { it == null || it == ip }) delay(30_000)
+                    while (HomeNetwork.address().let { it == null || it == ip }) delay(30_000)
                     runCatching { server.close() }
                 }
                 serve(server)
@@ -340,14 +339,6 @@ class RemoteServer(private val context: Context, private val container: AppConta
     }.toMap()
 
     private fun jsonEscape(s: String) = s.replace("\\", "\\\\").replace("\"", "\\\"")
-
-    private fun localAddress(): String? = runCatching {
-        NetworkInterface.getNetworkInterfaces().toList()
-            .filter { it.isUp && !it.isLoopback }
-            .flatMap { it.inetAddresses.toList() }
-            .filterIsInstance<Inet4Address>()
-            .firstOrNull { it.isSiteLocalAddress }?.hostAddress
-    }.getOrNull()
 
     companion object {
         private const val TAG = "RemoteServer"

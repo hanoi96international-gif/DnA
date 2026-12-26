@@ -1,11 +1,14 @@
 package de.ayutv.ui.components
 
 import androidx.compose.foundation.focusGroup
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import kotlinx.coroutines.delay
 
 /**
@@ -22,6 +25,16 @@ fun Modifier.keepVerticalFocus(): Modifier = this
     }
     // Eigene Gruppe außen herum, damit ein focusRestorer innen sein eigenes onExit behält.
     .focusGroup()
+
+/**
+ * In diese Liste hinein: zum zuletzt gewählten Eintrag, sonst zum ersten oben. Ohne Angabe nimmt Compose den, der zufällig auf der
+ * Höhe des vorigen Knopfes liegt – von der achten Gruppe aus also einen Sender mitten in der Liste.
+ */
+@Composable
+fun Modifier.entersAtTop(): Modifier {
+    val list = remember { FocusRequester() }
+    return this.restoresFocus(list).focusRequester(list)
+}
 
 /**
  * Fokus auf dieses Element setzen; true nur, wenn er danach wirklich dort liegt. `requestFocus()` meldet ein Ziel, das

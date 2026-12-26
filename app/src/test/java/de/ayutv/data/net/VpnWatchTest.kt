@@ -10,7 +10,7 @@ import java.net.Socket
 
 /** Sperre ohne VPN: wie lange gewartet wird, und dass wirklich nichts daran vorbeigeht. */
 class VpnWatchTest {
-    private class Gate(override val required: Boolean, val up: Boolean, val own: String?) : AppProxy.Gate {
+    private class Gate(override val required: Boolean, val up: Boolean, val own: String?, override val holds: Boolean = required) : AppProxy.Gate {
         override fun isUp() = up
         override fun awaitUp(timeoutMs: Long) = up
         override fun covers(local: InetAddress?) = own != null && local?.hostAddress == own
@@ -151,6 +151,24 @@ class VpnWatchTest {
             )
             val shown = AppProxy.recentFailure()!!
             assertTrue(shown, shown.startsWith("Proxy 1 nicht erreichbar") && listOf("anbieter-a", "anbieter-b", "203.0", "198.51").none { it in shown })
+        } finally {
+            AppProxy.configure(ProxyConfig(), emptySet())
+        }
+    }
+
+    /** Die ersten Sekunden mit einem VPN, das die App noch nicht kennt: Pflicht ist es noch nicht, aber was hinausgeht, bleibt darin. */
+    @Test fun theFirstSecondsStayInsideANewVpn() {
+        fun connect(vararg address: Int) = runCatching {
+            AppProxy.sockets.createSocket().use { it.connect(java.net.InetSocketAddress(InetAddress.getByAddress(ByteArray(address.size) { i -> address[i].toByte() }), 9), 1_000) }
+        }.exceptionOrNull()
+        AppProxy.gate = Gate(required = false, up = true, own = "10.9.0.2", holds = true)
+        assertEquals("Das VPN führt nicht zu dieser Adresse", connect(0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)?.message)
+        // Die Adresse des VPN gibt es hier nicht: Dieser Versuch scheitert, gesperrt ist danach nichts.
+        assertTrue(connect(203, 0, 113, 50) is IOException)
+        assertTrue(AppProxy.gateOpen() && !AppProxy.stoppedByGate("http://203.0.113.50/"))
+        try {
+            AppProxy.configure(ProxyConfig(mode = ProxyMode.ALL, type = ProxyType.SOCKS5, host = "203.0.113.51", port = 1080), emptySet())
+            assertTrue("auch zum Proxy", ProxyChain.relayAt(AppProxy.selector.select(java.net.URI("http://anbieter.example/1")).single().address()) != null)
         } finally {
             AppProxy.configure(ProxyConfig(), emptySet())
         }

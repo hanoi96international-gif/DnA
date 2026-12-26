@@ -266,16 +266,20 @@ object LocalLink {
     class Devices(private val load: () -> String, private val store: (String) -> Unit) {
         private fun all(): List<List<String>> = load().lines().map { it.split('\t') }.filter { it.size == 3 }
 
-        val names: List<String> get() = all().map { it[2] }
+        val names: List<String> get() = all().groupingBy { it[2] }.eachCount().map { (name, n) -> if (n > 1) "$name ($n×)" else name }
 
         fun secret(id: String): ByteArray? = all().firstOrNull { it[0] == id }?.let { decode(it[1]) }
 
-        /** Neues Gerät; liefert „Kennung Schlüssel“ für die Antwort. Eines gleichen Namens wird ersetzt. */
+        /**
+         * Neues Gerät; liefert „Kennung Schlüssel“ für die Antwort. Von gleichen Namens bleiben die [SAME] neuesten: Es kann dasselbe
+         * sein, neu gekoppelt, oder das zweite Handy desselben Modells im Haus (sonst trennten sich beide abwechselnd).
+         */
         @Synchronized fun add(name: String): String {
             val id = "d" + encode(ByteArray(9).also(random::nextBytes))
             val key = encode(ByteArray(32).also(random::nextBytes))
             val label = name.filter { it >= ' ' }.take(60).ifEmpty { "Gerät" }
-            store((all().filter { it[2] != label } + listOf(listOf(id, key, label))).takeLast(MAX).joinToString("\n") { it.joinToString("\t") })
+            val (same, others) = all().partition { it[2] == label }
+            store((others + same.takeLast(SAME - 1) + listOf(listOf(id, key, label))).takeLast(MAX).joinToString("\n") { it.joinToString("\t") })
             return "$id $key"
         }
 
@@ -283,6 +287,7 @@ object LocalLink {
 
         companion object {
             private const val MAX = 12
+            private const val SAME = 3
 
             /** Antwort von [add] auf der Seite des Geräts: Kennung und Schlüssel. */
             fun parse(text: String): Pair<String, ByteArray>? =

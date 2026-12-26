@@ -56,8 +56,7 @@ class XtreamClient(
     private fun <T> get(url: String, read: (InputStream) -> T): T {
         http.newCall(Request.Builder().url(url).build()).execute().use { response ->
             if (!response.isSuccessful) throw IOException("Server antwortet mit HTTP ${response.code}")
-            val body = response.body ?: throw IOException("Leere Antwort vom Server")
-            return body.byteStream().use(read)
+            return response.body.byteStream().use(read)
         }
     }
 

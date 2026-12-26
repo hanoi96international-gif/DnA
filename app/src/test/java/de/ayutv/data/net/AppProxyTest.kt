@@ -39,9 +39,10 @@ class AppProxyTest {
 
     @Test
     fun homeNetworkNeverProxied() {
-        listOf("192.168.1.20", "10.0.0.5", "172.20.1.1", "127.0.0.1", "localhost", "firetv.local", "nas.fritz.box", "::1")
+        listOf("192.168.1.20", "10.0.0.5", "172.20.1.1", "127.0.0.1", "localhost", "firetv.local", "nas.fritz.box", "::1", "fritz.box", "nas", "[fd00::1]", "geraet.internal")
             .forEach { assertTrue(it, AppProxy.isLocal(it)) }
-        listOf("8.8.8.8", "172.32.0.1", "example.com", "1.2.3.4").forEach { assertFalse(it, AppProxy.isLocal(it)) }
+        // Eine Zahl ohne Punkt ist keine Adresse im Heimnetz, sondern eine anders geschriebene im Internet.
+        listOf("8.8.8.8", "172.32.0.1", "example.com", "1.2.3.4", "", "134744072", "0x08080808", "line.anbieter.box", "2001:db8::1").forEach { assertFalse(it, AppProxy.isLocal(it)) }
         AppProxy.configure(ProxyConfig(ProxyMode.ALL, host = "proxy.example", port = 8080), emptySet())
         assertFalse(AppProxy.proxies("192.168.178.30"))
         assertTrue(AppProxy.proxies("provider.example"))
@@ -150,6 +151,14 @@ class AppProxyTest {
             }
             for (message in listOf("timeout", "Read timed out")) assertFalse(message, "nicht erreichbar" in tell(message))
             assertTrue("nicht erreichbar" in tell("Connect timed out"))
+            // Antworten des Proxys über das Ziel: Er ist also da.
+            fun answered(message: String): AppProxy.Failure {
+                AppProxy.selector.connectFailed(java.net.URI("http://provider.example/"), java.net.InetSocketAddress("127.0.0.1", server.localPort), java.net.SocketException(message))
+                return AppProxy.lastFailure!!
+            }
+            for (message in listOf("SOCKS: Connection refused", "SOCKS: TTL expired")) assertTrue(message, answered(message).let { !it.byProxy && "(Proxy 1 ist erreichbar)" in it.message })
+            assertTrue(answered("SOCKS: Host unreachable").message.matches(Regex("Proxy 1 erreicht .+ nicht")))
+            assertEquals("Proxy 1 lehnt die Anmeldung ab (Benutzer oder Passwort falsch)", answered("SOCKS : authentication failed").message)
         }
         // Proxy wirklich weg: das wird weiter gesagt.
         val port = ServerSocket(0).use { it.localPort }

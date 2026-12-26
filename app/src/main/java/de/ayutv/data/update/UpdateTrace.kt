@@ -37,18 +37,32 @@ object UpdateTrace {
     }
 
     /** Android meldet: Diese Fassung wurde eben installiert. */
-    fun replaced(context: Context, now: Long = System.currentTimeMillis()) {
-        val prefs = prefs(context)
-        // Nicht von der App angestoßen (Downloader, Kabel): Der Zeitpunkt zählt trotzdem.
-        val edit = if (prefs.getLong(ASKED, 0L) > 0 && prefs.getLong(REPLACED, 0L) == 0L) prefs.edit() else prefs.edit().clear()
-        edit.putString(TO, BuildConfig.VERSION_NAME).putLong(REPLACED, now).commit()
-    }
+    fun replaced(context: Context) = noteInstalled(context)
 
     /** Die App ist zu sehen. */
     fun opened(context: Context, now: Long = System.currentTimeMillis()) {
+        noteInstalled(context)
         val prefs = prefs(context)
         if (prefs.getLong(REPLACED, 0L) > 0 && prefs.getLong(OPENED, 0L) == 0L) prefs.edit().putLong(OPENED, now).apply()
     }
+
+    /**
+     * Wann diese Fassung wirklich installiert wurde, sagt Android selbst. Seine Meldung darüber kommt oft viel später, auf dem Stick auch
+     * erst, nachdem die App schon wieder offen war: Dann stand hier der Zeitpunkt der Meldung, und das Öffnen fehlte ganz (Bericht 26.12.).
+     */
+    private fun noteInstalled(context: Context) {
+        val info = runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull() ?: return
+        val prefs = prefs(context)
+        val known = prefs.getLong(REPLACED, 0L)
+        if (!isNewInstall(info.firstInstallTime, info.lastUpdateTime, known, prefs.getString(TO, null) == BuildConfig.VERSION_NAME)) return
+        // Nicht von der App angestoßen (Downloader, Kabel): Der Zeitpunkt zählt trotzdem.
+        val edit = if (prefs.getLong(ASKED, 0L) in 1..info.lastUpdateTime && known == 0L) prefs.edit() else prefs.edit().clear()
+        edit.putString(TO, BuildConfig.VERSION_NAME).putLong(REPLACED, info.lastUpdateTime).commit()
+    }
+
+    /** Eine Installation, die hier noch nicht steht? [sameVersion]: Eingetragen ist schon diese Fassung ([known], bis 0.75.0 zu spät). */
+    internal fun isNewInstall(first: Long, last: Long, known: Long, sameVersion: Boolean): Boolean =
+        last > first && (known == 0L || known < last || !sameVersion)
 
     /** Für den Kurzbericht; null = seit der Installation kein Update. */
     fun text(context: Context): String? {

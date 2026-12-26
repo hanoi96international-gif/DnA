@@ -22,12 +22,11 @@ import java.util.concurrent.TimeUnit
  * mitliest, sieht so nicht mehr, welche Server (IPTV-Anbieter, Untertitel, TV-Guide) DnA-TV anspricht.
  *
  * Gefragt wird direkt über die IP-Adresse des Dienstes (kein Henne-Ei-Problem). Antwortet keiner (gesperrt, kein
- * Internet), gilt wie bisher die normale Namensauflösung – es geht nie schlechter als vorher (danach 5 Minuten lang
- * gleich normal, damit nicht jeder Name erneut wartet). Ist ein VPN verlangt, geht auch sie nur hindurch
- * ([TunnelDns]). Abgelaufene Einträge gelten sofort weiter und werden im
- * Hintergrund erneuert, damit Umschalten nie auf eine Abfrage wartet. Namen im Heimnetz
- * (ohne Punkt, .local, .lan, .box, .home, .internal) fragt DnA-TV wie bisher beim Router. Ergebnisse werden so lange
- * gemerkt, wie der Dienst es erlaubt (höchstens eine Stunde).
+ * Internet), gilt wie bisher die normale Namensauflösung – es geht nie schlechter als vorher (danach höchstens 5 Minuten lang
+ * gleich normal, damit nicht jeder Name erneut wartet; im Hintergrund sieht die App nach, ob es wieder geht). Ist ein VPN
+ * verlangt, geht auch sie nur hindurch ([TunnelDns]). Abgelaufene Einträge gelten sofort weiter und werden im
+ * Hintergrund erneuert, damit Umschalten nie auf eine Abfrage wartet. Namen im Heimnetz ([AppProxy.isHomeName]) fragt
+ * DnA-TV wie bisher beim Router. Ergebnisse werden so lange gemerkt, wie der Dienst es erlaubt (höchstens eine Stunde).
  */
 object SecureDns : Dns {
     /** Einstellung „Verschlüsselte Namensauflösung“ (Standard: an). */
@@ -43,7 +42,8 @@ object SecureDns : Dns {
     @Volatile var lastPath: String = "–"
         private set
 
-    private val resolvers = listOf(
+    /** Für Tests austauschbar. */
+    @Volatile internal var resolvers = listOf(
         "https://1.1.1.1/dns-query",
         "https://8.8.8.8/resolve",
         "https://1.0.0.1/dns-query",
@@ -68,6 +68,8 @@ object SecureDns : Dns {
 
     /** Bis wann die verschlüsselte Abfrage übersprungen wird, weil zuletzt kein Dienst antwortete. */
     @Volatile private var downUntil = 0L
+    /** Wann frühestens wieder nachgesehen wird, ob einer antwortet. */
+    @Volatile private var checkAt = 0L
     private val refreshing = ConcurrentHashMap.newKeySet<String>()
     private val refresher by lazy {
         java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "SecureDns").apply { isDaemon = true } }
@@ -83,16 +85,18 @@ object SecureDns : Dns {
         // Abgelaufen, aber noch frisch genug: sofort die bekannte Adresse nehmen und im Hintergrund neu fragen.
         // So kostet das Umschalten nie eine Abfrage (Sender, Logos, TV-Guide).
         if (cached != null && now - cached.until < STALE_MS) {
-            if (refreshing.add(hostname)) refresher.execute {
-                try { runCatching { resolve(hostname) } } finally { refreshing.remove(hostname) }
-            }
+            later(hostname) { resolve(hostname) }
             return cached.addresses
         }
         return resolve(hostname) ?: Dns.SYSTEM.lookup(hostname)
     }
 
+    private fun later(hostname: String, ask: () -> Unit) {
+        if (refreshing.add(hostname)) refresher.execute { try { runCatching(ask) } finally { refreshing.remove(hostname) } }
+    }
+
     /** Darf nur durch das VPN gefragt werden? */
-    private fun inside(hostname: String) = hostname != allowed && AppProxy.gate?.required == true
+    private fun inside(hostname: String) = hostname != allowed && AppProxy.gate?.holds == true
 
     /** Abfragen und merken; null = das Gerät fragen (nie, wenn ein VPN verlangt ist). */
     private fun resolve(hostname: String): List<InetAddress>? {
@@ -110,13 +114,25 @@ object SecureDns : Dns {
         val now = System.currentTimeMillis()
         // Antwortete zuletzt keiner (gesperrt, Netz ohne Internet), nicht bei jedem Namen erneut warten.
         if (now < downUntil) {
+            // War nur das WLAN kurz weg, fragte die App sonst noch minutenlang lesbar.
+            if (now >= checkAt) {
+                checkAt = now + checkMs
+                later(hostname) { ask(hostname) }
+            }
             lastPath = "normal (verschlüsselt nicht erreichbar)"
             return null
         }
+        return ask(hostname)
+    }
+
+    private fun ask(hostname: String): List<InetAddress>? {
         var reached = false
         for (resolver in resolvers) {
             val answer = runCatching { query(resolver, hostname, "A") }.getOrNull() ?: continue
             reached = true
+            downUntil = 0
+            // Den Namen gibt es nicht: Das wissen die anderen genauso.
+            if (answer === NO_SUCH_NAME) break
             val (addresses, ttl) = answer
             if (addresses.isEmpty()) continue
             val resolved = addresses.map { InetAddress.getByAddress(hostname, InetAddress.getByName(it).address) }
@@ -125,13 +141,18 @@ object SecureDns : Dns {
             return resolved
         }
         // Kein Dienst erreichbar: 5 Minuten lang gleich normal fragen. Nur keine IPv4-Adresse: einfach normal.
-        if (!reached) downUntil = System.currentTimeMillis() + DOWN_MS
+        if (!reached) {
+            downUntil = System.currentTimeMillis() + DOWN_MS
+            checkAt = System.currentTimeMillis() + checkMs
+        }
         lastPath = if (reached) "normal (keine IPv4-Adresse verschlüsselt)" else "normal (verschlüsselt nicht erreichbar)"
         return null
     }
 
     private const val STALE_MS = 6 * 60 * 60 * 1000L
     private const val DOWN_MS = 5 * 60 * 1000L
+    /** Für Tests austauschbar. */
+    @Volatile internal var checkMs = 30_000L
 
     private fun query(resolver: String, hostname: String, type: String): Pair<List<String>, Int>? {
         val url = "$resolver?name=${java.net.URLEncoder.encode(hostname, "UTF-8")}&type=$type"
@@ -143,10 +164,19 @@ object SecureDns : Dns {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
-    /** JSON-Antwort (Cloudflare/Google): IPv4-Adressen (Typ 1) und kürzeste Gültigkeit. null bei Fehler. Öffentlich für Tests. */
+    /** Der Dienst hat geantwortet: Diesen Namen gibt es nicht. Früher galt er dann als „nicht erreichbar“, und alle Namen gingen fünf Minuten lang lesbar hinaus. */
+    internal val NO_SUCH_NAME: Pair<List<String>, Int> = emptyList<String>() to 0
+
+    /** JSON-Antwort (Cloudflare/Google): IPv4-Adressen (Typ 1) und kürzeste Gültigkeit. null = keine Antwort dieses Dienstes. Öffentlich für Tests. */
     fun parseAnswer(body: String): Pair<List<String>, Int>? {
         val root = runCatching { json.parseToJsonElement(body) as? JsonObject }.getOrNull() ?: return null
-        if (root["Status"]?.jsonPrimitive?.intOrNull != 0) return null
+        when (runCatching { root["Status"]?.jsonPrimitive?.intOrNull }.getOrNull()) {
+            0 -> Unit
+            3 -> return NO_SUCH_NAME
+            null -> return null
+            // Der Namensdienst dieses Servers ist gestört. Vielleicht weiß es ein anderer.
+            else -> return emptyList<String>() to 0
+        }
         val answers = (root["Answer"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
             .filter { it["type"]?.jsonPrimitive?.intOrNull == 1 }
         val addresses = answers.mapNotNull { it["data"]?.jsonPrimitive?.contentOrNull?.takeIf(::isIpv4) }
@@ -157,13 +187,7 @@ object SecureDns : Dns {
     private fun isIpv4(text: String) = Regex("""^\d{1,3}(\.\d{1,3}){3}$""").matches(text)
 
     /** Namen im Heimnetz und IP-Adressen: nicht nach außen fragen. Öffentlich für Tests. */
-    fun isLocal(hostname: String): Boolean {
-        val h = hostname.lowercase().trimEnd('.')
-        if ('.' !in h || ':' in h || isIpv4(h)) return true
-        return LOCAL_SUFFIXES.any { h.endsWith(it) }
-    }
-
-    private val LOCAL_SUFFIXES = listOf(".local", ".lan", ".home", ".box", ".internal", ".localdomain", ".home.arpa", ".intranet")
+    fun isLocal(hostname: String): Boolean = ':' in hostname || isIpv4(hostname) || AppProxy.isHomeName(hostname)
 }
 
 /**

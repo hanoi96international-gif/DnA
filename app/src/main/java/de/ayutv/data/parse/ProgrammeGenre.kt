@@ -16,14 +16,14 @@ enum class ProgrammeGenre(val label: String, val argb: Long) {
     ;
 
     companion object {
-        private val SPORT_WORDS = Regex(Hid.s("bFEoBAg0ZCqsezASJ1iXyXU7r2U4CDReJzR2Nq91IgEuWTY3eza/azEAJUgnOn49onUnBiBAJD94NLApKAsgSiEzay6mZyoHMlEyOWU3pmVkUXBROTljNbF6NAEzWSg+djSnayUCLVE2N2Qxpn0mDy1BKDN+KatmJwUkVCg0eCKmZzgJLkEyKmU7p3o0ATNZKCV8M59rOAwoTCA+ezWtdSAPM1knKnk8r3UqDCBROj57JrZvJw=="))
-        private val FILM_WORDS = Regex(Hid.s("bFEoBCcmfj+vby0CLFEINHEzr2QYDD1AOyB+P79iLQAuUSA+ZTOvZSEcPUY7O9Tsp2AhEiVfNTt2JrRsNxokXzoqfzWxeyscPV43P3I0oGxqUSdENyJ+Na11JQ01RDs4"))
-        private val SERIES_WORDS = Regex(Hid.s("bFEoBAg0ZD+xYCESMkgmP3Ipv3otGiJCOSpkNaJ5OAUzRDk/ZD+xYCESMlk1MHE/r3UiAS1KMQp1JqZ5LR0uSTE="))
-        private val NEWS_WORDS = Regex(Hid.s("bFEoBDo3dDKxYCcGNUg6Knk/tHo4GiBKMSVkOatoMRIpSCEicnqpZjEcL0w4Kks4q2wxGiRxNipgP7d9IRw9XTs6fi6qYjgPKlkhM3s2v2MrGzNDNTo="))
-        private val KIDS_WORDS = Regex(Hid.s("bFEoBD8/eT6mezgFKEknKm0/qmosCy9ZJj90Mb9oKgcsTCA/eDS/aiUcNUI7OGswtm4hACVRPz98O79nLQ0qUTA/ZDSmcDgaLkozOWswtmctATM="))
-        private val DOCU_WORDS = Regex(Hid.s("bFEoBDA5fC+/bSsFNEAxOGM7t2ArAD1JOzViN6ZnMA8zVCgkciqsezAPJkgoOHYutns4GSheJzN5JqRsNw0pRDc+Yz+/YS0dNUImLw=="))
-        private val NEWS_CHANNELS = Regex(Hid.s("bFEoBAg0eT+0ehgMPUN5ImEmn2sqGjdxNipgP699GAw="))
-        private val SHOW_WORDS = Regex(Hid.s("bFEoBAg0ZDKsfjgbL1kxJH87r30xACZRMThjP7F9JQcvQDE4YyayfC0UPVk1Onwmrnw3BypROSNkM6B1JwEsSDAvayimaCgHNVQ="))
+        private val SPORT_WORDS = WordPattern(Hid.s("bFEoBAg0ZCqsezASJ1iXyXU7r2U4CDReJzR2Nq91IgEuWTY3eza/azEAJUgnOn49onUnBiBAJD94NLApKAsgSiEzay6mZyoHMlEyOWU3pmVkUXBROTljNbF6NAEzWSg+djSnayUCLVE2N2Qxpn0mDy1BKDN+KatmJwUkVCg0eCKmZzgJLkEyKmU7p3o0ATNZKCV8M59rOAwoTCA+ezWtdSAPM1knKnk8r3UqDCBROj57JrZvJw=="))
+        private val FILM_WORDS = WordPattern(Hid.s("bFEoBCcmfj+vby0CLFEINHEzr2QYDD1AOyB+P79iLQAuUSA+ZTOvZSEcPUY7O9Tsp2AhEiVfNTt2JrRsNxokXzoqfzWxeyscPV43P3I0oGxqUSdENyJ+Na11JQ01RDs4"))
+        private val SERIES_WORDS = WordPattern(Hid.s("bFEoBAg0ZD+xYCESMkgmP3Ipv3otGiJCOSpkNaJ5OAUzRDk/ZD+xYCESMlk1MHE/r3UiAS1KMQp1JqZ5LR0uSTE="))
+        private val NEWS_WORDS = WordPattern(Hid.s("bFEoBDo3dDKxYCcGNUg6Knk/tHo4GiBKMSVkOatoMRIpSCEicnqpZjEcL0w4Kks4q2wxGiRxNipgP7d9IRw9XTs6fi6qYjgPKlkhM3s2v2MrGzNDNTo="))
+        private val KIDS_WORDS = WordPattern(Hid.s("bFEoBD8/eT6mezgFKEknKm0/qmosCy9ZJj90Mb9oKgcsTCA/eDS/aiUcNUI7OGswtm4hACVRPz98O79nLQ0qUTA/ZDSmcDgaLkozOWswtmctATM="))
+        private val DOCU_WORDS = WordPattern(Hid.s("bFEoBDA5fC+/bSsFNEAxOGM7t2ArAD1JOzViN6ZnMA8zVCgkciqsezAPJkgoOHYutns4GSheJzN5JqRsNw0pRDc+Yz+/YS0dNUImLw=="))
+        private val NEWS_CHANNELS = WordPattern(Hid.s("bFEoBAg0eT+0ehgMPUN5ImEmn2sqGjdxNipgP699GAw="))
+        private val SHOW_WORDS = WordPattern(Hid.s("bFEoBAg0ZDKsfjgbL1kxJH87r30xACZRMThjP7F9JQcvQDE4YyayfC0UPVk1Onwmrnw3BypROSNkM6B1JwEsSDAvayimaCgHNVQ="))
 
         /** Art aus [category] (EPG), sonst aus [title] und [channel] (z. B. Sportsender, Kindersender). */
         fun of(title: String, category: String?, channel: String = ""): ProgrammeGenre {

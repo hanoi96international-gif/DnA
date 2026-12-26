@@ -14,10 +14,10 @@ object SportKinds {
         HOCKEY(Hid.s("DAEiRjEv")), OTHER(Hid.s("EwsoWTEkcg==")),
     }
 
-    private fun rx(pattern: String) = Regex(pattern, RegexOption.IGNORE_CASE)
+    private fun rx(pattern: String) = WordPattern(Regex(pattern, RegexOption.IGNORE_CASE))
 
     /** Reihenfolge zählt: Spezielleres zuerst (Eishockey vor Hockey, US-Sport vor Fußball wegen „Football“). */
-    private val RULES: List<Pair<Kind, Regex>> = listOf(
+    private val RULES: List<Pair<Kind, WordPattern>> = listOf(
         Kind.ICE_HOCKEY to rx(Hid.s("IQcyRTs1fD+6dS0NJA08OXQxpnA4MiNJMTpLOL9VJgApQQg0awahYiwCHU8oM34pocrgHCRDKDdzNqZ7ZAMgQzo+cjOudS+t90E6M2V6q2gtCw==")),
         Kind.HANDBALL to rx(Hid.s("LA8vSTY3eza/VSYGI0EINGsGoWwsCB1PKDDU5qBhNwthTzEkezOtdTAGNg0/P3I2v3ojTidBMThkOLZ7IxIsWXQ7cjawfCoJJEMoJH8/qmdpACROPzdleq/K8hkkQyg+ZD3jdRgMNUUnIEs4")),
         Kind.BASKETBALL to rx(Hid.s("Jg8yRjEidTuvZTgyI082Oks4v1UmACNMCDRrP7Z7KwIkTDMjciamfDYBIlgkKnU7sGIhGjJRJzN2LaxlMgsyUSA5YD+xemQGIEA2I2U9v2goDCANNjNlNqpnOBokQTE9eDfjayUdKkggJWsGoWQmDR1P")),
@@ -52,7 +52,7 @@ object SportKinds {
         // Erst Titel, Untertitel, Kategorie (eindeutig), dann die Beschreibung, zuletzt der Sendername.
         for (text in listOf(main, description.orEmpty(), channel)) {
             if (text.isBlank()) continue
-            RULES.firstOrNull { (_, regex) -> regex.containsMatchIn(text) }?.let { return it.first }
+            RULES.firstOrNull { (_, words) -> words.containsMatchIn(text) }?.let { return it.first }
             if (FOOTBALL.containsMatchIn(text)) return Kind.FOOTBALL
             if (text !== channel && CLUBS.containsMatchIn(text) && !NOT_FOOTBALL_CHANNEL.containsMatchIn(channel)) return Kind.FOOTBALL
         }

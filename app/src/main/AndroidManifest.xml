@@ -102,6 +102,15 @@
             android:process=":restart"
             android:screenOrientation="fullUser"
             android:theme="@style/Theme.AyuTV.Player" />
+        <!-- Antwortet der Schlüsselspeicher des Geräts beim Start nicht: wartet auf ihn und öffnet die App dann. Eigener Prozess, die App ist zu. -->
+        <activity
+            android:name=".KeyWaitActivity"
+            android:configChanges="colorMode|density|fontScale|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:process=":restart"
+            android:screenOrientation="fullUser"
+            android:theme="@style/Theme.AyuTV.Player" />
         <!-- Übersetzer und Texterkennung im eigenen Prozess: Speichermangel oder ein Modellabsturz
              beenden nur die Übersetzung, nie den laufenden Film. -->
         <service

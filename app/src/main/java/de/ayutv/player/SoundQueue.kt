@@ -28,7 +28,7 @@ internal class SoundQueue<T>(private val maxBytes: Long, private val maxItems: I
     }
 
     /** Schon geladene Pakete [loaded] vor allem anderen auswerten. Was seitdem dazukam, bleibt dahinter. */
-    fun catchUp(loaded: List<T>) = synchronized(lock) {
+    fun catchUp(loaded: List<T>): Unit = synchronized(lock) {
         if (loaded.isEmpty()) return
         val end = timeUs(loaded.last())
         val newer = items.filter { timeUs(it) > end }

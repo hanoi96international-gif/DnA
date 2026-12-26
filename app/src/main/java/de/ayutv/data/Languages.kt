@@ -54,7 +54,7 @@ object Languages {
 
     /** Dreibuchstabige Kennungen (ISO 639-2, wie in MKV/TS) auf zwei Buchstaben. */
     private val THREE_LETTER: Map<String, String> = all.associate { language ->
-        runCatching { java.util.Locale(language.code).isO3Language }.getOrDefault("") to language.code
+        runCatching { java.util.Locale.forLanguageTag(language.code).isO3Language }.getOrDefault("") to language.code
     } + mapOf(
         // Bibliografische Varianten, die Locale nicht kennt.
         "ger" to "de", "fre" to "fr", "dut" to "nl", "gre" to "el", "cze" to "cs", "slo" to "sk",

@@ -1,6 +1,7 @@
 package de.ayutv.desktop
 
 import de.ayutv.data.Redaction
+import de.ayutv.data.security.Seal
 import de.ayutv.data.security.SealedStore
 import de.ayutv.data.security.readSealed
 import de.ayutv.data.security.writeSealed
@@ -85,7 +86,7 @@ object Log {
     private fun seal(text: String): String =
         java.util.Base64.getEncoder().encodeToString(SealedStore.files.seal.seal(NAME, text.toByteArray())) + "\n"
 
-    /** Lesbare Zeilen einer früheren Version verschlüsseln. */
+    /** Lesbare Zeilen einer früheren Version verschlüsseln. Zeilen, deren Schlüssel verloren ging, entfallen. */
     private fun protect(log: File) {
         if (!log.isFile) return
         val lines = log.readLines()
@@ -93,8 +94,9 @@ object Log {
         val sealed = StringBuilder()
         val plain = StringBuilder()
         for (line in lines) {
-            if (open(line) == null) plain.append(redact(line)).append('\n')
-            else {
+            if (open(line) == null) {
+                if (!isLost(line)) plain.append(redact(line)).append('\n')
+            } else {
                 if (plain.isNotEmpty()) sealed.append(seal(plain.toString()))
                 plain.setLength(0)
                 sealed.append(line).append('\n')
@@ -104,8 +106,12 @@ object Log {
         log.writeText(sealed.toString())
     }
 
-    private fun open(line: String): String? =
-        runCatching { SealedStore.files.seal.open(NAME, java.util.Base64.getDecoder().decode(line.trim())) }.getOrNull()?.toString(Charsets.UTF_8)
+    private fun raw(line: String): ByteArray? = runCatching { java.util.Base64.getDecoder().decode(line.trim()) }.getOrNull()
+
+    private fun open(line: String): String? = raw(line)?.let { SealedStore.files.seal.open(NAME, it) }?.toString(Charsets.UTF_8)
+
+    /** Verschlüsselt, aber nicht mit dem jetzigen Schlüssel. */
+    private fun isLost(line: String): Boolean = raw(line)?.let { Seal.isSealed(it) && SealedStore.files.seal.open(NAME, it) == null } ?: false
 
     /** Das Protokoll zum Weitergeben: die letzten [max] Zeilen, dazu der letzte harte Absturz (Anfang). */
     @Synchronized

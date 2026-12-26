@@ -1,6 +1,8 @@
 package de.ayutv.ui
 
+import de.ayutv.ui.components.FocusRescue
 import de.ayutv.ui.components.focusNow
+import de.ayutv.ui.components.rememberFocusRescue
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.togetherWith
@@ -22,15 +24,26 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.runtime.State
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,7 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.focus.focusRestorer
+import de.ayutv.ui.components.restoresFocus
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -55,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import de.ayutv.ui.components.ClickableSurfaceDefaults
 import androidx.tv.material3.Icon
 import de.ayutv.ui.components.Surface
@@ -92,7 +106,7 @@ private val NAV_BOTTOM = 68.dp
 
 enum class Section(val label: String, val icon: ImageVector) {
     HOME("Start", Icons.Filled.Home),
-    LIVE("Live TV", Icons.Filled.List),
+    LIVE("Live TV", Icons.AutoMirrored.Filled.List),
     GUIDE("TV-Guide", Icons.Filled.DateRange),
     SPORT("Sport", Icons.Filled.ThumbUp),
     MOVIES("Filme", Icons.Filled.PlayArrow),
@@ -107,7 +121,7 @@ enum class Section(val label: String, val icon: ImageVector) {
 fun AyuRoot() {
     val container = LocalContainer.current
     val playlists by container.playlists.playlists.collectAsStateWithLifecycle(initialValue = null)
-    val appSettings by container.settings.settings.collectAsStateWithLifecycle(initialValue = null)
+    val appSettings by container.settings.settings.collectAsStateWithLifecycle(initialValue = container.settings.latest)
     val sections = remember(appSettings?.showGuide) {
         Section.entries.filter { it != Section.GUIDE || appSettings?.showGuide != false }
     }
@@ -139,6 +153,15 @@ fun AyuRoot() {
     val sectionState = rememberSaveableStateHolder()
 
     LaunchedEffect(section) { UiPerformance.section = section.label }
+    // Listen für die nächsten Seiten bereithalten. Nur solange die Menüs zu sehen sind: Neben einem Film soll nichts gelesen werden.
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val merge = appSettings?.mergeVariants
+    LaunchedEffect(lifecycle, merge) {
+        if (merge != null) lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            launch { container.startRows.keepReady() }
+            launch { container.content.keepWarm(merge) }
+        }
+    }
     LaunchedEffect(appSettings?.uiTheme, appSettings?.accent) { appSettings?.let { AyuColors.use(it.uiTheme, it.accent) } }
     LaunchedEffect(appSettings?.calmBackground) { appSettings?.let { AyuColors.calm = it.calmBackground } }
 
@@ -163,8 +186,12 @@ fun AyuRoot() {
                 }
                 // Die Navigation liegt über dem Inhalt: Aufklappen verschiebt nichts und löst kein Neu-Layout aus.
                 val portrait = isPortrait
-                Box(Modifier.fillMaxSize()) {
-                    Box(Modifier.fillMaxSize().padding(start = if (portrait) 0.dp else NAV_COLLAPSED, bottom = if (portrait) NAV_BOTTOM else 0.dp)) {
+                val rescue = rememberFocusRescue(section) { navTick++ }
+                Box(Modifier.fillMaxSize().then(rescue.window)) {
+                    Box(
+                        Modifier.fillMaxSize().padding(start = if (portrait) 0.dp else NAV_COLLAPSED, bottom = if (portrait) NAV_BOTTOM else 0.dp)
+                            .then(rescue.content),
+                    ) {
                         // Weicher Wechsel zwischen den Bereichen statt hartem Umschalten.
                         androidx.compose.animation.AnimatedContent(
                             targetState = section,
@@ -214,7 +241,7 @@ fun AyuRoot() {
                     if (portrait) {
                         BottomNav(sections, section, Modifier.align(Alignment.BottomCenter)) { section = it }
                     } else {
-                        SideNav(sections = sections, selected = section, settled = settled, refocusTick = navTick, onSelect = { section = it })
+                        SideNav(sections = sections, selected = section, settled = settled, refocusTick = navTick, rescue = rescue, onSelect = { section = it })
                     }
                 }
             }
@@ -265,24 +292,17 @@ private fun BottomNav(sections: List<Section>, selected: Section, modifier: Modi
     }
 }
 
-/** Schmale Leiste mit Symbolen, die sich beim Fokussieren mit Beschriftung aufklappt. */
+/**
+ * Schmale Leiste mit Symbolen, die sich beim Fokussieren mit Beschriftung aufklappt.
+ *
+ * Alles, was sich bewegt oder mit dem Fokus die Farbe wechselt, lesen nur Anordnung und Zeichnen. Bis 0.75.0 baute sich die Leiste bei jedem
+ * Bild der Bewegung mit allen Einträgen neu auf: Frisch nach einem Update, wenn Android die App noch nicht übersetzt hat, war das ein
+ * Drittel der ganzen Rechenzeit beim Wechsel in einen anderen Bereich.
+ */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun SideNav(sections: List<Section>, selected: Section, settled: Section?, refocusTick: Int, onSelect: (Section) -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
-    val width by animateDpAsState(
-        if (expanded) NAV_EXPANDED else NAV_COLLAPSED,
-        // Schwaches Gerät: kurz und ohne Federn (die Leiste liegt über dem Inhalt, nur sie selbst wird neu angeordnet).
-        animationSpec = if (UiPerformance.reduced) androidx.compose.animation.core.tween(130, easing = androidx.compose.animation.core.FastOutSlowInEasing)
-        else androidx.compose.animation.core.spring(dampingRatio = 0.9f, stiffness = 700f),
-        label = "nav",
-    )
-    val dim by androidx.compose.animation.core.animateFloatAsState(
-        if (expanded) 0.6f else 0f,
-        if (UiPerformance.reduced) androidx.compose.animation.core.tween(130) else androidx.compose.animation.core.tween(220),
-        label = "dim",
-    )
-    var enterTick by remember { mutableIntStateOf(0) }
+private fun SideNav(sections: List<Section>, selected: Section, settled: Section?, refocusTick: Int, rescue: FocusRescue, onSelect: (Section) -> Unit) {
+    val expanded = remember { mutableStateOf(false) }
     // Alle Bereiche sollen ohne Scrollen auf den Bildschirm passen, auch mit großer Schrift oder kleiner Auflösung
     // (sonst war „Einstellungen“ unten abgeschnitten): Abstand je Eintrag aus der Bildschirmhöhe berechnen.
     val screenHeight = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
@@ -294,138 +314,73 @@ private fun SideNav(sections: List<Section>, selected: Section, settled: Section
     }
     val initialFocus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
-    val touch = isTouchDevice
     // Nicht das Gerät entscheidet, sondern die Eingabe: Manche TV-Boxen (und der Emulator) melden einen Touchscreen,
     // werden aber mit der Fernbedienung bedient.
     val inputMode = androidx.compose.ui.platform.LocalInputModeManager.current
+    var enterTick by remember { mutableIntStateOf(0) }
 
-    if (dim > 0f) {
-        // Sanftes Abdunkeln des Inhalts hinter der aufgeklappten Navigation; Tippen daneben klappt sie zu.
-        Box(
-            Modifier.fillMaxSize().background(
-                androidx.compose.ui.graphics.Brush.horizontalGradient(
-                    listOf(Color.Black.copy(alpha = dim), Color.Black.copy(alpha = dim * 0.4f), Color.Transparent),
-                )
-            ).then(if (touch) Modifier.pointerInput(Unit) { detectTapGestures { focusManager.clearFocus() } } else Modifier)
-        )
-    }
-    Column(
-        Modifier
-            .fillMaxHeight()
-            .width(width)
-            .background(
-                androidx.compose.ui.graphics.Brush.horizontalGradient(
-                    listOf(AyuColors.Surface, AyuColors.Surface.copy(alpha = if (expanded) 0.97f else 0.88f)),
-                )
-            )
-            // Hauchfeine Kante rechts (wie Glas), statt eines harten Übergangs zum Inhalt.
-            .drawBehind {
-                drawRect(
-                    Color.White.copy(alpha = 0.06f),
-                    topLeft = androidx.compose.ui.geometry.Offset(size.width - 1.dp.toPx(), 0f),
-                    size = androidx.compose.ui.geometry.Size(1.dp.toPx(), size.height),
-                )
-            }
-            .onFocusChanged { expanded = it.hasFocus }
-            // ▲/▼ am Anfang oder Ende der Leiste bleiben in ihr (sprangen sonst schräg in den Inhalt daneben, z. B. von
-            // „Einstellungen“ auf den untersten Bereich der Einstellungen). Hinein geht es mit OK oder ▶.
-            .focusProperties {
-                onExit = {
-                    if (requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Up ||
-                        requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Down
-                    ) cancelFocusChange()
+    NavMotion(expanded, onOutside = { focusManager.clearFocus() }) { width, labels ->
+        // Ein- oder ausgeklappt angeordnet wird genau einmal; dazwischen wandert nur die Kante, bis zu der die Leiste zu sehen ist.
+        val wide = remember { androidx.compose.runtime.derivedStateOf { expanded.value || width.value > NAV_COLLAPSED } }
+        val surface = AyuColors.Surface
+        val open = remember(surface) { androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(surface, surface.copy(alpha = 0.97f))) }
+        val closed = remember(surface) { androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(surface, surface.copy(alpha = 0.88f))) }
+        Column(
+            Modifier
+                .fillMaxHeight()
+                // Eigene Ebene: Bewegt sich die Kante, wird nur sie neu gezeichnet und nicht die ganze Seite daneben mit.
+                .graphicsLayer()
+                .drawWithContent {
+                    clipRect(right = minOf(size.width, width.value.toPx())) {
+                        drawRect(if (wide.value) open else closed)
+                        this@drawWithContent.drawContent()
+                    }
+                    // Hauchfeine Kante rechts (wie Glas), statt eines harten Übergangs zum Inhalt.
+                    drawRect(
+                        Color.White.copy(alpha = 0.06f),
+                        topLeft = androidx.compose.ui.geometry.Offset(minOf(size.width, width.value.toPx()) - 1.dp.toPx(), 0f),
+                        size = androidx.compose.ui.geometry.Size(1.dp.toPx(), size.height),
+                    )
                 }
-            }
-            // Eigene Gruppe außen herum: focusRestorer setzt sein eigenes onExit und würde das obere sonst ersetzen.
-            .focusGroup()
-            .focusRestorer()
-            // Passt sie nicht ganz auf den Bildschirm (viele Bereiche, kleiner Bildschirm), lässt sie sich scrollen.
-            .verticalScroll(androidx.compose.foundation.rememberScrollState())
-            .padding(vertical = 16.dp, horizontal = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        // Schriftzug: „DnA“ kräftig in Weiß, „·TV“ in der Akzentfarbe (eingeklappt nur „DnA“ mit Akzentpunkt).
-        Text(
-            androidx.compose.ui.text.buildAnnotatedString {
-                append("DnA")
-                pushStyle(androidx.compose.ui.text.SpanStyle(color = AyuColors.Accent))
-                append(if (expanded) "·TV" else "·")
-                pop()
-            },
-            fontWeight = FontWeight.ExtraBold,
-            fontSize = if (expanded) 23.sp else 19.sp,
-            letterSpacing = (-0.4).sp,
-            maxLines = 1,
-            color = AyuColors.TextPrimary,
-            modifier = Modifier.padding(start = 12.dp, bottom = 12.dp),
-        )
-        sections.forEach { item ->
-            val isSelected = item == selected
-            var itemFocused by remember { mutableStateOf(false) }
-            Surface(
-                onClick = {
+                .layout { measurable, constraints ->
+                    val w = (if (wide.value) NAV_EXPANDED else NAV_COLLAPSED).roundToPx()
+                    val placeable = measurable.measure(constraints.copy(minWidth = w, maxWidth = w))
+                    layout(w, placeable.height) { placeable.place(0, 0) }
+                }
+                .onFocusChanged {
+                    expanded.value = it.hasFocus
+                    if (it.hasFocus) rescue.left()
+                }
+                // ▲/▼ am Anfang oder Ende der Leiste bleiben in ihr (sprangen sonst schräg in den Inhalt daneben, z. B. von
+                // „Einstellungen“ auf den untersten Bereich der Einstellungen). Hinein geht es mit OK oder ▶.
+                .focusProperties {
+                    onEnter = { if (FocusRescue.searching) cancelFocusChange() }
+                    onExit = {
+                        if (requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Up ||
+                            requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Down
+                        ) cancelFocusChange()
+                    }
+                }
+                // Eigene Gruppe innen: Auch restoresFocus merkt sich etwas beim Verlassen, beides an derselben Stelle ersetzte sich.
+                .focusGroup()
+                .restoresFocus()
+                // Passt sie nicht ganz auf den Bildschirm (viele Bereiche, kleiner Bildschirm), lässt sie sich scrollen.
+                .verticalScroll(androidx.compose.foundation.rememberScrollState())
+                .padding(vertical = 16.dp, horizontal = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            NavTitle(wide)
+            sections.forEach { item ->
+                val isSelected = item == selected
+                NavItem(item, isSelected, rowPadding, labels, if (isSelected) Modifier.focusRequester(initialFocus) else Modifier) {
                     onSelect(item)
                     // Per Touch: nach der Wahl zuklappen. Mit der Fernbedienung: OK geht gleich in den Bereich
                     // (die Leiste klappt dabei zu), statt erst noch ▶ drücken zu müssen.
                     if (inputMode.inputMode == androidx.compose.ui.input.InputMode.Touch) focusManager.clearFocus() else enterTick++
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onFocusChanged { itemFocused = it.isFocused }
-                    .then(if (isSelected) Modifier.focusRequester(initialFocus) else Modifier),
-                shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
-                // Fokus als helle Pille mit dunkler Schrift (gut aus der Entfernung zu sehen, wirkt edel).
-                colors = ClickableSurfaceDefaults.colors(
-                    containerColor = Color.Transparent,
-                    focusedContainerColor = Color(0xFFF4F4F6),
-                ),
-                scale = ClickableSurfaceDefaults.scale(focusedScale = 1f),
-            ) {
-                // Der gewählte Bereich trägt links einen Akzentstrich; der Fokus ist die deutlich hellere Fläche.
-                val accent = AyuColors.Accent
-                Row(
-                    Modifier
-                        .then(if (isSelected) Modifier.drawBehind {
-                            drawRoundRect(
-                                accent,
-                                topLeft = androidx.compose.ui.geometry.Offset(0f, size.height * 0.25f),
-                                size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height * 0.5f),
-                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()),
-                            )
-                        } else Modifier)
-                        .padding(horizontal = 14.dp, vertical = rowPadding),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        item.icon,
-                        contentDescription = item.label,
-                        tint = when {
-                            itemFocused -> if (isSelected) AyuColors.AccentSoft else Color(0xFF15171C)
-                            isSelected -> AyuColors.Accent
-                            else -> AyuColors.TextSecondary
-                        },
-                        modifier = Modifier.size(22.dp),
-                    )
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = expanded,
-                        enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180, delayMillis = 60)),
-                        exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(90)),
-                    ) {
-                        Row {
-                            Spacer(Modifier.width(14.dp))
-                            Text(
-                                item.label,
-                                color = if (itemFocused) Color(0xFF15171C) else if (isSelected) AyuColors.TextPrimary else AyuColors.TextSecondary,
-                                fontSize = 15.sp,
-                                fontWeight = if (itemFocused || isSelected) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1,
-                            )
-                        }
-                    }
                 }
             }
+            Spacer(Modifier.height(8.dp))
         }
-        Spacer(Modifier.height(8.dp))
     }
 
     LaunchedEffect(refocusTick) {
@@ -452,7 +407,118 @@ private fun SideNav(sections: List<Section>, selected: Section, settled: Section
                 if (focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Right)) break
             }
             delay(450)
-            if (!expanded) return@LaunchedEffect
+            if (!expanded.value) return@LaunchedEffect
+        }
+    }
+}
+
+/** Bewegt die Seitenleiste: ihre rechte Kante, die Beschriftung und das Abdunkeln des Inhalts dahinter ([onOutside]: daneben getippt). */
+@Composable
+private fun NavMotion(
+    expanded: State<Boolean>,
+    onOutside: () -> Unit,
+    content: @Composable (width: State<androidx.compose.ui.unit.Dp>, labels: State<Float>) -> Unit,
+) {
+    // Schwaches Gerät: kurz und ohne Federn (die Leiste liegt über dem Inhalt, nur sie selbst wird neu gezeichnet).
+    val calm = UiPerformance.reduced
+    val width = animateDpAsState(
+        if (expanded.value) NAV_EXPANDED else NAV_COLLAPSED,
+        animationSpec = if (calm) tween(130, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+        else androidx.compose.animation.core.spring(dampingRatio = 0.9f, stiffness = 700f),
+        label = "nav",
+    )
+    val dim = animateFloatAsState(if (expanded.value) 1f else 0f, tween(if (calm) 130 else 220), label = "dim")
+    // Schwaches Gerät: Die Beschriftung ist gleich da, die wandernde Kante deckt sie auf (sonst zeichnete jedes Bild alle neun neu).
+    val labels = animateFloatAsState(
+        if (expanded.value) 1f else 0f,
+        if (calm) androidx.compose.animation.core.snap() else if (expanded.value) tween(180, delayMillis = 60) else tween(90),
+        label = "labels",
+    )
+    val dimmed by remember { androidx.compose.runtime.derivedStateOf { dim.value > 0f } }
+    if (dimmed) {
+        // Sanftes Abdunkeln des Inhalts hinter der aufgeklappten Navigation; Tippen daneben klappt sie zu.
+        val shade = remember {
+            androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color.Black.copy(alpha = 0.6f), Color.Black.copy(alpha = 0.24f), Color.Transparent))
+        }
+        Box(
+            Modifier.fillMaxSize().drawBehind { drawRect(shade, alpha = dim.value) }
+                .then(if (isTouchDevice) Modifier.pointerInput(Unit) { detectTapGestures { onOutside() } } else Modifier)
+        )
+    }
+    content(width, labels)
+}
+
+/** Schriftzug: „DnA“ kräftig in Weiß, „·TV“ in der Akzentfarbe (eingeklappt nur „DnA“ mit Akzentpunkt). */
+@Composable
+private fun NavTitle(wide: State<Boolean>) {
+    Text(
+        androidx.compose.ui.text.buildAnnotatedString {
+            append("DnA")
+            pushStyle(androidx.compose.ui.text.SpanStyle(color = AyuColors.Accent))
+            append(if (wide.value) "·TV" else "·")
+            pop()
+        },
+        fontWeight = FontWeight.ExtraBold,
+        fontSize = if (wide.value) 23.sp else 19.sp,
+        // Gleich hoch in beiden Größen: Sonst springen beim Auf- und Zuklappen alle Bereiche darunter.
+        lineHeight = 31.sp,
+        letterSpacing = (-0.4).sp,
+        maxLines = 1,
+        color = AyuColors.TextPrimary,
+        modifier = Modifier.padding(start = 12.dp, bottom = 12.dp),
+    )
+}
+
+private val NAV_FOCUS = Color(0xFFF4F4F6)
+private val NAV_ON_FOCUS = Color(0xFF15171C)
+
+/** Ein Bereich in der Seitenleiste. Der Fokus ändert nur Farben: Gezeichnet wird neu, aufgebaut nichts. */
+@Composable
+private fun NavItem(item: Section, isSelected: Boolean, rowPadding: androidx.compose.ui.unit.Dp, labels: State<Float>, modifier: Modifier, onClick: () -> Unit) {
+    val focused = remember { mutableStateOf(false) }
+    // Der gewählte Bereich trägt links einen Akzentstrich; der Fokus ist die deutlich hellere Fläche.
+    val accent = AyuColors.Accent
+    val accentSoft = AyuColors.AccentSoft
+    val quiet = AyuColors.TextSecondary
+    val bright = AyuColors.TextPrimary
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().onFocusChanged { focused.value = it.isFocused }.then(modifier),
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
+        // Fokus als helle Pille mit dunkler Schrift (gut aus der Entfernung zu sehen, wirkt edel).
+        colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = NAV_FOCUS),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f),
+    ) {
+        Row(
+            Modifier
+                .then(if (isSelected) Modifier.drawBehind {
+                    drawRoundRect(
+                        accent,
+                        topLeft = androidx.compose.ui.geometry.Offset(0f, size.height * 0.25f),
+                        size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height * 0.5f),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()),
+                    )
+                } else Modifier)
+                .padding(horizontal = 14.dp, vertical = rowPadding),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val icon = androidx.compose.ui.graphics.vector.rememberVectorPainter(item.icon)
+            Box(
+                Modifier.size(22.dp).semantics { contentDescription = item.label }.drawBehind {
+                    val color = if (focused.value) (if (isSelected) accentSoft else NAV_ON_FOCUS) else if (isSelected) accent else quiet
+                    with(icon) { draw(size, colorFilter = ColorFilter.tint(color)) }
+                },
+            )
+            Spacer(Modifier.width(14.dp))
+            // Steht immer da, zugeklappt nur unsichtbar: Beim Aufklappen entstünden sonst neun Texte auf einmal. Den Namen nennt schon das Symbol.
+            androidx.compose.foundation.text.BasicText(
+                item.label,
+                style = androidx.tv.material3.LocalTextStyle.current.copy(fontSize = 15.sp, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold),
+                maxLines = 1,
+                softWrap = false,
+                color = { (if (focused.value) NAV_ON_FOCUS else if (isSelected) bright else quiet).let { it.copy(alpha = it.alpha * labels.value) } },
+                modifier = Modifier.clearAndSetSemantics {},
+            )
         }
     }
 }

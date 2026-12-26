@@ -2,6 +2,7 @@ package de.ayutv.desktop.remote
 
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import de.ayutv.data.net.HomeNetwork
 import de.ayutv.data.setup.LinkEndpoint
 import de.ayutv.data.setup.LinkPage
 import de.ayutv.data.setup.LocalLink
@@ -15,9 +16,7 @@ import java.awt.Window
 import de.ayutv.desktop.input.RemoteButton
 import de.ayutv.desktop.input.RemoteInput
 import java.awt.event.KeyEvent
-import java.net.Inet4Address
 import java.net.InetSocketAddress
-import java.net.NetworkInterface
 import java.net.URLDecoder
 import java.util.concurrent.Executors
 import javax.swing.SwingUtilities
@@ -42,7 +41,7 @@ class PhoneRemote(
     /** Adresse für das Handy (null = aus oder kein Netz). */
     fun address(): String? {
         if (server == null) return null
-        val ip = localAddress() ?: return null
+        val ip = HomeNetwork.address() ?: return null
         return "http://$ip:$PORT"
     }
 
@@ -165,18 +164,6 @@ class PhoneRemote(
             "volup" to KeyEvent.VK_PLUS, "voldown" to KeyEvent.VK_MINUS, "mute" to KeyEvent.VK_M,
             "full" to KeyEvent.VK_F11, "subs" to KeyEvent.VK_L, "audio" to KeyEvent.VK_T,
         )
-
-        /** Adresse des PCs im Heimnetz (192.168.x bevorzugt). */
-        fun localAddress(): String? = runCatching {
-            NetworkInterface.getNetworkInterfaces().asSequence()
-                .filter { it.isUp && !it.isLoopback && !it.isVirtual }
-                .flatMap { it.inetAddresses.asSequence() }
-                .filterIsInstance<Inet4Address>()
-                .filter { it.isSiteLocalAddress }
-                .map { it.hostAddress }
-                .sortedBy { if (it.startsWith("192.168.")) 0 else 1 }
-                .firstOrNull()
-        }.getOrNull()
 
         private const val STYLE = """
 :root{color-scheme:dark}body{margin:0;background:#0B0F14;color:#F2F5F8;font:16px system-ui,sans-serif;padding:16px;max-width:440px;margin:auto}

@@ -69,9 +69,14 @@ class ImportWaitTest {
         val import = launch(Dispatchers.Default) { app.container.playlists.syncEpg(playlist) }
         delay(100)
         while (import.isActive) {
-            page = maxOf(page, time { assertTrue(db.channels().observeInGroup(sample.first().groupTitle).first().isNotEmpty()) })
-            page = maxOf(page, time { db.vod().observeCategories().first() })
-            write = maxOf(write, time { content.toggleFavorite(sample.first().key) })
+            page = maxOf(page, time { assertTrue(content.channelsIn(sample.first().groupTitle).first().isNotEmpty()) })
+            page = maxOf(page, time { assertTrue(db.channels().inGroup(sample.first().groupTitle).isNotEmpty()) })
+            page = maxOf(page, time { db.vod().categories() })
+            write = maxOf(write, time {
+                val favorite = content.toggleFavorite(sample.first().key)
+                // Wer gleich danach liest, sieht die eigene Änderung – auch wenn die Datenbank sie wegen des Einlesens noch nicht gemeldet hat.
+                assertEquals("Favorit gleich nach dem Umschalten", favorite, sample.first().key in content.favoriteKeys.first())
+            })
             fewest = minOf(fewest, content.nowPlaying(sample).size)
             rounds++
             delay(50)
@@ -146,8 +151,8 @@ class ImportWaitTest {
             assertTrue("Favorit wartete $fewWait ms (Eintragen: $fewTook ms)", fewWait < maxOf(1_500L, fewTook / 4))
             val after = db.vod().rowsAfter(playlist, Long.MIN_VALUE, 100_000)
             assertEquals("Zeilen neu geschrieben, die gleich blieben", 3, after.count { before[it.key] != it.id })
-            assertEquals("Film 5", db.vod().observeInCategory("Filme 5").first().first().name)
-            assertEquals("neu am Anfang", db.vod().observeInCategory("Filme 3").first().first().name)
+            assertEquals("Film 5", db.vod().inCategory("Filme 5").first().name)
+            assertEquals("neu am Anfang", db.vod().inCategory("Filme 3").first().name)
         } finally {
             list.delete()
         }
@@ -177,7 +182,7 @@ class ImportWaitTest {
         fun write(vararg channels: Pair<String, String>) = list.writeText(
             channels.joinToString("", "#EXTM3U\n") { (name, url) -> "#EXTINF:-1 tvg-id=\"$name\" group-title=\"T\",Kanal $name\nhttp://localhost/$url\n" }
         )
-        suspend fun names() = db.channels().observeInGroup("T").first().map { it.name.removePrefix("Kanal ") }
+        suspend fun names() = db.channels().inGroup("T").map { it.name.removePrefix("Kanal ") }
         suspend fun reload() = app.container.playlists.sync(playlist, withEpg = false, periodic = true)
         try {
             write("A" to "a", "B" to "b", "C" to "c", "D" to "d")
@@ -191,7 +196,7 @@ class ImportWaitTest {
             write("X" to "x", "D" to "d", "B" to "b2", "C" to "c")
             reload()
             assertEquals(listOf("X", "D", "B", "C"), names())
-            assertEquals(listOf(1, 2, 3, 4), db.channels().observeInGroup("T").first().map { it.number })
+            assertEquals(listOf(1, 2, 3, 4), db.channels().inGroup("T").map { it.number })
             assertEquals(setOf("http://localhost/b2", "http://localhost/d"), db.channels().favorites().map { it.url }.toSet())
 
             for (broken in listOf("#EXTM3U\n", "<html>503</html>", "")) {

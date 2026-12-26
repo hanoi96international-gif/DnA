@@ -1,5 +1,6 @@
 package de.ayutv.data.remote
 
+import de.ayutv.data.net.HomeNetwork
 import de.ayutv.data.security.Seal
 import de.ayutv.Log
 import de.ayutv.data.repo.Translators
@@ -21,9 +22,7 @@ import kotlinx.serialization.json.Json
 import java.io.BufferedInputStream
 import java.io.IOException
 import java.io.InputStream
-import java.net.Inet4Address
 import java.net.InetAddress
-import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.SecureRandom
@@ -51,7 +50,7 @@ class TranslationHelperServer {
     /** Startet die Schnittstelle; liefert ihre Adresse (mit Schlüssel) oder null ohne WLAN. */
     fun start(): String? {
         _state.value.address?.let { return it }
-        val ip = localAddress() ?: return null.also { _state.value = State(info = "Kein WLAN gefunden") }
+        val ip = HomeNetwork.address() ?: return null.also { _state.value = State(info = "Kein WLAN gefunden") }
         val server = runCatching { ServerSocket(PORT, 8, InetAddress.getByName(ip)) }
             .recoverCatching { ServerSocket(0, 8, InetAddress.getByName(ip)) }
             .getOrElse {
@@ -153,14 +152,6 @@ class TranslationHelperServer {
             out.append(c.toChar())
         }
     }
-
-    private fun localAddress(): String? = runCatching {
-        NetworkInterface.getNetworkInterfaces().toList()
-            .filter { it.isUp && !it.isLoopback }
-            .flatMap { it.inetAddresses.toList() }
-            .filterIsInstance<Inet4Address>()
-            .firstOrNull { it.isSiteLocalAddress }?.hostAddress
-    }.getOrNull()
 
     private companion object {
         const val TAG = "TranslationHelper"

@@ -71,6 +71,7 @@ sourceSets {
             "de/ayutv/data/parse/Srt.kt",
             "de/ayutv/data/parse/ProgrammeText.kt",
             "de/ayutv/data/parse/Teams.kt",
+            "de/ayutv/data/parse/WordPattern.kt",
             "de/ayutv/data/parse/ChannelQuality.kt",
             "de/ayutv/data/sport/LiveScores.kt",
             "de/ayutv/data/sport/MatchHints.kt",
@@ -85,6 +86,7 @@ sourceSets {
             "de/ayutv/data/net/SpeedStats.kt",
             "de/ayutv/data/net/SecureNet.kt",
             "de/ayutv/data/net/ProviderTls.kt",
+            "de/ayutv/data/net/HomeNetwork.kt",
             "de/ayutv/data/net/DlnaCast.kt",
             "de/ayutv/data/net/DlnaRelay.kt",
             // Von DlnaRelay benutzt (umverpackte Filme; die native Bibliothek gibt es nur in der Android-App).

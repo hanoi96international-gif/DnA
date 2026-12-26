@@ -32,6 +32,15 @@ object Vault {
             }
         }
 
+    /** Ist der Schlüssel da? false: Der Schlüsselspeicher des Geräts antwortet nicht. Dann nichts lesen und vor allem nichts schreiben. */
+    fun ready(): Boolean = try {
+        seal
+        true
+    } catch (e: DatabaseKey.Silent) {
+        Log.w(TAG, "Schlüsselspeicher stumm", e)
+        false
+    }
+
     val files: SealedFiles get() = SealedStore.files
 
     fun keyFor(purpose: String): ByteArray = seal.keyFor(purpose)
@@ -91,12 +100,43 @@ object Vault {
             File(context.filesDir, name).deleteRecursively()
         }
         // Beiseitegelegte Datenbank einer Version, die sie noch gar nicht verschlüsselte.
-        val shelved = File(context.dataDir(), "databases").listFiles().orEmpty().filter { ".unlesbar" in it.name }
+        val shelved = shelvedDatabases(context)
         if (shelved.any(::isPlainDatabase)) shelved.forEach { it.delete() }
         // Nutzungsdaten, die der Baustein für Chromecast in früheren Versionen für Google gesammelt hat.
         context.deleteDatabase("com.google.android.datatransport.events")
         if (done > 0) Log.i(TAG, "$done Dateien verschlüsselt")
     }
+
+    /**
+     * Ging der Schlüssel verloren (Schlüsselspeicher des Geräts zurückgesetzt), ist alles mit ihm Verschlüsselte für immer unlesbar: löschen.
+     * Sonst fehlten Untertitel und Logos, für die es noch eine alte Datei gibt, und alte Aufnahmen belegten den Speicher. Einmal je
+     * Schlüssel, nicht im Hauptthread. [rest]: Bilder und Aufnahmen.
+     */
+    fun dropLost(context: Context, rest: () -> Unit) {
+        val mark = File(context.filesDir, MARK)
+        val id = keyFor("mark v1").take(8).joinToString("") { "%02x".format(it) }
+        val before = runCatching { mark.readText() }.getOrNull()
+        if (before == id) return
+        val own = (FOLDERS.flatMap { File(context.filesDir, it).listFiles().orEmpty().toList() } + OWN_FILES.map { File(context.filesDir, it) } +
+            File(context.filesDir, "recordings.dna") + File(context.cacheDir, "epg-status").listFiles().orEmpty()).filter { it.isFile }.sortedBy { it.lastModified() }
+        var fine = 0
+        var gone = 0
+        for (file in own) {
+            // Noch nie vermerkt (Update von einer früheren Version): Lassen sich die ältesten öffnen, gilt das für alle.
+            if (before == null && gone == 0 && fine >= SAMPLE) break
+            if (files.dropIfLost(file)) gone++ else fine++
+        }
+        if (before != null || gone > 0) {
+            Log.w(TAG, "Schlüssel ging verloren: $gone Dateien waren nicht mehr zu lesen")
+            shelvedDatabases(context).forEach { it.delete() }
+            rest()
+        }
+        mark.writeText(id)
+    }
+
+    /** Eine beschädigte Datenbank, von der sich nichts retten ließ (siehe EncryptedOpenHelperFactory). */
+    fun shelvedDatabases(context: Context): List<File> =
+        File(context.dataDir(), "databases").listFiles().orEmpty().filter { ".unlesbar" in it.name }
 
     private fun isPlainDatabase(file: File): Boolean = runCatching {
         file.inputStream().use { input -> ByteArray(15).also { input.read(it) }.toString(Charsets.US_ASCII) == "SQLite format 3" }
@@ -131,6 +171,11 @@ object Vault {
         "cast_session.txt", "watch_log.tsv", "playback_beacon.txt", "crests2.tsv", "channel_quality.tsv",
     )
     private val HALF = listOf(".neu", ".tmp", ".part")
+    /** Ordner, in denen nur Dateien aus [SealedFiles] liegen. */
+    private val FOLDERS = listOf("prefs", "profiles", "subtitles", "subtitle-lines", "embedded-lines")
+    /** Kennzeichen des Schlüssels, mit dem hier zuletzt geschrieben wurde (verrät nichts über ihn). */
+    private const val MARK = "key.id"
+    private const val SAMPLE = 20
 }
 
 /** Verschlüsselte Merkwerte (siehe [Vault.prefs]). */

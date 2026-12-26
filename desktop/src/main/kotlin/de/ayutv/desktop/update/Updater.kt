@@ -64,10 +64,15 @@ class Updater(private val http: OkHttpClient, val currentVersion: String = insta
         return parseRelease(body)
     }
 
+    /** Nach dem Start: den Installer des letzten Updates löschen (über 100 MB). Läuft er noch, hält Windows ihn fest, dann beim nächsten Mal. */
+    fun tidy() {
+        if (state !is State.Downloading) folder().deleteRecursively()
+    }
+
     /** Installer laden und starten; danach soll sich DnA-TV beenden ([onStarted]). */
     suspend fun install(release: Release, onStarted: () -> Unit) {
         val file = withContext(Dispatchers.IO) {
-            val dir = File(System.getProperty("java.io.tmpdir"), "DnA-TV-Update").apply { mkdirs() }
+            val dir = folder().apply { mkdirs() }
             dir.listFiles()?.forEach { it.delete() }
             val target = File(dir, "DnA-TV-${release.version}-Setup.exe")
             state = State.Downloading(release, 0)
@@ -113,6 +118,8 @@ class Updater(private val http: OkHttpClient, val currentVersion: String = insta
         const val LATEST_URL = "https://api.github.com/repos/hanoi96international-gif/DnA/releases/latest"
         const val SETUP = "DnA-TV-Windows-Setup.exe"
         private val json = Json { ignoreUnknownKeys = true }
+
+        internal fun folder() = File(System.getProperty("java.io.tmpdir"), "DnA-TV-Update")
 
         /** Version dieser App (beim Bauen in die Ressourcen geschrieben). */
         fun installedVersion(): String =

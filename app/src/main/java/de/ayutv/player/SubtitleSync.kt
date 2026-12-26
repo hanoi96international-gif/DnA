@@ -29,10 +29,6 @@ object SubtitleSync {
     private val RATIOS = listOf(1.0, 25.0 / 23.976, 23.976 / 25.0, 24.0 / 23.976, 23.976 / 24.0, 25.0 / 24.0, 24.0 / 25.0)
 
     /**
-     * [references]: Startzeiten eingebetteter Einblendungen (Filmzeit), [starts]: Startzeiten der
-     * geladenen Datei. null, solange das Ergebnis nicht eindeutig ist.
-     */
-    /**
      * Anteil der eingebetteten Einblendungen (in %), zu denen die geladene Datei mit [timing] eine Zeile hat
      * (auf ±[MATCH_MS] genau). Schon mit wenigen Einblendungen aussagekräftig, wenn sie fast alle oder fast keine
      * treffen.
@@ -52,6 +48,10 @@ object SubtitleSync {
         return hits * 100 / references.size
     }
 
+    /**
+     * [references]: Startzeiten eingebetteter Einblendungen (Filmzeit), [starts]: Startzeiten der
+     * geladenen Datei. null, solange das Ergebnis nicht eindeutig ist.
+     */
     fun estimate(references: List<Long>, starts: List<Long>): Fit? {
         if (references.size < MIN_REFERENCES || starts.isEmpty()) return null
         val sorted = starts.sorted().toLongArray()

@@ -73,6 +73,47 @@ class SealTest {
         assertEquals("eins", files.readText(a))
     }
 
+    /** Neuer Schlüssel, weil der alte verloren ging: Was niemand mehr lesen kann, verschwindet; alles andere bleibt. */
+    @Test
+    fun whatALostKeySealedDisappears() {
+        val before = SealedFiles(Seal(ByteArray(32) { 7 }))
+        val old = file("alt.srt").also { before.write(it, "Untertitel") }
+        val own = file("neu.srt").also { files.write(it, "Untertitel") }
+        val plain = file("lesbar.txt").also { it.writeText("Text") }
+        val marker = file("merker").also { it.createNewFile() }
+        assertTrue(files.dropIfLost(old))
+        assertFalse(old.exists())
+        for (f in listOf(own, plain, marker, file("fehlt"))) assertFalse(files.dropIfLost(f))
+        assertEquals("Untertitel", files.readText(own))
+        assertEquals("Text", plain.readText())
+        assertTrue(marker.isFile)
+
+        try {
+            SealedStore.provider = { files }
+            val recording = file("rec-1.ts")
+            SealedMedia.writer(recording).use { it.write(ByteArray(200_000) { i -> i.toByte() }) }
+            assertFalse(SealedMedia.isLost(recording))
+            assertFalse(SealedMedia.isLost(plain))
+            SealedStore.provider = { before }
+            assertTrue(SealedMedia.isLost(recording))
+        } finally {
+            SealedStore.provider = null
+        }
+    }
+
+    /** Eine zerstörte Datei hält nichts auf: Sie gilt als leer und wird neu geschrieben. */
+    @Test
+    fun damagedListStartsAgain() {
+        val f = file("liste.tsv")
+        assertEquals(emptyList<String>(), f.sealedLines())
+        f.writeSealed("a\nb\n")
+        assertEquals(listOf("a", "b"), f.sealedLines())
+        f.writeBytes(f.readBytes().also { it[it.size - 1] = (it.last() + 1).toByte() })
+        assertEquals(emptyList<String>(), f.sealedLines())
+        f.appendSealed("c\n")
+        assertEquals(listOf("c"), f.sealedLines())
+    }
+
     @Test
     fun filesOfOlderVersionsAreReadAndThenSealed() {
         val f = file("alt.txt").apply { writeText(secret); setLastModified(1_700_000_000_000) }

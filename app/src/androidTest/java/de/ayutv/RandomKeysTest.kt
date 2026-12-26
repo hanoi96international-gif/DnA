@@ -136,11 +136,40 @@ class RandomKeysTest {
         android.os.ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand(command)).bufferedReader().readLines()
 
     /**
-     * Steht die Bildausgabe („dequeueBuffer failed“, am 24. und 25.12. mehrmals beim Verlassen des Players)? Währenddessen nachsehen, warum das
-     * System kein Bild des Fensters abnimmt: Wartet es auf den Grafikchip („!fenceHasSignaled“) oder auf eine Änderung der Bildfläche
-     * („allTransactionsSignaled“)? Die Aufzeichnung (atrace) startet das Skript.
+     * Steht die Bildausgabe („dequeueBuffer failed“, am 24. und 25.12. mehrmals beim Verlassen des Players)? Währenddessen nachsehen, wer
+     * wartet: der Zeichen-Faden der App, die Bildausgabe des Systems (surfaceflinger) oder ihr Treiber (composer), und welches Fenster seine
+     * Bilder nicht loswird. Das Schnelle zuerst: Nach 5 s beendet Android den Test. Die Aufzeichnung (atrace) startet das Skript, es holt sie
+     * nach einem Abbruch auch selbst ab.
      */
     private fun lookAtDisplay() {
+        // Woran genau steht ein Faden? Geht nur mit Root (Testgerät).
+        fun stacks(what: String, pid: String, threads: (String) -> Boolean) = runCatching {
+            val started = System.nanoTime()
+            val blocks = shell("debuggerd -b $pid").joinToString("\n").split("\n\n").filter { "sysTid=" in it }
+            log("$what (${(System.nanoTime() - started) / 1_000_000} ms, ${blocks.size} Fäden)")
+            for (block in blocks) {
+                val lines = block.trim().lines()
+                if (!threads(lines.first { "sysTid=" in it })) continue
+                val frames = lines.filter { it.trim().startsWith("#") }.map { it.trim().substringAfterLast("/").take(110) }
+                log("  ${lines.first { "sysTid=" in it }.substringBefore(" sysTid")}: " + frames.take(16).joinToString(" < "))
+            }
+        }.onFailure { log("$what: $it") }
+        stacks("Zeichen-Faden", "${android.os.Process.myPid()}") { "\"RenderThread\"" in it }
+        val flinger = shell("pidof surfaceflinger").firstOrNull()?.trim().orEmpty()
+        stacks("Bildausgabe", flinger) { "sysTid=$flinger" in it }
+        runCatching {
+            var layer = ""
+            val started = System.nanoTime()
+            val out = shell("dumpsys SurfaceFlinger")
+            // Über 1 s heißt: Der Dienst selbst steht („appears to be unresponsive“).
+            log("SurfaceFlinger: ${out.size} Zeilen in ${(System.nanoTime() - started) / 1_000_000} ms" + out.filter { "unresponsive" in it }.joinToString { " · $it" })
+            // Nur die Fenster der App: Welche Bilder sind in Arbeit, welche warten auf die Anzeige?
+            for (line in out) {
+                if (line.startsWith("+ ")) layer = line
+                if ("ayutv" in layer && Regex("queued-frames=[1-9]|mRefreshPending=1|FIFO|state=|parent=|zOrder|^\\+ .*BufferQueue").containsMatchIn(line)) log("  " + line.trim().take(260))
+            }
+        }.onFailure { log("SurfaceFlinger: $it") }
+        stacks("Treiber", shell("pidof android.hardware.graphics.composer@2.3-service android.hardware.graphics.composer@2.1-service").firstOrNull()?.trim()?.substringBefore(' ').orEmpty()) { true }
         runCatching {
             val lines = shell("atrace --async_dump -b 4096 gfx view")
             val time = Regex("\\s(\\d+\\.\\d+): tracing_mark_write: (.*)")
@@ -153,22 +182,6 @@ class RandomKeysTest {
             }
             marks.filter { it.first == "surfaceflinger" && it.third.startsWith("C|") && "ayutv" in it.third }.takeLast(12).forEach { log("  ${it.second} ${it.third.take(150)}") }
         }.onFailure { log("Aufzeichnung: $it") }
-        runCatching {
-            var layer = ""
-            val out = shell("dumpsys SurfaceFlinger")
-            log("SurfaceFlinger: ${out.size} Zeilen")
-            // Nur die Fenster der App: Welche Bilder sind in Arbeit, welche warten auf die Anzeige?
-            for (line in out) {
-                if (line.startsWith("+ ")) layer = line
-                if ("ayutv" in layer && Regex("queued-frames=[1-9]|mRefreshPending=1|FIFO|state=|parent=|zOrder|^\\+ .*BufferQueue").containsMatchIn(line)) log("  " + line.trim().take(260))
-            }
-        }.onFailure { log("SurfaceFlinger: $it") }
-        runCatching {
-            // Woran genau steht der Zeichen-Faden? Geht nur mit Root (Testgerät).
-            val stack = shell("debuggerd -b ${android.os.Process.myPid()}")
-            val at = stack.indexOfFirst { "\"RenderThread\"" in it }
-            log("RenderThread: " + if (at < 0) stack.take(3).toString() else stack.drop(at).drop(1).takeWhile { it.isNotBlank() }.take(24).joinToString(" < ") { it.trim().substringAfterLast("/").take(110) })
-        }.onFailure { log("RenderThread: $it") }
     }
 
     /** Wächst hier etwas ohne Ende, wird irgendwo nicht aufgeräumt. */
@@ -191,7 +204,7 @@ class RandomKeysTest {
         const val TAG = "AyuKeys"
         const val SLOW_MS = 1_500L
         /** Nach 4 s gibt Android das Warten auf ein freies Bild auf: vorher nachsehen. */
-        const val LOOK_MS = 2_000L
+        const val LOOK_MS = 1_500L
         /** Ab 5 s bietet Android an, die App zu schließen; der Emulator darf etwas langsamer sein. */
         const val HANG_MS = 8_000L
         val KEYS = listOf(

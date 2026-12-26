@@ -56,6 +56,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -64,9 +65,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** Farben wie in der Fire-TV-App (Standard-Design). */
 /**
- * Farben der Oberfläche. Design (Standard oder OLED-Schwarz) und Akzentfarbe sind wählbar (Einstellungen → Aussehen);
+ * Farben der Oberfläche, wie in der Fire-TV-App. Design (Standard oder OLED-Schwarz) und Akzentfarbe sind wählbar (Einstellungen → Aussehen);
  * als beobachteter Zustand, damit ein Wechsel sofort überall wirkt.
  */
 object Palette {
@@ -287,7 +287,12 @@ fun ListRow(
     }
     if (trailing != null) {
         Spacer(Modifier.width(8.dp))
-        Label(trailing, Type.small)
+        // Höchstens zwei Fünftel der Zeile: Ein langer Gruppenname verdrängte sonst den Sendernamen.
+        Label(trailing, Type.small, Modifier.layout { measurable, constraints ->
+            val limit = if (constraints.hasBoundedWidth) constraints.copy(minWidth = 0, maxWidth = constraints.maxWidth * 2 / 5) else constraints
+            val placeable = measurable.measure(limit)
+            layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+        })
     }
 }
 

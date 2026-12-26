@@ -208,6 +208,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                 delay(5 * 60_000L)
             }
         }
+        scope.launch(Dispatchers.IO) { updater.tidy() }
         // Abgleich mit dem Fire TV alle 30 Minuten (wenn eingeschaltet).
         scope.launch {
             delay(30_000)

@@ -3,6 +3,7 @@ package de.ayutv.ui.live
 import de.ayutv.ui.components.focusNow
 import de.ayutv.ui.components.appear
 import de.ayutv.ui.components.isPortrait
+import de.ayutv.ui.components.entersAtTop
 import de.ayutv.ui.components.keepVerticalFocus
 import androidx.compose.runtime.produceState
 import de.ayutv.ui.components.ProgrammeImage
@@ -30,7 +31,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,6 +68,7 @@ import de.ayutv.ui.theme.AyuColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.platform.LocalFocusManager
@@ -101,13 +102,13 @@ private sealed interface LiveDialog {
 fun LiveScreen() {
     val container = LocalContainer.current
     val content = container.content
-    val appSettings by LocalContainer.current.settings.settings.collectAsStateWithLifecycle(initialValue = null)
+    val appSettings by container.settings.settings.collectAsStateWithLifecycle(initialValue = container.settings.latest)
     val merge = appSettings?.mergeVariants != false
     val context = LocalContext.current
     val scope = de.ayutv.ui.components.rememberTaskScope()
 
-    val groups by content.groups.collectAsStateWithLifecycle(emptyList())
-    val customGroups by content.customGroups.collectAsStateWithLifecycle(emptyList())
+    val groups by content.groups.collectAsStateWithLifecycle(content.groups.now.orEmpty())
+    val customGroups by content.customGroups.collectAsStateWithLifecycle(content.customGroups.now.orEmpty())
     var dialog by remember { mutableStateOf<LiveDialog?>(null) }
     // Verschieben: diese Sender (ein oder mehrere als Block) wandern mit ▲ ▼, die Liste zeigt solange [moving].
     var movingKeys by remember { mutableStateOf<Set<String>?>(null) }
@@ -115,8 +116,8 @@ fun LiveScreen() {
     // Mehrfachauswahl: OK hakt Sender an, OK halten öffnet die Aktionen für alle angehakten.
     var selecting by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf<List<String>>(emptyList()) }
-    val favoriteKeys by content.favoriteKeys.collectAsStateWithLifecycle(emptyList())
-    val total by content.channelCount.collectAsStateWithLifecycle(0)
+    val favoriteKeys by content.favoriteKeys.collectAsStateWithLifecycle(content.favoriteKeys.now.orEmpty())
+    val total = remember(groups) { groups.sumOf { it.count } }
     var selectedGroup by rememberSaveable { mutableStateOf<String?>(null) }
     val minute by rememberMinuteTicker()
     // Andere Gruppe: Auswahl und Verschieben enden.
@@ -125,21 +126,19 @@ fun LiveScreen() {
         picked = emptyList()
     }
 
-    val channelsFlow = remember(selectedGroup) {
-        when (selectedGroup) {
-            FAVORITES_GROUP -> content.favoriteChannels
-            else -> content.channelsIn(selectedGroup)
-        }
-    }
+    // Die Gruppe steht dabei: Nach dem Wechsel ist kurz noch die Liste der vorigen zu sehen.
+    val source = remember(selectedGroup) { if (selectedGroup == FAVORITES_GROUP) content.favoriteChannels else content.channelsIn(selectedGroup) }
     // null = lädt noch (dann kein „Keine Sender“-Aufblitzen), leer = wirklich keine.
-    val raw by channelsFlow.collectAsStateWithLifecycle(null)
+    val raw by remember(source) { val group = selectedGroup; source.map { group to it } }.collectAsStateWithLifecycle(source.now?.let { selectedGroup to it })
     // Gleiche Sender in mehreren Qualitäten (SD/HD/4K/RAW/Backup) als ein Eintrag; Favoriten bleiben, wie sie sind.
-    val loaded by produceState<List<ChannelEntity>?>(null, raw, merge, selectedGroup, appSettings?.minQuality, appSettings?.preferUhd, appSettings?.hideBrokenChannels) {
+    fun merges(group: String?) = merge && group != FAVORITES_GROUP && group?.let(::customGroupId) == null
+    // Schon einmal zusammengefasst: Dann steht die Liste im ersten Bild.
+    val ready = raw?.let { (group, list) -> (if (merges(group)) content.mergedNow(list) else list)?.let { group to it } }
+    val shown by produceState(ready, raw, merge, appSettings?.minQuality, appSettings?.preferUhd, appSettings?.hideBrokenChannels) {
         appSettings?.let { de.ayutv.data.parse.ChannelQuality.configure(it.minQuality.height, it.preferUhd, it.hideBrokenChannels) }
-        val list = raw
-        val keepAsIs = selectedGroup == FAVORITES_GROUP || selectedGroup?.let(::customGroupId) != null
-        value = if (list == null) null else if (merge && !keepAsIs) content.mergeVariants(list) else list
+        value = raw?.let { (group, list) -> group to if (merges(group)) content.mergeVariants(list) else list }
     }
+    val loaded = shown?.second
     val channels = moving ?: loaded.orEmpty()
     val favoriteSet = remember(favoriteKeys) { favoriteKeys.toHashSet() }
     val listState = rememberLazyListState()
@@ -213,8 +212,8 @@ fun LiveScreen() {
             onSelect = { selectedGroup = it },
             // Zurück aus der Gruppe: Die Spalte gleitet von links wieder herein.
             modifier = Modifier.appear(drill.backTick, (-40).dp),
-            onOpen = { drill.enter() },
-            focusSelectedTick = drill.backTick,
+            drill = drill,
+            ready = { shown?.first == selectedGroup },
             onLongClick = { name ->
                 // Eigene Gruppe: umbenennen, verschieben, löschen. Gruppe des Anbieters: ausblenden (Favoriten und eigene
                 // Gruppen behalten ihre Sender trotzdem).
@@ -271,8 +270,8 @@ fun LiveScreen() {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth()
-                    .drillContent(drill, backEnabled = movingKeys == null && !selecting)
-                    .keepVerticalFocus().focusRestorer().onPreviewKeyEvent { event ->
+                    .drillContent(drill, backEnabled = movingKeys == null && !selecting, ready = shown?.first == selectedGroup)
+                    .keepVerticalFocus().entersAtTop().onPreviewKeyEvent { event ->
                     val keys = movingKeys ?: return@onPreviewKeyEvent false
                     val list = moving ?: return@onPreviewKeyEvent false
                     val code = event.nativeKeyEvent.keyCode
@@ -624,6 +623,8 @@ internal fun MenuDialog(title: String, onDismiss: () -> Unit, content: @Composab
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
         de.ayutv.ui.components.Surface(
             modifier = Modifier.width(520.dp).onPreviewKeyEvent { event ->
+                // Eigenes Fenster: Seine Tasten kommen an der Seite dahinter nicht vorbei.
+                de.ayutv.data.UserFirst.touched()
                 val native = event.nativeKeyEvent
                 val ok = native.keyCode == android.view.KeyEvent.KEYCODE_DPAD_CENTER || native.keyCode == android.view.KeyEvent.KEYCODE_ENTER
                 when {
@@ -793,7 +794,7 @@ private class LivePreview {
 private fun rememberLivePreview(focused: State<ChannelEntity?>): LivePreview {
     val container = LocalContainer.current
     val context = LocalContext.current
-    val settings by container.settings.settings.collectAsStateWithLifecycle(initialValue = null)
+    val settings by container.settings.settings.collectAsStateWithLifecycle(initialValue = container.settings.latest)
     val preview = remember { LivePreview() }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     var resumed by remember { mutableStateOf(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) }

@@ -48,8 +48,9 @@ internal class SecurePrefs(
     private inline fun <reified T> value(key: String?, default: T): T = synchronized(lock) { values[key] as? T ?: default }
 
     override fun getString(key: String?, defValue: String?): String? = value(key, defValue)
+    @Suppress("UNCHECKED_CAST")
     override fun getStringSet(key: String?, defValues: Set<String>?): Set<String>? =
-        synchronized(lock) { @Suppress("UNCHECKED_CAST") (values[key] as? Set<String>)?.toSet() ?: defValues }
+        synchronized(lock) { (values[key] as? Set<String>)?.toSet() ?: defValues }
     override fun getInt(key: String?, defValue: Int): Int = value(key, defValue)
     override fun getLong(key: String?, defValue: Long): Long = value(key, defValue)
     override fun getFloat(key: String?, defValue: Float): Float = value(key, defValue)

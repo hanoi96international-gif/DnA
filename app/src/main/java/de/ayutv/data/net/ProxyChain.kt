@@ -46,8 +46,14 @@ object ProxyChain {
         PROTOCOL(1),
     }
 
-    /** Aufbau gescheitert; [hop] = 1 für Proxy 1, 2 für Proxy 2. Die Meldung ist für den Nutzer gedacht. */
-    class ChainException(val hop: Int, val reason: Reason, message: String, cause: Throwable? = null) : IOException(message, cause)
+    /**
+     * Aufbau gescheitert; [hop] = 1 für Proxy 1, 2 für Proxy 2. Die Meldung ist für den Nutzer gedacht. [beyond]: Alle Proxys haben
+     * geantwortet, es geht nur um die Verbindung vom letzten zum Ziel.
+     */
+    class ChainException(val hop: Int, val reason: Reason, message: String, cause: Throwable? = null, val beyond: Boolean = false) : IOException(message, cause) {
+        /** Der Server selbst lehnt ab oder schweigt: An den Proxys ist nichts. */
+        val byTarget: Boolean get() = beyond && (reason == Reason.REFUSED || reason == Reason.TIMEOUT)
+    }
 
     /**
      * Tunnel über [hops] (in dieser Reihenfolge) zu [host]:[port]. Die zurückgegebene Verbindung führt danach direkt
@@ -72,8 +78,8 @@ object ProxyChain {
                 val last = i == hops.lastIndex
                 val nextHost = if (last) host else hops[i + 1].host.trim()
                 val nextPort = if (last) port else hops[i + 1].port
-                val nextLabel = if (last) "das Ziel ${host.trim('[', ']')}" else who(hops[i + 1], i + 2)
-                handshake(hops[i], i + 1, input, output, nextHost, nextPort, nextLabel)
+                val nextLabel = if (!last) who(hops[i + 1], i + 2) else if (literal(host) != null) "Server ${host.trim('[', ']')}" else host
+                handshake(hops[i], i + 1, input, output, nextHost, nextPort, nextLabel, last)
             }
             socket.soTimeout = 0
             return socket
@@ -81,6 +87,34 @@ object ProxyChain {
             runCatching { socket.close() }
             throw e
         }
+    }
+
+    /**
+     * Welche Arten versteht der letzte Proxy auf seinem Port? Gefragt wird nur mit einem Gruß, ohne Anmeldung und ohne Ziel. So sagt die App bei
+     * einer falschen Art gleich, welche passt. Leer: keine davon, oder er antwortet gar nicht.
+     */
+    internal fun kinds(hops: List<ProxyHop>, timeoutMs: Int = 3_000): List<ProxyType> {
+        val hop = hops.last()
+        fun ask(greet: (Socket) -> Boolean) = pool.submit(
+            java.util.concurrent.Callable {
+                runCatching {
+                    val before = hops.dropLast(1)
+                    (if (before.isEmpty()) connect(hop, timeoutMs) else open(before, hop.host.trim(), hop.port, timeoutMs, timeoutMs)).use { it.soTimeout = timeoutMs; greet(it) }
+                }.getOrDefault(false)
+            },
+        )
+        val socks = ask { s ->
+            s.getOutputStream().apply { write(byteArrayOf(5, 2, 0, 2)); flush() }
+            s.getInputStream().let { it.read() == 5 && it.read() in listOf(0, 2, 0xFF) }
+        }
+        val https = ask { s -> encrypt(hop, hops.size, s).close(); true }
+        val http = ask { s ->
+            s.getOutputStream().apply { write("OPTIONS * HTTP/1.1\r\nHost: ${hop.host.trim()}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.ISO_8859_1)); flush() }
+            readHead(s.getInputStream()).startsWith("HTTP/")
+        }
+        val tls = https.get()
+        // Mancher Server erklärt auf seinem HTTPS-Port auch ohne TLS noch, dass das der falsche ist.
+        return listOfNotNull(ProxyType.SOCKS5.takeIf { socks.get() }, ProxyType.HTTPS.takeIf { tls }, ProxyType.HTTP.takeIf { http.get() && !tls })
     }
 
     /** Name eines Proxys in Meldungen: „Proxy 1“, „Proxy 2“ (bei „nur Proxy 2“ heißt das einzige Glied Proxy 2). */
@@ -134,11 +168,12 @@ object ProxyChain {
     /** Für Tests austauschbar. */
     @Volatile internal var tlsFactory: javax.net.ssl.SSLSocketFactory = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
 
-    private fun handshake(hop: ProxyHop, index: Int, input: InputStream, output: OutputStream, host: String, port: Int, next: String) {
+    /** [last]: Das nächste Glied ist schon das Ziel. */
+    private fun handshake(hop: ProxyHop, index: Int, input: InputStream, output: OutputStream, host: String, port: Int, next: String, last: Boolean) {
         try {
             when (hop.type) {
-                ProxyType.HTTP, ProxyType.HTTPS -> httpConnect(hop, index, input, output, host, port, next)
-                ProxyType.SOCKS5 -> socks5(hop, index, input, output, host, port, next)
+                ProxyType.HTTP, ProxyType.HTTPS -> httpConnect(hop, index, input, output, host, port, next, last)
+                ProxyType.SOCKS5 -> socks5(hop, index, input, output, host, port, next, last)
             }
         } catch (e: ChainException) {
             throw e
@@ -153,7 +188,7 @@ object ProxyChain {
 
     // ------------------------------------------------------------------ HTTP CONNECT
 
-    private fun httpConnect(hop: ProxyHop, index: Int, input: InputStream, output: OutputStream, host: String, port: Int, next: String) {
+    private fun httpConnect(hop: ProxyHop, index: Int, input: InputStream, output: OutputStream, host: String, port: Int, next: String, last: Boolean) {
         val authority = (if (':' in host && !host.startsWith("[")) "[$host]" else host) + ":" + port
         val request = buildString {
             append("CONNECT ").append(authority).append(" HTTP/1.1\r\n")
@@ -179,9 +214,9 @@ object ProxyChain {
         throw when (code) {
             407 -> if (hop.user.isEmpty()) ChainException(index, Reason.LOGIN, "${who(hop, index)} verlangt eine Anmeldung (Benutzer und Passwort eintragen)")
             else ChainException(index, Reason.LOGIN, "${who(hop, index)} lehnt die Anmeldung ab (Benutzer oder Passwort falsch)")
-            403, 405 -> ChainException(index, Reason.DENIED, "${who(hop, index)} lässt keinen Tunnel zu $next zu (HTTP $text)")
-            502, 503, 504 -> ChainException(index, Reason.UNREACHABLE, "${who(hop, index)} erreicht $next nicht (HTTP $text)")
-            else -> ChainException(index, Reason.PROTOCOL, "${who(hop, index)}: Tunnel zu $next abgelehnt (HTTP $text)")
+            403, 405 -> ChainException(index, Reason.DENIED, "${who(hop, index)} lässt keinen Tunnel zu $next zu (HTTP $text)", beyond = last)
+            502, 503, 504 -> ChainException(index, Reason.UNREACHABLE, "${who(hop, index)} erreicht $next nicht (HTTP $text)", beyond = last)
+            else -> ChainException(index, Reason.PROTOCOL, "${who(hop, index)}: Tunnel zu $next abgelehnt (HTTP $text)", beyond = last)
         }
     }
 
@@ -202,7 +237,7 @@ object ProxyChain {
 
     // ------------------------------------------------------------------ SOCKS5
 
-    private fun socks5(hop: ProxyHop, index: Int, input: InputStream, output: OutputStream, host: String, port: Int, next: String) {
+    private fun socks5(hop: ProxyHop, index: Int, input: InputStream, output: OutputStream, host: String, port: Int, next: String, last: Boolean) {
         val login = hop.user.isNotEmpty()
         output.write(if (login) byteArrayOf(5, 2, 0, 2) else byteArrayOf(5, 1, 0))
         output.flush()
@@ -237,7 +272,7 @@ object ProxyChain {
         val replyVersion = try {
             data.readUnsignedByte()
         } catch (e: SocketTimeoutException) {
-            throw ChainException(index, Reason.TIMEOUT, "${who(hop, index)}: $next antwortet nicht", e)
+            throw ChainException(index, Reason.TIMEOUT, "${who(hop, index)}: $next antwortet nicht", e, beyond = last)
         }
         if (replyVersion != 5) throw ChainException(index, Reason.PROTOCOL, "${who(hop, index)} antwortet nicht wie ein SOCKS5-Proxy (Art prüfen)")
         val reply = data.readUnsignedByte()
@@ -252,11 +287,11 @@ object ProxyChain {
         data.readFully(ByteArray(skip + 2))
         if (reply == 0) return
         throw when (reply) {
-            2 -> ChainException(index, Reason.DENIED, "${who(hop, index)} sperrt $next (Regel des Proxys)")
-            3, 4 -> ChainException(index, Reason.UNREACHABLE, "${who(hop, index)} erreicht $next nicht")
-            5 -> ChainException(index, Reason.REFUSED, "${who(hop, index)}: $next lehnt die Verbindung ab")
-            6 -> ChainException(index, Reason.TIMEOUT, "${who(hop, index)}: $next antwortet nicht")
-            else -> ChainException(index, Reason.UNREACHABLE, "${who(hop, index)}: Verbindung zu $next gescheitert (SOCKS-Antwort $reply)")
+            2 -> ChainException(index, Reason.DENIED, "${who(hop, index)} sperrt $next (Regel des Proxys)", beyond = last)
+            3, 4 -> ChainException(index, Reason.UNREACHABLE, "${who(hop, index)} erreicht $next nicht", beyond = last)
+            5 -> ChainException(index, Reason.REFUSED, "${who(hop, index)}: $next lehnt die Verbindung ab", beyond = last)
+            6 -> ChainException(index, Reason.TIMEOUT, "${who(hop, index)}: $next antwortet nicht", beyond = last)
+            else -> ChainException(index, Reason.UNREACHABLE, "${who(hop, index)}: Verbindung zu $next gescheitert (SOCKS-Antwort $reply)", beyond = last)
         }
     }
 
@@ -303,9 +338,9 @@ object ProxyChain {
 
     /**
      * SOCKS5-Eingang auf 127.0.0.1: nimmt Verbindungen der App an und baut je Verbindung die Kette über [hops] auf.
-     * [onFailure] bekommt die Meldung, wenn ein Glied der Kette scheitert.
+     * [onFailure] bekommt das Ziel („name:port“) und den Grund, wenn ein Glied der Kette scheitert.
      */
-    class Relay(private val hops: () -> List<ProxyHop>, private val onFailure: (String) -> Unit = {}) : Closeable {
+    class Relay(private val hops: () -> List<ProxyHop>, private val onFailure: (String, ChainException) -> Unit = { _, _ -> }) : Closeable {
         private val server = ServerSocket(0, 64, InetAddress.getByAddress("127.0.0.1", byteArrayOf(127, 0, 0, 1)))
         val port: Int = server.localPort
         internal val user: String = token()
@@ -383,9 +418,15 @@ object ProxyChain {
                 if (route.isEmpty()) return reply(client, 2)
                 upstream = try {
                     open(route, host, port)
-                } catch (e: ChainException) {
-                    fail(e.message.orEmpty())
-                    return reply(client, e.reason.socksReply)
+                } catch (e: IOException) {
+                    lastErrorAt = System.currentTimeMillis()
+                    // Alles andere als ein Fehler der Kette: Das VPN ist weg. Den Grund hat schon genannt, wer gesperrt hat.
+                    val chain = e as? ChainException
+                    if (chain != null) {
+                        lastError = chain.message
+                        runCatching { onFailure("$host:$port", chain) }
+                    }
+                    return reply(client, (chain?.reason ?: Reason.UNREACHABLE).socksReply)
                 }
                 reply(client, 0, close = false)
                 client.soTimeout = 0
@@ -400,12 +441,6 @@ object ProxyChain {
                 runCatching { client.close() }
                 runCatching { upstream?.close() }
             }
-        }
-
-        private fun fail(message: String) {
-            lastError = message
-            lastErrorAt = System.currentTimeMillis()
-            runCatching { onFailure(message) }
         }
     }
 

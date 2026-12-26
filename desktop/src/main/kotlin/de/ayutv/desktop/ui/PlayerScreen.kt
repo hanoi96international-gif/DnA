@@ -852,8 +852,6 @@ fun duration(ms: Long): String {
     return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
 }
 
-/** Direktausgabe: Wert und Anzeige. */
-
 /** HDR-Anpassung: Wert und Anzeige. */
 val HDR_MODES = listOf("AUTO" to "Automatisch", "PQ" to "HDR10", "HLG" to "HLG", "OFF" to "Aus")
 fun hdrLabel(mode: String) = HDR_MODES.firstOrNull { it.first == mode }?.second ?: "Automatisch"

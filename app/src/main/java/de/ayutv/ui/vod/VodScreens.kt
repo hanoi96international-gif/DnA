@@ -53,7 +53,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -75,10 +74,12 @@ import de.ayutv.player.VodRequest
 import de.ayutv.ui.LocalContainer
 import de.ayutv.ui.components.CategoryColumn
 import de.ayutv.ui.components.drillContent
+import de.ayutv.ui.components.entersAtTop
 import de.ayutv.ui.components.CategoryEntry
 import de.ayutv.ui.components.EmptyHint
 import de.ayutv.ui.components.PosterCard
 import de.ayutv.ui.theme.AyuColors
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -90,7 +91,7 @@ fun MoviesScreen() {
     val drill = de.ayutv.ui.components.rememberDrillDown()
     val context = LocalContext.current
     // null = lädt noch: sonst blitzte beim Öffnen kurz „Keine Filme“ auf.
-    val loadedCategories by content.vodCategories.collectAsStateWithLifecycle(null)
+    val loadedCategories by content.vodCategories.collectAsStateWithLifecycle(content.vodCategories.now)
     val categories = loadedCategories.orEmpty()
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     val active = shownCategory(selected, categories.map { it.name })
@@ -100,7 +101,10 @@ fun MoviesScreen() {
         EmptyHint("Keine Filme", "Diese Playlist enthält keine Filme. Xtream-Zugänge laden Filme automatisch.")
         return
     }
-    val movies by remember(active) { content.moviesIn(active.orEmpty()) }.collectAsStateWithLifecycle(emptyList())
+    // Die Kategorie steht dabei: Nach dem Wechsel sind kurz noch die Filme der vorigen zu sehen.
+    val loaded by remember(active) { content.moviesIn(active.orEmpty()).map { active to it } }
+        .collectAsStateWithLifecycle(content.moviesIn(active.orEmpty()).now?.let { active to it })
+    val movies = loaded?.second.orEmpty()
     val scope = de.ayutv.ui.components.rememberTaskScope()
     // Detailseite eines Films; das Raster behält seine Stelle für die Rückkehr.
     var openMovie by remember { mutableStateOf<VodEntity?>(null) }
@@ -121,8 +125,8 @@ fun MoviesScreen() {
             onSelect = { selected = it },
             // Zurück aus der Kategorie: Die Spalte gleitet von links wieder herein.
             modifier = Modifier.appear(drill.backTick, (-40).dp),
-            onOpen = { drill.enter() },
-            focusSelectedTick = drill.backTick,
+            drill = drill,
+            ready = { loaded?.first == active },
             onLongClick = { name ->
                 scope.launch { content.hideGroupEverywhere(GroupKind.VOD, name) }
                 if (selected == name) selected = null
@@ -134,7 +138,7 @@ fun MoviesScreen() {
         LazyVerticalGrid(
             columns = GridCells.Adaptive(150.dp),
             state = gridState,
-            modifier = Modifier.weight(1f).fillMaxWidth().drillContent(drill).focusRestorer(),
+            modifier = Modifier.weight(1f).fillMaxWidth().drillContent(drill, ready = loaded?.first == active).entersAtTop(),
             contentPadding = PaddingValues(24.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -188,7 +192,7 @@ fun SeriesScreen(openSeries: SeriesEntity?, onOpenSeries: (SeriesEntity?) -> Uni
     // Wie bei Filmen: geöffnete Kategorie ohne Kategorienspalte, auch nach der Detailseite einer Serie.
     val drill = de.ayutv.ui.components.rememberDrillDown()
     val content = LocalContainer.current.content
-    val loadedCategories by content.seriesCategories.collectAsStateWithLifecycle(null)
+    val loadedCategories by content.seriesCategories.collectAsStateWithLifecycle(content.seriesCategories.now)
     val categories = loadedCategories.orEmpty()
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     val active = shownCategory(selected, categories.map { it.name })
@@ -207,7 +211,9 @@ fun SeriesScreen(openSeries: SeriesEntity?, onOpenSeries: (SeriesEntity?) -> Uni
         EmptyHint("Keine Serien", "Serien werden über Xtream-Zugänge geladen.")
         return
     }
-    val series by remember(active) { content.seriesIn(active.orEmpty()) }.collectAsStateWithLifecycle(emptyList())
+    val loaded by remember(active) { content.seriesIn(active.orEmpty()).map { active to it } }
+        .collectAsStateWithLifecycle(content.seriesIn(active.orEmpty()).now?.let { active to it })
+    val series = loaded?.second.orEmpty()
     val scope = de.ayutv.ui.components.rememberTaskScope()
 
     Row(Modifier.fillMaxSize()) {
@@ -217,8 +223,8 @@ fun SeriesScreen(openSeries: SeriesEntity?, onOpenSeries: (SeriesEntity?) -> Uni
             onSelect = { selected = it },
             // Zurück aus der Kategorie: Die Spalte gleitet von links wieder herein.
             modifier = Modifier.appear(drill.backTick, (-40).dp),
-            onOpen = { drill.enter() },
-            focusSelectedTick = drill.backTick,
+            drill = drill,
+            ready = { loaded?.first == active },
             onLongClick = { name ->
                 scope.launch { content.hideGroupEverywhere(GroupKind.SERIES, name) }
                 if (selected == name) selected = null
@@ -230,7 +236,7 @@ fun SeriesScreen(openSeries: SeriesEntity?, onOpenSeries: (SeriesEntity?) -> Uni
         LazyVerticalGrid(
             columns = GridCells.Adaptive(150.dp),
             state = gridState,
-            modifier = Modifier.weight(1f).fillMaxWidth().drillContent(drill).focusRestorer(),
+            modifier = Modifier.weight(1f).fillMaxWidth().drillContent(drill, ready = loaded?.first == active).entersAtTop(),
             contentPadding = PaddingValues(24.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -262,7 +268,7 @@ private fun MovieDetail(movie: VodEntity) {
     var info by remember(movie.key) { mutableStateOf<XtreamMovieInfo?>(null) }
     var loading by remember(movie.key) { mutableStateOf(true) }
     val history by remember(movie.key) { content.historyOf(movie.key) }.collectAsStateWithLifecycle(null)
-    val favorites by content.favoriteKeys.collectAsStateWithLifecycle(emptyList())
+    val favorites by content.favoriteKeys.collectAsStateWithLifecycle(content.favoriteKeys.now.orEmpty())
     val playFocus = remember { FocusRequester() }
     LaunchedEffect(movie.key) {
         info = content.movieInfo(movie)
@@ -457,7 +463,7 @@ private fun SeriesDetail(series: SeriesEntity) {
             Spacer(Modifier.height(16.dp))
             Text(series.name, style = MaterialTheme.typography.titleLarge, maxLines = 3)
             series.rating?.let { Text("★ $it", color = AyuColors.Accent) }
-            val marked by content.favoriteKeys.collectAsStateWithLifecycle(emptyList())
+            val marked by content.favoriteKeys.collectAsStateWithLifecycle(content.favoriteKeys.now.orEmpty())
             Spacer(Modifier.height(8.dp))
             OutlinedButton(
                 onClick = { scope.launch { content.toggleFavorite(series.key) } },

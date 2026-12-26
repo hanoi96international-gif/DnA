@@ -2072,7 +2072,7 @@ private fun TvPresentation(activity: PlayerActivity, display: android.view.Displ
     androidx.compose.runtime.SideEffect {
         cueView.text = cue.orEmpty()
         cueView.visibility = if (activity.ownSubtitles && !cue.isNullOrBlank()) View.VISIBLE else View.GONE
-        cueView.setTextColor(look.color.argb.toInt())
+        cueView.setTextColor(look.color.argb)
         // Fernseher: Schrift im Verhältnis zur Bildhöhe (wie die Untertitel des Players), nicht in Handy-Pixeln.
         cueView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, display.mode.physicalHeight * 0.05f * scale)
         cueView.setBackgroundColor(if (look.background == SubtitleBackground.BOX) 0xB3000000.toInt() else AndroidColor.TRANSPARENT)

@@ -3,6 +3,7 @@ package de.ayutv.data.record
 import de.ayutv.data.security.writeSealed
 import de.ayutv.data.security.readSealed
 import de.ayutv.data.security.SealedMedia
+import de.ayutv.data.security.SealedStore
 import de.ayutv.data.toTheEnd
 import android.app.AlarmManager
 import android.app.PendingIntent
@@ -169,6 +170,14 @@ class Recordings(private val context: Context) {
         for (file in readable()) {
             if (!idle() || running) return@withContext
             if (file.length() < dir.usableSpace - RESERVE) runCatching { SealedMedia.protect(file) { idle() && !running } }
+        }
+    }
+
+    /** Reste, deren Schlüssel verloren ging: Niemand kann sie je wieder abspielen, sie belegten nur noch den Speicher. */
+    fun dropLost() {
+        val listed = all.value.flatMap { listOf(file(it).name, progressFile(it).name) }.toSet()
+        for (file in dir.listFiles().orEmpty()) {
+            if (file.name !in listed && !SealedStore.files.dropIfLost(file) && SealedMedia.isLost(file)) file.delete()
         }
     }
 

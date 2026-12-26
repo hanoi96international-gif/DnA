@@ -144,7 +144,8 @@ private fun GuideRow(app: AppState, channel: Channel, list: List<Channel>, progr
     val end = start + WINDOW
     val visible = programmes.filter { it.stop > start && it.start < end }
     val now = System.currentTimeMillis()
-    Row(Modifier.fillMaxWidth().height(66.dp).padding(vertical = 2.dp)) {
+    // Hoch genug für zwei Zeilen Titel und die Uhrzeit darunter.
+    Row(Modifier.fillMaxWidth().height(76.dp).padding(vertical = 2.dp)) {
         Selectable({ app.play(Playback.Live(channel, list)) }, Modifier.width(nameWidth).fillMaxHeight()) {
             Logo(channel.logo, 28)
             Spacer(Modifier.width(8.dp))

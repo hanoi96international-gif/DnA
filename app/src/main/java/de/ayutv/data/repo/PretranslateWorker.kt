@@ -35,14 +35,19 @@ import java.util.concurrent.TimeUnit
 class PretranslateWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val container = (applicationContext as AyuApp).container
+        val manual = inputData.getBoolean(KEY_NOW, false)
+        // Jemand bedient die App. Auch wenn er sie gerade erst geöffnet hat: War der Stick nachts aus, holt Android den Termin genau dann nach.
+        if (!manual && container.inUse && runAttemptCount < 8) return Result.retry()
         // Als Vordergrund-Arbeit darf sie länger als 10 Minuten laufen: Einen Film einmal zu lesen dauert länger.
         val long = runCatching { setForeground(foregroundInfo()) }.onFailure { Log.i(TAG, "Nur kurze Etappe: ${it.message}") }.isSuccess
-        val manual = inputData.getBoolean(KEY_NOW, false)
         return runCatching { Pretranslation(applicationContext, container).run(if (long) LONG_BUDGET_MS else BUDGET_MS, manual) }
             .onFailure { Log.w(TAG, "Vorübersetzen", it) }
             .fold({ Result.success() }, { Result.success() })
             // Übersetzer-Prozess beenden (Speicher), außer ein Film läuft inzwischen und braucht ihn.
             .also { if (container.foreground?.get() !is de.ayutv.player.PlayerActivity) runCatching { Translators.remote.release() } }
+            // Der nächste Termin wieder um 2:30 Uhr: „Alle 24 Stunden“ zählt Android ab dem Ende. Jede Nacht wurde es so später, bis die
+            // Vorbereitung nach ein paar Tagen (oder einmal abends nachgeholt) nur noch tagsüber dran war, wenn sie nichts tun darf.
+            .also { runCatching { scheduleNight(applicationContext, ExistingPeriodicWorkPolicy.UPDATE) }.onFailure { Log.w(TAG, "Nächster Termin", it) } }
     }
 
     private fun foregroundInfo(): androidx.work.ForegroundInfo {
@@ -85,26 +90,33 @@ class PretranslateWorker(context: Context, params: WorkerParameters) : Coroutine
                 .setConstraints(constraints(idle = true))
                 .build()
             WorkManager.getInstance(context).enqueueUniquePeriodicWork("pretranslate", ExistingPeriodicWorkPolicy.KEEP, request)
-            scheduleNight(context)
+            scheduleNight(context, ExistingPeriodicWorkPolicy.KEEP)
         }
 
         /**
          * Zusätzlich jede Nacht um 2:30 Uhr, ohne auf „Gerät ungenutzt“ zu warten: Ob und wann der Fire TV das meldet,
          * ist nicht sicher. Läuft gerade ein Film, hört die Vorbereitung von selbst sofort auf.
          */
-        private fun scheduleNight(context: Context) {
-            val now = java.util.Calendar.getInstance()
-            val next = (now.clone() as java.util.Calendar).apply {
+        private fun scheduleNight(context: Context, policy: ExistingPeriodicWorkPolicy) {
+            val request = PeriodicWorkRequestBuilder<PretranslateWorker>(24, TimeUnit.HOURS)
+                .setNextScheduleTimeOverride(nextNight(java.util.Calendar.getInstance()))
+                .setConstraints(constraints(idle = false))
+                .build()
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork(NIGHT, policy, request)
+        }
+
+        internal const val NIGHT = "pretranslate-night"
+
+        /** Das nächste Mal 2:30 Uhr nach [now]. */
+        internal fun nextNight(now: java.util.Calendar): Long {
+            fun night(daysLater: Int) = (now.clone() as java.util.Calendar).apply {
+                add(java.util.Calendar.DAY_OF_YEAR, daysLater)
                 set(java.util.Calendar.HOUR_OF_DAY, 2)
                 set(java.util.Calendar.MINUTE, 30)
                 set(java.util.Calendar.SECOND, 0)
-                if (!after(now)) add(java.util.Calendar.DAY_OF_YEAR, 1)
+                set(java.util.Calendar.MILLISECOND, 0)
             }
-            val request = PeriodicWorkRequestBuilder<PretranslateWorker>(24, TimeUnit.HOURS)
-                .setInitialDelay(next.timeInMillis - now.timeInMillis, TimeUnit.MILLISECONDS)
-                .setConstraints(constraints(idle = false))
-                .build()
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork("pretranslate-night", ExistingPeriodicWorkPolicy.KEEP, request)
+            return (night(0).takeIf { it.after(now) } ?: night(1)).timeInMillis
         }
 
         /** Gleich eine Etappe (Einstellungen „Jetzt vorbereiten“), ohne auf Ruhe zu warten. */
@@ -139,10 +151,11 @@ class Pretranslation(private val context: Context, private val container: AppCon
         // Wird geschaut, hört das Lesen auf: Das Konto beim Anbieter erlaubt oft nur eine Verbindung.
         // Auch nicht, solange dieses Gerät zum Fernseher weiterleitet (Handy gesperrt, Player nicht vorn). Und Filme lesen
         // nur nachts (1–7 Uhr) oder auf „Jetzt vorbereiten“: Tagsüber schaut vielleicht ein anderes Gerät mit demselben
-        // Konto (Handy, Fernseher) – das zweite Lesen ließe dort das Bild alle paar Sekunden abbrechen.
+        // Konto (Handy, Fernseher) – das zweite Lesen ließe dort das Bild alle paar Sekunden abbrechen. Geht nachts jemand durch die Menüs,
+        // hört es ebenfalls auf (der Stand bleibt).
         fun night() = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) in 1..6
         fun idle() = container.foreground?.get() !is de.ayutv.player.PlayerActivity &&
-            de.ayutv.player.CastService.relay == null && !container.recordings.running && (manual || night())
+            de.ayutv.player.CastService.relay == null && !container.recordings.running && (manual || night() && !container.inUse)
         for (item in items(settings.subtitleLanguage, settings.subtitlesAutoOn, settings.lastTranslationTarget)) {
             if (timeLeft() < 30_000 || !idle()) break
             // Übersetzt wird in der Ruhezeit nur auf dem Gerät, nie über DeepL ([Translators.background]): Früher gingen
@@ -186,7 +199,7 @@ class Pretranslation(private val context: Context, private val container: AppCon
             val source = attempt { container.subtitles.findSource(item.key, item.url, item.title, item.language, settings, film) }
                 .getOrNull() ?: continue
             if (source.language == item.language) continue
-            val finished = translate(item, source, translator, timeLeft = ::timeLeft) ?: break
+            val finished = translate(item, source, translator, ::timeLeft, ::idle) ?: break
             done += "${item.title}: übersetzt ($finished Zeilen)"
         }
         val summary = if (done.isEmpty()) "nichts zu tun" else done.joinToString(" · ")
@@ -196,7 +209,7 @@ class Pretranslation(private val context: Context, private val container: AppCon
     }
 
     /** Übersetzt die Datei Stück für Stück; null, wenn die Zeit vorher endet (der Stand bleibt gespeichert). */
-    private suspend fun translate(item: Item, source: SubtitleRepository.Result, translator: Translator, timeLeft: () -> Long): Int? {
+    private suspend fun translate(item: Item, source: SubtitleRepository.Result, translator: Translator, timeLeft: () -> Long, idle: () -> Boolean): Int? {
         val cues = runCatching { Srt.parse(source.file.readSealed()) }.getOrDefault(emptyList())
         if (cues.isEmpty()) return 0
         val partial = container.subtitles.lineTranslations(item.key, PARTIAL_TRACK, item.language).toMutableMap()
@@ -212,7 +225,7 @@ class Pretranslation(private val context: Context, private val container: AppCon
         try {
             for (chunk in groups.filter { range -> range.any { startOf(cues[it]) !in partial } }.chunked(BATCH)) {
                 // Läuft ein Film, gehört der Übersetzer ihm: sofort aufhören (der Stand bleibt gespeichert).
-                if (timeLeft() < 20_000 || container.foreground?.get() is de.ayutv.player.PlayerActivity) return null
+                if (timeLeft() < 20_000 || !idle()) return null
                 val before = groups.getOrNull(groups.indexOf(chunk.first()) - 1)?.let { range ->
                     val done = range.map { partial[startOf(cues[it])] }
                     if (done.any { it == null }) null
@@ -265,7 +278,7 @@ class Pretranslation(private val context: Context, private val container: AppCon
             }
         }
         if (lastTarget.isNotEmpty()) {
-            val watchlist = runCatching { container.db.vod().observeFavorites().first() }.getOrDefault(emptyList())
+            val watchlist = runCatching { container.db.vod().favorites() }.getOrDefault(emptyList())
             for (film in watchlist) {
                 if (out.size >= maxItems) break
                 val memory = container.playerMemory.get(film.key)

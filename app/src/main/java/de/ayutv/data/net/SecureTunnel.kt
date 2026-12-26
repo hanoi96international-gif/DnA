@@ -94,7 +94,7 @@ object SecureTunnel : AppProxy.Gate, Tunnel {
         this.scope = scope
         this.changed = changed
         AppProxy.gate = NetGate
-        ProviderTls.pathEncrypted = { NetGate.required || AppProxy.current.encrypted }
+        ProviderTls.pathEncrypted = { NetGate.required }
     }
 
     /** Einstellungen übernehmen (beim Start, bevor irgendetwas hinausgeht, und bei jeder Änderung). */
@@ -112,8 +112,11 @@ object SecureTunnel : AppProxy.Gate, Tunnel {
         if (required && state.value != State.UP) scope.launch { start() }
     }
 
-    /** Frage des Systems, ob die App ein VPN aufbauen darf (einmalig); null = schon erlaubt. */
-    fun permission(context: Context): Intent? = runCatching { GoBackend.VpnService.prepare(context) }.getOrNull()
+    /**
+     * Frage des Systems, ob die App ein VPN aufbauen darf (einmalig); null = schon erlaubt. Läuft das VPN einer anderen App, wird nicht gefragt:
+     * War der Tunnel hier früher einmal erlaubt, schaltet Android jenes schon beim Fragen ab.
+     */
+    fun permission(context: Context): Intent? = if (otherVpn()) null else runCatching { GoBackend.VpnService.prepare(context) }.getOrNull()
 
     /** Läuft ein VPN, das nicht unseres ist? Es verschlüsselt DnA-TV genauso. */
     private fun otherVpn(): Boolean = !up && DeviceVpn.active.value && addresses.none(DeviceVpn::covers)
@@ -122,8 +125,11 @@ object SecureTunnel : AppProxy.Gate, Tunnel {
 
     override fun awaitUp(timeoutMs: Long): Boolean {
         if (isUp()) return true
-        if (state.value != State.CONNECTING) retry()
-        if (state.value == State.OTHER) state.value = State.CONNECTING // es ist gerade ausgefallen, der eigene Tunnel kommt
+        val now = state.value
+        // Gescheitert, oder das andere VPN ist gerade ausgefallen: Der Aufbau beginnt gleich, darauf warten. Zuerst merken, dann anstoßen –
+        // andersherum stünde hier noch „verbindet“, wenn er längst fertig ist, und niemand stieße ihn wieder an.
+        if (now == State.FAILED || now == State.OTHER) state.compareAndSet(now, State.CONNECTING)
+        if (now != State.CONNECTING) retry()
         return runBlocking { withTimeoutOrNull(timeoutMs) { state.first { it != State.CONNECTING } } } != null && isUp()
     }
 
