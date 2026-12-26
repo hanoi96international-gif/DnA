@@ -311,6 +311,9 @@ private val Forgetful = PlatformTextInputInterceptor { request, next ->
  * Textfeld für die Fernbedienung. Im Ruhezustand ist es ein normales Element, an dem man
  * vorbeinavigieren kann, ohne dass die Bildschirmtastatur aufgeht und die Tasten schluckt.
  * Erst OK öffnet die Eingabe; "Fertig" oder Zurück beendet sie.
+ *
+ * [onImeAction] kommt nur mit „Fertig“, [onEditEnd] am Ende jeder Eingabe. Was erst dann gespeichert wird, gehört in [onEditEnd]:
+ * Nach Zurück steht das Getippte weiter im Feld und sieht gespeichert aus.
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -323,6 +326,7 @@ fun TvTextField(
     keyboardType: KeyboardType = KeyboardType.Text,
     imeAction: ImeAction = ImeAction.Next,
     onImeAction: () -> Unit = {},
+    onEditEnd: () -> Unit = {},
     focusRequester: FocusRequester? = null,
 ) {
     var editing by remember { mutableStateOf(false) }
@@ -332,7 +336,10 @@ fun TvTextField(
     val viewRequester = remember { FocusRequester() }
     // Nach dem Tippen den Fokus wieder auf das Feld setzen, sonst wäre er verloren.
     LaunchedEffect(editing) {
-        if (editing) wasEditing = true else if (wasEditing) runCatching { viewRequester.requestFocus() }
+        if (editing) wasEditing = true else if (wasEditing) {
+            runCatching { viewRequester.requestFocus() }
+            onEditEnd()
+        }
     }
     val shape = RoundedCornerShape(10.dp)
     Column(modifier) {

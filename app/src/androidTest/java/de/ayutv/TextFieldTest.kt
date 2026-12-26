@@ -24,9 +24,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Ein Textfeld verlassen, ohne dass etwas verloren geht: Zurück und Enter beenden nur die Eingabe. Bis 0.75.1 schloss das erste Zurück die
- * Tastatur, und das zweite verließ die Seite – samt der gerade eingetippten Adresse. Bis 0.75.0 drückte das Loslassen von Enter außerdem
- * das nächste Element: Auf „Playlist hinzufügen“ sprang so die Art der Liste um.
+ * Ein Textfeld verlassen, ohne dass etwas verloren geht: Zurück und Enter beenden nur die Eingabe, und beide Male wird gespeichert.
+ * Bis 0.75.1 schloss das erste Zurück nur die Tastatur, und das zweite verließ die Seite – samt der gerade eingetippten Adresse. Bis
+ * 0.75.0 drückte das Loslassen von Enter außerdem das nächste Element: Auf „Playlist hinzufügen“ sprang so die Art der Liste um.
  */
 @RunWith(AndroidJUnit4::class)
 class TextFieldTest {
@@ -34,6 +34,7 @@ class TextFieldTest {
     private var text by mutableStateOf("")
     @Volatile private var pressed = 0
     @Volatile private var left = 0
+    @Volatile private var saved = ""
 
     private fun waitFor(what: String, ms: Long = 20_000, check: () -> Boolean) {
         val end = System.currentTimeMillis() + ms
@@ -64,7 +65,7 @@ class TextFieldTest {
                         BackHandler { left++ }
                         Column {
                             Button(onClick = { pressed++ }) { Text("Oben") }
-                            TvTextField(text, { text = it }, "Feld", Modifier.width(400.dp))
+                            TvTextField(text, { text = it }, "Feld", Modifier.width(400.dp), onEditEnd = { saved += "|$text" })
                         }
                     }
                 }
@@ -89,6 +90,7 @@ class TextFieldTest {
                 assertEquals("$name verlässt die Seite", 0, left)
                 assertEquals("$name drückt den Knopf darüber", 0, pressed)
             }
+            assertEquals("gespeichert wird je Eingabe genau einmal", "|ab|$text", saved)
             press(KeyEvent.KEYCODE_BACK)
             waitFor("Zurück außerhalb der Eingabe verlässt die Seite nicht") { left == 1 }
         }

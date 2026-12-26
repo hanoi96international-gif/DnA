@@ -790,7 +790,7 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                 { words = it },
                                 "Stichwort-Alarm: Begriffe mit Komma, z. B. „Krimi, Finale“ (Erinnerung an jede neue Sendung damit)",
                                 imeAction = ImeAction.Done,
-                                onImeAction = {
+                                onEditEnd = {
                                     update { it.copy(alertKeywords = words.split(',').map(String::trim).filter { w -> w.length >= 3 }.toSet()) }
                                     container.scope.launch {
                                         delay(500)
