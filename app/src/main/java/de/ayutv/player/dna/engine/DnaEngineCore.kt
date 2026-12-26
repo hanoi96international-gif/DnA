@@ -4720,8 +4720,8 @@ class DnaEngineCore(
         /** Was der Receiver annimmt (mit Verfallszeit); erfährt vom [FrameRateMatcher][de.ayutv.player.FrameRateMatcher], wann HDMI umschaltet. */
         val receiver = ReceiverMemory()
 
-        /** Die letzten Meldungen der Engine (für den Fehlerbericht). */
-        fun journal(): List<String> = DnaLog.journal()
+        /** Die [last] letzten Meldungen der Engine (für den Fehlerbericht). */
+        fun journal(last: Int = Int.MAX_VALUE): List<String> = DnaLog.journal(last)
 
         /** Tunneling ist in dieser App-Sitzung schon gescheitert: nicht wieder versuchen. */
         @Volatile var tunnelBroken = false

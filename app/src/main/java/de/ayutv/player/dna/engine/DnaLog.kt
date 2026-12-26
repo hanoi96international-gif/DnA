@@ -6,11 +6,10 @@ package de.ayutv.player.dna.engine
  */
 internal object DnaLog {
     @Volatile var sink: (tag: String, text: String) -> Unit = { _, _ -> }
-    private val lines = ArrayDeque<Pair<Long, String>>()
+    private class Line(val number: Long, val at: Long, val text: String)
+    private val lines = ArrayDeque<Line>()
     /** Wiederkehrende Meldungen (alle paar Sekunden): eigener, kleiner Vorrat – sie verdrängen sonst nach 12 Minuten alles andere. */
-    private val routineLines = ArrayDeque<Pair<Long, String>>()
-    /** Nur unter der Sperre benutzen. Für jede Zeile neu angelegt, kostete die Uhrzeit mehr als die Zeile. */
-    private val clock = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.GERMAN)
+    private val routineLines = ArrayDeque<Line>()
     private var seq = 0L
     private const val MAX_LINES = 150
     private const val MAX_ROUTINE = 40
@@ -37,16 +36,22 @@ internal object DnaLog {
     }
 
     private fun remember(text: String, routine: Boolean = false) {
+        val now = System.currentTimeMillis()
         synchronized(lines) {
-            val time = clock.format(java.util.Date())
             val target = if (routine) routineLines else lines
-            target.addLast(seq++ to "$time $text")
+            target.addLast(Line(seq++, now, text))
             while (target.size > (if (routine) MAX_ROUTINE else MAX_LINES)) target.removeFirst()
         }
     }
 
-    /** Die letzten Meldungen (älteste zuerst). */
-    fun journal(): List<String> = synchronized(lines) { (lines + routineLines).sortedBy { it.first }.map { it.second } }
+    /**
+     * Die [last] letzten Meldungen (älteste zuerst). Die Uhrzeit wird erst hier zu Text: Beim Merken kostete das je Zeile so viel wie alles
+     * andere daran.
+     */
+    fun journal(last: Int = Int.MAX_VALUE): List<String> {
+        val clock = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.GERMAN)
+        return synchronized(lines) { (lines + routineLines).sortedBy { it.number } }.takeLast(last).map { "${clock.format(java.util.Date(it.at))} ${it.text}" }
+    }
 
     fun clear() = synchronized(lines) {
         lines.clear()
