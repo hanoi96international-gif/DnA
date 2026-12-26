@@ -48,6 +48,41 @@ class SyncTest {
         }
     }
 
+    /** Den HTTPS-Port, den der Anbieter bei der Anmeldung nennt, merkte sich bis 0.75.3 nur die Fire-TV-App. */
+    @Test
+    fun theHttpsPortOfTheProviderIsRemembered() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/player_api.php") { exchange ->
+            val body = when (Regex("action=(\\w+)").find(exchange.requestURI.query.orEmpty())?.groupValues?.get(1)) {
+                "get_live_streams" -> """[{"stream_id":1,"name":"Eins","category_id":"1"}]"""
+                null -> """{"user_info":{"auth":1,"status":"Active"},"server_info":{"https_port":"2096","timezone":"Europe/Berlin"}}"""
+                else -> """[{"category_id":"1","category_name":"Gruppe"}]"""
+            }.toByteArray()
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+        val memory = java.util.concurrent.ConcurrentHashMap<String, String>()
+        try {
+            val local = okhttp3.OkHttpClient.Builder().dns(object : okhttp3.Dns {
+                override fun lookup(hostname: String) = listOf(java.net.InetAddress.getByAddress(hostname, byteArrayOf(127, 0, 0, 1)))
+            }).build()
+            de.ayutv.data.net.ProviderTls.start(local, object : de.ayutv.data.net.ProviderTls.Memory {
+                override fun all() = HashMap(memory)
+                override fun put(key: String, value: String?) { if (value == null) memory.remove(key) else memory[key] = value }
+            })
+            val store = Store(Files.createTempDirectory("dna").toFile())
+            store.updateUser { it.copy(publicEpg = false) }
+            store.savePlaylist(Playlist(1, "X", PlaylistType.XTREAM, "http://anbieter.example:${server.address.port}/", username = "u", password = "p"))
+            Sync(store, local).syncPlaylist(1)
+            assertEquals("Europe/Berlin", store.playlists.value.single().timezone)
+            assertEquals("port 2096", memory["anbieter.example:${server.address.port} port"])
+        } finally {
+            de.ayutv.data.net.ProviderTls.forget()
+            server.stop(0)
+        }
+    }
+
     @Test
     fun outageAtTheProviderKeepsTheLists() = runBlocking {
         // „Nicht angemeldet“ ist gültiges JSON ohne einen einzigen Sender; Filme antworten mit einem Fehler.

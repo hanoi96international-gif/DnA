@@ -128,12 +128,28 @@ class RandomKeysTest {
             val since = pressedAt.takeIf { it != 0L } ?: continue
             val ms = (System.nanoTime() - since) / 1_000_000
             if (ms > SLOW_MS) log("seit $ms ms: " + main.stackTrace.filter { "de.ayutv" in it.className }.take(6).joinToString(" < ") { "${it.fileName}:${it.lineNumber}" }.ifEmpty { main.stackTrace.take(4).toString() })
+            if (ms > SLOW_MS && main.stackTrace.firstOrNull()?.methodName == "nSyncAndDrawFrame") log("  Zeichen-Faden: ${drawing()}")
             if (closely && ms > LOOK_MS && looked != since) {
                 looked = since
                 Thread { lookAtDisplay() }.start()
             }
         }
     }.apply { isDaemon = true }.start()
+
+    /**
+     * Der Hauptthread wartet auf den Zeichen-Faden – und worauf wartet der? Rechnet er (R, die Zeit wächst), wartet er auf die Grafik des
+     * Emulators (goldfish_pipe), auf die Bildausgabe des Systems (binder), auf ein fertiges Bild (sync_file) oder auf einen anderen Faden (futex)?
+     * Nur Dateien des eigenen Prozesses: Anders als debuggerd hält das nichts an.
+     */
+    private fun drawing(): String = runCatching {
+        File("/proc/self/task").listFiles().orEmpty().filter { t -> runCatching { File(t, "comm").readText().trim() }.getOrNull().orEmpty().let { it == "RenderThread" || it.startsWith("hwuiTask") } }.joinToString { t ->
+            val stat = File(t, "stat").readText().substringAfterLast(") ").split(' ')
+            val call = runCatching { File(t, "syscall").readText().trim().split(' ') }.getOrElse { listOf(it.javaClass.simpleName) }
+            val fd = call.getOrNull(1)?.takeIf { call[0] in FD_CALLS }?.let { java.lang.Long.decode(it) }
+            val on = fd?.let { runCatching { java.nio.file.Files.readSymbolicLink(File("/proc/self/fd/$it").toPath()).toString() }.getOrDefault("fd $it") }
+            "${File(t, "comm").readText().trim()} ${stat[0]}, gerechnet ${(stat[11].toLong() + stat[12].toLong()) * 10} ms, ${CALLS[call[0]] ?: call[0]}" + (on?.let { " $it" } ?: "")
+        }
+    }.getOrElse { it.toString() }
 
     private fun shell(command: String): List<String> =
         android.os.ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand(command)).bufferedReader().readLines()
@@ -208,6 +224,9 @@ class RandomKeysTest {
         const val SLOW_MS = 1_500L
         /** Nach 4 s gibt Android das Warten auf ein freies Bild auf: vorher nachsehen. */
         const val LOOK_MS = 1_500L
+        /** Systemaufrufe auf x86_64, wie /proc/…/syscall sie nennt; bei [FD_CALLS] steht zuerst, auf welche Datei. */
+        val CALLS = mapOf("0" to "read", "1" to "write", "7" to "poll", "16" to "ioctl", "35" to "nanosleep", "202" to "futex", "232" to "epoll_wait", "271" to "ppoll", "281" to "epoll_pwait")
+        val FD_CALLS = setOf("0", "1", "16")
         /** Ab 5 s bietet Android an, die App zu schließen; der Emulator darf etwas langsamer sein. */
         const val HANG_MS = 8_000L
         val KEYS = listOf(

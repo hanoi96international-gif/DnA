@@ -1,13 +1,22 @@
 #!/usr/bin/env bash
-# Bremst die Prozessorkerne des laufenden Emulators, etwa auf das Tempo eines Fire TV Sticks. Aufruf: ci/slow-device.sh 25 (Prozent)
+# Bremst die Prozessorkerne des laufenden Emulators, etwa auf das Tempo eines Fire TV Sticks. Aufruf: ci/slow-device.sh 2300 (so viele
+# Millisekunden soll die Rechenprobe dauern, ungebremst sind es 550 bis 1000). Immer dasselbe Tempo: Bis zum 26.12. galten 25 % des
+# Testrechners, und die sind verschieden schnell (Rechenprobe danach 2200 bis 3400 ms). Derselbe Rundgang war dann mal grün, mal rot.
 # Nur die Kerne des Geräts: Das Zeichnen übernimmt im Emulator der Rechner (auf dem Stick der Grafikchip) und bleibt ungebremst.
 # Zwei Fehler in 0.74.8 zeigten sich nur auf einem sehr langsamen Gerät – die übrigen Läufe sind dafür zu schnell.
 set -e
-percent=${1:-25}
+target=${1:-2300}
 pid=$(pgrep -f qemu-system | head -1)
 [ -n "$pid" ] || { echo "Emulator läuft nicht"; exit 1; }
-measure() { adb shell 's=$(date +%s%N); i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done; e=$(date +%s%N); echo $(((e-s)/1000000)) ms'; }
-echo "Rechenprobe vorher: $(measure)"
+# Gerechnet wird hier: Das Gerät rechnet mit 32 Bit, „danach“ kamen negative Zeiten heraus. Von drei Messungen die mittlere.
+measure() {
+  local n
+  for n in 1 2 3; do
+    adb shell 'date +%s%N; i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done; date +%s%N' | tr -d '\r' | { read -r s; read -r e; echo $(((e - s) / 1000000)); }
+  done | sort -n | sed -n 2p
+}
+before=$(measure)
+echo "Rechenprobe vorher: $before ms"
 # Ein Kern des Geräts ist ein Faden, der in KVM_RUN steckt (ioctl 0xae80).
 declare -A cores
 for _ in $(seq 1 40); do
@@ -30,9 +39,19 @@ done
 echo "+cpu" | sudo tee "$group/cgroup.subtree_control" > /dev/null
 i=0
 for tid in "${!cores[@]}"; do
-  # Kurze Takte (10 ms): langsam, aber ohne lange Aussetzer.
-  echo "$((percent * 100)) 10000" | sudo tee "$group/kern$i/cpu.max" > /dev/null
   echo "$tid" | sudo tee "$group/kern$i/cgroup.threads" > /dev/null
   i=$((i + 1))
 done
-echo "${#cores[@]} Kerne auf je $percent % gebremst, Rechenprobe danach: $(measure)"
+# Kurze Takte (10 ms): langsam, aber ohne lange Aussetzer. In µs je Takt, damit es sich fein genug einstellen lässt.
+share=$((10000 * before / target))
+for try in 1 2 3 4 5; do
+  [ "$share" -lt 500 ] && share=500
+  [ "$share" -gt 10000 ] && share=10000
+  for ((k = 0; k < ${#cores[@]}; k++)); do echo "$share 10000" | sudo tee "$group/kern$k/cpu.max" > /dev/null; done
+  now=$(measure)
+  echo "${#cores[@]} Kerne auf je $((share / 100)) % gebremst, Rechenprobe danach: $now ms (Ziel $target ms)"
+  # Auf 7 % genau genügt.
+  [ $((now * 100)) -ge $((target * 93)) ] && [ $((now * 100)) -le $((target * 107)) ] && exit 0
+  share=$((share * now / target))
+done
+echo "::warning::Gebremstes Gerät: Ziel $target ms nicht genau getroffen (zuletzt $now ms)"

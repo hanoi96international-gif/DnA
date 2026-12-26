@@ -8,7 +8,7 @@ adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 # Der Test-Build ist nicht vorübersetzt; auf dem Stick läuft die Release-Fassung.
 adb shell cmd package compile -m speed -f de.ayutv
 adb logcat -G 32M
-ci/slow-device.sh "${LANGSAM:-25}" || exit 1
+ci/slow-device.sh "${LANGSAM:-2300}" || exit 1
 status=0
 app_log() { # Alles, was die App selbst meldete, je einmal
   grep -E " [WE]/|unable to grant|Davey|Skipped [0-9]{3,}|ANR in|FATAL" "$1" |
@@ -36,6 +36,16 @@ run() { # Name, Zeitgrenze, Klasse, Merkmale im Protokoll, weitere Angaben
     grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" "/tmp/$name.txt" | tail -40
     grep -E "AndroidRuntime|ANR in|Fatal signal" "/tmp/log_$name.txt" | cut -c1-240 | tail -40
     grep -E "dequeueBuffer|Davey! duration=[0-9]{4,}|Input event dispatching timed out|SurfaceFlinger" "/tmp/log_$name.txt" | cut -c1-200 | tail -20
+    # Hing die Bedienung, legt Android die Stapel aller Fäden ab. Am 26.12. wartete der Hauptthread 6 s auf den Zeichen-Faden, und worauf der
+    # wartete, stand in keinem Protokoll.
+    if grep -q "keyDispatchingTimedOut" "/tmp/$name.txt"; then
+      adb root > /dev/null 2>&1; adb wait-for-device
+      trace=$(adb shell ls -t /data/anr 2>/dev/null | head -1 | tr -d '\r')
+      echo "-- Fäden beim Hänger (${trace:-nichts abgelegt})"
+      if [ -n "$trace" ] && adb pull "/data/anr/$trace" "/tmp/faeden_$name.txt" > /dev/null 2>&1; then
+        grep -E -A24 '^"(main|RenderThread|hwuiTask[0-9]+)"' "/tmp/faeden_$name.txt" | grep -vE "^  \| (group|sysTid|stack|held|state)" | cut -c1-220 | head -110
+      fi
+    fi
     status=1
   fi
   set -x

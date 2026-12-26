@@ -514,9 +514,15 @@ private fun ProviderConnection(app: AppState, playlist: Playlist) {
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         val text = if (checking) "wird geprüft …" else status?.let { listOf(it.toString(), ProviderTls.meaning(it)).filter(String::isNotEmpty).joinToString(". ") }.orEmpty()
-        Label("${playlist.name}: $text", Type.small, Modifier.weight(1f), maxLines = 3)
+        Label("${playlist.name}: $text", Type.small, Modifier.weight(1f), maxLines = 6)
         Spacer(Modifier.width(8.dp))
-        TextButton("Neu prüfen", { if (!checking) app.scope.launch { look { ProviderTls.recheck(playlist.url, it) } } })
+        TextButton("Neu prüfen", { if (!checking) app.scope.launch {
+            look {
+                // Erst nach dem HTTPS-Port fragen, den der Anbieter nennt: Er gilt meist auch für die Server mit den Videos.
+                runCatching { app.sync.account(playlist) }
+                ProviderTls.recheck(playlist.url, it)
+            }
+        } })
     }
 }
 
