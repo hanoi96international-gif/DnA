@@ -862,6 +862,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                     continue
                 }
                 de.ayutv.desktop.Log.warn("Watchdog: ${playback.title}: ${player.error ?: "Bild steht"} (Versuch ${attempts + 1})")
+                // Zweimal kein Bild: Vielleicht gibt es den Sender nicht als HLS. Dann der nächste Versuch wie in der Playlist.
+                if (!player.hasFrame && attempts == 1) (playback as? Playback.Live)?.let { de.ayutv.data.net.ProviderTls.noHls(it.channel.url) }
                 if (attempts < MAX_RETRIES) {
                     attempts++
                     playerStatus = (if (failed) "Stream unterbrochen" else "Bild steht") + " – verbinde neu ($attempts/$MAX_RETRIES) …"

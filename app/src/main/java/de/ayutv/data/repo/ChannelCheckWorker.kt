@@ -176,7 +176,7 @@ class ChannelCheck(private val context: Context, private val container: AppConta
         }
         val height = withContext(Dispatchers.IO) {
             runCatching {
-                de.ayutv.player.dna.engine.DnaProbe.videoHeight(http, channel.url, channel.userAgent ?: DEFAULT_AGENT) { stopped.get() }
+                de.ayutv.player.dna.engine.DnaProbe.videoHeight(http, de.ayutv.data.net.ProviderTls.playable(channel.url), channel.userAgent ?: DEFAULT_AGENT) { stopped.get() }
             }.getOrDefault(0)
         }
         guard.cancel()

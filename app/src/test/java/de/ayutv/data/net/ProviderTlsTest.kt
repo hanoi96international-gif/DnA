@@ -85,6 +85,7 @@ class ProviderTlsTest {
         servers.forEach { it.close() }
         AppProxy.gate = null
         ProviderTls.silentMs = 4_000
+        ProviderTls.pauseMs = 1_500
         ProviderTls.onlyEncrypted = false
         ProviderTls.throughout = false
         ProviderTls.pathEncrypted = { false }
@@ -563,7 +564,7 @@ class ProviderTlsTest {
         assertFalse("$before", "9443" in before.detail)
         val none = ProviderTls.recheck(list(plain))
         assertEquals("$none", ProviderTls.State.PLAIN, none.state)
-        assertTrue("$none", "9443" in none.detail && "2096" in none.detail)
+        assertTrue("$none", "Port 443/8443 und 8 weitere: der HTTPS-Port ist zu" in none.detail)
         val secure = Server(first, at = 9443, answer = panel)
         val status = ProviderTls.recheck(list(plain))
         assertEquals("$status", ProviderTls.State.SELF_SIGNED, status.state)
@@ -674,6 +675,172 @@ class ProviderTlsTest {
         assertTrue("$old", "nächste Sender" in old.detail)
         assertEquals("GGG", get(video(plain)).second)
         assertEquals(ProviderTls.State.LISTS_ONLY, ProviderTls.state(list(plain)))
+    }
+
+    /** Hauptserver mit HTTPS, der Videos zu einem Server ohne HTTPS weiterschickt; was es bei ihm selbst gibt, sagt [own] (null: auch das geht dorthin). */
+    private inner class Panel(tokenized: Boolean = true, own: (String) -> Triple<Int, String, String>?) {
+        val end = Server(null, OTHER_IP, answer = panel)
+        /** Auf so einen verteilt der Anbieter die Sender ab Nummer 20. */
+        val second = Server(null, OTHER_IP, answer = panel)
+        private val answer: (String) -> Triple<Int, String, String> = { path ->
+            val number = path.substringAfterLast('/')
+            val to = if ((number.substringBefore('.').toIntOrNull() ?: 0) >= 20) second else end
+            if (".php" in path) panel(path) else own(path)
+                ?: Triple(302, "text/plain", "http://verteiler.example:${to.port}" + if (tokenized) "/live/marke/$number" else path)
+        }
+        val plain = Server(null, answer = answer)
+        val secure = Server(first, answer = answer)
+
+        init {
+            ProviderTls.pauseMs = 0
+            ProviderTls.pathEncrypted = { true }
+            ProviderTls.hint(list(plain), secure.port)
+            get(list(plain))
+            assertEquals("GGG", get(video(plain)).second)
+            assertEquals(ProviderTls.State.LISTS_ONLY, ProviderTls.state(list(plain)))
+        }
+
+        val readable get() = end.seen.size + second.seen.size + plain.seen.size
+
+        /** „Neu prüfen“ mit diesen Sendern. Dabei darf nichts lesbar hinausgehen. */
+        fun search(numbers: List<Int> = listOf(1, 2, 3)): ProviderTls.Status {
+            val before = readable
+            val status = ProviderTls.recheck(list(plain), channels = numbers.map { video(plain, number = it) }, agent = "Test")
+            assertEquals("lesbar: ${plain.seen} ${end.seen} ${second.seen}", before, readable)
+            assertFalse("$status", ".example" in status.toString())
+            return status
+        }
+    }
+
+    /** Der Server mit den Videos kann kein HTTPS, der Hauptserver schickt sie unter derselben Adresse aber auch selbst: Dann kommen sie von dort. */
+    @Test
+    fun videosComeFromTheMainServerIfTheOtherCannotDoHttps() {
+        var has = true
+        val it = Panel { path -> if ("/marke/" in path && has) Triple(200, "video/mp2t", "GGG") else null }
+        assertTrue(ProviderTls.worthSearching(list(it.plain)))
+        assertEquals(ProviderTls.State.SELF_SIGNED, it.search().state)
+        val before = it.end.seen.size
+        assertEquals("GGG", get(video(it.plain, number = 7)).second)
+        // Auch nach einem Neustart.
+        val kept = HashMap(memory)
+        ProviderTls.forget()
+        assertTrue("$memory", memory.isEmpty() || memory.keys.none { ".example" in it })
+        memory.putAll(kept)
+        start()
+        assertEquals("GGG", get(video(it.plain, number = 8)).second)
+        assertEquals("lesbar: ${it.end.seen}", before, it.end.seen.size)
+        assertEquals(ProviderTls.State.SELF_SIGNED, ProviderTls.state(list(it.plain)))
+        // Gibt es sie dort nicht mehr, spielt es wieder wie vorher, und so steht es auch da.
+        has = false
+        repeat(2) { n -> assertEquals("GGG", get(video(it.plain, number = 9 + n)).second) }
+        assertEquals(before + 2, it.end.seen.size)
+        assertEquals(ProviderTls.State.LISTS_ONLY, ProviderTls.state(list(it.plain)))
+    }
+
+    /** Verteilt der Anbieter auf mehrere Server, springt der Hauptserver auch für die ein, die bei der Suche nicht dabei waren. */
+    @Test
+    fun theMainServerStepsInForNewVideoServersToo() {
+        val it = Panel { path -> if ("/marke/" in path && !path.endsWith("/21.ts")) Triple(200, "video/mp2t", "GGG") else if ("/marke/" in path) Triple(404, "text/plain", "") else null }
+        assertEquals(ProviderTls.State.SELF_SIGNED, it.search().state)
+        val before = it.readable
+        assertEquals("GGG", get(video(it.plain, number = 20)).second)
+        assertEquals("lesbar: ${it.second.seen}", before, it.readable)
+        assertTrue("$memory", memory.values.count { way -> way.startsWith("umweg") } == 2)
+        // Hat er einen Sender nicht, kommt er wie bisher.
+        assertEquals("GGG", get(video(it.plain, number = 21)).second)
+        assertEquals(before + 1, it.readable)
+    }
+
+    /** Läuft gerade kein Sender, sagt die Suche nichts darüber, ob es einen Weg gibt. */
+    @Test
+    fun aSearchWithDeadChannelsSaysNothing() {
+        var dead = false
+        val it = Panel { path -> if (!dead) null else Triple(404, "text/plain", "") }
+        dead = true
+        val status = it.search()
+        assertEquals("$status", ProviderTls.State.LISTS_ONLY, status.state)
+        assertFalse("$status", "Hauptserver" in status.detail)
+        // Und in den Einstellungen sucht es nicht bei jedem Öffnen von vorn.
+        assertFalse(ProviderTls.worthSearching(list(it.plain)))
+        // Ein toter Sender davor stört nicht.
+        dead = false
+        val other = Panel { path -> if (path.endsWith("/2.ts")) Triple(404, "text/plain", "") else if ("/marke/" in path) Triple(200, "video/mp2t", "GGG") else null }
+        assertEquals(ProviderTls.State.SELF_SIGNED, other.search(listOf(2, 3)).state)
+    }
+
+    /** Ein Sender, der gerade nirgends läuft, beendet den Umweg nicht. */
+    @Test
+    fun aDeadChannelDoesNotEndTheDetour() {
+        val it = Panel { path -> if ("/marke/" !in path) null else if ("/5.ts" in path) Triple(404, "text/plain", "") else Triple(200, "video/mp2t", "GGG") }
+        it.search()
+        ProviderTls.onlyEncrypted = true
+        ProviderTls.throughout = true
+        runCatching { get(video(it.plain, number = 5)) }
+        val before = it.end.seen.size
+        assertEquals("GGG", get(video(it.plain, number = 6)).second)
+        assertEquals(before, it.end.seen.size)
+    }
+
+    /** Nur die HLS-Fassung kommt ganz verschlüsselt: Mit „Nur verschlüsselt“ spielen die Sender dann so. */
+    @Test
+    fun channelsPlayAsHlsIfOnlyThatIsEncrypted() {
+        ProviderTls.onlyEncrypted = true
+        val list = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n/hls/a.ts\n#EXTINF:6,\n/hls/b.ts\n"
+        val it = Panel { path ->
+            when {
+                path.endsWith(".m3u8") -> Triple(200, "application/vnd.apple.mpegurl", list)
+                "/hls/" in path -> Triple(200, "video/mp2t", "GGG")
+                else -> null
+            }
+        }
+        val channel = video(it.plain)
+        assertEquals(channel, ProviderTls.playable(channel))
+        assertEquals(ProviderTls.State.SELF_SIGNED, it.search().state)
+        assertEquals(channel.replace(".ts", ".m3u8"), ProviderTls.playable(channel))
+        val before = it.end.seen.size
+        assertEquals(list, get(ProviderTls.playable(channel)).second)
+        assertEquals("GGG", get("http://anbieter.example:${it.plain.port}/hls/b.ts").second)
+        assertEquals(ProviderTls.State.SELF_SIGNED, ProviderTls.state(list(it.plain)))
+        assertEquals(before, it.end.seen.size)
+        // Einen Sender gibt es so nicht, oder Verschlüsselung ist nicht verlangt: wie gewohnt.
+        ProviderTls.noHls(channel)
+        assertEquals(channel, ProviderTls.playable(channel))
+        ProviderTls.onlyEncrypted = false
+        assertEquals(video(it.plain, number = 2), ProviderTls.playable(video(it.plain, number = 2)))
+    }
+
+    /** Eine verschlüsselte HLS-Liste nützt nichts, wenn die Bilder darin lesbar kommen. Bis 0.80.0 stand dann „verschlüsselt“ da. */
+    @Test
+    fun anEncryptedListWithPlainPiecesIsNotEncrypted() {
+        val pieces = Server(null, OTHER_IP, answer = panel)
+        val it = Panel { path ->
+            if (path.endsWith(".m3u8")) Triple(200, "application/x-mpegurl", "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nhttp://stumm.example:${pieces.port}/hls/a.ts\n") else null
+        }
+        ProviderTls.onlyEncrypted = true
+        val status = it.search()
+        assertEquals("$status", ProviderTls.State.LISTS_ONLY, status.state)
+        assertTrue("lesbar: ${pieces.seen}", pieces.seen.isEmpty())
+        get(video(it.plain).replace(".ts", ".m3u8"))
+        assertEquals(ProviderTls.State.LISTS_ONLY, ProviderTls.state(list(it.plain)))
+    }
+
+    /** Es gibt keinen Weg: Dann steht da, was versucht wurde, wer mitlesen kann und ob die Zugangsdaten dabei sind. */
+    @Test
+    fun ifThereIsNoEncryptedWayItSaysSo() {
+        val hidden = Panel { null }
+        ProviderTls.onlyEncrypted = true
+        val status = hidden.search()
+        assertEquals("$status", ProviderTls.State.LISTS_ONLY, status.state)
+        val text = ProviderTls.explain(status)
+        assertTrue(text, "Auch über den Hauptserver und als HLS kommen sie nicht verschlüsselt" in text && "Passwort stehen dabei nicht offen da" in text)
+        assertTrue(text, "443/8443 und " in text && text.endsWith("Den Rest kann nur der Anbieter ändern. OK prüft neu."))
+        assertFalse(ProviderTls.worthSearching(list(hidden.plain)))
+        val open = Panel(tokenized = false) { null }
+        assertTrue(ProviderTls.explain(open.search()), "mit Benutzername und Passwort in der Adresse" in ProviderTls.explain(open.search()))
+        // Videos ohne HTTPS können auch die Proxys lesen.
+        AppProxy.configure(ProxyConfig(ProxyMode.ALL, host = "192.0.2.1", port = 1080), emptySet())
+        val proxied = ProviderTls.explain(ProviderTls.Status(status.state, status.detail, proxied = true))
+        assertTrue(proxied, "danach ist das lesbar, auch für deinen Proxy." in proxied)
     }
 
     /** „Durchgehend“: Auch mit VPN spielt nichts, was dahinter lesbar wäre, und in den Einstellungen steht, warum. */

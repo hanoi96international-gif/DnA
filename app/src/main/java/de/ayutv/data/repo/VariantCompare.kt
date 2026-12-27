@@ -78,6 +78,6 @@ class VariantCompare(private val db: AyuDatabase, private val check: LineCheck) 
 
     companion object {
         /** HLS-Adresse eines Xtream-Live-Senders (…/live/…/123.ts → …/123.m3u8), sonst null. */
-        fun hlsForm(url: String): String? = url.takeIf { "/live/" in it && it.endsWith(".ts") }?.let { it.removeSuffix(".ts") + ".m3u8" }
+        fun hlsForm(url: String): String? = de.ayutv.data.net.EncryptedVideo.hlsForm(url)
     }
 }

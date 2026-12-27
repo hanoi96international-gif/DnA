@@ -2212,9 +2212,9 @@ class PlayerActivity : ComponentActivity() {
     private fun adaptLiveUrl(url: String): String =
         if (settings.liveFormat == LiveFormat.HLS && "/live/" in url && url.endsWith(".ts") &&
             de.ayutv.data.net.AppProxy.hostOf(url).let { it == null || it !in noHlsHosts }
-        ) url.removeSuffix(".ts") + ".m3u8" else url
+        ) url.removeSuffix(".ts") + ".m3u8" else de.ayutv.data.net.ProviderTls.playable(url)
 
-    /** Läuft gerade die HLS-Fassung eines eigentlich als MPEG-TS gelieferten Senders (Einstellung „Live-Format: HLS“)? */
+    /** Läuft gerade die HLS-Fassung eines eigentlich als MPEG-TS gelieferten Senders (Einstellung „Live-Format: HLS“ oder nur so verschlüsselt)? */
     private fun playingAdaptedHls(p: Player): Boolean {
         val channelUrl = playing?.url ?: return false
         val now = p.currentMediaItem?.localConfiguration?.uri?.toString() ?: return false
@@ -7487,6 +7487,7 @@ class PlayerActivity : ComponentActivity() {
                 isLive && !everReady && playingAdaptedHls(p) && error.errorCode in HLS_MISSING -> {
                     val channel = playing ?: return
                     de.ayutv.data.net.AppProxy.hostOf(channel.url)?.let { noHlsHosts += it }
+                    de.ayutv.data.net.ProviderTls.noHls(channel.url)
                     statusHistory += "HLS beim Anbieter nicht verfügbar (${error.errorCodeName}), weiter über MPEG-TS"
                     val text = "Dein Anbieter liefert diesen Sender nicht als HLS – er läuft über MPEG-TS."
                     handler.post {

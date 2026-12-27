@@ -49,6 +49,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -101,6 +102,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.runtime.key
 import androidx.compose.ui.text.style.TextAlign
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
@@ -1825,28 +1827,38 @@ private fun ProviderRow(id: Long, name: String, url: String, container: AppConta
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf<ProviderTls.Status?>(null) }
     var checking by remember { mutableStateOf(false) }
-    suspend fun look(ask: (List<String>) -> ProviderTls.Status) = withContext(Dispatchers.IO) {
+    var search by remember { mutableStateOf(false) }
+    suspend fun look(searching: Boolean = false, ask: (List<String>) -> ProviderTls.Status) = withContext(Dispatchers.IO) {
         checking = true
+        search = searching
         try {
             status = ask(container.db.channels().originsOf(id) + container.db.vod().originsOf(id))
         } finally {
             checking = false
         }
     }
+    /** Alles neu, und an Sendern, die sicher laufen (zuletzt gesehen, Favoriten), ein ganz verschlüsselter Weg für die Videos. */
+    suspend fun recheck() {
+        val (channels, agent) = withContext(Dispatchers.IO) {
+            val seen = container.db.history().recentLiveKeys(12).mapNotNull { container.db.channels().byKey(it) }
+            (seen + container.db.channels().favorites()).filter { it.playlistId == id }.distinctBy { it.key }.take(6)
+                .let { list -> list.map { it.url } to (list.firstOrNull()?.userAgent ?: container.settings.settings.first().userAgent) }
+        }
+        look(searching = true) { ProviderTls.recheck(url, it, channels, agent) }
+    }
     LaunchedEffect(url) {
         look { ProviderTls.status(url, it) }
         if (status?.state == ProviderTls.State.UNKNOWN || status?.state == ProviderTls.State.UNREACHABLE) look { ProviderTls.check(url, it) }
+        // Einmal je Start von selbst: Vielleicht gibt es die Videos doch ganz verschlüsselt. Nicht neben einer Aufnahme: Mancher Anbieter
+        // erlaubt nur eine Verbindung.
+        else if (ProviderTls.worthSearching(url) && !container.recordings.running) recheck()
     }
     val shown = status
     SettingRow(
         "Verbindung zu $name",
-        if (checking) "prüft …" else shown?.label.orEmpty(),
-        listOfNotNull(
-            shown?.detail?.takeIf { it.isNotEmpty() && !checking }?.let { it.replaceFirstChar(Char::uppercase) + "." },
-            shown?.takeIf { !checking }?.let(ProviderTls::meaning)?.ifEmpty { null },
-            "Kann der Server HTTPS, nimmt die App es von selbst: Zugangsdaten und Sender sind dann bis zum Anbieter nicht lesbar. OK prüft neu.",
-        ).joinToString(" "),
-    ) { if (!checking) scope.launch { look { ProviderTls.recheck(url, it) } } }
+        if (checking) (if (search) "sucht einen verschlüsselten Weg …" else "prüft …") else shown?.label.orEmpty(),
+        ProviderTls.explain(shown.takeIf { !checking }),
+    ) { if (!checking) scope.launch { recheck() } }
 }
 
 /**
@@ -1888,10 +1900,23 @@ private fun SettingRow(title: String, value: String, description: String, modifi
             }
             if (value.isNotEmpty()) {
                 Spacer(Modifier.width(16.dp))
-                Text(value, color = if (focused) Color.White else AyuColors.Accent, fontSize = 15.sp, fontWeight = if (focused) FontWeight.Bold else null)
+                Text(
+                    value, Modifier.narrow(), color = if (focused) Color.White else AyuColors.Accent, fontSize = 15.sp,
+                    fontWeight = if (focused) FontWeight.Bold else null, textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                )
             }
         }
     }
+}
+
+/**
+ * Der Wert rechts bricht um, statt der Beschreibung den Platz zu nehmen („Listen ganz verschlüsselt, Videos bis zum VPN-Server“ ließ ihr nur
+ * die halbe Zeile). Ein einzelnes langes Wort bleibt ganz.
+ */
+private fun Modifier.narrow(): Modifier = layout { measurable, constraints ->
+    val most = maxOf((constraints.maxWidth * 0.36f).toInt(), measurable.minIntrinsicWidth(constraints.maxHeight)).coerceAtMost(constraints.maxWidth)
+    val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = most))
+    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
 }
 
 @Composable
