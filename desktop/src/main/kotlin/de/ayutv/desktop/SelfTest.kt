@@ -1,18 +1,29 @@
 package de.ayutv.desktop
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.awt.ComposeWindow
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import de.ayutv.data.security.SealedStore
 import de.ayutv.data.security.readSealed
 import de.ayutv.data.security.writeSealed
 import de.ayutv.desktop.data.WindowsVault
+import de.ayutv.desktop.player.KeepAwake
 import de.ayutv.desktop.player.VideoPlayer
+import java.awt.Dimension
+import java.awt.Frame
 import java.io.File
 import java.nio.file.Files
+import javax.swing.SwingUtilities
 import kotlin.system.exitProcess
 
 /**
  * Starttest für die CI (`DnA-TV.exe --selftest <Datei>`): den Schlüssel mit dem echten Schutz von Windows anlegen und wieder
  * öffnen, DNA Engine (FFmpeg-Bibliotheken) laden, mitgelieferte Testvideos (Blau 3DA9FC, H.264 8 Bit mit AAC und HEVC 10 Bit
- * mit AC-3) abspielen und prüfen, dass Bilder und Ton ankommen und die Farbe stimmt. Ergebnis zeilenweise in die Datei.
+ * mit AC-3) abspielen und prüfen, dass Bilder und Ton ankommen und die Farbe stimmt. Dazu ein Fenster ins Vollbild und zurück
+ * schalten, auch maximiert. Ergebnis zeilenweise in die Datei.
  */
 object SelfTest {
     fun run(output: String?) {
@@ -29,6 +40,10 @@ object SelfTest {
                 lines += "remote=" + (remote.problem?.let { "FEHLER $it" } ?: if (remote.running) "OK" else "beendet")
                 remote.stop()
             }
+            val window = window()
+            lines += "window=$window"
+            val awake = if (!TvMode.isWindows || KeepAwake.reset(KeepAwake.Need.SCREEN) && KeepAwake.reset(KeepAwake.Need.PC)) "OK" else "FEHLER Windows nimmt es nicht an"
+            lines += "awake=$awake"
             val player = VideoPlayer()
             lines += "video=" + if (player.gpuVideo) "gpu" else "rgb"
             lines += "engine=${player.engineVersion} ${player.error.orEmpty()}".trim()
@@ -37,7 +52,7 @@ object SelfTest {
                 val hevc10 = resource("blue10.ts")
                 // Jeder Videoweg einmal: Automatisch, 10 Bit (P010) und Kompatibel (I420).
                 val runs = if (player.gpuVideo) listOf("AUTO" to h264, "I420" to h264, "AUTO" to hevc10, "P010" to hevc10) else listOf("AUTO" to h264)
-                ok = vault == "OK"
+                ok = vault == "OK" && window == "OK" && awake == "OK"
                 player.tapAudio = true
                 for ((mode, file) in runs) {
                     player.videoLayout = mode
@@ -55,7 +70,7 @@ object SelfTest {
                         // Auf dem Oberflächen-Thread zeichnen, wie in der App (dort werden alte Bilder freigegeben).
                         var color: Triple<Int, Int, Int>? = null
                         var drawn: String? = null
-                        javax.swing.SwingUtilities.invokeAndWait { color = player.currentFrame()?.let { f ->
+                        SwingUtilities.invokeAndWait { color = player.currentFrame()?.let { f ->
                             drawn = f.layout.name
                             val info = org.jetbrains.skia.ImageInfo(64, 36, org.jetbrains.skia.ColorType.RGBA_8888, org.jetbrains.skia.ColorAlphaType.PREMUL)
                             val surface = org.jetbrains.skia.Surface.makeRaster(info)
@@ -102,6 +117,52 @@ object SelfTest {
         } finally {
             SealedStore.provider = null
             dir.deleteRecursively()
+        }
+    }
+
+    /** Vollbild: Der Inhalt füllt genau den Monitor, danach steht das Fenster wieder dort, wo es war – auch wenn es maximiert war. */
+    private fun window(): String {
+        if (!TvMode.isWindows) return "OK"
+        fun <T> ui(block: () -> T): T {
+            var value: Result<T>? = null
+            SwingUtilities.invokeAndWait { value = runCatching(block) }
+            return value!!.getOrThrow()
+        }
+        var content = IntSize.Zero
+        val window = ui {
+            ComposeWindow().apply {
+                setBounds(60, 50, 800, 560)
+                setContent { Box(Modifier.fillMaxSize().onSizeChanged { content = it }) }
+                isVisible = true
+            }
+        }
+        val full = ui { BorderlessFullscreen(window) }
+        fun state() = ui { full.measure() }!!.let { (outer, inner, monitor) -> "Fenster $outer, innen ${inner.size}, Inhalt $content, Monitor $monitor" }
+        fun reached(condition: () -> Boolean): Boolean {
+            val until = System.currentTimeMillis() + 5_000
+            while (System.currentTimeMillis() < until) { if (ui(condition)) return true; Thread.sleep(50) }
+            return false
+        }
+        fun contentIs(size: Dimension) = content.width == size.width && content.height == size.height
+        try {
+            for (maximized in listOf(false, true, false)) {
+                val what = if (maximized) "maximiert" else "Fenster"
+                ui { window.extendedState = if (maximized) Frame.MAXIMIZED_BOTH else Frame.NORMAL }
+                if (!reached { full.measure()!!.let { (_, inner, _) -> inner.width > 0 && contentIs(inner.size) } }) return "FEHLER $what: Inhalt füllt das Fenster nicht: ${state()}"
+                Thread.sleep(500)
+                val before = ui { full.measure() }!!
+                if (!ui { full.enter() }) return "FEHLER $what: Vollbild nicht angenommen"
+                if (!reached { full.measure()!!.let { (outer, inner, monitor) -> outer == monitor && inner.size == monitor.size && contentIs(monitor.size) } })
+                    return "FEHLER $what: Vollbild füllt den Monitor nicht: ${state()}"
+                Thread.sleep(500)
+                if (!ui { full.leave() }) return "FEHLER $what: Vollbild nicht verlassen"
+                if (!reached { full.measure()!!.let { (outer, inner, _) -> outer == before.first && inner.size == before.second.size && contentIs(inner.size) } })
+                    return "FEHLER $what: nicht wie vorher (${before.first}, innen ${before.second.size}): ${state()}"
+                if (ui { window.extendedState and Frame.MAXIMIZED_BOTH == Frame.MAXIMIZED_BOTH } != maximized) return "FEHLER $what: danach maximiert=${!maximized}"
+            }
+            return "OK"
+        } finally {
+            ui { window.dispose() }
         }
     }
 

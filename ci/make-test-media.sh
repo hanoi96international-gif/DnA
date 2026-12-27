@@ -16,6 +16,9 @@ ffmpeg -loglevel error -y -stream_loop 4 -i hd50.ts -c copy -f mpegts flaky.ts
 ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=3840x2160:rate=25" -f lavfi -i "sine=frequency=330:sample_rate=48000" \
   -t 40 -c:v libx265 -preset ultrafast -b:v 15M -g 25 -pix_fmt yuv420p10le -x265-params log-level=error \
   -c:a aac -b:a 128k -f mpegts uhd.ts
+# Dolby Vision Profil 5 (Farbfelder, siehe DolbyVisionPlayerTest): der halbe Sekunde kurze Film der Unit-Tests, 30 s lang wiederholt
+ffmpeg -loglevel error -y -stream_loop 59 -i "$here/../app/src/test/resources/dna/dolby5.mkv" -f lavfi -i "sine=frequency=440:sample_rate=48000" \
+  -t 30 -map 0:v -map 1:a -c:v copy -c:a aac dolby5.mkv
 # HLS (wie bei vielen Anbietern)
 ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=1280x720:rate=25" -f lavfi -i "sine=frequency=550:sample_rate=48000" \
   -t 60 -c:v libx264 -preset veryfast -g 50 -pix_fmt yuv420p -c:a aac -f hls -hls_time 2 -hls_list_size 0 hls/index.m3u8

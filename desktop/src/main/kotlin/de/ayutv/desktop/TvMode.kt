@@ -57,7 +57,8 @@ object TvMode {
 
     private var hider: Timer? = null
     private var listener: AWTEventListener? = null
-    private val blank: Cursor by lazy {
+    /** Unsichtbarer Mauszeiger. */
+    val blank: Cursor by lazy {
         Toolkit.getDefaultToolkit().createCustomCursor(BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB), Point(0, 0), "leer")
     }
 

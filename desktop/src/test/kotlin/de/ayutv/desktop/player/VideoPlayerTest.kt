@@ -12,6 +12,18 @@ class VideoPlayerTest {
         return condition()
     }
 
+    /** „Untertitel starten von selbst mit“: die ganze Spur in der gewünschten Sprache, nicht die erzwungene. */
+    @Test
+    fun picksTheSubtitleTrackInTheWantedLanguage() {
+        fun track(id: Int, language: String?, label: String? = null, forced: Boolean = false) =
+            de.ayutv.player.dna.engine.Track(id, de.ayutv.player.dna.engine.Codec.SRT, language, label, forced = forced)
+        val tracks = listOf(track(1, "eng"), track(2, "ger", forced = true), track(3, "deu", "Deutsch (SDH)"), track(4, "de-DE"), track(5, null))
+        assertEquals(4, VideoPlayer.pickSubtitle(tracks, "de")?.id)
+        assertEquals(3, VideoPlayer.pickSubtitle(tracks - tracks[3], "de")?.id)
+        assertEquals(1, VideoPlayer.pickSubtitle(tracks, "en")?.id)
+        assertEquals(null, VideoPlayer.pickSubtitle(tracks, "fr"))
+    }
+
     /** Eine Sendung aus dem Archiv endet auf „.ts“ wie ein Sender: spulen muss trotzdem gehen, und am Ende ist Schluss. */
     @Test
     fun archiveIsAFilmAndNotALiveChannel() {

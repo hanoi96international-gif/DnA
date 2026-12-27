@@ -1,5 +1,8 @@
 package de.ayutv.desktop.data
 
+import de.ayutv.data.MinQuality
+import de.ayutv.data.net.OnlyEncrypted
+import de.ayutv.data.net.VpnGuard
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 
@@ -103,7 +106,20 @@ data class ProxySettings(
     val password2: String = "",
     /** Auch OpenSubtitles und DeepL über den Proxy (bei „Alle Verbindungen“). */
     val subtitles: Boolean = true,
-)
+    /** „Gilt für“ (ALL oder SELECTED), auch solange der Proxy aus ist; leer = wie [mode], sonst alle Verbindungen. */
+    val scope: String = "",
+) {
+    /** Nächste Wahl wie auf dem Fire TV: Aus → Nur Proxy 1 → Nur Proxy 2 → Proxy 1 + Proxy 2 → Aus. */
+    fun nextChoice(): ProxySettings = when {
+        mode == "OFF" -> copy(mode = scope.ifEmpty { "ALL" }, route = "FIRST")
+        route == "FIRST" -> copy(route = "SECOND")
+        route == "SECOND" -> copy(route = "CHAIN")
+        else -> copy(mode = "OFF", scope = mode)
+    }
+
+    /** „Gilt für“ umschalten: alle Verbindungen ↔ nur ausgewählte Playlists. */
+    fun nextScope(): ProxySettings = (if (mode == "SELECTED") "ALL" else "SELECTED").let { copy(mode = it, scope = it) }
+}
 
 /** Ausrichtung der Untertitel eines Films: gilt für die Datei Nr. [variant] in [language] (null = vor 0.74.8 gemerkt, unbekannt). */
 @Serializable
@@ -167,6 +183,14 @@ data class UserData(
     val openSubtitlesPassword: String = "",
     val deeplKey: String = "",
     val subtitleLanguage: String = "de",
+    /** Fehlen Untertitel in [subtitleLanguage], vorhandene übersetzen. */
+    val subtitleTranslation: SubtitleTranslation = SubtitleTranslation.AUTO,
+    /** Untertitel starten von selbst mit, in [subtitleLanguage] (wie auf dem Fire TV standardmäßig aus). */
+    val subtitlesAutoOn: Boolean = false,
+    /** Dasselbe bei Sendern (Videotext, DVB), nur zusammen mit [subtitlesAutoOn]. „Aus“ im Untertitel-Menü eines Senders schaltet es ab. */
+    val liveSubtitlesAuto: Boolean = true,
+    /** Untertitel-Sprache bei Sendern (leer = wie bei Filmen). */
+    val liveSubtitleLanguage: String = "",
     /** Handy als Fernbedienung eingeschaltet, und die PIN in der Adresse. */
     val phoneRemote: Boolean = false,
     /** Proxy wie in der Fire-TV-App (aus der Sicherung übernehmbar). */
@@ -183,6 +207,24 @@ data class UserData(
     val mergeVariants: Boolean = true,
     /** Fehlendes Programm aus dem freien EPG (epgshare01, DE/AT/CH) ergänzen. */
     val publicEpg: Boolean = true,
+    /** Woher der TV-Guide kommt; null = noch nie gewählt (dann nach [publicEpg]). */
+    val guideSource: GuideSource? = null,
+    /** Von Hand zugeordnet: Sender → Sender, dessen Programm er zeigt. */
+    val guideChoices: Map<String, String> = emptyMap(),
+    /** Aus dem Strom gelernt ([StreamGuide]): Sender → [de.ayutv.data.parse.StreamEvidence] in Textform. */
+    val guideLearned: Map<String, String> = emptyMap(),
+    /** Mindestqualität der Sender (bekannt schlechtere erscheinen nicht). */
+    val minQuality: MinQuality = MinQuality.ALL,
+    /** Bei doppelt geführten Sendern 4K statt Full HD bevorzugen. */
+    val preferUhd: Boolean = false,
+    /** Fassungen, die wiederholt nicht liefen, ausblenden. */
+    val hideBrokenChannels: Boolean = false,
+    /** Stichwort-Alarm: Sendungen mit diesen Begriffen bekommen von selbst eine Erinnerung. */
+    val alertKeywords: Set<String> = emptySet(),
+    /** Name, mit dem sich DnA-TV beim Anbieter meldet (leer = der übliche); manche Anbieter verlangen einen bestimmten. */
+    val userAgent: String = "",
+    /** Xtream-Sender als HLS (m3u8) statt MPEG-TS holen. */
+    val liveHls: Boolean = false,
     /** Länderauswahl nach dem ersten Laden schon gezeigt. */
     val countriesAsked: Boolean = false,
     /** Fenster zuletzt im Vollbild (beim nächsten Start wieder). */
@@ -211,6 +253,8 @@ data class UserData(
     /** Erinnerungen an Sendungen (aus TV-Guide und Sport) und gefolgte Vereine. */
     val reminders: List<Reminder> = emptyList(),
     val followedTeams: Set<String> = emptySet(),
+    /** Von Hand gelöschte Erinnerungen: kommen nicht von selbst wieder ([de.ayutv.data.reminders.Declined]). */
+    val declinedReminders: Set<String> = emptySet(),
     /** HDR-Anpassung: AUTO (HEVC/AV1 10 Bit in 4K = HDR10), PQ (HDR10), HLG, OFF. */
     val hdrMode: String = "AUTO",
     /** Videoweg: AUTO (NV12, bei 10 Bit P010) oder I420 (kompatibel wie bis 0.42). */
@@ -228,6 +272,10 @@ data class UserData(
     val secureDns: Boolean = true,
     /** Unverschlüsselte Verbindungen ganz verbieten (außer über einen HTTPS-Proxy). */
     val onlyEncrypted: Boolean = false,
+    /** „Durchgehend“: auch durch ein VPN nichts ohne HTTPS ([encryption]). */
+    val encryptedThroughout: Boolean = false,
+    /** Läuft auf dem PC ein VPN: ohne es nichts senden ([VpnSwitch]). */
+    val vpnGuard: VpnGuard = VpnGuard.AUTO,
     /** Protokoll und Absturzberichte bei jedem Schließen löschen. */
     val wipeOnClose: Boolean = true,
     /** Design (STANDARD, OLED) und Akzentfarbe (Palette.ACCENTS). */
@@ -253,13 +301,50 @@ data class UserData(
     val normalizeVolume: Boolean = false,
     /** Ton später (+) oder früher (−), z. B. für eine Soundbar mit Verzögerung. */
     val audioDelayMs: Long = 0,
+    /** Dazu je Sender bzw. Film ([de.ayutv.desktop.ui.keyOf]), im Player-Menü unter „Klang“. */
+    val sourceSync: Map<String, Long> = emptyMap(),
     /** Aussehen der Untertitel. */
     val subtitleSize: SubtitleSize = SubtitleSize.NORMAL,
     val subtitleColor: SubtitleColor = SubtitleColor.WHITE,
     val subtitleBackground: SubtitleBackground = SubtitleBackground.OUTLINE,
     val subtitlePosition: SubtitlePosition = SubtitlePosition.NORMAL,
+    /** Halbbilder (1080i) in 50 Bilder je Sekunde umrechnen. */
+    val deinterlace: Boolean = true,
+    /** Serien: am Ende startet die nächste Folge von selbst. */
+    val autoNextEpisode: Boolean = true,
+    /** TV-Guide als eigener Bereich im Menü. */
+    val showGuide: Boolean = true,
+    /** Sender-Check in der Ruhezeit ([de.ayutv.desktop.player.ChannelCheck]). */
+    val channelCheck: Boolean = true,
+    /** Untertitel bei OpenSubtitles suchen (mit [openSubtitlesKey]). */
+    val onlineSubtitles: Boolean = true,
+    /** Menüs ohne Lichtflecken und Verlauf, nur in der Grundfarbe des Designs. */
+    val calmBackground: Boolean = false,
+    /** Ohne Überblendungen zwischen den Bereichen. */
+    val smoothUi: Boolean = false,
+    /** Nach 3 Minuten ohne Bedienung im Menü: große Uhr und Poster. */
+    val ambient: Boolean = true,
+    /** Menüs und Bild um diesen Anteil nach innen (Fernseher, Beamer). */
+    val screenMargin: ScreenMargin = ScreenMargin.NONE,
+    /** Videos starten im Vollbild; danach ist das Fenster wieder wie vorher. */
+    val playFullscreen: Boolean = false,
+    /** Fenster zuletzt: Lage und Größe in Punkten der Oberfläche, maximiert ([de.ayutv.desktop.WindowControl]). */
+    val windowBounds: List<Int> = emptyList(),
+    val windowMaximized: Boolean = false,
 )
+
+/** OpenSubtitles-Schlüssel, solange „Untertitel aus dem Internet“ an ist. */
+val UserData.openSubtitles: String get() = if (onlineSubtitles) openSubtitlesKey else ""
+
+/** Untertitel-Sprache bei Sendern. */
+val UserData.liveLanguage: String get() = liveSubtitleLanguage.ifBlank { subtitleLanguage.ifBlank { "de" } }
 
 /** Nummer eines Senders: eigene Nummer, sonst die der Playlist, sonst die Position in der Liste ([fallback]). */
 fun UserData.numberOf(channel: Channel, fallback: Int): Int =
     channelNumbers[channel.key] ?: channel.number.takeIf { it > 0 } ?: fallback
+
+val UserData.encryption: OnlyEncrypted get() = OnlyEncrypted.of(onlyEncrypted, encryptedThroughout)
+fun UserData.withEncryption(next: OnlyEncrypted): UserData = copy(onlyEncrypted = next != OnlyEncrypted.OFF, encryptedThroughout = next == OnlyEncrypted.THROUGHOUT)
+
+/** Die gewählte Quelle des TV-Guides. */
+val UserData.guideFrom: GuideSource get() = guideSource ?: if (publicEpg) GuideSource.PROVIDER_FIRST else GuideSource.PROVIDER

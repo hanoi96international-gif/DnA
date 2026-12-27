@@ -145,7 +145,7 @@ class DeepLTranslator(
             } catch (e: IOException) {
                 // Netz weg oder Zeitüberschreitung: eine Minute lang gleich auf dem Gerät, statt bei jeder Zeile zu warten.
                 pauseUntil = System.currentTimeMillis() + NETWORK_PAUSE_MS
-                throw IOException("DeepL nicht erreichbar (${e.message ?: e.javaClass.simpleName})", e)
+                throw IOException("DeepL nicht erreichbar (${de.ayutv.data.net.NetError.tell(e)})", e)
             }
             response.use {
                 val text = response.body.string()

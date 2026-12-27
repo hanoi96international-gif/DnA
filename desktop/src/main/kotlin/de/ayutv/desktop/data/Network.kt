@@ -30,6 +30,8 @@ object Network {
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .followRedirects(true)
+        // Ist ein VPN verlangt, geht jede Verbindung mit dessen Adresse hinaus oder gar nicht ([VpnSwitch]).
+        .socketFactory(AppProxy.sockets)
         .proxySelector(AppProxy.selector)
         .proxyAuthenticator(AppProxy.authenticator)
         .addNetworkInterceptor(AppProxy.interceptor)
@@ -74,9 +76,14 @@ object Network {
         } else emptySet()
         if (!started) {
             started = true
+            ProviderTls.pathEncrypted = { VpnPath.vpn() != null }
+            ProviderTls.insideVpn = VpnPath::carries
             ProviderTls.start(http, Learned(File(store.dir, "verbindungen.txt")))
         }
+        ProviderTls.throughout = store.user.value.encryptedThroughout
         ProviderTls.onlyEncrypted = store.user.value.onlyEncrypted
+        // Vor [AppProxy.configure]: Bis dahin wartet jede Verbindung.
+        VpnSwitch.configure(store.user.value.vpnGuard, File(store.dir, "vpn.txt"))
         AppProxy.configure(config, hosts)
         hide(store, config)
         // Offene Verbindungen nicht weiterverwenden: Sie liefen über den bisherigen Weg.

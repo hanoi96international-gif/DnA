@@ -1,5 +1,6 @@
 package de.ayutv.desktop.player
 
+import de.ayutv.player.dna.engine.DvColor
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
 import org.jetbrains.skia.ImageInfo
@@ -134,5 +135,62 @@ class YuvVideoTest {
         assertEquals(listOf(3840, 3840), nv12.toList())
         assertEquals(listOf(2160, 1088), nvLines.toList())
         assertEquals(listOf(7680, 7680), p010.toList())
+    }
+
+    /** Ein Bildpunkt in Dolby Vision Profil 5 aus 10-Bit-Codewerten, wie er auf dem Bildschirm steht (R, G, B). */
+    private fun dolby(y: Int, u: Int, v: Int, color: DvColor, layout: YuvVideo.Layout): IntArray {
+        val w = 16
+        val h = 16
+        val (pitches, lines) = YuvVideo.planes(w, h, layout)
+        val shift = if (layout == YuvVideo.Layout.P010) 6 else 0
+        fun word(code: Int) = (code shl shift).let { byteArrayOf(it.toByte(), (it shr 8).toByte()) }
+        fun plane(i: Int, rows: Int, pattern: ByteArray) =
+            YuvVideo.planeFrom(ByteArray(pitches[i] * lines[i]) { pattern[(it % pitches[i]) % pattern.size] }, pitches[i], YuvVideo.byteWidth(layout, i, w), rows)
+        val two = layout == YuvVideo.Layout.P010
+        val frame = YuvFrame(plane(0, h, word(y)), plane(1, h / 2, if (two) word(u) + word(v) else word(u)), if (two) null else plane(2, h / 2, word(v)),
+            w, h, 1f, YuvVideo.Transfer.SDR, fullRange = true, layout = layout, dolbyVision = color)
+        val surface = Surface.makeRaster(ImageInfo(w, h, ColorType.RGBA_8888, ColorAlphaType.PREMUL))
+        frame.draw(surface.canvas, w.toFloat(), h.toFloat())
+        val bmp = org.jetbrains.skia.Bitmap.makeFromImage(surface.makeImageSnapshot())
+        val pixels = bmp.readPixels(ImageInfo(w, h, ColorType.RGBA_8888, ColorAlphaType.PREMUL), w * 4, 0, 0)!!
+        frame.close()
+        return IntArray(3) { pixels[(8 * w + 8) * 4 + it].toInt() and 0xFF }
+    }
+
+    /** Dieselbe Rechnung wie im Shader, ohne Grafik. */
+    private fun expected(y: Int, u: Int, v: Int, color: DvColor): IntArray {
+        val n = color.linear(y / 1023f, u / 1023f, v / 1023f).map { it * 10_000.0 / 203 }
+        val l = listOf(
+            1.6605 * n[0] - 0.5876 * n[1] - 0.0728 * n[2], -0.1246 * n[0] + 1.1329 * n[1] - 0.0083 * n[2], -0.0182 * n[0] - 0.1006 * n[1] + 1.1187 * n[2],
+        ).map { it.coerceAtLeast(0.0) }
+        val bright = 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
+        val w = ((color.peakNits / 203.0).coerceAtLeast(1.0) - 0.8) / 0.2
+        val x = ((bright - 0.8) / 0.2).coerceAtLeast(0.0)
+        val mapped = if (bright > 0.8) 0.8 + 0.2 * (x * (1 + x / (w * w)) / (1 + x)).coerceAtMost(1.0) else bright
+        return IntArray(3) {
+            val c = (if (bright > 0.0) l[it] * mapped / bright else 0.0).coerceIn(0.0, 1.0)
+            ((if (c <= 0.0031308) c * 12.92 else 1.055 * Math.pow(c, 1 / 2.4) - 0.055) * 255).toInt()
+        }
+    }
+
+    @Test
+    fun dolbyVisionShaderMatchesTheCalculation() {
+        assertTrue("Shader für Dolby Vision", YuvVideo.dolbyVisionEffect != null)
+        // Kurven mit mehreren Abschnitten, damit jede Zeile des Shaders etwas zu tun hat.
+        val poly = { a: Double, b: Double, c: Double -> DvColor.Companion.Curve(doubleArrayOf(a, b, c)) }
+        val mmr = DvColor.Companion.Curve(DoubleArray(3), 0.02, arrayOf(
+            doubleArrayOf(0.03, 0.8, 0.05, -0.05, 0.04, 0.02, -0.03), doubleArrayOf(-0.02, 0.1, 0.02, 0.03, -0.02, 0.05, 0.01), doubleArrayOf(0.01, 0.05, 0.0, 0.02, 0.01, -0.04, 0.02),
+        ))
+        val curves = DvColor.of(DvColor.Companion.Mapping(
+            arrayOf(floatArrayOf(0f, 0.2f, 0.5f, 1f), floatArrayOf(0f, 0.45f, 1f), floatArrayOf(0f, 0.5f, 0.6f, 1f)),
+            arrayOf(
+                arrayOf(poly(0.0, 1.05, -0.1), poly(0.004, 1.0, 0.02), poly(0.01, 0.98, 0.01)),
+                arrayOf(mmr, poly(0.01, 0.95, 0.03)),
+                arrayOf(poly(0.0, 1.0, 0.0), poly(0.02, 0.9, 0.1), poly(-0.01, 1.02, 0.0)),
+            ),
+        ), null, 600f)
+        for (color in listOf(DvColor.DEFAULT, curves)) for (layout in listOf(YuvVideo.Layout.I010, YuvVideo.Layout.P010))
+            for ((y, u, v) in listOf(Triple(594, 512, 512), Triple(300, 512, 512), Triple(408, 700, 640), Triple(450, 380, 620), Triple(382, 400, 330), Triple(120, 500, 540), Triple(760, 512, 512)))
+                near(expected(y, u, v, color), dolby(y, u, v, color, layout), 3)
     }
 }

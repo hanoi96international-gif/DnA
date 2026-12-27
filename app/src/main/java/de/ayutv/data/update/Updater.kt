@@ -107,7 +107,7 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
             if (result.message?.startsWith("HTTP 4") == true || result.message?.contains("signiert") == true) break
         }
         target.delete()
-        _state.value = State.Failed("Download fehlgeschlagen: ${de.ayutv.data.Redaction.apply(lastError?.message.orEmpty())}")
+        _state.value = State.Failed("Download fehlgeschlagen: ${lastError?.let(de.ayutv.data.net.NetError::tell).orEmpty()}")
         null
     }
 

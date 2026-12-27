@@ -39,9 +39,9 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
     suspend fun syncAll(): List<String> {
         val problems = ArrayList<String>()
         for (p in store.playlists.value.filter { it.enabled }) {
-            runCatching { syncPlaylist(p.id) }.onFailure { problems += "${p.name}: ${it.message}" }
+            runCatching { syncPlaylist(p.id) }.onFailure { problems += "${p.name}: ${de.ayutv.data.net.NetError.tell(it)}" }
         }
-        runCatching { syncGuide() }.onFailure { problems += "TV-Guide: ${it.message}" }
+        runCatching { syncGuide() }.onFailure { problems += "TV-Guide: ${de.ayutv.data.net.NetError.tell(it)}" }
         return problems
     }
 
@@ -53,11 +53,11 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
         val problems = ArrayList<String>()
         var loaded = false
         for (p in store.playlists.value.filter { it.enabled && de.ayutv.data.parse.SparseSync.due(it.lastSync, PLAYLIST_EVERY, now) }) {
-            runCatching { syncPlaylist(p.id); loaded = true }.onFailure { problems += "${p.name}: ${it.message}" }
+            runCatching { syncPlaylist(p.id); loaded = true }.onFailure { problems += "${p.name}: ${de.ayutv.data.net.NetError.tell(it)}" }
         }
         val guideDue = de.ayutv.data.parse.SparseSync.due(store.user.value.guideSyncedAt, GUIDE_EVERY, now) || store.guide.value.isEmpty()
         if (store.playlists.value.any { it.enabled } && (loaded || guideDue)) {
-            runCatching { syncGuide() }.onFailure { problems += "TV-Guide: ${it.message}" }
+            runCatching { syncGuide() }.onFailure { problems += "TV-Guide: ${de.ayutv.data.net.NetError.tell(it)}" }
         }
         return problems
     }
@@ -128,6 +128,20 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
             }
         }
         return Store.Content(channels, movies) to header.epgUrls.joinToString(",").ifEmpty { null }
+    }
+
+    /** Xtream-Zugang vor dem Speichern prüfen: null = angenommen, sonst was nicht stimmt. */
+    suspend fun verify(playlist: Playlist): String? = withContext(Dispatchers.IO) {
+        try {
+            val account = account(playlist)
+            when {
+                account == null -> "Anmeldung fehlgeschlagen. Bitte Benutzername und Passwort prüfen."
+                account.status != null && !account.status.equals("Active", ignoreCase = true) -> "Konto ist nicht aktiv (Status: ${account.status})."
+                else -> null
+            }
+        } catch (e: Exception) {
+            de.ayutv.data.net.NetError.tell(e)
+        }
     }
 
     private fun importXtream(playlist: Playlist): Pair<Store.Content, String?> {
@@ -215,12 +229,7 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
                 val now = System.currentTimeMillis()
                 val from = now - DAY
                 val until = now + 7 * DAY
-                val sources = store.playlists.value.filter { it.enabled }.flatMap { p ->
-                    when (p.type) {
-                        PlaylistType.XTREAM -> EpgSources.forXtream(p.epgUrl, Xtream(p).guide())
-                        PlaylistType.M3U -> EpgSources.forM3u(p.epgUrl, p.url)
-                    }
-                }.distinct() + if (store.user.value.publicEpg) EpgSources.PUBLIC else emptyList()
+                val sources = guideSources()
                 // Sender, deren TV-Guide eine spätere freie Quelle noch verbessern darf – wie auf dem Fire TV (siehe [GuideChoice]).
                 val grades = HashMap<String, GuideChoice.Grade>()
                 for (url in sources) {
@@ -249,7 +258,7 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
                         }
                         .onFailure {
                             de.ayutv.desktop.Log.warn("TV-Guide: ${EpgSources.label(url)} nicht geladen (${it.javaClass.simpleName}: ${it.message})")
-                            failures += "${EpgSources.label(url)} nicht geladen (${it.message ?: it.javaClass.simpleName})"
+                            failures += "${EpgSources.label(url)} nicht geladen (${de.ayutv.data.net.NetError.tell(it)})"
                             // Mittendrin abgebrochen: Was schon da ist, ergänzt unten das bisherige Programm.
                             part.forEach { (key, list) -> partial.getOrPut(key) { ArrayList() } += list }
                         }
@@ -273,6 +282,29 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
             _status.value = null
         }
     }
+
+    /** Alle Quellen des TV-Guides in der gewählten Reihenfolge: Eine spätere füllt nur, was noch fehlt. */
+    internal fun guideSources(): List<String> {
+        val provider = store.playlists.value.filter { it.enabled }.flatMap { p ->
+            when (p.type) {
+                PlaylistType.XTREAM -> EpgSources.forXtream(p.epgUrl, Xtream(p).guide())
+                PlaylistType.M3U -> EpgSources.forM3u(p.epgUrl, p.url)
+            }
+        }
+        return when (store.user.value.guideFrom) {
+            GuideSource.OWN -> EpgSources.PUBLIC
+            GuideSource.OWN_FIRST -> EpgSources.PUBLIC + provider
+            GuideSource.PROVIDER_FIRST -> provider + EpgSources.PUBLIC
+            GuideSource.PROVIDER -> provider
+        }.distinct()
+    }
+
+    /** Womit sich DnA-TV beim Anbieter meldet. */
+    val userAgent: String get() = store.user.value.userAgent.ifBlank { USER_AGENT }
+
+    /** Adresse eines Senders im gewählten Format (HLS gibt es so nur bei Xtream). */
+    fun liveUrl(channel: Channel): String =
+        if (store.user.value.liveHls && "/live/" in channel.url && channel.url.endsWith(".ts")) channel.url.removeSuffix(".ts") + ".m3u8" else channel.url
 
     /**
      * Event-Sender (PPV) ohne TV-Guide: das Spiel aus dem Sendernamen („NEXT | HSV II VS HANNOVER 96 II | Sun 01 Nov 14:00 CET“),
@@ -344,7 +376,7 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
     }
 
     private fun open(url: String): InputStream {
-        val response = http.newCall(Request.Builder().url(url).header("User-Agent", USER_AGENT).build()).execute()
+        val response = http.newCall(Request.Builder().url(url).header("User-Agent", userAgent).build()).execute()
         if (!response.isSuccessful) {
             response.close()
             throw IOException("Server antwortet mit HTTP ${response.code}")

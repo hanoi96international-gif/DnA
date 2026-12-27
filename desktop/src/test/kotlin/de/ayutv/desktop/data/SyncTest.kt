@@ -84,6 +84,34 @@ class SyncTest {
     }
 
     @Test
+    fun guideSourceFormatAndUserAgent() {
+        val store = Store(Files.createTempDirectory("dna").toFile())
+        store.savePlaylist(Playlist(1, "M3U", PlaylistType.M3U, "http://liste.example/a.m3u", epgUrl = "http://liste.example/guide.xml"))
+        val sync = Sync(store, okhttp3.OkHttpClient())
+        val public = de.ayutv.data.parse.EpgSources.PUBLIC
+        val own = "http://liste.example/guide.xml"
+        fun sources(change: (UserData) -> UserData): List<String> { store.updateUser(change); return sync.guideSources() }
+        // Wie bisher, solange niemand etwas anderes wählt.
+        assertEquals(own, sync.guideSources().first())
+        assertTrue(sync.guideSources().containsAll(public))
+        assertTrue(sources { it.copy(publicEpg = false) }.none { it in public })
+        assertEquals(public, sources { it.copy(guideSource = GuideSource.OWN) })
+        assertEquals(public.first(), sources { it.copy(guideSource = GuideSource.OWN_FIRST) }.first())
+        assertTrue(own in sync.guideSources())
+        assertEquals(own, sources { it.copy(guideSource = GuideSource.PROVIDER_FIRST) }.first())
+        assertTrue(sources { it.copy(guideSource = GuideSource.PROVIDER) }.none { it in public })
+
+        fun channel(url: String) = Channel("1:c:1", 1, "Eins", "A", url = url)
+        val ts = channel("http://anbieter.example/live/u/p/1.ts")
+        assertEquals(ts.url, sync.liveUrl(ts))
+        assertEquals(Sync.USER_AGENT, sync.userAgent)
+        store.updateUser { it.copy(liveHls = true, userAgent = "Anderer/1.0") }
+        assertEquals("http://anbieter.example/live/u/p/1.m3u8", sync.liveUrl(ts))
+        assertEquals("http://andere.example/kanal.ts", sync.liveUrl(channel("http://andere.example/kanal.ts")))
+        assertEquals("Anderer/1.0", sync.userAgent)
+    }
+
+    @Test
     fun outageAtTheProviderKeepsTheLists() = runBlocking {
         // „Nicht angemeldet“ ist gültiges JSON ohne einen einzigen Sender; Filme antworten mit einem Fehler.
         var mode = "ok"

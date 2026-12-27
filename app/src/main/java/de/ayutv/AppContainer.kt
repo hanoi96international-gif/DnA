@@ -170,7 +170,7 @@ class AppContainer(val context: Context) {
         scope.launch {
             // Zuerst der Tunnel: Ist er eingeschaltet, gilt seine Sperre, bevor die erste Verbindung freigegeben wird.
             runCatching {
-                settings.settings.map { NetSettings(it.proxyConfig, it.tunnelOn, it.tunnelConfig, it.vpnGuard, it.onlyEncrypted) }.distinctUntilChanged().collect { next ->
+                settings.settings.map { NetSettings(it.proxyConfig, it.tunnelOn, it.tunnelConfig, it.vpnGuard, it.encryption) }.distinctUntilChanged().collect { next ->
                     next.applyGates()
                     if (!AppProxy.configured || next.proxy != AppProxy.current) applyProxy(next.proxy)
                 }
@@ -181,7 +181,7 @@ class AppContainer(val context: Context) {
             if (!AppProxy.configured) {
                 val saved = runCatching { settings.fromBackup() }.getOrNull()
                 // Gibt es keine: „Automatisch“ sperrt weiter, wenn hier ein VPN bekannt ist.
-                val next = (saved ?: de.ayutv.data.AppSettings()).let { NetSettings(it.proxyConfig, it.tunnelOn, it.tunnelConfig, it.vpnGuard, it.onlyEncrypted) }
+                val next = (saved ?: de.ayutv.data.AppSettings()).let { NetSettings(it.proxyConfig, it.tunnelOn, it.tunnelConfig, it.vpnGuard, it.encryption) }
                 next.applyGates()
                 applyProxy(next.proxy)
             }
@@ -215,10 +215,11 @@ class AppContainer(val context: Context) {
 }
 
 /** Was über den Weg ins Internet entscheidet. */
-private data class NetSettings(val proxy: ProxyConfig, val tunnelOn: Boolean, val tunnel: String, val guard: de.ayutv.data.net.VpnGuard, val onlyEncrypted: Boolean) {
+private data class NetSettings(val proxy: ProxyConfig, val tunnelOn: Boolean, val tunnel: String, val guard: de.ayutv.data.net.VpnGuard, val encryption: de.ayutv.data.net.OnlyEncrypted) {
     /** Zuerst die Sperren: Sie gelten, bevor die erste Verbindung freigegeben wird. */
     fun applyGates() {
-        de.ayutv.data.net.ProviderTls.onlyEncrypted = onlyEncrypted
+        de.ayutv.data.net.ProviderTls.throughout = encryption == de.ayutv.data.net.OnlyEncrypted.THROUGHOUT
+        de.ayutv.data.net.ProviderTls.onlyEncrypted = encryption != de.ayutv.data.net.OnlyEncrypted.OFF
         de.ayutv.data.net.SecureTunnel.configure(tunnelOn, tunnel)
         de.ayutv.data.net.DeviceVpn.configure(guard)
     }

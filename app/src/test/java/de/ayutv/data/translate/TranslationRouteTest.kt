@@ -1,7 +1,7 @@
 package de.ayutv.data.translate
 
-import de.ayutv.data.translate.OnDeviceTranslator.Companion.route
-import de.ayutv.data.translate.OnDeviceTranslator.Hop
+import de.ayutv.data.translate.MtModels.route
+import de.ayutv.data.translate.MtModels.Hop
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test

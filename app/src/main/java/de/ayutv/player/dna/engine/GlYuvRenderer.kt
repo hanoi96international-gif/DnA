@@ -22,7 +22,14 @@ import java.nio.FloatBuffer
  * Über EGL statt direkt in die Fläche schreiben: EGL gibt die Fläche beim Freigeben wieder ab, danach kann ein
  * Hardware-Decoder sie wieder nutzen (nächster Sender). Alle Aufrufe auf einem Thread (dem des Software-Decoders).
  */
-internal class GlYuvRenderer(output: Surface, val hdr: Boolean = false, private val variant: HdrVariant = HdrVariant.PQ10) {
+internal class GlYuvRenderer(
+    output: Surface,
+    val hdr: Boolean = false,
+    private val variant: HdrVariant = HdrVariant.PQ10,
+    /** Dolby Vision Profil 5: Die Farben umrechnen ([GlDolbyVision]), für einen normalen Bildschirm oder mit [hdr] als echtes HDR. */
+    val dolbyVision: Boolean = false,
+) {
+    private var dvUniforms: GlDolbyVision.Uniforms? = null
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var context: EGLContext = EGL14.EGL_NO_CONTEXT
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
@@ -55,36 +62,23 @@ internal class GlYuvRenderer(output: Surface, val hdr: Boolean = false, private 
         check(EGL14.eglInitialize(display, version, 0, version, 1)) { "eglInitialize" }
         // HDR: 10 Bit je Farbe, OpenGL ES 3 (Halbfließkomma-Texturen) und eine Fläche in BT.2020/PQ – das System gibt
         // sie dann als HDR10 an das Display. Sonst 8 Bit SDR wie bisher.
-        if (hdr) check(supports(display, variant)) { "EGL ohne ${variant.name}" }
-        val attribs = if (hdr && variant.float16) intArrayOf(
-            // Halbfließkomma-Fläche (RGBA 16F): manche Grafik/Displays geben 10-Bit-Flächen falsch weiter.
-            EGL_COLOR_COMPONENT_TYPE_EXT, EGL_COLOR_COMPONENT_TYPE_FLOAT_EXT,
-            EGL14.EGL_RED_SIZE, 16, EGL14.EGL_GREEN_SIZE, 16, EGL14.EGL_BLUE_SIZE, 16, EGL14.EGL_ALPHA_SIZE, 16,
-            EGL14.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
-            EGL14.EGL_NONE,
-        ) else if (hdr) intArrayOf(
-            EGL14.EGL_RED_SIZE, 10, EGL14.EGL_GREEN_SIZE, 10, EGL14.EGL_BLUE_SIZE, 10, EGL14.EGL_ALPHA_SIZE, 2,
-            EGL14.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
-            EGL14.EGL_NONE,
-        ) else intArrayOf(
-            EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
-            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
-            EGL14.EGL_NONE,
-        )
-        val configs = arrayOfNulls<EGLConfig>(1)
-        val count = IntArray(1)
-        check(EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, count, 0) && count[0] > 0) { "kein EGL-Format" }
-        val config = configs[0]!!
-        context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, if (hdr) 3 else 2, EGL14.EGL_NONE), 0)
+        val config = when {
+            hdr -> hdrConfig(display, variant)
+            dolbyVision -> GlDolbyVision.config(display, EGL14.EGL_WINDOW_BIT)
+            else -> choose(display, intArrayOf(
+                EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
+                EGL14.EGL_NONE,
+            ))
+        }
+        val es3 = hdr || dolbyVision
+        context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, if (es3) 3 else 2, EGL14.EGL_NONE), 0)
         check(context != EGL14.EGL_NO_CONTEXT) { "eglCreateContext" }
-        val surfaceAttribs = if (hdr) intArrayOf(
-            EGL_GL_COLORSPACE_KHR, if (variant.linear) EGL_GL_COLORSPACE_BT2020_LINEAR_EXT else EGL_GL_COLORSPACE_BT2020_PQ_EXT, EGL14.EGL_NONE,
-        ) else intArrayOf(EGL14.EGL_NONE)
-        eglSurface = EGL14.eglCreateWindowSurface(display, config, output, surfaceAttribs, 0)
+        eglSurface = EGL14.eglCreateWindowSurface(display, config, output, surfaceAttribs(variant.takeIf { hdr }), 0)
         check(eglSurface != EGL14.EGL_NO_SURFACE) { "eglCreateWindowSurface ${EGL14.eglGetError()}" }
         check(EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)) { "eglMakeCurrent" }
 
-        program = link(VERTEX, FRAGMENT)
+        program = if (dolbyVision) GlDolbyVision.planesProgram(variant.takeIf { hdr }).also { dvUniforms = GlDolbyVision.Uniforms(it) } else GlDolbyVision.link(VERTEX, FRAGMENT)
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         uMatrix = GLES20.glGetUniformLocation(program, "uMatrix")
         uOffset = GLES20.glGetUniformLocation(program, "uOffset")
@@ -118,7 +112,7 @@ internal class GlYuvRenderer(output: Surface, val hdr: Boolean = false, private 
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textures[k])
             val realloc = w != texW || h != texH || frame.half != texHalf
             if (frame.half) {
-                // 10 Bit als Halbfließkomma (nur im HDR-Kontext, OpenGL ES 3): keine 8-Bit-Stufen in Verläufen.
+                // 10 Bit als Halbfließkomma (nur mit OpenGL ES 3: HDR, Dolby Vision): keine 8-Bit-Stufen in Verläufen.
                 if (realloc) GLES30.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES30.GL_R16F, pw, ph, 0, GLES30.GL_RED, GLES30.GL_HALF_FLOAT, planes[k])
                 else GLES30.glTexSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, pw, ph, GLES30.GL_RED, GLES30.GL_HALF_FLOAT, planes[k])
             } else if (realloc) {
@@ -136,6 +130,15 @@ internal class GlYuvRenderer(output: Surface, val hdr: Boolean = false, private 
         EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_HEIGHT, sh, 0)
         GLES20.glViewport(0, 0, sw[0], sh[0])
         GLES20.glUseProgram(program)
+        dvUniforms?.set(frame.dolbyVision ?: DvColor.DEFAULT) ?: colors(frame)
+        GLES20.glEnableVertexAttribArray(aPos)
+        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, quad)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        EGLExt.eglPresentationTimeANDROID(display, eglSurface, VsyncSampler.adjust(presentNs))
+        EGL14.eglSwapBuffers(display, eglSurface)
+    }
+
+    private fun colors(frame: NativeVideo.Frame) {
         GLES20.glUniformMatrix3fv(uMatrix, 1, false, matrix(frame), 0)
         GLES20.glUniform3fv(uOffset, 1, offset(frame), 0)
         // 0 = SDR, 1 = PQ (HDR10) → SDR, 2 = BT.2020-Farben (HLG/SDR in BT.2020) → BT.709, 3 = HDR10 unverändert
@@ -147,11 +150,6 @@ internal class GlYuvRenderer(output: Surface, val hdr: Boolean = false, private 
             else -> 0
         }
         GLES20.glUniform1i(uMode, mode)
-        GLES20.glEnableVertexAttribArray(aPos)
-        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, quad)
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-        EGLExt.eglPresentationTimeANDROID(display, eglSurface, VsyncSampler.adjust(presentNs))
-        EGL14.eglSwapBuffers(display, eglSurface)
     }
 
     /** YUV → RGB (Spalten für GLSL), je nach Farbraum und Wertebereich. */
@@ -194,26 +192,6 @@ internal class GlYuvRenderer(output: Surface, val hdr: Boolean = false, private 
         }
     }
 
-    private fun link(vertex: String, fragment: String): Int {
-        fun compile(type: Int, source: String): Int {
-            val shader = GLES20.glCreateShader(type)
-            GLES20.glShaderSource(shader, source)
-            GLES20.glCompileShader(shader)
-            val ok = IntArray(1)
-            GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, ok, 0)
-            check(ok[0] != 0) { "Shader: ${GLES20.glGetShaderInfoLog(shader)}" }
-            return shader
-        }
-        val p = GLES20.glCreateProgram()
-        GLES20.glAttachShader(p, compile(GLES20.GL_VERTEX_SHADER, vertex))
-        GLES20.glAttachShader(p, compile(GLES20.GL_FRAGMENT_SHADER, fragment))
-        GLES20.glLinkProgram(p)
-        val ok = IntArray(1)
-        GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, ok, 0)
-        check(ok[0] != 0) { "Programm: ${GLES20.glGetProgramInfoLog(p)}" }
-        return p
-    }
-
     companion object {
         private const val EGL_OPENGL_ES3_BIT = 0x40
         private const val EGL_GL_COLORSPACE_KHR = 0x309D
@@ -221,6 +199,34 @@ internal class GlYuvRenderer(output: Surface, val hdr: Boolean = false, private 
         private const val EGL_GL_COLORSPACE_BT2020_LINEAR_EXT = 0x333F
         private const val EGL_COLOR_COMPONENT_TYPE_EXT = 0x3339
         private const val EGL_COLOR_COMPONENT_TYPE_FLOAT_EXT = 0x333B
+
+        private fun choose(display: EGLDisplay, attribs: IntArray): EGLConfig {
+            val configs = arrayOfNulls<EGLConfig>(1)
+            val count = IntArray(1)
+            check(EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, count, 0) && count[0] > 0) { "kein EGL-Format" }
+            return configs[0]!!
+        }
+
+        /** Format einer HDR-Fläche für OpenGL ES 3; wirft, wenn die Grafik [variant] nicht kann. */
+        fun hdrConfig(display: EGLDisplay, variant: HdrVariant): EGLConfig {
+            check(supports(display, variant)) { "EGL ohne ${variant.name}" }
+            return choose(display, if (variant.float16) intArrayOf(
+                // Halbfließkomma-Fläche (RGBA 16F): manche Grafik/Displays geben 10-Bit-Flächen falsch weiter.
+                EGL_COLOR_COMPONENT_TYPE_EXT, EGL_COLOR_COMPONENT_TYPE_FLOAT_EXT,
+                EGL14.EGL_RED_SIZE, 16, EGL14.EGL_GREEN_SIZE, 16, EGL14.EGL_BLUE_SIZE, 16, EGL14.EGL_ALPHA_SIZE, 16,
+                EGL14.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
+                EGL14.EGL_NONE,
+            ) else intArrayOf(
+                EGL14.EGL_RED_SIZE, 10, EGL14.EGL_GREEN_SIZE, 10, EGL14.EGL_BLUE_SIZE, 10, EGL14.EGL_ALPHA_SIZE, 2,
+                EGL14.EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
+                EGL14.EGL_NONE,
+            ))
+        }
+
+        /** Farbraum der Bildfläche: BT.2020 in der gewählten Ausgabe, null = normal (SDR). */
+        fun surfaceAttribs(hdr: HdrVariant?): IntArray = if (hdr == null) intArrayOf(EGL14.EGL_NONE) else intArrayOf(
+            EGL_GL_COLORSPACE_KHR, if (hdr.linear) EGL_GL_COLORSPACE_BT2020_LINEAR_EXT else EGL_GL_COLORSPACE_BT2020_PQ_EXT, EGL14.EGL_NONE,
+        )
 
         private fun supports(display: EGLDisplay, variant: HdrVariant): Boolean {
             val ext = EGL14.eglQueryString(display, EGL14.EGL_EXTENSIONS).orEmpty()

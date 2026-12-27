@@ -158,6 +158,8 @@ object AppProxy {
         @Volatile var until = Long.MAX_VALUE
         /** Schon der Weg dorthin war gestört, der Versuch sagt also nichts über den Server. */
         @Volatile var wayBroken = false
+        /** Aufgegeben, bevor alles geantwortet hatte: Was danach noch kommt, gehört dazu und ist keine Störung. */
+        @Volatile var gaveUp = false
     }
     private val trials = ConcurrentHashMap<String, Trial>()
 
@@ -166,7 +168,7 @@ object AppProxy {
         val trial = Trial()
         trials["$host:$port"] = trial
         return try {
-            attempt(trial).also { trials.remove("$host:$port", trial) }
+            attempt(trial).also { if (!trial.gaveUp) trials.remove("$host:$port", trial) }
         } finally {
             trial.until = System.currentTimeMillis() + 20_000
         }
@@ -337,6 +339,13 @@ object AppProxy {
             checkGate(host, this)
         }
     }
+
+    /**
+     * Mit welcher eigenen Adresse verlässt diese Verbindung das Gerät? Geht sie über den eigenen Eingang ([ProxyChain.Relay]), zählt dessen
+     * Verbindung zum ersten Proxy. null: Das weiß die App nicht, etwa bei einem Proxy-Programm auf demselben Gerät.
+     */
+    internal fun ownAddress(socket: java.net.Socket): java.net.InetAddress? =
+        socket.localAddress?.let { if (it.isLoopbackAddress) relay?.outside(socket.localPort) else it }
 
     /** UDP zum Namensdienst [server], nur durch das VPN, auch wenn dessen Adresse nach Heimnetz aussieht (das ist meistens so). */
     internal fun datagrams(server: InetSocketAddress): java.net.DatagramSocket {

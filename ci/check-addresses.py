@@ -34,11 +34,11 @@ def addresses():
     guide = source("EpgSources.kt")
     for base, file in re.findall(r'Source\((?:(\w+) \+ )?"([^"]+)"', guide):
         yield "EpgSources", (constant(guide, base) if base else "") + file
-    ocr = source("SubtitleOcr.kt")
-    yield "SubtitleOcr", constant(ocr, "BASE") + "/" + constant(ocr, "MODEL")
-    translator = source("OnDeviceTranslator.kt")
-    for file in re.findall(r'OpusMtModel\.\w+ to "([^"]+)"', translator):
-        yield "OnDeviceTranslator", constant(translator, "BASE") + "/opus-mt-en-de/resolve/main/" + file
+    ocr = source("OcrReader.kt")
+    yield "OcrFiles", constant(ocr, "BASE") + "/" + constant(ocr, "MODEL")
+    models = source("MtModels.kt")
+    for file in re.findall(r'(?:CONFIG|TOKENIZER|ENCODER|DECODER) to "([^"]+)"', models):
+        yield "MtModels", constant(models, "BASE") + "/opus-mt-en-de/resolve/main/" + file
     scores = source("LiveScores.kt")
     today = datetime.date.today()
     season = today.year if today.month >= 7 else today.year - 1

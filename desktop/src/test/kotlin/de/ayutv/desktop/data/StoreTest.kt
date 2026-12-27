@@ -5,6 +5,7 @@ import de.ayutv.data.parse.Hid
 import de.ayutv.desktop.opened
 import de.ayutv.desktop.sealWith
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
@@ -196,6 +197,52 @@ class StoreTest {
         assertTrue(s.toggleTeam(Hid.s("BgEzWCclfjvjTSscNUAhOHM=")))
         assertEquals(setOf(Hid.s("BgEzWCclfjvjTSscNUAhOHM=")), s.user.value.followedTeams)
         assertEquals(false, s.toggleTeam(Hid.s("BgEzWCclfjvjTSscNUAhOHM=")))
+    }
+
+    /** Bis 0.75.4 stand eine gelöschte Erinnerung an ein Spiel nach dem nächsten Laden des TV-Guides wieder da. */
+    @Test
+    fun deletedRemindersStayDeleted() {
+        val s = store().withChannels(channel(1, "A"), channel(2, "A"))
+        val (one, two) = s.channels()
+        val at = System.currentTimeMillis() + 3_600_000
+        fun found(c: Channel, start: Long = at) = Reminder(c.key, c.name, "Finale", start)
+        s.addReminders(listOf(found(one), found(two), found(one, at + 1)))
+        assertEquals("dieselbe Sendung nur einmal", listOf(one.key to at, one.key to at + 1), s.user.value.reminders.map { it.channelKey to it.start })
+        s.addReminders(listOf(found(one), found(two)))
+        assertEquals(2, s.user.value.reminders.size)
+        s.removeReminder(s.user.value.reminders.first())
+        s.addReminders(listOf(found(one), found(two)))
+        assertEquals(listOf(at + 1), s.user.value.reminders.map { it.start })
+        // Von Hand wieder gesetzt und später gelöscht.
+        val show = Programme(at, at + 3_600_000, "Finale")
+        assertTrue(s.toggleReminder(one, show))
+        assertTrue(s.user.value.declinedReminders.isEmpty())
+        assertFalse(s.toggleReminder(one, show))
+        s.addReminders(listOf(found(one)))
+        assertFalse(s.hasReminder(one, at))
+    }
+
+    @Test
+    fun minimumQualityAndBrokenVersions() {
+        val s = store().withChannels(named(901, "Eins SD", "A"), named(902, "Eins HD", "A"), named(903, "Eins UHD", "A"), named(904, "Zwei SD", "A"), named(905, "Drei", "A"))
+        val quality = de.ayutv.data.parse.ChannelQuality
+        fun shown() = s.allVisible().map { it.name }
+        try {
+            s.updateUser { it.copy(mergeVariants = false) }
+            assertEquals(5, shown().size)
+            s.updateUser { it.copy(minQuality = de.ayutv.data.MinQuality.HD) }
+            assertEquals("Unbekanntes bleibt", listOf("Eins HD", "Eins UHD", "Drei"), shown())
+            repeat(2) { quality.recordFailure("1:c:902") }
+            s.updateUser { it.copy(hideBrokenChannels = true) }
+            assertEquals(listOf("Eins UHD", "Drei"), shown())
+            quality.recordWorks("1:c:902")
+            s.updateUser { it.copy(mergeVariants = true, minQuality = de.ayutv.data.MinQuality.ALL, hideBrokenChannels = false) }
+            assertEquals("Eins HD", shown().first())
+            s.updateUser { it.copy(preferUhd = true) }
+            assertEquals("Eins UHD", shown().first())
+        } finally {
+            quality.configure(0, preferUhd = false, hideBroken = false)
+        }
     }
 
     @Test

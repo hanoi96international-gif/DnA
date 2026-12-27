@@ -355,6 +355,10 @@ object ProxyChain {
 
         val isOpen: Boolean get() = !server.isClosed
 
+        /** Port der App an diesem Eingang → eigene Adresse, mit der die Verbindung zum ersten Proxy das Gerät verlässt. */
+        private val outside = java.util.concurrent.ConcurrentHashMap<Int, InetAddress>()
+        internal fun outside(port: Int): InetAddress? = outside[port]
+
         private val liveTunnels = java.util.concurrent.atomic.AtomicInteger()
 
         /** Verbindungen, die gerade durch die Kette laufen. */
@@ -428,13 +432,16 @@ object ProxyChain {
                     }
                     return reply(client, (chain?.reason ?: Reason.UNREACHABLE).socksReply)
                 }
-                reply(client, 0, close = false)
-                client.soTimeout = 0
+                // Vor der Zusage: Danach fragt die App sofort, welchen Weg die Verbindung nimmt.
+                upstream.localAddress?.let { outside[client.port] = it }
                 liveTunnels.incrementAndGet()
                 try {
+                    reply(client, 0, close = false)
+                    client.soTimeout = 0
                     pipe(client, upstream)
                 } finally {
                     liveTunnels.decrementAndGet()
+                    outside -= client.port
                 }
             } catch (_: Exception) {
                 // Abgebrochen oder unerwartet: beide Seiten zu, nie halb offen liegen lassen.

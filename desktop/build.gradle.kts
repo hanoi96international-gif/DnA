@@ -53,6 +53,8 @@ sourceSets {
             "de/ayutv/data/parse/EpgMatcher.kt",
             "de/ayutv/data/parse/GuideChoice.kt",
             "de/ayutv/data/parse/GuidePlausibility.kt",
+            "de/ayutv/data/parse/StreamGuideCheck.kt",
+            "de/ayutv/data/parse/StreamEvidence.kt",
             "de/ayutv/data/parse/SportKinds.kt",
             "de/ayutv/data/parse/Hid.kt",
             "de/ayutv/data/parse/EventNames.kt",
@@ -79,12 +81,19 @@ sourceSets {
             "de/ayutv/data/sport/NationalTeams.kt",
             "de/ayutv/data/sport/Venues.kt",
             "de/ayutv/data/sport/IntlScores.kt",
+            "de/ayutv/data/MinQuality.kt",
+            "de/ayutv/data/UserAgent.kt",
+            "de/ayutv/data/reminders/Declined.kt",
+            "de/ayutv/data/sport/LeagueTable.kt",
+            "de/ayutv/data/net/VpnGuard.kt",
+            "de/ayutv/data/net/OnlyEncrypted.kt",
             "de/ayutv/data/net/AppProxy.kt",
             "de/ayutv/data/net/ProxyChain.kt",
             "de/ayutv/data/net/ProxyCheck.kt",
             "de/ayutv/data/net/ProxySpeedTest.kt",
             "de/ayutv/data/net/SpeedStats.kt",
             "de/ayutv/data/net/SecureNet.kt",
+            "de/ayutv/data/net/NetError.kt",
             "de/ayutv/data/net/ProviderTls.kt",
             "de/ayutv/data/net/HomeNetwork.kt",
             "de/ayutv/data/net/DlnaCast.kt",
@@ -119,6 +128,8 @@ sourceSets {
             "de/ayutv/player/dna/engine/Teletext.kt",
             "de/ayutv/player/dna/engine/AudioFramer.kt",
             "de/ayutv/player/dna/engine/VideoConfig.kt",
+            "de/ayutv/player/dna/engine/DolbyVision.kt",
+            "de/ayutv/player/dna/engine/DolbyVisionColor.kt",
             "de/ayutv/player/dna/engine/DnaLog.kt",
             "de/ayutv/player/dna/engine/DnaReader.kt",
             "de/ayutv/player/dna/engine/LiveTimeline.kt",
@@ -135,6 +146,27 @@ sourceSets {
             "de/ayutv/player/SubtitleAlign.kt",
             "de/ayutv/player/SparseAlign.kt",
             "de/ayutv/data/setup/BackupCrypto.kt",
+            "de/ayutv/data/setup/OpenSubtitlesCheck.kt",
+            // Einstellungen: aufklappbare Abschnitte wie auf dem Fire TV.
+            "de/ayutv/ui/components/Sections.kt",
+            // Übersetzer: Modelle, Rechenkern, Sätze und Namen, DeepL, Texterkennung (gleich wie in der App).
+            "de/ayutv/data/Attempt.kt",
+            "de/ayutv/data/Languages.kt",
+            "de/ayutv/data/repo/Translator.kt",
+            "de/ayutv/data/translate/MtModels.kt",
+            "de/ayutv/data/translate/TranslationModel.kt",
+            "de/ayutv/data/translate/KernMtModel.kt",
+            "de/ayutv/data/translate/UnigramTokenizer.kt",
+            "de/ayutv/data/translate/kern/*.kt",
+            "de/ayutv/data/translate/SubtitleSentences.kt",
+            "de/ayutv/data/translate/SubtitleContext.kt",
+            "de/ayutv/data/translate/SubtitleTranslator.kt",
+            "de/ayutv/data/translate/TranslationNames.kt",
+            "de/ayutv/data/translate/DeepLTranslator.kt",
+            "de/ayutv/data/translate/DeepLUsage.kt",
+            "de/ayutv/data/translate/GrayImage.kt",
+            "de/ayutv/data/translate/OcrReader.kt",
+            "de/ayutv/player/SubtitleLines.kt",
             // Verschlüsselung: eigene Dateien, Aufnahmen und die Verbindung im Heimnetz (gleich wie in der App).
             "de/ayutv/data/setup/LocalLink.kt",
             "de/ayutv/data/setup/LinkPage.kt",
@@ -165,6 +197,8 @@ dependencies {
     implementation("net.java.dev.jna:jna-platform-jpms:5.16.0")
     // XmlPullParser gibt es unter Android eingebaut, hier aus kxml2.
     implementation("net.sf.kxml:kxml2:2.3.0")
+    // QR-Code für das Handy als Fernbedienung.
+    implementation("com.google.zxing:core:3.5.4")
     testImplementation(kotlin("test"))
     testImplementation("junit:junit:4.13.2")
 }
@@ -196,4 +230,8 @@ compose.desktop {
 
 tasks.test {
     useJUnit()
+    // So viel wie die App selbst (jvmArgs oben): Reicht es hier nicht, reicht es dort auch nicht.
+    maxHeapSize = "1g"
+    // Mit echten Modellen: zeigen, was übersetzt wurde und wie schnell.
+    if (System.getenv("DNA_MODELLE") != null) testLogging.showStandardStreams = true
 }

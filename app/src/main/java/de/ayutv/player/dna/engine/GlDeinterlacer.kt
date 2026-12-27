@@ -27,6 +27,7 @@ import java.util.concurrent.TimeUnit
  *
  * Liefert der Decoder schon 50 Bilder/s (deinterlact selbst), wird jedes Bild unverändert durchgereicht; wie viele er
  * liefert, sagt die Engine ([expect]) – hier kommen nur die gezeigten an.
+ * Über denselben Weg laufen Bilder, die die Grafik nur umrechnen soll (HDR10 → SDR, Dolby Vision Profil 5).
  * Jeder Fehler beim Einrichten wirft im Konstruktor – die Engine spielt dann ohne Umrechnung.
  */
 internal class GlDeinterlacer(
@@ -34,6 +35,10 @@ internal class GlDeinterlacer(
     @Volatile var videoHeight: Int,
     /** false: jedes Bild unverändert durchreichen (Decoder schreibt über die GPU statt direkt in die Anzeige). */
     private val deinterlace: Boolean = true,
+    /** Dolby Vision Profil 5: jedes Bild durchreichen und dabei die Farben umrechnen ([GlDolbyVision.external] vorher prüfen). */
+    val dolbyVision: Boolean = false,
+    /** Dolby Vision als echtes HDR ausgeben (im HDR-Testbild gewählt), null = für einen normalen Bildschirm. */
+    private val hdr: HdrVariant? = null,
 ) : SurfaceTexture.OnFrameAvailableListener {
     /** HDR10 (PQ): beim Zeichnen auf SDR abbilden. */
     @Volatile var pq = false
@@ -59,6 +64,11 @@ internal class GlDeinterlacer(
     private var uH = 0
     private var uParity = 0
     private var uPq = 0
+
+    private var dvUniforms: GlDolbyVision.Uniforms? = null
+    /** Farbangaben je Bildzeit (µs), bis das Bild aus dem Decoder kommt; danach gelten die letzten weiter. */
+    private val dvColors = ConcurrentHashMap<Long, DvColor>()
+    private var dvLast = DvColor.DEFAULT
 
     /** Gewünschte Anzeigezeit (System.nanoTime, noch nicht auf den Bildwechsel gelegt) je Bildzeit (µs). */
     private val wanted = ConcurrentHashMap<Long, Long>()
@@ -102,15 +112,18 @@ internal class GlDeinterlacer(
         )
         val configs = arrayOfNulls<EGLConfig>(1)
         val count = IntArray(1)
-        check(EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, count, 0) && count[0] > 0) { "kein EGL-Format" }
-        val config = configs[0]!!
-        context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0)
+        val config = if (dolbyVision) hdr?.let { GlYuvRenderer.hdrConfig(display, it) } ?: GlDolbyVision.config(display, EGL14.EGL_WINDOW_BIT) else {
+            check(EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, count, 0) && count[0] > 0) { "kein EGL-Format" }
+            configs[0]!!
+        }
+        context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT,
+            intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, if (dolbyVision) 3 else 2, EGL14.EGL_NONE), 0)
         check(context != EGL14.EGL_NO_CONTEXT) { "eglCreateContext" }
-        eglSurface = EGL14.eglCreateWindowSurface(display, config, output, intArrayOf(EGL14.EGL_NONE), 0)
+        eglSurface = EGL14.eglCreateWindowSurface(display, config, output, GlYuvRenderer.surfaceAttribs(hdr), 0)
         check(eglSurface != EGL14.EGL_NO_SURFACE) { "eglCreateWindowSurface ${EGL14.eglGetError()}" }
         check(EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)) { "eglMakeCurrent" }
 
-        program = link(VERTEX, FRAGMENT)
+        program = if (dolbyVision) GlDolbyVision.externalProgram(hdr).also { dvUniforms = GlDolbyVision.Uniforms(it) } else GlDolbyVision.link(VERTEX, FRAGMENT)
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         uTex = GLES20.glGetUniformLocation(program, "uTex")
         uH = GLES20.glGetUniformLocation(program, "uH")
@@ -138,6 +151,13 @@ internal class GlDeinterlacer(
         if (wanted.size > 64) wanted.keys.filter { it < ptsUs - 5_000_000 }.forEach { wanted.remove(it) }
     }
 
+    /** Dolby Vision: Farben des Bildes mit [ptsUs], das gerade in den Decoder geht. */
+    fun colors(ptsUs: Long, color: DvColor) {
+        dvColors[ptsUs] = color
+        // Bilder, die nie gezeigt werden (zu spät, gespult), bleiben sonst liegen.
+        if (dvColors.size > 128) dvColors.keys.filter { it < ptsUs - 5_000_000 || it > ptsUs + 5_000_000 }.forEach { dvColors.remove(it) }
+    }
+
     override fun onFrameAvailable(st: SurfaceTexture) {
         if (released) return
         try {
@@ -156,6 +176,7 @@ internal class GlDeinterlacer(
         surfaceTexture.getTransformMatrix(transform)
         val ptsUs = surfaceTexture.timestamp / 1000
         val at = wanted.remove(ptsUs) ?: System.nanoTime()
+        if (dolbyVision) dvColors.remove(ptsUs)?.let { dvLast = it }
         val w = IntArray(1)
         val h = IntArray(1)
         EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_WIDTH, w, 0)
@@ -183,6 +204,7 @@ internal class GlDeinterlacer(
         GLES20.glUniform1f(uH, videoHeight.coerceAtLeast(2).toFloat())
         GLES20.glUniform1f(uParity, parity)
         GLES20.glUniform1f(uPq, if (pq) 1f else 0f)
+        dvUniforms?.set(dvLast)
         GLES20.glEnableVertexAttribArray(aPos)
         GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, quad)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
@@ -223,26 +245,6 @@ internal class GlDeinterlacer(
             }
             thread.quitSafely()
         }
-    }
-
-    private fun link(vertex: String, fragment: String): Int {
-        fun compile(type: Int, source: String): Int {
-            val shader = GLES20.glCreateShader(type)
-            GLES20.glShaderSource(shader, source)
-            GLES20.glCompileShader(shader)
-            val ok = IntArray(1)
-            GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, ok, 0)
-            check(ok[0] != 0) { "Shader: ${GLES20.glGetShaderInfoLog(shader)}" }
-            return shader
-        }
-        val p = GLES20.glCreateProgram()
-        GLES20.glAttachShader(p, compile(GLES20.GL_VERTEX_SHADER, vertex))
-        GLES20.glAttachShader(p, compile(GLES20.GL_FRAGMENT_SHADER, fragment))
-        GLES20.glLinkProgram(p)
-        val ok = IntArray(1)
-        GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, ok, 0)
-        check(ok[0] != 0) { "Programm: ${GLES20.glGetProgramInfoLog(p)}" }
-        return p
     }
 
     private fun checkGl(what: String) {

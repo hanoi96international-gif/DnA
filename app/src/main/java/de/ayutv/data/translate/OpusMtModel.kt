@@ -17,7 +17,7 @@ import java.nio.LongBuffer
  * den Zwischenspeicher (KV-Cache) der vorigen Schritte, damit jeder Schritt nur ein Token rechnet.
  */
 class OpusMtModel(dir: File, private val env: OrtEnvironment, threads: Int, lowMemory: Boolean = false) : TranslationModel {
-    override val tokenizer = UnigramTokenizer.load(File(dir, TOKENIZER))
+    override val tokenizer = UnigramTokenizer.load(File(dir, MtModels.TOKENIZER))
     private val eos: Int
     private val pad: Int
     private val start: Int
@@ -31,7 +31,7 @@ class OpusMtModel(dir: File, private val env: OrtEnvironment, threads: Int, lowM
     private val mapped = ArrayList<java.nio.MappedByteBuffer>()
 
     init {
-        val config = Json.parseToJsonElement(File(dir, CONFIG).readText()) as JsonObject
+        val config = Json.parseToJsonElement(File(dir, MtModels.CONFIG).readText()) as JsonObject
         fun int(name: String) = config.getValue(name).jsonPrimitive.int
         eos = int("eos_token_id")
         pad = int("pad_token_id")
@@ -47,8 +47,8 @@ class OpusMtModel(dir: File, private val env: OrtEnvironment, threads: Int, lowM
             mapped += buffer
             return session
         }
-        encoder = session(File(dir, ENCODER))
-        decoder = session(File(dir, DECODER))
+        encoder = session(File(dir, MtModels.ENCODER))
+        decoder = session(File(dir, MtModels.DECODER))
         pastNames = decoder.inputNames.filter { it.startsWith("past_key_values") }
     }
 
@@ -157,10 +157,6 @@ class OpusMtModel(dir: File, private val env: OrtEnvironment, threads: Int, lowM
     }
 
     companion object {
-        const val ENCODER = "encoder.onnx"
-        const val DECODER = "decoder.onnx"
-        const val TOKENIZER = "tokenizer.json"
-        const val CONFIG = "config.json"
         private const val MAX_INPUT_TOKENS = 400
         private const val MAX_OUTPUT_TOKENS = 500
     }

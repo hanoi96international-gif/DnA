@@ -26,6 +26,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -33,19 +34,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import de.ayutv.desktop.input.RemoteButton
 import de.ayutv.desktop.input.remote
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
@@ -165,11 +164,82 @@ fun Label(text: String, style: TextStyle = Type.body, modifier: Modifier = Modif
     BasicText(text, modifier, style = if (color != null) style.copy(color = color) else style, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
 
 /**
- * Wählbares Element für alle Eingaben: Maus (Klick, Rechtsklick = [onMenu]), Tastatur und Fire-TV-Fernbedienung
+ * Womit gerade bedient wird. Mit Maus bleiben Spalten stehen, die Tastatur und Fernbedienung beim Hineingehen ausblenden, und Listen
+ * rücken beim Klicken nicht unter dem Zeiger weg.
+ */
+object Pointing {
+    var mouse by androidx.compose.runtime.mutableStateOf(false)
+        internal set
+}
+
+/** Ganz außen: merkt sich, ob zuletzt geklickt oder eine Taste gedrückt wurde ([Pointing]). */
+fun Modifier.noticesPointing(): Modifier = this
+    .onPointerEvent(PointerEventType.Press, androidx.compose.ui.input.pointer.PointerEventPass.Initial) { Pointing.mouse = true }
+    .onPreviewKeyEvent { Pointing.mouse = false; false }
+
+/**
+ * Bedienung eines wählbaren Elements mit Maus (Klick, Rechtsklick = [onMenu]), Tastatur und Fire-TV-Fernbedienung
  * (Pfeiltasten wechseln den Fokus, OK/Enter wählt, ☰ Menü, Kontextmenü-Taste oder OK lange drücken = [onMenu]).
  * OK zählt erst beim Loslassen und nur, wenn es auf diesem Element auch gedrückt wurde (sonst würde das Loslassen
  * nach einem Seitenwechsel gleich das nächste Element auslösen).
  */
+@Composable
+fun Modifier.pressable(interaction: MutableInteractionSource, onClick: () -> Unit, onMenu: (() -> Unit)? = null): Modifier {
+    val downAt = remember { longArrayOf(0L) }
+    val memory = LocalFocusMemory.current
+    val self = remember { FocusRequester() }
+    return this
+        .focusRequester(self)
+        .onPreviewKeyEvent { e ->
+            when (e.remote()) {
+                RemoteButton.OK -> {
+                    if (e.type == KeyEventType.KeyDown) {
+                        if (downAt[0] == 0L) downAt[0] = System.currentTimeMillis()
+                    } else if (e.type == KeyEventType.KeyUp) {
+                        val pressedAt = downAt[0]
+                        downAt[0] = 0L
+                        if (pressedAt != 0L) {
+                            val held = System.currentTimeMillis() - pressedAt
+                            if (held >= LONG_PRESS_MS && onMenu != null) onMenu() else onClick()
+                        }
+                    }
+                    true
+                }
+                RemoteButton.MENU -> {
+                    if (e.type == KeyEventType.KeyDown) onMenu?.invoke()
+                    onMenu != null
+                }
+                else -> false
+            }
+        }
+        .onFocusChanged {
+            if (it.isFocused) memory.last = self else downAt[0] = 0L
+        }
+        .onPointerEvent(PointerEventType.Press) { e ->
+            if (onMenu != null && e.buttons.isSecondaryPressed) onMenu()
+        }
+        .hoverable(interaction)
+        .clickable(interaction, indication = null, onClick = onClick)
+        .focusable(interactionSource = interaction)
+}
+
+/** Was zuletzt ausgewählt war, auf der Seite bzw. in einem Kasten ([Overlay]): Schließt der Kasten darüber, geht es dort weiter. */
+class FocusMemory {
+    var last: FocusRequester? = null
+    private val open = ArrayList<FocusMemory>()
+
+    fun opened(overlay: FocusMemory) { open += overlay }
+
+    fun closed(overlay: FocusMemory) {
+        open -= overlay
+        // Mit der Maus nicht: Der alte Eintrag liegt oft woanders, die Seite spränge dorthin.
+        if (!Pointing.mouse) (open.lastOrNull() ?: this).last?.focusNow()
+    }
+}
+
+val LocalFocusMemory = androidx.compose.runtime.staticCompositionLocalOf { FocusMemory() }
+
+/** Wählbares Element für alle Eingaben ([pressable]), im Aussehen wie auf dem Fire TV: Fläche und Rand in der Akzentfarbe. */
 @Composable
 fun Selectable(
     onClick: () -> Unit,
@@ -197,58 +267,13 @@ fun Selectable(
     )
     val ring by animateFloatAsState(if (focused) 1f else 0f, tween(FOCUS_MS))
     val scale by animateFloatAsState(if (focused) focusScale else 1f, tween(FOCUS_MS + 40))
-    val downAt = remember { longArrayOf(0L) }
     Row(
         modifier
             .let { if (focusRequester != null) it.focusRequester(focusRequester) else it }
-            .onPreviewKeyEvent { e ->
-                when (e.remote()) {
-                    RemoteButton.OK -> {
-                        if (e.type == KeyEventType.KeyDown) {
-                            if (downAt[0] == 0L) downAt[0] = System.currentTimeMillis()
-                        } else if (e.type == KeyEventType.KeyUp) {
-                            val pressedAt = downAt[0]
-                            downAt[0] = 0L
-                            if (pressedAt != 0L) {
-                                val held = System.currentTimeMillis() - pressedAt
-                                if (held >= LONG_PRESS_MS && onMenu != null) onMenu() else onClick()
-                            }
-                        }
-                        true
-                    }
-                    RemoteButton.MENU -> {
-                        if (e.type == KeyEventType.KeyDown) onMenu?.invoke()
-                        onMenu != null
-                    }
-                    else -> false
-                }
-            }
-            .onFocusChanged { if (!it.isFocused) downAt[0] = 0L }
-            .onPointerEvent(PointerEventType.Press) { e ->
-                if (onMenu != null && e.buttons.isSecondaryPressed) onMenu()
-            }
             .graphicsLayer { scaleX = scale; scaleY = scale }
-            .drawBehind {
-                // Leuchten um die Auswahl: drei weiche Ringe in der Akzentfarbe (nur Linien, kein Weichzeichner).
-                if (ring > 0.01f) {
-                    val radius = 12.dp.toPx()
-                    for (i in 1..3) {
-                        val spread = i * 3.dp.toPx()
-                        drawRoundRect(
-                            Palette.accent.copy(alpha = 0.16f * ring / i),
-                            topLeft = Offset(-spread, -spread),
-                            size = Size(size.width + 2 * spread, size.height + 2 * spread),
-                            cornerRadius = CornerRadius(radius + spread),
-                            style = Stroke(width = 3.dp.toPx()),
-                        )
-                    }
-                }
-            }
             .background(background, shape)
-            .border(3.dp, Palette.accent.copy(alpha = ring), shape)
-            .hoverable(interaction)
-            .clickable(interaction, indication = null, onClick = onClick)
-            .focusable(interactionSource = interaction)
+            .border(2.dp, Palette.accent.copy(alpha = ring), shape)
+            .pressable(interaction, onClick, onMenu)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) { content(focused) }
@@ -258,11 +283,38 @@ private const val LONG_PRESS_MS = 600L
 /** Dauer der Fokus-Übergänge (kurz: fühlt sich direkt an, wirkt aber nicht hart). */
 const val FOCUS_MS = 140
 
+/** Heller Grund und dunkle Schrift: So ist auf dem Fire TV ausgewählt, was ein Knopf oder ein Eintrag der Seitenleiste ist. */
+val PILL = Color(0xFFF4F4F6)
+val ON_PILL = Color(0xFF15171C)
+
+/** Knopf wie auf dem Fire TV: gefüllt ([primary]) oder nur mit Rand; ausgewählt hell mit dunkler Schrift. [danger]: rot (Löschen bestätigen). */
 @Composable
-fun TextButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, primary: Boolean = false, focusRequester: FocusRequester? = null) =
-    Selectable(onClick, modifier.background(if (primary) Palette.accentSoft.copy(alpha = 0.5f) else Palette.raised, RoundedCornerShape(8.dp)), focusRequester = focusRequester) {
-        Label(text, Type.body)
-    }
+fun TextButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, primary: Boolean = false, focusRequester: FocusRequester? = null, danger: Boolean = false) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val hovered by interaction.collectIsHoveredAsState()
+    val fill by animateColorAsState(
+        when {
+            focused -> PILL
+            danger -> Palette.live
+            primary -> if (hovered) Palette.accentSoft else lerp(Palette.raised, Color.White, 0.09f)
+            else -> if (hovered) Palette.raised else Palette.raised.copy(alpha = 0f)
+        },
+        tween(FOCUS_MS),
+    )
+    val scale by animateFloatAsState(if (focused) 1.04f else 1f, tween(FOCUS_MS + 40))
+    val shape = RoundedCornerShape(50)
+    Box(
+        modifier
+            .let { if (focusRequester != null) it.focusRequester(focusRequester) else it }
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .background(fill, shape)
+            .border(1.5.dp, if (focused) PILL else if (primary || danger) Color.Transparent else Palette.accent.copy(alpha = 0.45f), shape)
+            .pressable(interaction, onClick)
+            .padding(horizontal = 18.dp, vertical = 9.dp),
+        contentAlignment = Alignment.Center,
+    ) { Label(text, Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = if (focused) ON_PILL else Palette.text)) }
+}
 
 /** Zeile mit Titel, Zusatz und optional Wert rechts. */
 @Composable
@@ -317,13 +369,13 @@ fun Field(
     androidx.compose.runtime.LaunchedEffect(focused) { if (focused) TextTarget.current = target else if (TextTarget.current === target) TextTarget.current = null }
     androidx.compose.runtime.DisposableEffect(target) { onDispose { if (TextTarget.current === target) TextTarget.current = null } }
     Column(modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-        Label(label, Type.small)
-        Spacer(Modifier.height(2.dp))
+        Label(label, Type.small, maxLines = 2)
+        Spacer(Modifier.height(4.dp))
         BasicTextField(
             value = value,
             onValueChange = onChange,
             singleLine = true,
-            textStyle = Type.body,
+            textStyle = Type.body.copy(fontSize = 17.sp),
             cursorBrush = SolidColor(Palette.accent),
             interactionSource = interaction,
             visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
@@ -338,9 +390,15 @@ fun Field(
                         else -> false
                     }
                 }
-                .background(Palette.raised, RoundedCornerShape(6.dp))
-                .border(if (focused) 2.dp else 1.dp, if (focused) Palette.accent else Palette.surface, RoundedCornerShape(6.dp))
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .background(if (focused) Palette.raised else Palette.surface, RoundedCornerShape(10.dp))
+                .border(if (focused) 2.dp else 1.dp, if (focused) Palette.accent else Palette.raised, RoundedCornerShape(10.dp))
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            decorationBox = { inner ->
+                Box {
+                    if (value.isEmpty() && !focused) Label("Klick oder OK zum Eingeben", Type.body.copy(fontSize = 17.sp, color = Palette.secondary.copy(alpha = 0.7f)))
+                    inner()
+                }
+            },
         )
     }
 }
@@ -349,8 +407,28 @@ fun Field(
  * Fokus setzen; true nur, wenn er danach wirklich dort liegt. `requestFocus()` wirft bei einem Ziel, das noch nicht auf dem
  * Bildschirm ist, nichts mehr (nur eine Zeile im Protokoll): Wiederholungen hielten den ersten Versuch immer für gelungen.
  */
-fun FocusRequester.focusNow(): Boolean =
-    runCatching { requestFocus(androidx.compose.ui.focus.FocusDirection.Enter) }.getOrDefault(false)
+fun FocusRequester.focusNow(): Boolean {
+    FocusRedirect.allowed = false
+    return try {
+        runCatching { requestFocus(FocusDirection.Enter) }.getOrDefault(false)
+    } finally {
+        FocusRedirect.allowed = true
+    }
+}
+
+private object FocusRedirect {
+    /** false, solange [focusNow] genau einen Eintrag meint. */
+    var allowed = true
+}
+
+/** Beim Betreten zum zuletzt gewählten Eintrag, sonst zu [fallback]. Nur wer genau einen Eintrag meint ([focusNow]), kommt bei diesem an. */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+fun Modifier.restoresFocus(fallback: FocusRequester = FocusRequester.Default): Modifier = this
+    .focusProperties {
+        val restore = onEnter
+        onEnter = { if (FocusRedirect.allowed) restore() }
+    }
+    .focusRestorer(fallback)
 
 /** Schaltet beim Erscheinen den Fokus auf [requester]. */
 @Composable
@@ -385,60 +463,6 @@ fun ScreenHeader(title: String, hint: String? = null) {
     }
 }
 
-/**
- * Kachel für die Startseite (Sender, Film, Serie): Bild, Titel, Zeile darunter, optional Fortschritt.
- * Fokus und Mausrahmen wie bei [Selectable].
- */
-@Composable
-fun Tile(
-    title: String,
-    subtitle: String?,
-    image: String?,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    progress: Float? = null,
-    wide: Boolean = true,
-    onMenu: (() -> Unit)? = null,
-    focusRequester: FocusRequester? = null,
-) {
-    val width = if (wide) 240.dp else 156.dp
-    Selectable(onClick, modifier.width(width), onMenu = onMenu, focusRequester = focusRequester, shape = RoundedCornerShape(14.dp), focusScale = 1.06f) { focused ->
-        Column(Modifier.fillMaxWidth()) {
-            val picture = rememberImage(image)
-            val height = if (wide) 120.dp else 226.dp
-            Box(
-                Modifier.fillMaxWidth().height(height).clip(RoundedCornerShape(10.dp))
-                    .background(Brush.linearGradient(listOf(Palette.raised, Palette.surface))),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (picture != null) {
-                    androidx.compose.foundation.Image(
-                        picture, null,
-                        Modifier.fillMaxSize().padding(if (wide) 20.dp else 0.dp),
-                        contentScale = if (wide) androidx.compose.ui.layout.ContentScale.Fit else androidx.compose.ui.layout.ContentScale.Crop,
-                    )
-                } else {
-                    Label(title.take(18), Type.heading, Modifier.padding(10.dp), maxLines = 3)
-                }
-                if (!wide) {
-                    // Poster: Titel im Bild auf dunklem Verlauf (wie in Streaming-Apps).
-                    Box(
-                        Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000))))
-                            .padding(start = 10.dp, end = 10.dp, top = 28.dp, bottom = if (progress != null) 12.dp else 8.dp),
-                    ) { Label(title, Type.body.copy(color = Color.White, fontWeight = FontWeight.SemiBold), maxLines = 2) }
-                }
-                if (progress != null) {
-                    Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 8.dp, vertical = 5.dp)) { Progress(progress, height = 3) }
-                }
-            }
-            Spacer(Modifier.height(7.dp))
-            if (wide) Label(title, if (focused) Type.heading.copy(fontSize = 15.sp) else Type.body)
-            if (!subtitle.isNullOrEmpty()) Label(subtitle, Type.small)
-        }
-    }
-}
-
 /** Textfeld, das gerade ausgewählt ist (für Text von der Handy-Fernbedienung). Nur auf dem Oberflächen-Thread. */
 object TextTarget {
     class Entry(val set: (String) -> Unit, val submit: () -> Unit)
@@ -466,5 +490,21 @@ fun Modifier.appear(key: Any?, distance: androidx.compose.ui.unit.Dp = 40.dp, du
             scaleX = scale
             scaleY = scale
         }
+    }
+}
+
+/** Hinweis auf jeder Seite, solange das verlangte VPN fehlt ([de.ayutv.desktop.data.VpnSwitch]). */
+@Composable
+fun VpnBanner(app: AppState) {
+    val blocked by de.ayutv.desktop.data.VpnSwitch.blocking.collectAsState()
+    if (!blocked) return
+    Row(
+        Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 14.dp).background(Palette.raised, RoundedCornerShape(12.dp))
+            .border(1.dp, Palette.live, RoundedCornerShape(12.dp)).padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Label("🔒  " + de.ayutv.desktop.data.VpnSwitch.PROBLEM, Type.body, Modifier.weight(1f), maxLines = 2)
+        Spacer(Modifier.width(12.dp))
+        TextButton("Dieses Mal ohne VPN", { app.withoutVpn() })
     }
 }

@@ -105,7 +105,7 @@ class Updater(private val http: OkHttpClient, val currentVersion: String = insta
                 target
             }.onFailure {
                 Log.warn("Update-Download fehlgeschlagen", it)
-                state = State.Failed("Download fehlgeschlagen: ${it.message}")
+                state = State.Failed("Download fehlgeschlagen: ${de.ayutv.data.net.NetError.tell(it)}")
             }.getOrNull()
         } ?: return
         Log.info("Starte Installer ${file.name}")

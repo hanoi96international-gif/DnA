@@ -64,7 +64,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.WindowState
 import de.ayutv.data.parse.Episodes
 import de.ayutv.desktop.data.Channel
 import de.ayutv.desktop.data.numberOf
@@ -91,7 +90,9 @@ private enum class Layer { NONE, INFO, CHANNELS }
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleFullscreen: () -> Unit) {
+fun PlayerScreen(app: AppState, playback: Playback) {
+    val window = app.window
+    fun toggleFullscreen() { window?.toggle() }
     val player = app.player
     val store = app.store
     val guide by store.guide.collectAsState()
@@ -146,7 +147,7 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
 
     // Nächste Folge (Serien): in der letzten Minute ein Hinweis mit Countdown, am Ende startet sie von selbst.
     // OK startet sofort, eine andere Taste hält den Countdown an (dann endet die Folge ohne Weiterschalten).
-    var nextCancelled by remember(playback) { mutableStateOf(false) }
+    var nextCancelled by remember(playback) { mutableStateOf(!user.autoNextEpisode) }
     val remainingMs = player.durationMs - player.positionMs
     val nextCardVisible = nextEpisode != null && player.durationMs > 0 && remainingMs in 0..NEXT_BEFORE_END_MS && player.positionMs >= player.durationMs / 2
     val nextCountdown = if (nextCardVisible && !nextCancelled && player.playing) ((remainingMs + 999) / 1000).toInt() else -1
@@ -304,14 +305,14 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
                 if (button == null) {
                     // Nur Tastatur: PC-Kürzel.
                     when (e.key) {
-                        Key.F, Key.F11 -> toggleFullscreen()
+                        Key.F -> toggleFullscreen()
                         Key.M -> player.toggleMute()
                         Key.Plus, Key.NumPadAdd, Key.Equals -> { player.changeVolume(5); show() }
                         Key.Minus, Key.NumPadSubtract -> { player.changeVolume(-5); show() }
                         Key.Tab -> openMenu()
                         Key.T -> openMenu(MenuSection.AUDIO)
                         Key.U, Key.C -> openMenu(MenuSection.SUBTITLES)
-                        Key.L -> (playback as? Playback.Vod)?.let { app.loadSubtitles(it) }
+                        Key.L -> playback.film?.let { app.loadSubtitles(it) }
                         Key.G -> shiftSubtitles(-250)
                         Key.H -> shiftSubtitles(250)
                         Key.N -> playNext()
@@ -413,8 +414,10 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
 
         val problem = player.error ?: if (!player.available) "Die DNA Engine fehlt. Bitte DnA-TV neu installieren." else null
         val status = app.playerStatus
+        // Meldungen oben: in der Mitte, bei offenem Menü links daneben statt halb dahinter.
+        val noticeSide = if (panel != Panel.NONE) Alignment.TopStart else Alignment.TopCenter
         when {
-            status != null -> Notice(status, Modifier.align(Alignment.TopCenter).padding(top = 32.dp))
+            status != null -> Notice(status, Modifier.align(noticeSide).padding(start = 28.dp, top = 32.dp, end = 28.dp))
             problem != null -> Box(Modifier.align(Alignment.Center).background(Palette.surface, RoundedCornerShape(12.dp)).padding(20.dp)) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Label(problem, Type.heading, maxLines = 3)
@@ -438,10 +441,10 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
 
         if (tech) {
             val url = when (playback) {
-                is Playback.Live -> playback.channel.url
+                is Playback.Live -> app.sync.liveUrl(playback.channel)
                 is Playback.Vod -> playback.url
             }
-            TechPanel(info, routeOf(url), Modifier.align(Alignment.TopStart).padding(24.dp))
+            TechPanel(info, routeOf(url), if (playback is Playback.Live) streamSays(app) else "", Modifier.align(Alignment.TopStart).padding(24.dp))
         }
 
         // Leisten blenden weich ein und aus (wie auf dem Fire TV).
@@ -475,7 +478,11 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
                                     kotlinx.coroutines.delay(2_000)
                                 }
                             }
-                            LiveBar(playback, shown, guide[shown.key].orEmpty(), player.volume, shown.key in user.favorites, player.paused, app.liveDelayMs, badges, user.channelNumbers[shown.key])
+                            // Ohne TV-Guide: was der Sender selbst nennt.
+                            val programmes = guide[shown.key].orEmpty().let { own ->
+                                if (shown.key == playback.channel.key && nowOf(own) == null) fromStream(app).ifEmpty { own } else own
+                            }
+                            LiveBar(playback, shown, programmes, player.volume, shown.key in user.favorites, player.paused, app.liveDelayMs, badges, user.channelNumbers[shown.key])
                         }
                         is Playback.Vod -> VodBar(
                             playback, player.positionMs, player.durationMs, player.playing, player.volume, nextEpisode != null, app.subtitleSync,
@@ -485,7 +492,7 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
                     }
                 }
                 // Knöpfe oben rechts nur ohne offenes Menü (sie lägen sonst halb verdeckt unter dem Menü).
-                if (panel == Panel.NONE) Row(Modifier.align(Alignment.TopEnd).padding(16.dp)) {
+                if (panel == Panel.NONE) Row(Modifier.align(Alignment.TopEnd).padding(start = 16.dp, end = 16.dp, bottom = 16.dp, top = if (window?.fullscreen == true) 50.dp else 16.dp)) {
                     if (live != null) { TextButton("☰ Senderliste", { show(Layer.CHANNELS) }); Spacer(Modifier.width(8.dp)) }
                     TextButton("☰ Ton / Untertitel / Bild", { openMenu() })
                     Spacer(Modifier.width(8.dp))
@@ -561,8 +568,12 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
         if (syncPanel && panel == Panel.NONE) {
             SubtitleSyncBar(app, syncIndex, syncConfirmed, Modifier.align(Alignment.BottomCenter))
         }
-        app.subtitleBusy?.let { busy ->
-            Notice(busy, Modifier.align(if (panel != Panel.NONE) Alignment.TopStart else Alignment.TopCenter).padding(28.dp))
+        (app.subtitleBusy ?: app.translationNote)?.let { busy ->
+            Notice(busy, Modifier.align(noticeSide).padding(start = 28.dp, top = if (status != null) 84.dp else 28.dp, end = 28.dp))
+        }
+        // Bild hinter dem Menü abdunkeln.
+        AnimatedVisibility(panel != Panel.NONE, Modifier.fillMaxSize(), enter = fadeIn(tween(200)), exit = fadeOut(tween(160))) {
+            Box(Modifier.fillMaxSize().background(MenuScrim))
         }
         // Läuft es auf einem Fernseher: Windows ist die Fernbedienung (Sender, Lautstärke, zurück auf den PC).
         app.castTarget?.let { tv -> CastRemotePanel(app, playback, tv.name) }
@@ -575,14 +586,14 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
             PlayerMenuPanel(
                 app, playback,
                 MenuActions(
-                    nextEpisode = if (nextEpisode != null) ({ playNext() }) else null,
+                    nextEpisode = nextEpisode?.let { (episode, _) -> "S${episode.season} E${episode.episode}" to { playNext() } },
                     tech = tech,
                     toggleTech = { tech = !tech; show() },
-                    fullscreen = window.placement == androidx.compose.ui.window.WindowPlacement.Fullscreen,
-                    toggleFullscreen = toggleFullscreen,
+                    fullscreen = window?.fullscreen == true,
+                    toggleFullscreen = ::toggleFullscreen,
                     openSync = { openSync() },
                     openLanguages = { panel = Panel.LANGUAGES },
-                    openDelay = { menu = { AudioDelayDialog(app, onDismiss = { menu = null }) } },
+                    openGuideChoice = { channel -> menu = { GuideChoiceDialog(app, channel, onDismiss = { menu = null }) } },
                     close = { closePanel() },
                 ),
                 page = menuPage,
@@ -590,14 +601,14 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
             )
         }
         AnimatedVisibility(
-            visible = panel == Panel.LANGUAGES && playback is Playback.Vod,
+            visible = panel == Panel.LANGUAGES,
             modifier = Modifier.align(Alignment.CenterEnd),
             enter = slideInHorizontally(tween(220)) { it } + fadeIn(tween(160)),
             exit = slideOutHorizontally(tween(180)) { it } + fadeOut(tween(140)),
         ) {
-            if (playback is Playback.Vod) SubtitleLanguagePanel(app) { code ->
+            SubtitleLanguagePanel(app, live = playback.film == null) { code ->
                 closePanel()
-                app.loadSubtitles(playback, code)
+                playback.film?.let { app.chooseLanguage(it, code) } ?: app.chooseLiveLanguage(code)
             }
         }
         menu?.invoke()
@@ -634,8 +645,22 @@ private fun routeOf(url: String?): String {
     return de.ayutv.data.net.ProxyCheck.routeText(host) + tunnels
 }
 
+/** Was der Sender im Strom über sich sagt und was der Abgleich mit dem TV-Guide ergab. */
+private fun streamSays(app: AppState): String = listOfNotNull(
+    app.player.streamService?.name, app.player.streamNow?.let { "läuft: ${it.title}" }, app.guideCheckNote.ifEmpty { null },
+).joinToString(" · ")
+
+/** Die laufende und die nächste Sendung, wie der Sender sie nennt. Abgelaufenes (er schickte nichts Neues) zählt nicht. */
+private fun fromStream(app: AppState): List<Programme> {
+    if (app.liveDelayMs > 0) return emptyList()
+    val now = System.currentTimeMillis()
+    return listOfNotNull(app.player.streamNow, app.player.streamNext)
+        .filter { it.startMs > 0 && it.durationMs > 0 && it.startMs + it.durationMs > now - 60_000 }
+        .map { Programme(it.startMs, it.startMs + it.durationMs, it.title) }
+}
+
 @Composable
-private fun TechPanel(info: StreamInfo?, route: String, modifier: Modifier = Modifier) {
+private fun TechPanel(info: StreamInfo?, route: String, stream: String, modifier: Modifier = Modifier) {
     Column(modifier.width(330.dp).background(Color(0xDD0B0F14), RoundedCornerShape(12.dp)).padding(16.dp)) {
         Label("Stream-Info", Type.heading)
         Spacer(Modifier.height(8.dp))
@@ -653,6 +678,11 @@ private fun TechPanel(info: StreamInfo?, route: String, modifier: Modifier = Mod
         Row(Modifier.padding(vertical = 2.dp)) {
             Label("Weg", Type.small, Modifier.width(96.dp))
             Label(route, Type.body, maxLines = 5)
+        }
+        // SAT-Sender nennen sich selbst und die laufende Sendung; daran prüft DnA-TV den TV-Guide.
+        if (stream.isNotEmpty()) Row(Modifier.padding(vertical = 2.dp)) {
+            Label("Im Strom", Type.small, Modifier.width(96.dp))
+            Label(stream, Type.body, maxLines = 5)
         }
     }
 }

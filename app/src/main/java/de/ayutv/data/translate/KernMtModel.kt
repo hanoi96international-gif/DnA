@@ -14,7 +14,7 @@ import java.io.File
  * aber ohne native Bibliothek. Die 8-Bit-Gewichte bleiben in der eingeblendeten Datei.
  */
 class KernMtModel(dir: File, threads: Int) : TranslationModel {
-    override val tokenizer = UnigramTokenizer.load(File(dir, OpusMtModel.TOKENIZER))
+    override val tokenizer = UnigramTokenizer.load(File(dir, MtModels.TOKENIZER))
     private val eos: Int
     private val pad: Int
     private val start: Int
@@ -25,16 +25,16 @@ class KernMtModel(dir: File, threads: Int) : TranslationModel {
     private val pastNames: List<String>
 
     init {
-        val config = Json.parseToJsonElement(File(dir, OpusMtModel.CONFIG).readText()) as JsonObject
+        val config = Json.parseToJsonElement(File(dir, MtModels.CONFIG).readText()) as JsonObject
         fun int(name: String) = config.getValue(name).jsonPrimitive.int
         eos = int("eos_token_id")
         pad = int("pad_token_id")
         start = int("decoder_start_token_id")
         heads = int("decoder_attention_heads")
         headDim = int("d_model") / heads
-        encoder = Session(File(dir, OpusMtModel.ENCODER), threads)
+        encoder = Session(File(dir, MtModels.ENCODER), threads)
         decoder = try {
-            Session(File(dir, OpusMtModel.DECODER), threads)
+            Session(File(dir, MtModels.DECODER), threads)
         } catch (e: Exception) {
             encoder.close()
             throw e

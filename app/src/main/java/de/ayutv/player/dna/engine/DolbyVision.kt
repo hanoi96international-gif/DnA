@@ -3,9 +3,9 @@ package de.ayutv.player.dna.engine
 /**
  * Dolby Vision in HEVC-Strömen (Annex B): Metadaten-NAL (RPU, Typ 62) und Erweiterungsebene (EL, Typ 63).
  *
- * Profil 5 hat kein normales Grundbild: Die Farben sind in IPT kodiert und ergeben erst mit dem Dolby-Vision-Decoder
- * ein richtiges Bild. Ein normaler HEVC-Decoder zeigt es grün und lila – genau das sah man bei 4K-Filmen (Kurzbericht
- * Fire TV 12.12.: „zeigt grün oder violett“). Profil 8 (HDR10- oder SDR-Grundbild) und 7 (HDR10-Grundbild plus
+ * Profil 5 hat kein normales Grundbild: Die Farben sind in IPT kodiert und ergeben erst mit den Angaben im RPU ein richtiges
+ * Bild. Ein normaler HEVC-Decoder zeigt es grün und lila – genau das sah man bei 4K-Filmen (Kurzbericht Fire TV 12.12.:
+ * „zeigt grün oder violett“, Handy 26.12.). Ohne Dolby-Vision-Decoder rechnet die App die Farben selbst um ([DvColor]). Profil 8 (HDR10- oder SDR-Grundbild) und 7 (HDR10-Grundbild plus
  * Erweiterungsebene) zeigt jeder HEVC-Decoder richtig, solange er die Erweiterungsebene nicht bekommt.
  */
 object DolbyVision {
@@ -13,7 +13,7 @@ object DolbyVision {
     const val NAL_RPU = 62
     const val NAL_EL = 63
 
-    /** Profil 5 braucht den Dolby-Vision-Decoder; mit einem normalen HEVC-Decoder sind die Farben falsch. */
+    /** Profil 5 braucht den Dolby-Vision-Decoder oder die Umrechnung ([DvColor]); sonst sind die Farben falsch. */
     fun needsDvDecoder(profile: Int) = profile == 5
 
     /** MediaCodecInfo.CodecProfileLevel für das Profil (DolbyVisionProfileDvhe…); 0, wenn unbekannt. */
@@ -39,6 +39,25 @@ object DolbyVision {
             } else true
         }
         return found
+    }
+
+    /**
+     * Inhalt des RPU im Bild (ohne NAL-Kopf und Emulationsschutz), null = keins; siehe [DvColorReader]. Es steht hinter den
+     * Bilddaten: von hinten gesucht, sonst liefe die Suche bei jedem Bild durch einige hundert Kilobyte.
+     */
+    internal fun rpuPayload(annexB: ByteArray): ByteArray? {
+        var end = annexB.size
+        var i = end - 3
+        while (i >= 0) {
+            if (annexB[i + 2].toInt() == 1 && annexB[i + 1].toInt() == 0 && annexB[i].toInt() == 0) {
+                val type = nalType(annexB, i + 3)
+                if (type == NAL_RPU && i + 5 < end) return unescape(annexB.copyOfRange(i + 5, end))
+                if (type in 0..31) return null
+                end = if (i > 0 && annexB[i - 1].toInt() == 0) i - 1 else i
+            }
+            i--
+        }
+        return null
     }
 
     /** Enthält das Bild Dolby-Vision-NALs (RPU oder Erweiterungsebene)? */
@@ -149,7 +168,8 @@ object DolbyVision {
         return out.toByteArray()
     }
 
-    private class Bits(private val data: ByteArray) {
+    /** Liest Bits; hinter dem Ende wirft es (kaputtes RPU). */
+    internal class Bits(private val data: ByteArray) {
         private var pos = 0
         fun u(n: Int): Int {
             var v = 0
@@ -165,5 +185,7 @@ object DolbyVision {
             while (u(1) == 0) if (++zeros > 31) error("ue zu lang")
             return if (zeros == 0) 0 else (1 shl zeros) - 1 + u(zeros)
         }
+        fun se(): Int = ue().let { if (it and 1 == 1) (it + 1) / 2 else -(it / 2) }
+        fun align() { pos = (pos + 7) / 8 * 8 }
     }
 }

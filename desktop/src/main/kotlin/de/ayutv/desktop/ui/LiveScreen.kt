@@ -150,6 +150,9 @@ fun LiveScreen(app: AppState) {
                             }, onDismiss = { dialog = null })
                         }
                     })
+                    add(MenuItem(if (channel.key in user.guideChoices) "TV-Guide: von Hand zugeordnet …" else "TV-Guide zuordnen …") {
+                        dialog = { GuideChoiceDialog(app, channel, onDismiss = { dialog = null }) }
+                    })
                     if (own != null) add(MenuItem("Eigene Nummer entfernen") { store.setChannelNumber(channel.key, null) })
                 },
                 onDismiss = { dialog = null },

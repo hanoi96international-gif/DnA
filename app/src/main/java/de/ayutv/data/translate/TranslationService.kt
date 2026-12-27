@@ -8,7 +8,6 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
-import de.ayutv.player.EmbeddedSubtitles
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -101,7 +100,7 @@ class TranslationService : Service() {
                         putStringArrayList(RemoteTranslator.RESULT, ArrayList(translator.preparePending()))
                     }
                     RemoteTranslator.RECOGNIZE -> Bundle().apply {
-                        val image = EmbeddedSubtitles.GrayImage(
+                        val image = GrayImage(
                             data.getInt(RemoteTranslator.WIDTH),
                             data.getInt(RemoteTranslator.HEIGHT),
                             data.getByteArray(RemoteTranslator.PIXELS) ?: ByteArray(0),

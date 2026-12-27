@@ -56,6 +56,6 @@ class TvCast(private val http: OkHttpClient, private val link: FireTvLink) {
                 ).toString()
                 val answer = link.call("/play", body)
                 if (answer.code !in 200..299) throw IOException("Fire TV antwortet mit ${answer.code}: ${answer.text.take(120)}")
-            }.exceptionOrNull()?.let { it.message ?: "Fire TV nicht erreichbar" }
+            }.exceptionOrNull()?.let { de.ayutv.data.net.NetError.tell(it) }
         }
 }

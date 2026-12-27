@@ -960,10 +960,15 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                         item {
                             SettingRow(
                                 "Nur verschlüsselt",
-                                onOff(settings.onlyEncrypted),
-                                "An: Unverschlüsselt geht nichts mehr hinaus. Läuft ein VPN, spielt auch ein Anbieter ohne HTTPS weiter, denn bis zum " +
-                                    "VPN-Server ist dann alles verschlüsselt. Aus: HTTPS, wo es geht, sonst wie bisher.",
-                            ) { update { it.copy(onlyEncrypted = !it.onlyEncrypted) } }
+                                settings.encryption.label,
+                                when (settings.encryption) {
+                                    de.ayutv.data.net.OnlyEncrypted.OFF -> "Aus: HTTPS, wo es geht, sonst wie bisher."
+                                    de.ayutv.data.net.OnlyEncrypted.ON -> "An: Unverschlüsselt geht nichts mehr hinaus. Läuft ein VPN, spielt auch ein Anbieter ohne HTTPS weiter, " +
+                                        "denn bis zum VPN-Server ist dann alles verschlüsselt."
+                                    de.ayutv.data.net.OnlyEncrypted.THROUGHOUT -> "Durchgehend: Auch hinter dem VPN geht nichts ohne HTTPS hinaus. Kann der Server eines Senders oder Films " +
+                                        "es nicht, spielt er nicht."
+                                },
+                            ) { update { it.withEncryption(it.encryption.next()) } }
                         }
                     }
                     item(key = Sections.keyOf("proxy")) {
@@ -1343,10 +1348,10 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                         // Handy mit HDR-Display: wie der eigene Software-Decoder (4K) HDR10 ausgibt – per Testbild gewählt.
                         if (touch && hdrPhone) item {
                             SettingRow(
-                                "HDR im eigenen Decoder (Testbild)",
+                                "Echtes HDR (Testbild)",
                                 de.ayutv.player.dna.engine.HdrVariant.entries.firstOrNull { it.name == settings.hdrVariant }?.label ?: "Aus",
-                                "Läuft 4K HDR im eigenen Software-Decoder (wenn der des Handys scheitert), wird es bisher nach SDR " +
-                                    "umgerechnet. Im Testbild zeigt sich, welche HDR-Ausgabe dieses Handy richtig darstellt – die wählen.",
+                                "4K HDR im eigenen Software-Decoder (wenn der des Handys scheitert) und Dolby Vision, das die App umrechnet, " +
+                                    "erscheinen sonst als normales Bild. Im Testbild zeigt sich, welche HDR-Ausgabe dieses Handy richtig darstellt – die wählen.",
                             ) { hdrTest = true }
                         }
                     }

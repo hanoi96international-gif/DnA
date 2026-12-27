@@ -30,6 +30,9 @@ data class VideoConfig(
     /** H.264 mit 10 Bit oder feinerer Farbabtastung (High 10, 4:2:2, 4:4:4): kann kaum ein Decoder im Gerät. */
     val h264HighProfile: Boolean get() = mime == Codec.H264.mime && (bitDepth > 8 || chroma > 1)
 
+    /** Dolby Vision mit eigenen Farben (Profil 5): Ein normaler HEVC-Decoder zeigt es ohne Umrechnung ([DvColor]) grün und lila. */
+    val dolbyVisionColors: Boolean get() = dvProfile?.let(DolbyVision::needsDvDecoder) == true
+
     /** H.264: der gelesene Parametersatz (für die Köpfe der einzelnen Bilder), null = nicht lesbar. */
     internal val h264Info: H264Sps.Info? by lazy(LazyThreadSafetyMode.PUBLICATION) { csd0?.takeIf { mime == Codec.H264.mime }?.let(H264Sps::infoIn) }
 

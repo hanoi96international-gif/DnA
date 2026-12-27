@@ -2,6 +2,8 @@ package de.ayutv.desktop.player
 
 import com.sun.jna.Native
 import com.sun.jna.Pointer
+import de.ayutv.player.dna.engine.DvColor
+import de.ayutv.player.dna.engine.DvShader
 import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.Canvas
 import org.jetbrains.skia.ColorAlphaType
@@ -24,7 +26,8 @@ import java.nio.ByteBuffer
  *
  * Dabei richtig: Farbmatrix nach Auflösung (BT.601 für SD, BT.709 für HD, BT.2020 für UHD), Seitenverhältnis aus dem
  * Stream (anamorphes SD in 16:9) und HDR: PQ (HDR10) und HLG werden auf einen normalen Bildschirm abgebildet
- * (Tonwerte und Farbraum), statt blass und flau zu erscheinen.
+ * (Tonwerte und Farbraum), statt blass und flau zu erscheinen. Dolby Vision Profil 5 hat gar keine normalen Farben (IPT) und
+ * wird mit den Angaben im Film umgerechnet ([DvShader]) – ohne das wäre es grün und lila.
  */
 object YuvVideo {
     /** HDR-Art des Bildes. */
@@ -87,7 +90,7 @@ object YuvVideo {
      * Der Shader: drei Ebenen (Y, U, V als Graustufen), Farbmatrix, Wertebereich, HDR-Anpassung.
      * Ausgabe in sRGB für den Bildschirm.
      */
-    private const val SKSL = """
+    private fun sksl(dolbyVision: Boolean) = """
 uniform shader luma;
 uniform shader cb;
 uniform shader cr;
@@ -170,6 +173,7 @@ float2 chromaLinear(float2 p) {
     return mix(mix(chromaAt(i), chromaAt(i + float2(1.0, 0.0)), f.x), mix(chromaAt(i + float2(0.0, 1.0)), chromaAt(i + float2(1.0, 1.0)), f.x), f.y);
 }
 
+${if (dolbyVision) DvShader.SOURCE else ""}
 half4 main(float2 p) {
     float y;
     float u;
@@ -188,6 +192,7 @@ half4 main(float2 p) {
     float scale = planes > 2.5 ? 65535.0 : (planes > 1.5 ? 65535.0 / 64.0 : 255.0);
     float k = planes > 1.5 ? 4.0 : 1.0;
     float top = planes > 1.5 ? 1023.0 : 255.0;
+${if (dolbyVision) "    return half4(half3(srgbEncode(dvSdr(dvLight(float3(y, u, v) * scale / top)))), 1.0);" else ""}
     // Begrenzter Bereich (16–235/240, bei 10 Bit 64–940/960) ist bei Fernsehen üblich.
     float Y = fullRange > 0.5 ? y * scale / top : (y * scale - 16.0 * k) / (219.0 * k);
     float U = fullRange > 0.5 ? (u * scale - 128.0 * k) / top : (u * scale - 128.0 * k) / (224.0 * k);
@@ -224,7 +229,12 @@ half4 main(float2 p) {
 """
 
     /** Übersetzter Shader; null, wenn die Grafik das nicht kann (dann nimmt der Player den RGB-Weg). */
-    val effect: RuntimeEffect? by lazy { runCatching { RuntimeEffect.makeForShader(SKSL) }.getOrNull() }
+    val effect: RuntimeEffect? by lazy { runCatching { RuntimeEffect.makeForShader(sksl(dolbyVision = false)) }.getOrNull() }
+    /** Derselbe mit der Umrechnung für Dolby Vision Profil 5; nur bei solchen Filmen übersetzt. */
+    val dolbyVisionEffect: RuntimeEffect? by lazy {
+        runCatching { RuntimeEffect.makeForShader(sksl(dolbyVision = true)) }
+            .onFailure { de.ayutv.desktop.Log.warn("Dolby Vision: ${it.message}") }.getOrNull()
+    }
     val available: Boolean get() = effect != null
 
     /** Ebene aus dem Puffer des Decoders kopieren (eine Kopie im nativen Speicher, ohne Umweg über Java). */
@@ -298,12 +308,15 @@ class YuvFrame(
     val fullRange: Boolean = false,
     val peakNits: Float = 1000f,
     val layout: YuvVideo.Layout = YuvVideo.Layout.I420,
+    /** Dolby Vision Profil 5: Farben dieses Bildes; null = normales Bild. */
+    val dolbyVision: DvColor? = null,
 ) : AutoCloseable {
     val matrix: YuvVideo.Matrix = YuvVideo.matrixFor(height, transfer)
 
     /** In [dstWidth] × [dstHeight] zeichnen. [fit]: 0 = ganzes Bild (schwarze Ränder), 1 = Bild füllen (Ränder abschneiden), 2 = strecken. */
     fun draw(canvas: Canvas, dstWidth: Float, dstHeight: Float, fit: Int = 0) {
-        val effect = YuvVideo.effect ?: return
+        val dv = dolbyVision?.takeIf { YuvVideo.dolbyVisionEffect != null }
+        val effect = (if (dv != null) YuvVideo.dolbyVisionEffect else YuvVideo.effect) ?: return
         if (dstWidth <= 0f || dstHeight <= 0f) return
         val wider = dstWidth / dstHeight > aspect
         val (shownWidth, shownHeight) = when {
@@ -329,6 +342,16 @@ class YuvFrame(
         builder.uniform("transfer", transfer.ordinal.toFloat())
         builder.uniform("peak", peakNits)
         builder.uniform("planes", layout.ordinal.toFloat())
+        if (dv != null) {
+            builder.uniform(DvShader.LUMA, dv.luma)
+            builder.uniform(DvShader.CHROMA, dv.chroma)
+            builder.uniform(DvShader.LOW, dv.low)
+            builder.uniform(DvShader.HIGH, dv.high)
+            builder.uniform(DvShader.YCC, dv.ycc)
+            builder.uniform(DvShader.OFFSET, dv.offset)
+            builder.uniform(DvShader.RGB, dv.rgb)
+            builder.uniform(DvShader.PEAK, dv.peakNits)
+        }
         // Bildschirmpunkt → Bildpunkt der Y-Ebene.
         val sx = width / shownWidth
         val sy = height / shownHeight

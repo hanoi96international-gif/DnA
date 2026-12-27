@@ -1,7 +1,9 @@
 package de.ayutv.data.translate
 
-import android.util.JsonReader
 import java.io.File
+
+/** Teilstücke mit ihrer Wahrscheinlichkeit aus tokenizer.json ([readVocabulary]). [unkId]: Kennung für Unbekanntes laut Datei. */
+class Vocabulary(val pieces: List<String>, val scores: List<Float>, val unkId: Int)
 
 /**
  * SentencePiece-Unigram-Tokenizer der OPUS-MT-Modelle (aus tokenizer.json im Hugging-Face-Format).
@@ -73,44 +75,14 @@ class UnigramTokenizer private constructor(
         private const val UNK_PENALTY = 10.0
         private val WHITESPACE = Regex("\\s+")
 
-        /** Liest nur model.vocab und model.unk_id – streamend, damit 5 MB JSON wenig Speicher kosten. */
-        fun load(file: File): UnigramTokenizer {
-            val pieces = ArrayList<String>(64_000)
-            val scores = ArrayList<Float>(64_000)
-            var unk = 1
-            JsonReader(file.bufferedReader()).use { reader ->
-                reader.beginObject()
-                while (reader.hasNext()) {
-                    if (reader.nextName() != "model") {
-                        reader.skipValue()
-                        continue
-                    }
-                    reader.beginObject()
-                    while (reader.hasNext()) {
-                        when (reader.nextName()) {
-                            "unk_id" -> unk = reader.nextInt()
-                            "vocab" -> {
-                                reader.beginArray()
-                                while (reader.hasNext()) {
-                                    reader.beginArray()
-                                    pieces += reader.nextString()
-                                    scores += reader.nextDouble().toFloat()
-                                    while (reader.hasNext()) reader.skipValue()
-                                    reader.endArray()
-                                }
-                                reader.endArray()
-                            }
-                            else -> reader.skipValue()
-                        }
-                    }
-                    reader.endObject()
-                }
-                reader.endObject()
-            }
+        fun load(file: File): UnigramTokenizer = of(readVocabulary(file))
+
+        fun of(vocabulary: Vocabulary): UnigramTokenizer {
+            val pieces = vocabulary.pieces
             require(pieces.isNotEmpty()) { "Tokenizer ohne Vokabular" }
             // Die konvertierten Dateien nennen teils eine falsche unk_id; maßgeblich ist das Stück "<unk>".
-            val unkId = pieces.indexOf("<unk>").takeIf { it >= 0 } ?: unk
-            return UnigramTokenizer(pieces.toTypedArray(), scores.toFloatArray(), unkId)
+            val unkId = pieces.indexOf("<unk>").takeIf { it >= 0 } ?: vocabulary.unkId
+            return UnigramTokenizer(pieces.toTypedArray(), vocabulary.scores.toFloatArray(), unkId)
         }
     }
 }

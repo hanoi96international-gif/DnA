@@ -2,6 +2,11 @@ package de.ayutv.desktop.player
 
 import de.ayutv.player.dna.engine.Codec
 import de.ayutv.player.dna.engine.DnaReader
+import de.ayutv.player.dna.engine.DolbyVision
+import de.ayutv.player.dna.engine.DvColor
+import de.ayutv.player.dna.engine.DvColorReader
+import de.ayutv.player.dna.engine.StreamEvent
+import de.ayutv.player.dna.engine.StreamService
 import de.ayutv.player.dna.engine.KeyTarget
 import de.ayutv.player.dna.engine.Kind
 import de.ayutv.player.dna.engine.Sample
@@ -55,6 +60,9 @@ class DesktopEngine(
         fun onEnded()
         fun onError(message: String)
         fun onInfo(text: String)
+        /** Was der Sender im Strom mitschickt: seinen Namen, die laufende und die nächste Sendung. */
+        fun onStreamService(service: StreamService) = Unit
+        fun onStreamEvent(event: StreamEvent) = Unit
         /** Dekodierter Ton (Stereo, 16 Bit), Medienzeit des ersten Samples – für die Auswertung der Sprache. */
         fun onPcm(data: ByteArray, frames: Int, rate: Int, timeUs: Long) = Unit
     }
@@ -77,6 +85,8 @@ class DesktopEngine(
     @Volatile var hdrMode = "AUTO"
     /** HDR-Art des zuletzt gezeigten Bildes. */
     @Volatile var transfer = YuvVideo.Transfer.SDR; private set
+    /** Der Film ist in Dolby Vision Profil 5, seine Farben rechnet die App um. */
+    @Volatile var dolbyVision = false; private set
     @Volatile var layout = YuvVideo.Layout.I420; private set
     private val running = AtomicBoolean(false)
     @Volatile private var generation = 0
@@ -89,6 +99,8 @@ class DesktopEngine(
     @Volatile var equalizer: FloatArray? = null
     /** Nachtmodus/Dialoge: Dynamik zusammendrücken. */
     @Volatile var compressor = false
+    /** Halbbilder in volle Bildrate umrechnen (aus: 25 Bilder mit Kämmen, so wie sie kommen). */
+    @Volatile var smoothHalfFrames = true
     /** Lautstärke angleichen (langsame Regelung). */
     @Volatile var normalize = false
 
@@ -176,6 +188,8 @@ class DesktopEngine(
         }
         override fun onError(message: String, fatal: Boolean) = if (fatal) output.onError(message) else output.onInfo(message)
         override fun onInfo(text: String) = output.onInfo(text)
+        override fun onStreamService(service: StreamService) = output.onStreamService(service)
+        override fun onStreamEvent(event: StreamEvent) = output.onStreamEvent(event)
         override fun onReconnect() {
             resetVideo = true
         }
@@ -417,6 +431,8 @@ class DesktopEngine(
         var farBehind = false
         var shownNs = 0L
         val rate = RateMeter()
+        /** Am Ende des Films schon alles aus dem Decoder geholt? */
+        var drained = false
         try {
             while (alive(gen)) {
                 if (farBehind) {
@@ -424,25 +440,33 @@ class DesktopEngine(
                     if (skipToClock(gen)) decoder?.flush()
                 }
                 val sample = take(gen, videoQueue)
+                val d: VideoDecoder
                 if (sample == null) {
-                    checkEnded()
                     if (!alive(gen)) break
-                    Thread.sleep(50)
-                    continue
+                    if (drained || decoder == null) {
+                        checkEnded()
+                        Thread.sleep(50)
+                        continue
+                    }
+                    // Der Decoder hält einige Bilder zurück (je Prozessorkern eins): Ohne sie fehlte das Ende des Films.
+                    drained = true
+                    d = decoder
+                } else {
+                    drained = false
+                    if (resetVideo) {
+                        resetVideo = false
+                        decoder?.flush()
+                    }
+                    if (decoder == null || decoder.track != sample.track) {
+                        if (!sample.keyframe) continue
+                        decoder?.release()
+                        decoder = VideoDecoder(sample.track, sample.data)
+                        decoderName = decoder.name
+                        hardwareDecoding = decoder.hardware
+                    }
+                    d = decoder
                 }
-                if (resetVideo) {
-                    resetVideo = false
-                    decoder?.flush()
-                }
-                if (decoder == null || decoder.track != sample.track) {
-                    if (!sample.keyframe) continue
-                    decoder?.release()
-                    decoder = VideoDecoder(sample.track, sample.data)
-                    decoderName = decoder.name
-                    hardwareDecoding = decoder.hardware
-                }
-                val d = decoder
-                for (frame in d.decode(sample)) {
+                for (frame in if (sample != null) d.decode(sample) else d.drain()) {
                     if (!alive(gen)) {
                         frame.yuv.close()
                         continue
@@ -535,8 +559,15 @@ class DesktopEngine(
         private var noGraphFor = ""
         val name: String
         var hardware = false; private set
+        /** Dolby Vision Profil 5: Farbangaben je Bild (Zeit → Farben), sonst null. */
+        private val dvReader: DvColorReader? =
+            if (track.codec == Codec.HEVC && DolbyVision.profileOf(firstKeyframe)?.let(DolbyVision::needsDvDecoder) == true) DvColorReader() else null
+        private val dvColors = HashMap<Long, DvColor>()
+        private var dvLast = DvColor.DEFAULT
 
         init {
+            dolbyVision = dvReader != null
+            if (dvReader != null) output.onInfo("Dolby Vision Profil 5 – Farben werden umgerechnet")
             val id = videoCodecId(track.codec)
             val codec = avcodec_find_decoder(id) ?: error("kein Decoder für ${track.codec}")
             ctx = avcodec_alloc_context3(codec)
@@ -572,6 +603,10 @@ class DesktopEngine(
 
         fun decode(sample: Sample): List<Frame> {
             val out = ArrayList<Frame>()
+            dvReader?.read(sample.data)?.let {
+                if (dvColors.size > 256) dvColors.clear() // Bilder, die nie herauskamen (gespult)
+                dvColors[sample.timeUs] = it
+            }
             if (av_new_packet(packet, sample.data.size) < 0) return out
             packet.data().put(*sample.data)
             packet.pts(sample.timeUs)
@@ -579,11 +614,24 @@ class DesktopEngine(
             if (sample.keyframe) packet.flags(packet.flags() or AV_PKT_FLAG_KEY)
             avcodec_send_packet(ctx, packet)
             av_packet_unref(packet)
+            receive(out)
+            return out
+        }
+
+        /** Ende des Films: die zurückgehaltenen Bilder. Danach wieder bereit (es kann noch gespult werden). */
+        fun drain(): List<Frame> {
+            val out = ArrayList<Frame>()
+            avcodec_send_packet(ctx, null)
+            receive(out)
+            avcodec_flush_buffers(ctx)
+            return out
+        }
+
+        private fun receive(out: MutableList<Frame>) {
             while (avcodec_receive_frame(ctx, frame) == 0) {
                 runCatching { emit(frame, out) }.onFailure { de.ayutv.desktop.Log.warn("Bild: $it") }
                 av_frame_unref(frame)
             }
-            return out
         }
 
         private fun emit(decoded: AVFrame, out: MutableList<Frame>) {
@@ -597,7 +645,7 @@ class DesktopEngine(
             }
             val interlaced = (f.flags() and 8) != 0 // AV_FRAME_FLAG_INTERLACED
             // Halbbilder: yadif mit voller Bildrate (50 statt 25 Bilder bei 1080i). Geht das nicht, lieber mit Kämmen als gar kein Bild.
-            deinterlacing = interlaced && deinterlace(f)
+            deinterlacing = interlaced && smoothHalfFrames && deinterlace(f)
             if (deinterlacing) {
                 while (av_buffersink_get_frame(sink, filtered) >= 0) {
                     out += toFrame(filtered)
@@ -715,7 +763,8 @@ class DesktopEngine(
             layout = wanted
             val full = f.color_range() == AVCOL_RANGE_JPEG || format == AV_PIX_FMT_YUVJ420P
             // Eine Kopie je Ebene in den Speicher des Bildes (der Puffer gehört FFmpeg und wird gleich wiederverwendet).
-            val yuv = YuvFrame(plane(0), plane(1), if (wanted == YuvVideo.Layout.I420 || wanted == YuvVideo.Layout.I010) plane(2) else null, w, h, aspect, hdr, fullRange = full, layout = wanted)
+            val yuv = YuvFrame(plane(0), plane(1), if (wanted == YuvVideo.Layout.I420 || wanted == YuvVideo.Layout.I010) plane(2) else null, w, h, aspect, hdr, fullRange = full, layout = wanted,
+                dolbyVision = if (dvReader == null) null else (dvColors.remove(pts) ?: dvLast).also { dvLast = it })
             return Frame(yuv, pts)
         }
 
@@ -1200,7 +1249,12 @@ class DesktopEngine(
 
 /** Untertitel aller Spuren (Text und Bild), nach Zeit; die Oberfläche fragt die gerade fällige ab. */
 class DesktopSubtitles {
-    class Entry(val startUs: Long, var endUs: Long, val text: String?, val images: List<SubtitleImage>)
+    class Entry(val startUs: Long, var endUs: Long, val text: String?, val images: List<SubtitleImage>) {
+        /** Steht für den Inhalt: der Text, bei Bildern ihre Prüfsumme (für die Übersetzung). */
+        val key: String by lazy {
+            text ?: images.joinToString("|", prefix = "#") { "${it.width}x${it.height}:${it.pixels.contentHashCode()}" }
+        }
+    }
 
     private val tracks = HashMap<Int, java.util.TreeMap<Long, Entry>>()
     private val pgs = HashMap<Int, de.ayutv.player.dna.engine.PgsDecoder>()
@@ -1248,6 +1302,9 @@ class DesktopSubtitles {
         }
         map[start] = entry
         while (map.size > 4000) map.pollFirstEntry()
+        // Bilder brauchen viel Speicher (eine Blu-ray hat über tausend je Sprache): nur die der letzten Minuten. Gelesen wird
+        // höchstens anderthalb Minuten voraus, nach einem Sprung zurück ohnehin neu.
+        if (entry.images.isNotEmpty()) while (map.firstKey() < start - KEEP_IMAGES_US) map.pollFirstEntry()
     }
 
     /** Einblendung der Spur [trackId] bei [positionUs]. */
@@ -1257,7 +1314,20 @@ class DesktopSubtitles {
         return e.takeIf { positionUs < it.endUs && positionUs - it.startUs < 30_000_000 }
     }
 
+    /** Höchstens [max] Einblendungen der Spur, die ab [fromUs] noch zu sehen sind (so weit schon gelesen). */
+    @Synchronized fun from(trackId: Int, fromUs: Long, max: Int): List<Entry> {
+        val map = tracks[trackId] ?: return emptyList()
+        val first = map.floorEntry(fromUs)?.takeIf { it.value.endUs > fromUs }?.key ?: fromUs
+        return map.tailMap(first).values.take(max)
+    }
+
     companion object {
+        private const val KEEP_IMAGES_US = 150_000_000L
+
+        /** Untertitel-Formate, die hier ankommen. */
+        val READABLE = setOf(Codec.SRT, Codec.WEBVTT, Codec.TX3G, Codec.ASS, Codec.PGS, Codec.DVBSUB, Codec.TELETEXT)
+        val IMAGES = setOf(Codec.PGS, Codec.DVBSUB)
+
         fun ass(line: String): String {
             var commas = 0
             var i = 0

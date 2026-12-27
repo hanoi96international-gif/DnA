@@ -10,8 +10,20 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.text.Cue
 import androidx.media3.common.util.UnstableApi
 import de.ayutv.data.Languages
+import de.ayutv.data.translate.GrayImage
 import java.util.TreeMap
 import java.util.concurrent.ConcurrentHashMap
+
+/** Bild einer Einblendung als Graustufen für die Texterkennung. */
+fun GrayImage.Companion.of(bitmap: Bitmap): GrayImage {
+    val pixels = ByteArray(bitmap.width * bitmap.height)
+    val row = IntArray(bitmap.width)
+    for (y in 0 until bitmap.height) {
+        bitmap.getPixels(row, 0, bitmap.width, 0, y, bitmap.width, 1)
+        for (x in 0 until bitmap.width) pixels[y * bitmap.width + x] = gray(row[x])
+    }
+    return GrayImage(bitmap.width, bitmap.height, pixels)
+}
 
 /**
  * Eingebettete Untertitel, schon beim Laden mitgelesen: Der Player puffert 30–60 s voraus, so
@@ -25,28 +37,6 @@ class EmbeddedSubtitles(
 ) {
     /** Eine Einblendung. [text] kommt aus Textspuren oder später aus der Texterkennung. */
     class Entry(val startMs: Long, @Volatile var endMs: Long, @Volatile var text: String?, @Volatile var image: GrayImage?)
-
-    /** Graustufen-Bild einer Bild-Untertitel-Einblendung: hell = Schrift, dunkel = Rand/Hintergrund. */
-    class GrayImage(val width: Int, val height: Int, val pixels: ByteArray) {
-        companion object {
-            /** Helligkeit × Deckkraft: Schrift hell, Rand und Hintergrund dunkel. */
-            fun of(bitmap: Bitmap): GrayImage {
-                val pixels = ByteArray(bitmap.width * bitmap.height)
-                val row = IntArray(bitmap.width)
-                for (y in 0 until bitmap.height) {
-                    bitmap.getPixels(row, 0, bitmap.width, 0, y, bitmap.width, 1)
-                    for (x in 0 until bitmap.width) pixels[y * bitmap.width + x] = gray(row[x])
-                }
-                return GrayImage(bitmap.width, bitmap.height, pixels)
-            }
-
-            internal fun gray(argb: Int): Byte {
-                val a = argb ushr 24
-                val luma = (299 * (argb shr 16 and 0xFF) + 587 * (argb shr 8 and 0xFF) + 114 * (argb and 0xFF)) / 1000
-                return (luma * a / 255).toByte()
-            }
-        }
-    }
 
     private class Track(val format: Format) {
         val entries = TreeMap<Long, Entry>()

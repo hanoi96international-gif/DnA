@@ -86,7 +86,9 @@ class ProviderTlsTest {
         AppProxy.gate = null
         ProviderTls.silentMs = 4_000
         ProviderTls.onlyEncrypted = false
+        ProviderTls.throughout = false
         ProviderTls.pathEncrypted = { false }
+        ProviderTls.insideVpn = { ProviderTls.pathEncrypted() }
         ProviderTls.clock = System::currentTimeMillis
         ProviderTls.forget()
     }
@@ -178,6 +180,32 @@ class ProviderTlsTest {
         assertEquals(200, get(list(plain)).first)
     }
 
+    /** Unter Windows hält nichts die Verbindungen im VPN fest: Es zählt jede einzelne, unmittelbar bevor etwas gesendet wird. */
+    @Test
+    fun aConnectionBesideTheVpnIsStillBlocked() {
+        val plain = Server(null, panel)
+        ProviderTls.onlyEncrypted = true
+        ProviderTls.pathEncrypted = { true }
+        val asked = Collections.synchronizedList(ArrayList<InetAddress?>())
+        ProviderTls.insideVpn = { asked += it; true }
+        val own = InetAddress.getByName("127.83.17.6")
+        fun ask() = http.newBuilder().socketFactory(object : javax.net.SocketFactory() {
+            override fun createSocket() = java.net.Socket().apply { bind(java.net.InetSocketAddress(own, 0)) }
+            override fun createSocket(host: String?, port: Int) = throw IOException()
+            override fun createSocket(host: InetAddress?, port: Int) = throw IOException()
+            override fun createSocket(host: String?, port: Int, local: InetAddress?, localPort: Int) = throw IOException()
+            override fun createSocket(host: InetAddress?, port: Int, local: InetAddress?, localPort: Int) = throw IOException()
+        }).build().newCall(Request.Builder().url(video(plain)).build()).execute().use { it.code to it.body.string() }
+        assertEquals(200 to "GGG", ask())
+        assertEquals(1, plain.seen.size)
+
+        ProviderTls.insideVpn = { false }
+        val problem = runCatching { ask() }.exceptionOrNull()?.message.orEmpty()
+        assertTrue(problem, "geht am VPN vorbei" in problem)
+        assertEquals("Trotzdem gesendet", 1, plain.seen.size)
+        assertTrue("$asked", asked.isNotEmpty())
+    }
+
     @Test
     fun redirectsToAnotherServerAreEncryptedToo() {
         val target = Server(null, OTHER_IP, answer = panel)
@@ -207,7 +235,7 @@ class ProviderTlsTest {
         assertTrue("lesbar: ${plain.seen}", plain.seen.isEmpty())
         val status = ProviderTls.status(list(plain))
         assertEquals("$status", ProviderTls.State.LISTS_ONLY, status.state)
-        assertTrue("$status", "anderer Server" in status.detail)
+        assertTrue("$status", "anderen Server" in status.detail)
         assertFalse("$status", ".example" in status.toString())
     }
 
@@ -458,6 +486,92 @@ class ProviderTlsTest {
         back.close()
     }
 
+    /** SOCKS5-Proxy, der vor jeder Antwort [slowMs] braucht. Namen gelten als dieser Rechner. */
+    private inner class SlowProxy(private val slowMs: Long) : AutoCloseable {
+        private val socket = ServerSocket(0, 20, InetAddress.getByName("127.0.0.1"))
+        val port get() = socket.localPort
+
+        init {
+            kotlin.concurrent.thread(isDaemon = true) {
+                while (!socket.isClosed) {
+                    val c = runCatching { socket.accept() }.getOrNull() ?: continue
+                    kotlin.concurrent.thread(isDaemon = true) {
+                        runCatching {
+                            val input = java.io.DataInputStream(c.getInputStream())
+                            input.readByte(); input.readFully(ByteArray(input.readUnsignedByte()))
+                            Thread.sleep(slowMs)
+                            c.getOutputStream().write(byteArrayOf(5, 0))
+                            input.readFully(ByteArray(3))
+                            when (input.readUnsignedByte()) { 1 -> input.readFully(ByteArray(4)); 4 -> input.readFully(ByteArray(16)); else -> input.readFully(ByteArray(input.readUnsignedByte())) }
+                            val port = input.readUnsignedShort()
+                            Thread.sleep(slowMs)
+                            val target = runCatching { java.net.Socket("127.0.0.1", port) }.getOrNull()
+                            c.getOutputStream().write(byteArrayOf(5, if (target == null) 5 else 0, 0, 1, 0, 0, 0, 0, 0, 0))
+                            if (target == null) return@runCatching
+                            kotlin.concurrent.thread(isDaemon = true) { runCatching { target.getInputStream().copyTo(c.getOutputStream()) }; runCatching { c.close() } }
+                            c.getInputStream().copyTo(target.getOutputStream())
+                            target.close()
+                        }
+                        runCatching { c.close() }
+                    }
+                }
+            }
+        }
+
+        override fun close() = socket.close()
+    }
+
+    /**
+     * Zwei langsame Proxys hintereinander: Schon das Verbinden dauert länger, als die erste Probe wartet. Bis 0.75.4 hieß es dann „keine Antwort“,
+     * und die Videos blieben lesbar, obwohl ihr Server HTTPS kann.
+     */
+    @Test
+    fun aSlowWayIsNotMistakenForAServerWithoutHttps() {
+        val plain = Server(null, panel)
+        val secure = Server(first, panel)
+        java.net.Authenticator.setDefault(AppProxy.socksAuthenticator)
+        SlowProxy(900).use { one -> SlowProxy(900).use { two ->
+            AppProxy.configure(
+                ProxyConfig(ProxyMode.ALL, ProxyType.SOCKS5, "127.0.0.1", one.port, route = ProxyRoute.CHAIN, second = ProxyHop(ProxyType.SOCKS5, "127.0.0.1", two.port)),
+                emptySet(),
+            )
+            try {
+                val slow = http.newBuilder().proxy(null).proxySelector(AppProxy.selector).connectTimeout(10, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build()
+                ProviderTls.start(slow, object : ProviderTls.Memory {
+                    override fun all() = HashMap(memory)
+                    override fun put(key: String, value: String?) { if (value == null) memory.remove(key) else memory[key] = value }
+                })
+                hintOnly(list(plain), secure.port)
+                ProviderTls.learn(list(plain))
+                val status = ProviderTls.status(list(plain))
+                assertEquals("$status", ProviderTls.State.SELF_SIGNED, status.state)
+                slow.newCall(Request.Builder().url(video(plain)).build()).execute().use { assertEquals("GGG", it.body.string()) }
+                assertTrue("lesbar: ${plain.seen}", plain.seen.isEmpty())
+            } finally {
+                AppProxy.configure(ProxyConfig(), emptySet())
+            }
+        } }
+    }
+
+    /** Wer neu prüfen lässt, bekommt es gründlich: auch seltene Ports, und in den Einstellungen steht, wo überall gefragt wurde. */
+    @Test
+    fun recheckingAlsoTriesRarePorts() {
+        val plain = Server(null, answer = panel)
+        ProviderTls.learn(list(plain))
+        val before = ProviderTls.status(list(plain))
+        assertEquals("$before", ProviderTls.State.PLAIN, before.state)
+        assertFalse("$before", "9443" in before.detail)
+        val none = ProviderTls.recheck(list(plain))
+        assertEquals("$none", ProviderTls.State.PLAIN, none.state)
+        assertTrue("$none", "9443" in none.detail && "2096" in none.detail)
+        val secure = Server(first, at = 9443, answer = panel)
+        val status = ProviderTls.recheck(list(plain))
+        assertEquals("$status", ProviderTls.State.SELF_SIGNED, status.state)
+        assertEquals("GGG", get(video(plain)).second)
+        assertTrue("lesbar: ${plain.seen}", plain.seen.isEmpty())
+        assertEquals(1, secure.seen.size)
+    }
+
     /** Ein Nein von 0.75.0 trägt keinen Grund und keinen Weg: Nach dem Update wird einmal neu geprüft. */
     @Test
     fun aRefusalFromTheOldVersionIsForgotten() {
@@ -487,7 +601,7 @@ class ProviderTlsTest {
         assertEquals(1, end.seen.size)
         val before = ProviderTls.status(list(plain))
         assertEquals("$before", ProviderTls.State.LISTS_ONLY, before.state)
-        assertTrue("$before", "anderer Server" in before.detail)
+        assertTrue("$before", "anderen Server" in before.detail)
         // Die Probe zeigt, dass er es kann: Ab jetzt stimmt „Videos nicht“ nicht mehr, auch ohne neuen Sender und nach einem Neustart.
         ProviderTls.hint(video(end, "verteiler.example"), endTls.port)
         ProviderTls.learn(video(end, "verteiler.example"))
@@ -544,14 +658,56 @@ class ProviderTlsTest {
         assertEquals("$status", ProviderTls.State.LISTS_ONLY, status.state)
         assertTrue("$status", "Dort geht es nicht: Port " in status.detail && "443/8443" in status.detail)
         assertFalse("$status", ".example" in status.toString() || "127.0" in status.toString())
-        // Gemerkt von 0.75.2, noch ohne den Server: bleibt lesbar gemeldet, bis der nächste Sender es zeigt.
+        // Mit VPN ist auch das Übrige nicht ganz lesbar, und so steht es dann da.
+        ProviderTls.pathEncrypted = { true }
+        assertEquals("Listen ganz verschlüsselt, Videos bis zum VPN-Server", status.label)
+        ProviderTls.pathEncrypted = { false }
+        // Gemerkt von 0.75.2, noch ohne den Server: Wie es jetzt ist, zeigt der nächste Sender. Bis 0.75.4 stand so lange „Videos nicht“ da.
         val use = memory.entries.first { " offen" in it.value }.key
         memory[use] = "ok video offen"
         val kept = HashMap(memory)
         ProviderTls.forget()
         memory.putAll(kept)
         start()
+        val old = ProviderTls.status(list(plain))
+        assertEquals("$old", ProviderTls.State.SELF_SIGNED, old.state)
+        assertTrue("$old", "nächste Sender" in old.detail)
+        assertEquals("GGG", get(video(plain)).second)
         assertEquals(ProviderTls.State.LISTS_ONLY, ProviderTls.state(list(plain)))
+    }
+
+    /** „Durchgehend“: Auch mit VPN spielt nichts, was dahinter lesbar wäre, und in den Einstellungen steht, warum. */
+    @Test
+    fun throughoutBlocksEvenInsideAVpn() {
+        ProviderTls.onlyEncrypted = true
+        ProviderTls.throughout = true
+        ProviderTls.pathEncrypted = { true }
+        val end = Server(null, OTHER_IP, answer = panel)
+        val redirect: (String) -> Triple<Int, String, String> = { if (".php" in it) panel(it) else Triple(302, "text/plain", "http://verteiler.example:${end.port}/live/token/1.ts") }
+        val plain = Server(null, redirect)
+        val secure = Server(first, redirect)
+        ProviderTls.hint(list(plain), secure.port)
+        assertEquals("die Liste kommt über HTTPS", 200, get(list(plain)).first)
+        repeat(4) {
+            val problem = runCatching { get(video(plain)) }.exceptionOrNull()?.message.orEmpty()
+            assertTrue(problem, "Durchgehend" in problem && "verteiler" !in problem)
+        }
+        assertTrue("lesbar: ${plain.seen} ${end.seen}", plain.seen.isEmpty() && end.seen.isEmpty())
+        val status = ProviderTls.status(list(plain))
+        assertEquals("$status", ProviderTls.State.LISTS_ONLY, status.state)
+        assertEquals(ProviderTls.State.LISTS_ONLY.label, status.label)
+        assertTrue("$status", "Dort geht es nicht" in status.detail)
+        assertTrue(ProviderTls.meaning(status), "Durchgehend" in ProviderTls.meaning(status))
+        // Kann der Server mit den Videos es doch, läuft alles.
+        val endTls = Server(second, OTHER_IP, answer = panel)
+        hintOnly(video(end, "verteiler.example"), endTls.port)
+        assertEquals(ProviderTls.State.SELF_SIGNED, ProviderTls.recheck(list(plain)).state)
+        assertEquals("GGG", get(video(plain)).second)
+        assertTrue("lesbar: ${plain.seen} ${end.seen}", plain.seen.isEmpty() && end.seen.isEmpty())
+        // Zurück auf „An“: Das VPN genügt wieder.
+        ProviderTls.throughout = false
+        val other = Server(null, panel)
+        assertEquals("GGG", get(video(other)).second)
     }
 
     /** Der HTTPS-Port, den der Anbieter nennt, gilt meist auch für seine Server mit den Videos. Bis 0.75.3 fragte die App dort nur 443 und 8443. */

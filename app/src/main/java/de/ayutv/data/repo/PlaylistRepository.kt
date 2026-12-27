@@ -1,6 +1,5 @@
 package de.ayutv.data.repo
 
-import de.ayutv.data.Redaction
 import de.ayutv.data.security.readSealedLines
 import de.ayutv.data.security.readSealed
 import de.ayutv.data.security.writeSealed
@@ -235,7 +234,7 @@ class PlaylistRepository(
                 null
             }
         } catch (e: Exception) {
-            "Server nicht erreichbar: ${Redaction.apply(e.message.orEmpty())}"
+            de.ayutv.data.net.NetError.tell(e)
         }
     }
 
@@ -332,7 +331,7 @@ class PlaylistRepository(
                 Log.w(TAG, "Sync fehlgeschlagen", e)
                 // Abgebrochen, weil die Playlist gelöscht wurde: keine Fehlermeldung.
                 _state.value = if (db.playlists().byId(playlistId) == null) SyncState.Idle
-                else SyncState.Failed("${playlist.name}: ${Redaction.apply(e.message ?: e.javaClass.simpleName)}")
+                else SyncState.Failed("${playlist.name}: ${de.ayutv.data.net.NetError.tell(e)}")
                 false
             } finally {
                 importing = null
@@ -805,7 +804,7 @@ class PlaylistRepository(
             } catch (e: Exception) {
                 Log.w(TAG, "EPG fehlgeschlagen", e)
                 _state.value = if (db.playlists().byId(playlistId) == null) SyncState.Idle
-                else SyncState.Failed("TV-Guide: ${Redaction.apply(e.message ?: e.javaClass.simpleName)}")
+                else SyncState.Failed("TV-Guide: ${de.ayutv.data.net.NetError.tell(e)}")
             } finally {
                 importing = null
                 importJob = null

@@ -49,7 +49,8 @@ class PhoneRemote(
 
     private val failures = java.util.concurrent.atomic.AtomicInteger()
 
-    private fun newPin(): String {
+    /** Neue PIN: Alle Handys müssen sich damit neu anmelden. */
+    fun newPin(): String {
         failures.set(0)
         val fresh = java.security.SecureRandom().nextInt(100_000, 1_000_000).toString()
         store.updateUser { it.copy(remotePin = fresh) }

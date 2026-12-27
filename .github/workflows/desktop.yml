@@ -6,8 +6,14 @@ on:
   push:
     paths:
       - "desktop/**"
+      - "app/src/main/java/de/ayutv/data/*.kt"
+      - "app/src/main/java/de/ayutv/data/reminders/Declined.kt"
       - "app/src/main/java/de/ayutv/data/parse/**"
+      - "app/src/main/java/de/ayutv/data/translate/**"
+      - "app/src/main/java/de/ayutv/data/repo/Translator.kt"
       - "app/src/main/java/de/ayutv/data/setup/BackupCrypto.kt"
+      - "app/src/main/java/de/ayutv/data/setup/OpenSubtitlesCheck.kt"
+      - "app/src/main/java/de/ayutv/ui/components/Sections.kt"
       - "app/src/main/java/de/ayutv/ui/live/BlockMove.kt"
       - "app/src/main/java/de/ayutv/data/sport/**"
       - "app/src/main/java/de/ayutv/data/net/**"
@@ -18,8 +24,14 @@ on:
   pull_request:
     paths:
       - "desktop/**"
+      - "app/src/main/java/de/ayutv/data/*.kt"
+      - "app/src/main/java/de/ayutv/data/reminders/Declined.kt"
       - "app/src/main/java/de/ayutv/data/parse/**"
+      - "app/src/main/java/de/ayutv/data/translate/**"
+      - "app/src/main/java/de/ayutv/data/repo/Translator.kt"
       - "app/src/main/java/de/ayutv/data/setup/BackupCrypto.kt"
+      - "app/src/main/java/de/ayutv/data/setup/OpenSubtitlesCheck.kt"
+      - "app/src/main/java/de/ayutv/ui/components/Sections.kt"
       - "app/src/main/java/de/ayutv/ui/live/BlockMove.kt"
       - "app/src/main/java/de/ayutv/data/sport/**"
       - "app/src/main/java/de/ayutv/data/net/**"
@@ -49,6 +61,19 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
       - name: Kompilieren und testen
         run: ./gradlew -p desktop test --console=plain
+      # Übersetzer und Texterkennung mit den echten Modellen (einmal rund 120 MB, danach aus dem Zwischenspeicher).
+      - uses: actions/cache@v4
+        with:
+          path: ~/dna-modelle
+          key: dna-modelle-${{ hashFiles('app/src/main/java/de/ayutv/data/translate/MtModels.kt', 'app/src/main/java/de/ayutv/data/translate/OcrReader.kt') }}
+      - name: Übersetzer mit echten Modellen
+        run: DNA_MODELLE=~/dna-modelle ./gradlew -p desktop test --tests '*RealModelTest*' --console=plain
+      # Bedienung mit Tasten fehlgeschlagen: wie es nach den letzten Tastendrücken aussah, als Text im Protokoll (base64, JPEG).
+      - name: Bilder dazu
+        if: failure()
+        run: |
+          cd desktop/build/reports/tests/bilder 2>/dev/null || exit 0
+          for bild in $(ls | sort -V | tail -14); do echo "BILD $bild"; base64 -w 4000 "$bild"; echo "ENDE"; done
       - name: Testergebnisse
         if: always()
         uses: actions/upload-artifact@v4

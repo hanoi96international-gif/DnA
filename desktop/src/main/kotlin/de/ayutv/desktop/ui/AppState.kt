@@ -10,16 +10,25 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import de.ayutv.data.Languages
+import de.ayutv.data.net.AppProxy
 import de.ayutv.data.parse.XtreamEpisode
+import de.ayutv.data.repo.Translator
+import de.ayutv.data.translate.DeepLTranslator
+import de.ayutv.data.translate.DeepLUsage
 import de.ayutv.desktop.data.BackupImport
 import de.ayutv.desktop.data.Channel
 import de.ayutv.desktop.data.numberOf
+import de.ayutv.desktop.data.liveLanguage
+import de.ayutv.desktop.data.openSubtitles
 import de.ayutv.desktop.data.GroupRef
 import de.ayutv.desktop.data.Network
 import de.ayutv.desktop.data.Series
 import de.ayutv.desktop.data.Store
+import de.ayutv.desktop.data.SubtitleTranslation
 import de.ayutv.desktop.data.Sync
 import de.ayutv.desktop.data.TimingMark
+import de.ayutv.desktop.data.VpnSwitch
 import de.ayutv.desktop.input.RemoteInput
 import de.ayutv.desktop.player.BufferProfile
 import de.ayutv.desktop.player.SubtitleFiles
@@ -27,6 +36,11 @@ import de.ayutv.desktop.player.Subtitles
 import de.ayutv.desktop.player.TrackAlign
 import de.ayutv.desktop.player.VideoPlayer
 import de.ayutv.desktop.remote.PhoneRemote
+import de.ayutv.desktop.translate.DeepLUsageFile
+import de.ayutv.desktop.translate.FilmMemory
+import de.ayutv.desktop.translate.LiveTranslation
+import de.ayutv.desktop.translate.PcOcr
+import de.ayutv.desktop.translate.PcTranslator
 import de.ayutv.player.SpeechSync
 import de.ayutv.player.SubtitleTiming
 import kotlinx.coroutines.CoroutineScope
@@ -37,15 +51,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 enum class Screen(val label: String, val icon: String) {
-    HOME("Start", "⌂"),
-    LIVE("Live TV", "📺"),
-    GUIDE("TV-Guide", "🗓"),
-    SPORT("Sport", "⚽"),
-    MOVIES("Filme", "🎬"),
-    SERIES("Serien", "🎞"),
-    SEARCH("Suche", "🔍"),
-    APPS("Apps", "▦"),
-    SETTINGS("Einstellungen", "⚙"),
+    HOME("Start", NavIcons.HOME),
+    LIVE("Live TV", NavIcons.LIST),
+    GUIDE("TV-Guide", NavIcons.DATE),
+    SPORT("Sport", NavIcons.THUMB),
+    MOVIES("Filme", NavIcons.PLAY),
+    SERIES("Serien", NavIcons.STAR),
+    SEARCH("Suche", NavIcons.SEARCH),
+    APPS("Apps", NavIcons.EXIT),
+    SETTINGS("Einstellungen", NavIcons.GEAR),
 }
 
 /** Was gerade läuft. */
@@ -71,6 +85,9 @@ sealed interface Playback {
     ) : Playback
 }
 
+/** Film oder Folge; null bei Sendern und bei Sendungen aus ihrem Archiv (gleiche Spuren, keine Dateien im Internet). */
+val Playback.film: Playback.Vod? get() = (this as? Playback.Vod)?.takeIf { it.archive == null }
+
 /** Zustand der ganzen App (eine Instanz je Fenster). */
 class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val input: RemoteInput = RemoteInput()) {
     val player = VideoPlayer(de.ayutv.desktop.player.PlayerOptions.engine(store.user.value)).also { p ->
@@ -87,6 +104,15 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
 
     /** Text, den die Suche übernehmen soll (vom Handy, wenn gerade kein Feld ausgewählt war). */
     var phoneSearch by mutableStateOf<String?>(null)
+    /** Tabelle auf der Sport-Seite (Kürzel der Liga), null = die Spiele. */
+    var sportLeague by mutableStateOf<String?>(null)
+    /** Einstellungen: gewählter Bereich und aufgeklappter Abschnitt, damit es nach dem Schauen dort weitergeht. */
+    var settingsPage by mutableStateOf(SettingsPage.PLAYLISTS)
+    var settingsGroup by mutableStateOf<String?>(null)
+    /** Ab welcher Zeile die Einstellungen aufgehen (für den Foto-Rundgang). */
+    internal var settingsStart = 0
+    /** Das Fenster: Vollbild, Größe, Monitor. null in Tests ohne Fenster. */
+    var window: de.ayutv.desktop.WindowControl? = null
 
     /**
      * Text von der Handy-Fernbedienung: ins ausgewählte Feld; ist keins ausgewählt und läuft nichts, in die Suche.
@@ -108,11 +134,60 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     val fireTv = de.ayutv.desktop.data.FireTvLink(store, sync.http)
     val deviceSync = de.ayutv.desktop.data.DeviceSync(store)
     val recorder = de.ayutv.desktop.player.Recorder()
-    val channelCheck = de.ayutv.desktop.player.ChannelCheck(store)
+    val channelCheck = de.ayutv.desktop.player.ChannelCheck(store) { sync.userAgent }
     /** Zuletzt etwas abgespielt (der Sender-Check wartet danach 5 Minuten). */
     @Volatile private var lastPlaybackAt = System.currentTimeMillis()
     /** Ergebnis des letzten Abgleichs mit dem Fire TV (für die Einstellungen). */
     var deviceSyncStatus by mutableStateOf<String?>(null); private set
+
+    /** Der Sender-Check läuft gerade, von Hand gestartet (Einstellungen). */
+    var checkingChannels by mutableStateOf(false); private set
+
+    fun checkChannelsNow() {
+        if (checkingChannels || channelCheck.running) return toast("Der Sender-Check läuft schon")
+        if (playing != null) return toast("Erst die Wiedergabe beenden")
+        checkingChannels = true
+        scope.launch {
+            toast("Sender-Check läuft im Hintergrund")
+            runCatching { channelCheck.run { playing == null && !VpnSwitch.blocking.value } }.onFailure { de.ayutv.desktop.Log.warn("Sender-Check", it) }
+            checkingChannels = false
+            toast("Sender-Check fertig")
+        }
+    }
+
+    /** Zugang zu OpenSubtitles prüfen (Einstellungen). */
+    suspend fun checkOpenSubtitles(): String = withContext(Dispatchers.IO) {
+        val user = store.user.value
+        de.ayutv.data.setup.OpenSubtitlesCheck(sync.http, updater.currentVersion).run(user.openSubtitlesKey, user.openSubtitlesUser, user.openSubtitlesPassword)
+            .let { (if (it.ok) "✓ " else "✗ ") + it.text }
+    }
+
+    suspend fun checkDeepL(): String {
+        val usage = DeepLTranslator(sync.http, store.user.value.deeplKey.trim(), null, deeplBase).usage()
+        return "✓ DeepL: Schlüssel gültig, %,d von %,d Zeichen in diesem Monat verbraucht".format(java.util.Locale.GERMANY, usage.used, usage.limit)
+    }
+
+    /** Einen Satz auf dem PC übersetzen und die Zeit messen (das Laden des Modells zählt nicht mit). */
+    suspend fun testTranslator(): String {
+        val target = store.user.value.subtitleLanguage.ifBlank { "de" }
+        val language = if (target == "en" || !pcTranslator.supports(target)) "de" else target
+        val sentence = "Where have you been? I was waiting for you all night."
+        try {
+            pcTranslator.translate(listOf(sentence), language, "en")
+            val started = System.nanoTime()
+            val text = pcTranslator.translate(listOf("$sentence "), language, "en").first()
+            return "✓ „$text“ (${(System.nanoTime() - started) / 1_000_000} ms für eine Zeile)"
+        } finally {
+            pcTranslator.release()
+        }
+    }
+
+    /** Aufräumen von Hand; liefert, was es gebracht hat. */
+    suspend fun cleanStorage(): String = withContext(Dispatchers.IO) {
+        updater.tidy()
+        val freed = de.ayutv.desktop.data.StorageCleaner.clean(store.dir)
+        if (freed < 500_000) "nichts zu löschen, alles wird noch gebraucht" else "${de.ayutv.desktop.data.StorageCleaner.format(freed)} freigegeben"
+    }
 
     /** Handy-Fernbedienung ein-/ausschalten (Windows fragt beim ersten Mal nach der Firewall-Freigabe). */
     fun setPhoneRemote(on: Boolean) {
@@ -167,6 +242,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     init {
         if (store.user.value.phoneRemote) setPhoneRemote(true)
         applyBuffer()
+        DeepLUsage.init(DeepLUsageFile(java.io.File(store.dir, "deepl.json")))
         // Spielplan für die Partie im TV-Guide und in der Vorschau, wenn der TV-Guide nur „Live: 2. BL“ nennt.
         de.ayutv.data.sport.MatchHints.install(liveScores)
         scope.launch {
@@ -191,7 +267,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             while (true) {
                 updater.check()?.takeIf { it.version != announced }?.let {
                     announced = it.version
-                    toast("Update auf ${it.version} verfügbar: Einstellungen → Update")
+                    toast("Update auf ${it.version} verfügbar: Einstellungen → Netz & Daten")
                 }
                 delay(10 * 60_000L)
             }
@@ -200,15 +276,26 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         scope.launch {
             delay(5 * 60_000L)
             while (true) {
-                fun idle() = playing == null && System.currentTimeMillis() - lastPlaybackAt > 5 * 60_000L &&
+                fun idle() = playing == null && !VpnSwitch.blocking.value && System.currentTimeMillis() - lastPlaybackAt > 5 * 60_000L &&
                     store.user.value.recordings.none { it.state == de.ayutv.desktop.data.Recording.RUNNING }
-                if (idle() && System.currentTimeMillis() - channelCheck.lastRun > de.ayutv.desktop.player.ChannelCheck.EVERY_MS) {
+                if (store.user.value.channelCheck && idle() && System.currentTimeMillis() - channelCheck.lastRun > de.ayutv.desktop.player.ChannelCheck.EVERY_MS) {
                     runCatching { channelCheck.run(::idle) }.onFailure { de.ayutv.desktop.Log.warn("Sender-Check", it) }
                 }
                 delay(5 * 60_000L)
             }
         }
-        scope.launch(Dispatchers.IO) { updater.tidy() }
+        scope.launch(Dispatchers.IO) { updater.tidy(); runCatching { de.ayutv.desktop.data.StorageCleaner.clean(store.dir) } }
+        // VPN auf dem PC: Fällt es aus, geht nichts mehr hinaus; ist es wieder da, gleich nachholen, was in der Zeit nicht ging.
+        scope.launch {
+            while (true) {
+                val event = withContext(Dispatchers.IO) {
+                    // Offene Verbindungen liefen noch über den bisherigen Weg.
+                    VpnSwitch.look().also { if (it != VpnSwitch.Event.NONE) Network.http.connectionPool.evictAll() }
+                }
+                if (event == VpnSwitch.Event.BACK) launch { refresh() }
+                delay(1_000)
+            }
+        }
         // Abgleich mit dem Fire TV alle 30 Minuten (wenn eingeschaltet).
         scope.launch {
             delay(30_000)
@@ -223,9 +310,9 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             var lastTeams = 0L
             while (true) {
                 val now = System.currentTimeMillis()
-                if (now - lastTeams > 30 * 60_000L && store.user.value.followedTeams.isNotEmpty()) {
+                if (now - lastTeams > 30 * 60_000L) {
                     lastTeams = now
-                    runCatching { planTeamReminders(now) }.onFailure { de.ayutv.desktop.Log.warn("Vereins-Erinnerungen", it) }
+                    planReminders(now)
                 }
                 val due = store.user.value.reminders.firstOrNull { r ->
                     r.start - REMINDER_AHEAD_MS <= now && now < r.start + 10 * 60_000L && "${r.channelKey}@${r.start}" !in shownReminders
@@ -246,17 +333,48 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         scope.launch {
             delay(1_500)
             while (true) {
-                val first = store.playlists.value.any { it.enabled && it.lastSync == 0L }
-                val problems = runCatching { sync.refreshDue() }.getOrElse { listOf(it.message ?: "Fehler") }
-                applyProxy()
-                if (problems.isNotEmpty()) {
-                    problems.forEach { de.ayutv.desktop.Log.warn("Aktualisieren: $it") }
-                    toast("Aktualisieren: ${problems.first()}")
-                }
-                if (first && !store.user.value.countriesAsked && store.countries().size > 1) askCountries = true
+                refresh()
                 delay(REFRESH_CHECK_MS)
             }
         }
+    }
+
+    private val refreshing = kotlinx.coroutines.sync.Mutex()
+
+    /** Fällige Playlists und den TV-Guide nachladen. Ohne das verlangte VPN erst, wenn es wieder läuft. */
+    private suspend fun refresh() {
+        if (!refreshing.tryLock()) return
+        try {
+            if (withContext(Dispatchers.IO) { AppProxy.gateClosed }) return
+            val first = store.playlists.value.any { it.enabled && it.lastSync == 0L }
+            val problems = runCatching { sync.refreshDue() }.getOrElse { listOf(de.ayutv.data.net.NetError.tell(it)) }
+            applyProxy()
+            if (problems.isNotEmpty()) {
+                problems.forEach { de.ayutv.desktop.Log.warn("Aktualisieren: $it") }
+                toast("Aktualisieren: ${problems.first()}")
+            }
+            if (first && !store.user.value.countriesAsked && store.countries().size > 1) askCountries = true
+        } finally {
+            refreshing.unlock()
+        }
+    }
+
+    private var guideJob: Job? = null
+
+    /** TV-Guide nach einem Wechsel der Quelle neu laden, sobald eine Weile nichts mehr umgeschaltet wurde. */
+    fun reloadGuideSoon() {
+        guideJob?.cancel()
+        guideJob = scope.launch {
+            delay(2_500)
+            guideJob = null
+            launch { runCatching { sync.syncGuide() }.onFailure { toast("TV-Guide: ${de.ayutv.data.net.NetError.tell(it)}") } }
+        }
+    }
+
+    /** Dieses Mal ohne VPN weitermachen (Hinweis auf jeder Seite). */
+    fun withoutVpn() {
+        VpnSwitch.waive()
+        toast("Weiter ohne VPN, bis es wieder läuft oder DnA-TV neu startet")
     }
 
     /** Proxy geändert (Einstellungen, Sicherung) oder neue Sender geladen: Wege neu festlegen. */
@@ -273,11 +391,29 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     fun updateSettings(transform: (de.ayutv.desktop.data.UserData) -> de.ayutv.desktop.data.UserData) {
         store.updateUser(transform)
         val user = store.user.value
-        player.audioDelayMs = user.audioDelayMs
+        applySync()
         player.equalizerBands = de.ayutv.desktop.player.PlayerOptions.equalizer(user)
         if (!user.matchFrameRate) scope.launch(Dispatchers.IO) { de.ayutv.desktop.player.DisplayRate.restore() }
         player.reconfigure(de.ayutv.desktop.player.PlayerOptions.engine(user))
     }
+
+    /** Ton-Bild-Abgleich nur für den laufenden Sender bzw. Film (ms, positiv = Ton später); kommt zu dem für alle dazu. */
+    val sourceSyncMs: Long get() = playing?.let { store.user.value.sourceSync[syncKey(it)] } ?: 0
+
+    fun setSourceSync(ms: Long) {
+        val key = syncKey(playing ?: return)
+        val value = ms.coerceIn(-1_000, 1_000)
+        store.updateUser { user ->
+            // Höchstens 500 merken, die ältesten fallen heraus.
+            user.copy(sourceSync = ((user.sourceSync - key).entries.toList().takeLast(499).associate { it.key to it.value }).let { if (value == 0L) it else it + (key to value) })
+        }
+        applySync()
+    }
+
+    /** Serien: Alle Folgen kommen aus derselben Quelle und sind gleich versetzt. */
+    private fun syncKey(playback: Playback): String = (playback as? Playback.Vod)?.series?.key ?: keyOf(playback)
+
+    private fun applySync() { player.audioDelayMs = store.user.value.audioDelayMs + sourceSyncMs }
 
     fun toast(text: String) {
         message = text
@@ -363,13 +499,16 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             player.streamInfo()?.let { info -> if (info.height > 0) de.ayutv.data.parse.ChannelQuality.recordPlayback(previous.channel.key, info.height, info.startupMs) ; de.ayutv.data.parse.ChannelQuality.recordBitrate(previous.channel.key, info.inputKbps) }
         }
         if (playing?.let(::keyOf) != keyOf(playback)) {
+            stopTranslating()
             loadedSubtitles.clear()
             shownSubtitle = null
             subtitleCues = emptyList()
             subtitleDelayMs = 0
             subtitleVariant = 0
+            autoSubtitlesFor = null
         }
         playing = playback
+        applySync()
         // Läuft es auf einem Fernseher: den neuen Sender bzw. Film direkt dorthin, Windows spielt nicht mit
         // (viele Konten erlauben nur eine Verbindung).
         castTarget?.let { tv ->
@@ -419,7 +558,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             }
             if (found.isEmpty()) {
                 toast("Kein Fernseher gefunden. LG: eingeschaltet, gleiches Netz, Einstellungen → Allgemein → Geräte → Teilen von Medien an. " +
-                    "Fire TV: unter Einstellungen → Abgleich Adresse und PIN eintragen.")
+                    "Fire TV: unter Einstellungen → Netz & Daten → Abgleich mit dem Fire TV Adresse und PIN eintragen.")
             } else castChoices = found
         }
     }
@@ -456,7 +595,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             }
             val error = when (target) {
                 is de.ayutv.desktop.remote.CastTarget.FireTv -> tvCast.playOnFireTv(
-                    live, url, playback.title, keyOf(playback), position, Sync.USER_AGENT,
+                    live, url, playback.title, keyOf(playback), position, sync.userAgent,
                 )
                 is de.ayutv.desktop.remote.CastTarget.Dlna -> castDlna(target.renderer, url, playback.title, live)
             }
@@ -491,7 +630,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         runCatching { de.ayutv.data.net.DlnaCast.stop(http, renderer) }
         val local = withContext(Dispatchers.IO) { de.ayutv.data.net.DlnaCast.localAddressFor(renderer.host) }
             ?: return "PC ist nicht im selben Netz wie ${renderer.name}"
-        val relay = runCatching { de.ayutv.data.net.DlnaRelay(http, source, Sync.USER_AGENT, live, local) }.getOrElse {
+        val relay = runCatching { de.ayutv.data.net.DlnaRelay(http, source, sync.userAgent, live, local) }.getOrElse {
             return "Weiterleiten nicht möglich (${it.message})"
         }
         castStatus = "Leite über diesen PC zu ${renderer.name} weiter …"
@@ -600,7 +739,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         }
         p.muted = mv.audio != index
         tile.channel = channel
-        p.play(channel.url, Sync.USER_AGENT, 0)
+        p.play(sync.liveUrl(channel), sync.userAgent, 0)
         lastPlaybackAt = System.currentTimeMillis()
     }
 
@@ -654,7 +793,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             preview = created
         }
         previewKey = channel.key
-        p.play(channel.url, Sync.USER_AGENT, 0)
+        p.play(sync.liveUrl(channel), sync.userAgent, 0)
     }
 
     fun stopPreview() {
@@ -681,9 +820,9 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                 // Neu verbunden heißt wieder live, nicht mehr zeitversetzt.
                 liveDelayMs = 0
                 pausedAt = 0
-                player.play(playback.channel.url, Sync.USER_AGENT, 0)
+                player.play(sync.liveUrl(playback.channel), sync.userAgent, 0)
             }
-            is Playback.Vod -> player.play(playback.url, Sync.USER_AGENT, atMs ?: playback.startMs, live = false)
+            is Playback.Vod -> player.play(playback.url, sync.userAgent, atMs ?: playback.startMs, live = false)
         }
     }
 
@@ -692,6 +831,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
      * wachsender Pause; danach bei Live-TV auf die nächste Fassung desselben Senders ausweichen („Sendername“ → „Sendername“).
      */
     private fun watch(playback: Playback) {
+        accompany(playback)
         watchdog?.cancel()
         watchdog = scope.launch {
             var attempts = 0
@@ -709,6 +849,18 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                     continue
                 }
                 healthySince = now
+                // Am Sender oder Film ist nichts: Es fehlt nur das VPN. Warten, dann an derselben Stelle weiter.
+                if (withContext(Dispatchers.IO) { needsVpn(playback) }) {
+                    val at = (playback as? Playback.Vod)?.let { player.positionMs }
+                    playerStatus = VpnSwitch.PROBLEM + " Es geht dann von selbst weiter."
+                    while (playing === playback && withContext(Dispatchers.IO) { AppProxy.gateClosed }) delay(1_000)
+                    if (playing !== playback) break
+                    playerStatus = "VPN läuft wieder – verbinde neu …"
+                    attempts = 0
+                    healthySince = System.currentTimeMillis()
+                    start(playback, atMs = at)
+                    continue
+                }
                 de.ayutv.desktop.Log.warn("Watchdog: ${playback.title}: ${player.error ?: "Bild steht"} (Versuch ${attempts + 1})")
                 if (attempts < MAX_RETRIES) {
                     attempts++
@@ -737,6 +889,95 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                 break
             }
         }
+    }
+
+    private var companion: Job? = null
+    /** Ergebnis des Abgleichs von TV-Guide und Sender (für die Stream-Info), leer = noch keins. */
+    var guideCheckNote by mutableStateOf(""); private set
+
+    /** Neben der Wiedergabe her: Untertitel, die von selbst angehen, und der Abgleich des TV-Guides mit dem Sender. */
+    private fun accompany(playback: Playback) {
+        companion?.cancel()
+        guideCheckNote = ""
+        companion = scope.launch {
+            var title: String? = null
+            var since = 0L
+            var checked = false
+            while (playing === playback) {
+                delay(1_000)
+                if (playing !== playback) break
+                if (castTarget != null || !player.playing) continue
+                autoSubtitles(playback)
+                // Zeitversetzt nennt der Strom die Sendung von vorhin.
+                val event = player.streamNow
+                if (playback !is Playback.Live || event == null || liveDelayMs > 0) continue
+                if (event.title != title) {
+                    title = event.title
+                    since = System.currentTimeMillis()
+                    checked = false
+                }
+                // Erst wenn der Sender eine Weile läuft: beim schnellen Durchzappen nichts tun.
+                if (checked || System.currentTimeMillis() - since < GUIDE_CHECK_DELAY_MS) continue
+                checked = true
+                val outcome = withContext(Dispatchers.Default) { runCatching { store.checkGuide(playback.channel, event.title, event.startMs) } }
+                    .onFailure { de.ayutv.desktop.Log.warn("TV-Guide-Abgleich: $it") }.getOrNull() ?: continue
+                if (playing !== playback) break
+                guideCheckNote = outcome.note
+                de.ayutv.desktop.Log.info("TV-Guide-Abgleich ${playback.channel.name}: ${outcome.note}")
+                if (outcome.moves.isNotEmpty()) toast("TV-Guide angepasst – laut Sender läuft „${event.title}“")
+            }
+        }
+    }
+
+    /** Sender oder Film, bei dem die Untertitel schon von selbst angingen oder von Hand gewählt wurden (je Wiedergabe einmal). */
+    private var autoSubtitlesFor: String? = null
+
+    /**
+     * Einstellung „Untertitel automatisch“: die Spur in der gewünschten Sprache einschalten. Gibt es keine, wird bei Filmen eine Datei
+     * geladen (mit Zugang für OpenSubtitles), sonst die vorhandene Spur übersetzt.
+     */
+    private fun autoSubtitles(playback: Playback) {
+        val user = store.user.value
+        val key = keyOf(playback)
+        if (!user.subtitlesAutoOn || playback is Playback.Live && !user.liveSubtitlesAuto || autoSubtitlesFor == key) return
+        if (player.subtitleTrack >= 0 || shownSubtitle != null || translating != null || subtitleBusy != null) {
+            autoSubtitlesFor = key
+            return
+        }
+        val language = if (playback is Playback.Live) user.liveLanguage else user.subtitleLanguage.ifBlank { "de" }
+        val track = player.subtitleIn(language)
+        if (track != null) {
+            autoSubtitlesFor = key
+            player.selectSubtitle(track)
+            de.ayutv.desktop.Log.info("Untertitel von selbst an: ${de.ayutv.desktop.data.languageName(language)}")
+            return
+        }
+        val vod = playback as? Playback.Vod
+        if (vod == null || vod.archive != null) {
+            // Bei Sendern kommt die Spur manchmal erst nach einer Weile, darum wird dort weiter gesucht.
+            if (translateTrack(language)) autoSubtitlesFor = key
+            return
+        }
+        autoSubtitlesFor = key
+        if (user.openSubtitles.isNotBlank() || player.translationSource(language) != null && user.subtitleTranslation != SubtitleTranslation.OFF) loadSubtitles(vod, language)
+    }
+
+    /** Untertitel von Hand gewählt: Von selbst ändert sich daran nichts mehr, bei Sendern gilt „Aus“ bzw. „An“ künftig für alle. */
+    private fun subtitlesByHand(on: Boolean) {
+        val playback = playing ?: return
+        autoSubtitlesFor = keyOf(playback)
+        if (playback is Playback.Live && store.user.value.let { it.subtitlesAutoOn && it.liveSubtitlesAuto != on }) {
+            store.updateUser { it.copy(liveSubtitlesAuto = on) }
+        }
+    }
+
+    /** Steht die Wiedergabe nur, weil das verlangte VPN fehlt? Dateien auf dem PC und Geräte im Heimnetz brauchen keines. */
+    private fun needsVpn(playback: Playback): Boolean {
+        val url = when (playback) {
+            is Playback.Live -> playback.channel.url
+            is Playback.Vod -> playback.url
+        }
+        return url.startsWith("http", ignoreCase = true) && AppProxy.hostOf(url)?.let { !AppProxy.isLocal(it) } == true && AppProxy.gateClosed
     }
 
     /** Ziel beim schnellen Umschalten (wird erst nach kurzer Pause gestartet). */
@@ -770,6 +1011,34 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         }
     }
 
+    /** Erinnerungen, die niemand von Hand setzt: Spiele gefolgter Vereine und Sendungen mit einem Stichwort. */
+    private suspend fun planReminders(now: Long) {
+        if (store.user.value.followedTeams.isNotEmpty()) runCatching { planTeamReminders(now) }.onFailure { de.ayutv.desktop.Log.warn("Vereins-Erinnerungen", it) }
+        if (store.user.value.alertKeywords.isNotEmpty()) runCatching { planKeywordReminders(now) }.onFailure { de.ayutv.desktop.Log.warn("Stichwort-Alarm", it) }
+    }
+
+    private suspend fun planKeywordReminders(now: Long) {
+        val words = store.user.value.alertKeywords
+        val found = withContext(Dispatchers.Default) { de.ayutv.desktop.data.KeywordAlarm.find(words, store.listedChannels(), store.guide.value, now) }
+        store.addReminders(found)
+    }
+
+    /** Einem Verein folgen: Was schon im TV-Guide steht, bekommt gleich seine Erinnerung. */
+    fun follow(team: String) {
+        if (!store.toggleTeam(team)) return
+        toast("Du folgst $team: vor jedem Spiel kommt eine Erinnerung")
+        scope.launch { runCatching { planTeamReminders(System.currentTimeMillis()) }.onFailure { de.ayutv.desktop.Log.warn("Vereins-Erinnerungen", it) } }
+    }
+
+    /** Stichwörter ändern; was dazu schon im TV-Guide steht, bekommt gleich seine Erinnerung. */
+    fun setAlertKeywords(words: Set<String>) {
+        store.updateUser { it.copy(alertKeywords = words) }
+        if (words.isEmpty()) return
+        scope.launch {
+            runCatching { planKeywordReminders(System.currentTimeMillis()) }.onFailure { de.ayutv.desktop.Log.warn("Stichwort-Alarm", it) }
+        }
+    }
+
     /** Spiele der gefolgten Vereine in den nächsten 7 Tagen als Erinnerungen eintragen (wie auf dem Fire TV). */
     private suspend fun planTeamReminders(now: Long) {
         val teams = store.user.value.followedTeams
@@ -780,11 +1049,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             val pairing = e.pairing ?: return@filter false
             e.programme.start > now && teams.any { de.ayutv.data.parse.Teams.plays(it, pairing, e.programme.title + " " + e.programme.subtitle.orEmpty()) }
         }.map { de.ayutv.desktop.data.Reminder(it.channel.key, it.channel.name, it.headline, it.programme.start, team = true) }
-        if (fresh.isEmpty()) return
-        store.updateUser { u ->
-            val known = u.reminders.map { it.channelKey to it.start }.toSet()
-            u.copy(reminders = u.reminders + fresh.filter { (it.channelKey to it.start) !in known })
-        }
+        store.addReminders(fresh)
     }
 
     /** Mit dem Fire TV abgleichen (Favoriten, Verlauf). */
@@ -797,8 +1062,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             }
             .onFailure {
                 de.ayutv.desktop.Log.warn("Abgleich mit dem Fire TV", it)
-                deviceSyncStatus = "Fehlgeschlagen: ${it.message}"
-                if (!quiet) toast("Abgleich fehlgeschlagen: ${it.message}")
+                deviceSyncStatus = "Fehlgeschlagen: ${de.ayutv.data.net.NetError.tell(it)}"
+                if (!quiet) toast("Abgleich fehlgeschlagen: ${de.ayutv.data.net.NetError.tell(it)}")
             }
     }
 
@@ -851,7 +1116,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             when (r.state) {
                 de.ayutv.desktop.data.Recording.PLANNED -> if (r.start - 60_000 <= now && now < r.stop) {
                     val channel = store.channel(r.channelKey)
-                    val ok = channel != null && recorder.start(r, channel.url, Sync.USER_AGENT)
+                    val ok = channel != null && recorder.start(r, sync.liveUrl(channel), sync.userAgent)
                     changes[r.id] = if (ok) de.ayutv.desktop.data.Recording.RUNNING else de.ayutv.desktop.data.Recording.FAILED
                     if (!ok) toast("Aufnahme „${r.title}“ ließ sich nicht starten" + if (recorder.full(java.io.File(r.file))) ": kein Platz auf dem Laufwerk" else "")
                 } else if (now >= r.stop) changes[r.id] = de.ayutv.desktop.data.Recording.FAILED
@@ -865,7 +1130,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                         // Nach einem Neustart von DnA-TV weiter aufnehmen, in dieselbe Datei (der Recorder hängt an). Eine
                         // zweite Datei stand nirgends in der Liste, und „fertig“ richtete sich nach der ersten.
                         val channel = store.channel(r.channelKey)
-                        if (channel != null && !recorder.start(r, channel.url, Sync.USER_AGENT) && toldFull.add(r.id)) {
+                        if (channel != null && !recorder.start(r, sync.liveUrl(channel), sync.userAgent) && toldFull.add(r.id)) {
                             toast("Aufnahme „${r.title}“ angehalten: kein Platz mehr auf dem Laufwerk")
                         }
                     }
@@ -972,6 +1237,12 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             channelCheck.save()
         }
         stopAligning()
+        stopTranslating()
+        // Modelle brauchen Arbeitsspeicher; beim nächsten Film sind sie in ein, zwei Sekunden wieder da.
+        scope.launch {
+            pcTranslator.release()
+            pcOcr.release()
+        }
         watchdog?.cancel()
         zapJob?.cancel()
         zapJob = null
@@ -1019,67 +1290,97 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     }
 
     /**
-     * Untertitel in der eingestellten Sprache suchen (OpenSubtitles, sonst DeepL), einblenden und ausrichten. Hat der Film eigene
-     * Untertitel, gleich an ihnen ([showAlignedToFilm]), sonst am Ton: Wie auf dem Fire TV werden die Sprechpausen des Films mit den
-     * Einblendungen verglichen; nach rund einer Minute Gespräch sitzt der Versatz (auch bei anderer Bildrate). Die Ausrichtung wird
-     * je Film gemerkt. [wanted]: die wievielte Datei der Suche, null = die vom letzten Mal, sonst die beste.
+     * Untertitel in [language] für den laufenden Film: eine fertige Datei (OpenSubtitles), sonst eine vollständige Spur des Films
+     * übersetzen, sonst die englische Datei. [wanted]: die wievielte Datei der Suche, null = die vom letzten Mal, sonst die beste.
      */
     fun loadSubtitles(vod: Playback.Vod, language: String = store.user.value.subtitleLanguage.ifBlank { "de" }, wanted: Int? = null) = scope.launch {
+        stopTranslating()
+        val missing = showSubtitleFile(vod, language, wanted, translateTo = null) ?: return@launch
+        if ((playing as? Playback.Vod)?.key != vod.key) return@launch
+        if (store.user.value.subtitleTranslation != SubtitleTranslation.OFF && wanted == null) {
+            // Die Zeiten der eigenen Spur stimmen immer. Zeigt sie nur einzelne Stellen, taugt sie nicht als Vorlage für den ganzen Film.
+            if (player.translationSource(language)?.forced == false && translateTrack(language)) return@launch
+            if (language != "en" && store.user.value.openSubtitles.isNotBlank() && showSubtitleFile(vod, "en", null, translateTo = language) == null) return@launch
+            if (translateTrack(language)) return@launch
+        }
+        toast(missing)
+    }
+
+    /**
+     * Datei in [language] suchen, einblenden und ausrichten; liefert, woran es fehlt (null = eingeblendet). Hat der Film eigene
+     * Untertitel, gleich an ihnen ([showAlignedToFilm]), sonst am Ton: Wie auf dem Fire TV werden die Sprechpausen des Films mit den
+     * Einblendungen verglichen; nach rund einer Minute Gespräch sitzt der Versatz (auch bei anderer Bildrate). Die Ausrichtung wird
+     * je Film gemerkt. [translateTo]: Die Datei ist nur die Vorlage, gezeigt wird ihre Übersetzung.
+     */
+    private suspend fun showSubtitleFile(vod: Playback.Vod, language: String, wanted: Int?, translateTo: String?): String? {
         val user = store.user.value
         val mark = user.subtitleTimings[vod.key]?.takeIf { it.language == null || it.language == language }
         var variant = wanted ?: mark?.variant ?: 0
         subtitleBusy = "Untertitel ${de.ayutv.desktop.data.languageName(language)} werden gesucht …"
-        suspend fun find(number: Int, deeplKey: String) = subtitles.find(
+        suspend fun find(number: Int) = subtitles.find(
             vod.key, vod.title, vod.url, language,
-            de.ayutv.desktop.player.Subtitles.Account(user.openSubtitlesKey, user.openSubtitlesUser, user.openSubtitlesPassword),
-            deeplKey, number,
+            de.ayutv.desktop.player.Subtitles.Account(user.openSubtitles, user.openSubtitlesUser, user.openSubtitlesPassword),
+            number,
         ) { subtitleBusy = it }
-        runCatching {
+        val found = try {
             try {
-                find(variant, user.deeplKey)
+                find(variant)
             } catch (e: java.io.IOException) {
                 // Die Datei vom letzten Mal gibt es nicht mehr: wieder die beste.
                 if (wanted != null || variant == 0) throw e
                 variant = 0
-                find(0, user.deeplKey)
+                find(0)
             }
-        }.onSuccess { found ->
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return de.ayutv.data.net.NetError.tell(e)
+        } finally {
             subtitleBusy = null
-            if ((playing as? Playback.Vod)?.key != vod.key) return@onSuccess
-            alignJob?.cancel()
-            subtitleVariant = variant
-            val text = withContext(Dispatchers.IO) { found.file.readSealed() }
-            // Weitere Dateien nur fertige: Eine zweite Übersetzung kostete noch einmal so viele Zeichen bei DeepL.
-            if (showAlignedToFilm(vod, language, variant, found, text) { find(it, deeplKey = "") }) return@onSuccess
-            if ((playing as? Playback.Vod)?.key != vod.key) return@onSuccess
-            val cues = SubtitleFiles.cues(text)
-            val texts = filmTexts(vod)
-            val few = withContext(Dispatchers.Default) { if (TrackAlign.fit(texts, cues.map { it.first }) == null) TrackAlign.sparse(texts, cues) else null }
-            val position = player.positionMs
-            val spotted = few?.let { withContext(Dispatchers.Default) { it.fit(position) } }
-            if ((playing as? Playback.Vod)?.key != vod.key) return@onSuccess
-            if (spotted != null) {
-                de.ayutv.desktop.Log.info("Untertitel $language: ${spotted.matched} von ${spotted.references} wenigen Einblendungen des Films haben eine Zeile, ${spotted.timing}")
-                showSubtitles(vod, language, found.file, text, spotted.timing)
-                rememberTiming(vod, spotted.timing, language)
-                subtitleSync = "An den wenigen Einblendungen des Films ausgerichtet"
-                toast("Untertitel eingeblendet (${found.source}) und am Film ausgerichtet.")
-                return@onSuccess
-            }
-            val known = mark?.takeIf { it.variant == variant }?.let { SubtitleTiming(it.ratio, it.offsetMs) }
-            if (known != null) {
-                showSubtitles(vod, language, found.file, text, known)
-                toast("Untertitel eingeblendet (${found.source}), wie beim letzten Mal ausgerichtet.")
-                subtitleSync = "Ausgerichtet (gemerkt)"
-                return@onSuccess
-            }
-            showFile(language, found.file, text)
-            toast("Untertitel eingeblendet (${found.source}). Sie richten sich gleich am Ton aus.")
-            align(vod, language, found.file, text, cues, few)
-        }.onFailure {
-            subtitleBusy = null
-            toast(it.message ?: "Keine Untertitel")
         }
+        if ((playing as? Playback.Vod)?.key != vod.key) return null
+        alignJob?.cancel()
+        subtitleVariant = variant
+        showFound(vod, language, found, variant, mark, translateTo) { find(it) }
+        return null
+    }
+
+    private suspend fun showFound(
+        vod: Playback.Vod, language: String, found: de.ayutv.desktop.player.Subtitles.Found, variant: Int, mark: TimingMark?, translateTo: String?,
+        another: suspend (Int) -> de.ayutv.desktop.player.Subtitles.Found,
+    ) {
+        val text = withContext(Dispatchers.IO) { found.file.readSealed() }
+        if ((playing as? Playback.Vod)?.key != vod.key) return
+        val what = if (translateTo == null) "Untertitel eingeblendet (${found.source})" else {
+            startTranslating(translateTo, language, de.ayutv.desktop.player.VideoPlayer.EXTERNAL)
+            "Übersetze die englischen Untertitel (${found.source})"
+        }
+        if (showAlignedToFilm(vod, language, variant, found, text, what, another)) return
+        if ((playing as? Playback.Vod)?.key != vod.key) return
+        val cues = SubtitleFiles.cues(text)
+        val texts = filmTexts(vod)
+        val few = withContext(Dispatchers.Default) { if (TrackAlign.fit(texts, cues.map { it.first }) == null) TrackAlign.sparse(texts, cues) else null }
+        val position = player.positionMs
+        val spotted = few?.let { withContext(Dispatchers.Default) { it.fit(position) } }
+        if ((playing as? Playback.Vod)?.key != vod.key) return
+        if (spotted != null) {
+            de.ayutv.desktop.Log.info("Untertitel $language: ${spotted.matched} von ${spotted.references} wenigen Einblendungen des Films haben eine Zeile, ${spotted.timing}")
+            showSubtitles(vod, language, found.file, text, spotted.timing)
+            rememberTiming(vod, spotted.timing, language)
+            subtitleSync = "An den wenigen Einblendungen des Films ausgerichtet"
+            toast("$what, am Film ausgerichtet.")
+            return
+        }
+        val known = mark?.takeIf { it.variant == variant }?.let { SubtitleTiming(it.ratio, it.offsetMs) }
+        if (known != null) {
+            showSubtitles(vod, language, found.file, text, known)
+            toast("$what, wie beim letzten Mal ausgerichtet.")
+            subtitleSync = "Ausgerichtet (gemerkt)"
+            return
+        }
+        showFile(language, found.file, text)
+        toast("$what. Sie richten sich gleich am Ton aus.")
+        align(vod, language, found.file, text, cues, few)
     }
 
     /**
@@ -1088,7 +1389,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
      * oder keine Datei passt).
      */
     private suspend fun showAlignedToFilm(
-        vod: Playback.Vod, language: String, first: Int, found: de.ayutv.desktop.player.Subtitles.Found, text: String,
+        vod: Playback.Vod, language: String, first: Int, found: de.ayutv.desktop.player.Subtitles.Found, text: String, what: String,
         another: suspend (Int) -> de.ayutv.desktop.player.Subtitles.Found,
     ): Boolean {
         val texts = filmTexts(vod)
@@ -1127,7 +1428,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         showFile(language, shown, aligned)
         chosen.fit.global?.let { rememberTiming(vod, it, language) }
         subtitleSync = "An den Untertiteln des Films ausgerichtet, passt zu ${chosen.fit.percent} %"
-        toast("Untertitel eingeblendet (${chosen.source}) und am Film ausgerichtet – passt zu ${chosen.fit.percent} %.")
+        toast("$what, am Film ausgerichtet – passt zu ${chosen.fit.percent} %.")
         return true
     }
 
@@ -1180,25 +1481,146 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     /** Schon geladene Sprache wieder einblenden. */
     fun showLoaded(language: String) = scope.launch {
         val file = loadedSubtitles[language] ?: return@launch
+        stopTranslating()
         showFile(language, file)
     }
 
     /** Untertitel aus (auch eine geladene Datei). */
     fun subtitlesOff() {
+        subtitlesByHand(on = false)
+        stopTranslating()
         player.selectSubtitle(-1)
         shownSubtitle = null
     }
 
     /** Spur des Films wählen (statt einer geladenen Datei). */
     fun selectSubtitleTrack(id: Int) {
+        subtitlesByHand(on = true)
+        stopTranslating()
         player.selectSubtitle(id)
         shownSubtitle = null
     }
 
+    // ---------------------------------------------------------------- Übersetzen beim Schauen
+
+    /** Sprache, in die gerade übersetzt wird (null = nein). */
+    var translating by mutableStateOf<String?>(null); private set
+    /** Was der Übersetzer gerade lädt oder warum es nicht geht (für Bild und Menü). */
+    var translationNote by mutableStateOf<String?>(null); private set
+    private var translateJob: Job? = null
+    val pcTranslator = PcTranslator(java.io.File(store.dir, "uebersetzer"), sync.http)
+    private val pcOcr = PcOcr(java.io.File(store.dir, "texterkennung"), sync.http)
+
+    private fun translator(purpose: DeepLUsage.Purpose): Translator? {
+        val user = store.user.value
+        return when (user.subtitleTranslation) {
+            SubtitleTranslation.OFF -> null
+            SubtitleTranslation.PC -> pcTranslator
+            SubtitleTranslation.AUTO -> if (user.deeplKey.isBlank()) pcTranslator else DeepLTranslator(sync.http, user.deeplKey.trim(), pcTranslator, deeplBase, purpose)
+        }
+    }
+
+    /** Nur für Tests: eigener Server statt deepl.com. */
+    internal var deeplBase: String? = null
+
+    /** Untertitel, die der Sender oder Film mitbringt, beim Schauen nach [language] übersetzen (Menü). */
+    fun translateSubtitles(language: String) {
+        subtitlesByHand(on = true)
+        if (!translateTrack(language)) toast("Keine Untertitel zum Übersetzen vorhanden")
+    }
+
+    /** Womit übersetzt würde bzw. wird („DeepL“, „auf dem PC“). */
+    val translatorName: String
+        get() = translationVia ?: store.user.value.let { if (it.subtitleTranslation == SubtitleTranslation.AUTO && it.deeplKey.isNotBlank()) "DeepL" else "auf dem PC" }
+
+    /** Sprache für den laufenden Film (Menü → Sprache wählen): seine Spur in dieser Sprache, sonst eine Datei oder eine Übersetzung. */
+    fun chooseLanguage(vod: Playback.Vod, language: String) {
+        subtitlesByHand(on = true)
+        val track = player.subtitleIn(language)
+        if (track != null) selectSubtitleTrack(track) else loadSubtitles(vod, language)
+    }
+
+    /** Untertitel-Sprache für alle Sender: Spur in dieser Sprache, sonst die Untertitel des Senders übersetzen. */
+    fun chooseLiveLanguage(language: String) {
+        store.updateUser { it.copy(liveSubtitleLanguage = language, liveSubtitlesAuto = true) }
+        subtitlesByHand(on = true)
+        val label = Languages.label(language)
+        val track = player.subtitleIn(language)
+        when {
+            track != null -> { selectSubtitleTrack(track); toast("Untertitel: $label (für alle Sender)") }
+            store.user.value.subtitleTranslation == SubtitleTranslation.OFF -> toast("Kein Untertitel in $label – Übersetzung ist in den Einstellungen aus")
+            translateTrack(language) -> toast("Übersetze live in $label ($translatorName) – gilt für alle Sender")
+            else -> toast("Dieser Sender schickt gerade keine Untertitel. $label gilt für alle Sender, sobald einer welche schickt")
+        }
+    }
+
+    /** Übersetzung beenden: Die Vorlage (Spur oder Datei) bleibt zu sehen. */
+    fun endTranslation() {
+        subtitlesByHand(on = true)
+        stopTranslating()
+    }
+
+    /** false: Es gibt keine Spur zum Übersetzen, oder das Übersetzen ist ausgeschaltet. */
+    private fun translateTrack(language: String): Boolean {
+        val track = player.translationSource(language) ?: return false
+        if (store.user.value.subtitleTranslation == SubtitleTranslation.OFF) return false
+        stopAligning()
+        player.selectSubtitle(track.id)
+        shownSubtitle = null
+        return startTranslating(language, Languages.normalize(track.language), track.id)
+    }
+
+    /** [trackId]: Spur oder geladene Datei ([de.ayutv.desktop.player.VideoPlayer.EXTERNAL]), die als Vorlage dient. */
+    private fun startTranslating(language: String, source: String?, trackId: Int): Boolean {
+        stopTranslating()
+        val playback = playing ?: return false
+        val vod = playback.film
+        val translator = translator(if (vod == null) DeepLUsage.Purpose.LIVE else DeepLUsage.Purpose.FILM) ?: return false
+        val memory = vod?.let { FilmMemory(java.io.File(store.dir, "subtitles"), it.key, it.series?.key ?: it.key, language) }
+        val translation = LiveTranslation(
+            target = Languages.normalize(language) ?: language, source = source, translator = translator,
+            recognize = pcOcr::recognize,
+            cues = { from, max -> player.cues(trackId, from, max) },
+            positionMs = { player.subtitlePositionMs },
+            memory = memory,
+            onSameLanguage = {
+                // Spur ohne Angabe, erst an den Zeilen erkannt: Sie ist schon in der gewünschten Sprache.
+                scope.launch { if (translating == language) stopTranslating() }
+            },
+            onFailed = { reason ->
+                scope.launch {
+                    if (translating != language) return@launch
+                    stopTranslating()
+                    toast("Übersetzen geht gerade nicht: $reason")
+                }
+            },
+        )
+        val progress: (String?) -> Unit = { text -> scope.launch { if (translating == language) translationNote = text } }
+        pcTranslator.onProgress = progress
+        pcOcr.onProgress = progress
+        player.translation = translation
+        translating = language
+        de.ayutv.desktop.Log.info("Übersetze Untertitel (${source ?: "Sprache unbekannt"}) nach $language, ${translation.via}")
+        translateJob = scope.launch(Dispatchers.Default) { translation.run() }
+        return true
+    }
+
+    private fun stopTranslating() {
+        translateJob?.cancel()
+        translateJob = null
+        player.translation = null
+        translating = null
+        translationNote = null
+    }
+
+    /** Womit gerade übersetzt wird („DeepL“, „auf dem PC“), null = es wird nicht übersetzt. */
+    val translationVia: String? get() = if (translating == null) null else player.translation?.via
+
     /** Die geladene Datei passt nicht: nächstbeste Datei derselben Sprache. */
     fun otherSubtitleFile(vod: Playback.Vod) {
         val language = shownSubtitle ?: return
-        loadSubtitles(vod, language, subtitleVariant + 1)
+        val target = translating
+        scope.launch { showSubtitleFile(vod, language, subtitleVariant + 1, translateTo = target)?.let(::toast) }
     }
 
     private suspend fun showSubtitles(vod: Playback.Vod, language: String, file: java.io.File, text: String, timing: SubtitleTiming) {
@@ -1222,7 +1644,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             if (!player.tapAudio) {
                 player.tapAudio = true
                 val position = player.positionMs
-                player.play(vod.url, Sync.USER_AGENT, position, live = false)
+                player.play(vod.url, sync.userAgent, position, live = false)
                 delay(1_500)
                 showFile(language, file, text)
             }
@@ -1281,11 +1703,18 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         return false
     }
 
+    /** Esc: schließt erst, was offen ist (Menü, Unterseite), führt dann aus dem Vollbild und sonst zurück wie die Zurück-Taste. */
+    fun escape(): Boolean {
+        for (i in backStack.indices.reversed()) if (backStack[i]()) return true
+        window?.takeIf { it.escapeLeaves }?.let { it.leave(); return true }
+        return backToHome()
+    }
+
     internal fun pushBack(handler: () -> Boolean) = backStack.add(handler)
     internal fun popBack(handler: () -> Boolean) = backStack.remove(handler)
 
     fun syncNow() = scope.launch {
-        val problems = runCatching { sync.syncAll() }.getOrElse { listOf(it.message ?: "Fehler") }
+        val problems = runCatching { sync.syncAll() }.getOrElse { listOf(de.ayutv.data.net.NetError.tell(it)) }
         problems.firstOrNull()?.let { toast("Laden fehlgeschlagen: $it") }
         applyProxy()
     }
@@ -1300,6 +1729,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         const val STALL_MS = 12_000L
         const val HEALTHY_MS = 30_000L
         const val MAX_RETRIES = 3
+        /** So lange läuft ein Sender, bevor der TV-Guide mit ihm verglichen wird. */
+        const val GUIDE_CHECK_DELAY_MS = 12_000L
         const val ZAP_BURST_MS = 700L
         const val ZAP_SETTLE_MS = 450L
         const val REMINDER_AHEAD_MS = 60_000L
@@ -1315,6 +1746,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
 
     fun close() {
         savePosition()
+        de.ayutv.desktop.player.KeepAwake.set(de.ayutv.desktop.player.KeepAwake.Need.NOTHING)
+        stopTranslating()
         de.ayutv.desktop.player.DisplayRate.restore()
         watchdog?.cancel()
         remote.stop()
