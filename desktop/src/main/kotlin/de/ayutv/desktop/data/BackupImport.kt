@@ -134,6 +134,8 @@ class BackupImport(private val store: Store) {
         fun <T : Enum<T>> choice(key: String, values: List<T>): T? = setting(key)?.let { name -> values.firstOrNull { it.name == name } }
         val keywords = settings.firstNotNullOfOrNull { it["alert_keywords"] as? JsonArray }.orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull }
 
+        val teams = settings.firstNotNullOfOrNull { it["followed_teams"] as? JsonArray }.orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull }
+
         // TV-Guide-Quelle: auf dem Fire TV drei Schalter, hier eine Auswahl.
         fun on(key: String) = setting(key) == "true"
         val guide = when {
@@ -164,6 +166,7 @@ class BackupImport(private val store: Store) {
                 port2 = setting("proxy2_port")?.toIntOrNull() ?: 0,
                 user2 = setting("proxy2_user").orEmpty(),
                 password2 = setting("proxy2_password") ?: before.password2.takeIf { before.host2 == setting("proxy2_host") }.orEmpty(),
+                scope = setting("proxy_scope")?.takeIf { it == "ALL" || it == "SELECTED" }.orEmpty(),
             )
         }
 
@@ -200,6 +203,16 @@ class BackupImport(private val store: Store) {
                 },
                 subtitlesAutoOn = setting("subtitles_auto_on")?.toBooleanStrictOrNull() ?: u.subtitlesAutoOn,
                 liveSubtitlesAuto = setting("live_subtitles_auto")?.toBooleanStrictOrNull() ?: u.liveSubtitlesAuto,
+                liveSubtitleLanguage = setting("live_subtitle_language") ?: u.liveSubtitleLanguage,
+                onlineSubtitles = setting("opensubtitles_on")?.toBooleanStrictOrNull() ?: u.onlineSubtitles,
+                subtitleSize = choice("subtitle_size", SubtitleSize.entries) ?: u.subtitleSize,
+                subtitleColor = choice("subtitle_color", SubtitleColor.entries) ?: u.subtitleColor,
+                subtitleBackground = choice("subtitle_background", SubtitleBackground.entries) ?: u.subtitleBackground,
+                subtitlePosition = choice("subtitle_position", SubtitlePosition.entries) ?: u.subtitlePosition,
+                epgShiftHours = setting("epg_shift_hours")?.toIntOrNull()?.coerceIn(-12, 12) ?: u.epgShiftHours,
+                mergeVariants = setting("merge_variants")?.toBooleanStrictOrNull() ?: u.mergeVariants,
+                autoNextEpisode = setting("auto_next_episode")?.toBooleanStrictOrNull() ?: u.autoNextEpisode,
+                followedTeams = u.followedTeams + teams,
             )
         }
         return Result(ids.size, added, groups, missing)

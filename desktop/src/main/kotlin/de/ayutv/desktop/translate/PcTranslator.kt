@@ -87,6 +87,8 @@ class PcTranslator(private val dir: File, private val http: OkHttpClient) : Tran
         val folder = File(dir, pair)
         clean(folder)
         if (!installed(folder)) download(pair, folder)
+        // Gebraucht: Beim Aufräumen fliegen nur Modelle, die lange niemand benutzt hat.
+        de.ayutv.desktop.data.StorageCleaner.touch(folder)
         while (loaded.size >= 2) loaded.remove(loaded.keys.first())?.close()
         val started = System.nanoTime()
         val model = try {

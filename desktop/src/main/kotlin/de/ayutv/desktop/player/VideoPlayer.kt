@@ -420,6 +420,7 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
     fun reconfigure(extra: List<String>): Boolean {
         engine?.compressor = "compressor" in extra
         engine?.normalize = "normvol" in extra
+        engine?.smoothHalfFrames = "halfframes" !in extra
         return false
     }
 

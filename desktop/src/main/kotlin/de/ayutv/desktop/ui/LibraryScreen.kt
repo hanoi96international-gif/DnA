@@ -2,7 +2,9 @@ package de.ayutv.desktop.ui
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -127,22 +129,11 @@ data class Poster(val key: String, val title: String, val image: String?, val ra
 fun PosterGrid(items: List<Poster>, animateKey: Any? = null, onOpen: (String) -> Unit) {
     if (items.isEmpty()) return Empty("Hier ist nichts.")
     // Andere Kategorie: Die Poster gleiten kurz an ihren Platz.
-    LazyVerticalGrid(GridCells.Adaptive(160.dp), Modifier.fillMaxSize().appear(animateKey, 32.dp, 220)) {
-        items(items, key = { it.key }) { p ->
-            Selectable({ onOpen(p.key) }, Modifier.padding(4.dp)) {
-                Column(Modifier.fillMaxWidth()) {
-                    val image = rememberImage(p.image)
-                    Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(6.dp)).background(Palette.raised), contentAlignment = Alignment.Center) {
-                        if (image != null) Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                        else Label(p.title, Type.small, Modifier.padding(8.dp), maxLines = 4)
-                    }
-                    p.progress?.let { Spacer(Modifier.height(4.dp)); Progress(it) }
-                    Spacer(Modifier.height(4.dp))
-                    Label(p.title, Type.body, maxLines = 2)
-                    p.rating?.let { Label("★ $it", Type.small) }
-                }
-            }
-        }
+    LazyVerticalGrid(
+        GridCells.Adaptive(150.dp), Modifier.fillMaxSize().appear(animateKey, 32.dp, 220),
+        contentPadding = PaddingValues(14.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        items(items, key = { it.key }) { p -> PosterCard(p.title, p.image, { onOpen(p.key) }, Modifier.fillMaxWidth(), p.progress, p.rating?.let { "★ $it" }) }
     }
 }
 

@@ -99,6 +99,8 @@ class DesktopEngine(
     @Volatile var equalizer: FloatArray? = null
     /** Nachtmodus/Dialoge: Dynamik zusammendrücken. */
     @Volatile var compressor = false
+    /** Halbbilder in volle Bildrate umrechnen (aus: 25 Bilder mit Kämmen, so wie sie kommen). */
+    @Volatile var smoothHalfFrames = true
     /** Lautstärke angleichen (langsame Regelung). */
     @Volatile var normalize = false
 
@@ -643,7 +645,7 @@ class DesktopEngine(
             }
             val interlaced = (f.flags() and 8) != 0 // AV_FRAME_FLAG_INTERLACED
             // Halbbilder: yadif mit voller Bildrate (50 statt 25 Bilder bei 1080i). Geht das nicht, lieber mit Kämmen als gar kein Bild.
-            deinterlacing = interlaced && deinterlace(f)
+            deinterlacing = interlaced && smoothHalfFrames && deinterlace(f)
             if (deinterlacing) {
                 while (av_buffersink_get_frame(sink, filtered) >= 0) {
                     out += toFrame(filtered)

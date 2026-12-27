@@ -1,14 +1,17 @@
 package de.ayutv.desktop.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -17,6 +20,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,29 +30,38 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 /** Eintrag in einem Auswahlmenü. */
 data class MenuItem(val label: String, val action: () -> Unit)
 
-/** Abgedunkelte Fläche mit Kasten in der Mitte; Klick daneben oder Esc schließt. */
+/** Abgedunkelte Fläche mit Kasten in der Mitte (Aussehen wie auf dem Fire TV); Klick daneben oder Esc schließt. */
 @Composable
-fun Overlay(app: AppState, onDismiss: () -> Unit, width: Int = 420, content: @Composable () -> Unit) {
+fun Overlay(app: AppState, onDismiss: () -> Unit, width: Int = 520, content: @Composable () -> Unit) {
     BackHandler(app) { onDismiss() }
+    val page = LocalFocusMemory.current
+    val own = remember { FocusMemory() }
+    DisposableEffect(page, own) {
+        page.opened(own)
+        onDispose { page.closed(own) }
+    }
     // Weich einblenden: Hintergrund dunkelt ab, der Kasten wächst leicht heran (nur Grafikkarte, kein neues Layout).
     val appear = remember { androidx.compose.animation.core.Animatable(0f) }
     androidx.compose.runtime.LaunchedEffect(Unit) { appear.animateTo(1f, androidx.compose.animation.core.tween(180)) }
     Box(
         Modifier.fillMaxSize()
             .graphicsLayer { alpha = appear.value }
-            .background(Color(0xB3000000))
-            .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
+            .background(Color(0x99000000))
+            .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
+            .padding(vertical = 24.dp),
         contentAlignment = Alignment.Center,
     ) {
         Box(
-            Modifier.width(width.dp).heightIn(max = 620.dp)
+            Modifier.width(width.dp).heightIn(max = 760.dp)
                 .graphicsLayer {
                     val s = 0.94f + 0.06f * appear.value
                     scaleX = s
@@ -55,10 +69,9 @@ fun Overlay(app: AppState, onDismiss: () -> Unit, width: Int = 420, content: @Co
                     translationY = (1f - appear.value) * 24f
                 }
                 .clickable(remember { MutableInteractionSource() }, indication = null) {}
-                .background(Palette.surface, RoundedCornerShape(16.dp))
-                .border(1.dp, Palette.raised, RoundedCornerShape(16.dp))
-                .padding(18.dp),
-        ) { content() }
+                .background(Palette.raised, RoundedCornerShape(14.dp))
+                .padding(24.dp),
+        ) { CompositionLocalProvider(LocalFocusMemory provides own, content) }
     }
 }
 
@@ -70,24 +83,39 @@ fun Overlay(app: AppState, onDismiss: () -> Unit, width: Int = 420, content: @Co
 fun MenuDialog(app: AppState, title: String, items: List<MenuItem>, onDismiss: () -> Unit) {
     Overlay(app, onDismiss) {
         Column {
-            Label(title, Type.heading, Modifier.padding(start = 12.dp, bottom = 10.dp), maxLines = 2)
+            Label(title, Type.heading, Modifier.padding(bottom = 12.dp), maxLines = 2)
             val first = remember { FocusRequester() }
             val opened = remember { System.currentTimeMillis() }
-            LazyColumn {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 itemsIndexed(items) { index, item ->
-                    ListRow(
-                        item.label,
-                        onClick = {
-                            if (System.currentTimeMillis() - opened < 250) return@ListRow
-                            onDismiss()
-                            item.action()
-                        },
-                        focusRequester = if (index == 0) first else null,
-                    )
+                    MenuRow(item.label, focusRequester = if (index == 0) first else null) {
+                        if (System.currentTimeMillis() - opened < 250) return@MenuRow
+                        onDismiss()
+                        item.action()
+                    }
                 }
             }
             FocusOnShow(first)
         }
+    }
+}
+
+/** Zeile in einem Kasten ([MenuDialog], Profilwahl): dunkle Fläche, ausgewählt in der Akzentfarbe. */
+@Composable
+fun MenuRow(label: String, selected: Boolean = false, focusRequester: FocusRequester? = null, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val hovered by interaction.collectIsHoveredAsState()
+    Row(
+        Modifier.fillMaxWidth()
+            .let { if (focusRequester != null) it.focusRequester(focusRequester) else it }
+            .background(if (focused) Palette.accentSoft else if (hovered) Palette.accentSoft.copy(alpha = 0.35f) else Palette.surface, RoundedCornerShape(8.dp))
+            .pressable(interaction, onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Label(label, Type.body.copy(fontSize = 16.sp), Modifier.weight(1f))
+        if (selected) Label("✓", Type.body.copy(color = if (focused) Color.White else Palette.accent))
     }
 }
 
@@ -122,14 +150,14 @@ fun NameDialog(app: AppState, title: String, initial: String = "", onDone: (Stri
 @Composable
 fun ReminderDialog(app: AppState, reminder: de.ayutv.desktop.data.Reminder) {
     val first = remember { FocusRequester() }
-    Overlay(app, { app.dueReminder = null }, width = 520) {
+    Overlay(app, { app.dueReminder = null }) {
         Column {
             Label("⏰ " + if (reminder.start > System.currentTimeMillis()) "Gleich um ${clock(reminder.start)}" else "Läuft seit ${clock(reminder.start)}", Type.small, color = Palette.accent)
             Label(reminder.title, Type.heading, maxLines = 3)
             Label("auf ${reminder.channelName}", Type.body)
             Spacer(Modifier.height(14.dp))
             Row {
-                TextButton("▶ Umschalten", { app.acceptReminder(reminder) }, primary = true, focusRequester = first)
+                TextButton("Umschalten", { app.acceptReminder(reminder) }, primary = true, focusRequester = first)
                 Spacer(Modifier.width(8.dp))
                 TextButton("Später", { app.dueReminder = null })
             }
@@ -145,26 +173,21 @@ fun ProfileDialog(app: AppState, onDismiss: () -> Unit) {
     val current by app.store.profile.collectAsState()
     var dialog by remember { mutableStateOf<(@Composable () -> Unit)?>(null) }
     val first = remember { FocusRequester() }
-    Overlay(app, onDismiss, width = 480) {
+    Overlay(app, onDismiss) {
         Column {
             Label("Wer schaut?", Type.heading)
             Spacer(Modifier.height(10.dp))
-            LazyColumn {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 itemsIndexed(profiles) { index, p ->
-                    ListRow(
-                        "👤  ${p.name}" + if (p.pin.isNotEmpty()) "  🔒" else "",
-                        onClick = {
-                            if (p.pin.isEmpty() || p.id == current) app.switchProfile(p.id)
-                            else dialog = { PinDialog(app, "PIN für „${p.name}“", { pin -> app.switchProfile(p.id, pin) }, { dialog = null }) }
-                        },
-                        selected = p.id == current,
-                        focusRequester = if (index == 0) first else null,
-                    )
+                    MenuRow("👤  ${p.name}" + if (p.pin.isNotEmpty()) "  🔒" else "", p.id == current, if (index == 0) first else null) {
+                        if (p.pin.isEmpty() || p.id == current) app.switchProfile(p.id)
+                        else dialog = { PinDialog(app, "PIN für „${p.name}“", { pin -> app.switchProfile(p.id, pin) }, { dialog = null }) }
+                    }
                 }
                 item {
-                    ListRow("＋  Neues Profil", onClick = {
+                    MenuRow("＋  Neues Profil") {
                         dialog = { NameDialog(app, "Neues Profil", onDone = { name -> app.store.createProfile(name) }, onDismiss = { dialog = null }) }
-                    })
+                    }
                 }
             }
         }

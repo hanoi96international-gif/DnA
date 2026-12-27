@@ -130,6 +130,20 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
         return Store.Content(channels, movies) to header.epgUrls.joinToString(",").ifEmpty { null }
     }
 
+    /** Xtream-Zugang vor dem Speichern prüfen: null = angenommen, sonst was nicht stimmt. */
+    suspend fun verify(playlist: Playlist): String? = withContext(Dispatchers.IO) {
+        try {
+            val account = account(playlist)
+            when {
+                account == null -> "Anmeldung fehlgeschlagen. Bitte Benutzername und Passwort prüfen."
+                account.status != null && !account.status.equals("Active", ignoreCase = true) -> "Konto ist nicht aktiv (Status: ${account.status})."
+                else -> null
+            }
+        } catch (e: Exception) {
+            "Server nicht erreichbar: ${de.ayutv.data.Redaction.apply(e.message.orEmpty())}"
+        }
+    }
+
     private fun importXtream(playlist: Playlist): Pair<Store.Content, String?> {
         val api = Xtream(playlist)
         val liveGroups = api.get(api.action("get_live_categories"), XtreamParsing::categories)

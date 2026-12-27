@@ -64,6 +64,16 @@ enum class SubtitleTranslation(override val label: String) : Choice {
     OFF("Aus"),
 }
 
+/** Rand, den Fernseher (Overscan) oder Beamer abschneiden: So weit rückt alles nach innen. */
+@Serializable
+enum class ScreenMargin(override val label: String, val fraction: Float) : Choice {
+    NONE("Aus", 0f),
+    SMALL("2,5 %", 0.025f),
+    MEDIUM("5 %", 0.05f),
+    LARGE("7,5 %", 0.075f),
+    XLARGE("10 %", 0.1f),
+}
+
 /** Woher der TV-Guide kommt (wie auf dem Fire TV). „Eigener“ = freies EPG für Deutschland, Österreich und die Schweiz. */
 @Serializable
 enum class GuideSource(override val label: String) : Choice {

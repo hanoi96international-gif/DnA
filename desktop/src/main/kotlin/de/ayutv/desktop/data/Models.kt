@@ -106,7 +106,20 @@ data class ProxySettings(
     val password2: String = "",
     /** Auch OpenSubtitles und DeepL über den Proxy (bei „Alle Verbindungen“). */
     val subtitles: Boolean = true,
-)
+    /** „Gilt für“ (ALL oder SELECTED), auch solange der Proxy aus ist; leer = wie [mode], sonst alle Verbindungen. */
+    val scope: String = "",
+) {
+    /** Nächste Wahl wie auf dem Fire TV: Aus → Nur Proxy 1 → Nur Proxy 2 → Proxy 1 + Proxy 2 → Aus. */
+    fun nextChoice(): ProxySettings = when {
+        mode == "OFF" -> copy(mode = scope.ifEmpty { "ALL" }, route = "FIRST")
+        route == "FIRST" -> copy(route = "SECOND")
+        route == "SECOND" -> copy(route = "CHAIN")
+        else -> copy(mode = "OFF", scope = mode)
+    }
+
+    /** „Gilt für“ umschalten: alle Verbindungen ↔ nur ausgewählte Playlists. */
+    fun nextScope(): ProxySettings = (if (mode == "SELECTED") "ALL" else "SELECTED").let { copy(mode = it, scope = it) }
+}
 
 /** Ausrichtung der Untertitel eines Films: gilt für die Datei Nr. [variant] in [language] (null = vor 0.74.8 gemerkt, unbekannt). */
 @Serializable
@@ -176,6 +189,8 @@ data class UserData(
     val subtitlesAutoOn: Boolean = false,
     /** Dasselbe bei Sendern (Videotext, DVB), nur zusammen mit [subtitlesAutoOn]. „Aus“ im Untertitel-Menü eines Senders schaltet es ab. */
     val liveSubtitlesAuto: Boolean = true,
+    /** Untertitel-Sprache bei Sendern (leer = wie bei Filmen). */
+    val liveSubtitleLanguage: String = "",
     /** Handy als Fernbedienung eingeschaltet, und die PIN in der Adresse. */
     val phoneRemote: Boolean = false,
     /** Proxy wie in der Fire-TV-App (aus der Sicherung übernehmbar). */
@@ -286,12 +301,43 @@ data class UserData(
     val normalizeVolume: Boolean = false,
     /** Ton später (+) oder früher (−), z. B. für eine Soundbar mit Verzögerung. */
     val audioDelayMs: Long = 0,
+    /** Dazu je Sender bzw. Film ([de.ayutv.desktop.ui.keyOf]), im Player-Menü unter „Klang“. */
+    val sourceSync: Map<String, Long> = emptyMap(),
     /** Aussehen der Untertitel. */
     val subtitleSize: SubtitleSize = SubtitleSize.NORMAL,
     val subtitleColor: SubtitleColor = SubtitleColor.WHITE,
     val subtitleBackground: SubtitleBackground = SubtitleBackground.OUTLINE,
     val subtitlePosition: SubtitlePosition = SubtitlePosition.NORMAL,
+    /** Halbbilder (1080i) in 50 Bilder je Sekunde umrechnen. */
+    val deinterlace: Boolean = true,
+    /** Serien: am Ende startet die nächste Folge von selbst. */
+    val autoNextEpisode: Boolean = true,
+    /** TV-Guide als eigener Bereich im Menü. */
+    val showGuide: Boolean = true,
+    /** Sender-Check in der Ruhezeit ([de.ayutv.desktop.player.ChannelCheck]). */
+    val channelCheck: Boolean = true,
+    /** Untertitel bei OpenSubtitles suchen (mit [openSubtitlesKey]). */
+    val onlineSubtitles: Boolean = true,
+    /** Menüs ohne Lichtflecken und Verlauf, nur in der Grundfarbe des Designs. */
+    val calmBackground: Boolean = false,
+    /** Ohne Überblendungen zwischen den Bereichen. */
+    val smoothUi: Boolean = false,
+    /** Nach 3 Minuten ohne Bedienung im Menü: große Uhr und Poster. */
+    val ambient: Boolean = true,
+    /** Menüs und Bild um diesen Anteil nach innen (Fernseher, Beamer). */
+    val screenMargin: ScreenMargin = ScreenMargin.NONE,
+    /** Videos starten im Vollbild; danach ist das Fenster wieder wie vorher. */
+    val playFullscreen: Boolean = false,
+    /** Fenster zuletzt: Lage und Größe in Punkten der Oberfläche, maximiert ([de.ayutv.desktop.WindowControl]). */
+    val windowBounds: List<Int> = emptyList(),
+    val windowMaximized: Boolean = false,
 )
+
+/** OpenSubtitles-Schlüssel, solange „Untertitel aus dem Internet“ an ist. */
+val UserData.openSubtitles: String get() = if (onlineSubtitles) openSubtitlesKey else ""
+
+/** Untertitel-Sprache bei Sendern. */
+val UserData.liveLanguage: String get() = liveSubtitleLanguage.ifBlank { subtitleLanguage.ifBlank { "de" } }
 
 /** Nummer eines Senders: eigene Nummer, sonst die der Playlist, sonst die Position in der Liste ([fallback]). */
 fun UserData.numberOf(channel: Channel, fallback: Int): Int =

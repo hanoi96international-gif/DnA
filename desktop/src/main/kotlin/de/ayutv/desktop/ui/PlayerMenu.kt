@@ -1,180 +1,77 @@
 package de.ayutv.desktop.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.draw.clip
-import de.ayutv.desktop.data.Choice
-import de.ayutv.desktop.data.SubtitleBackground
-import de.ayutv.desktop.data.SubtitleColor
-import de.ayutv.desktop.data.SubtitlePosition
-import de.ayutv.desktop.data.SubtitleSize
-import de.ayutv.desktop.data.display
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import de.ayutv.data.Languages
 import de.ayutv.desktop.data.AudioMode
-import de.ayutv.desktop.data.LANGUAGES
+import de.ayutv.desktop.data.Choice
 import de.ayutv.desktop.data.PictureFit
-import de.ayutv.desktop.data.languageName
-import de.ayutv.desktop.data.next
+import de.ayutv.desktop.data.SubtitleBackground
+import de.ayutv.desktop.data.SubtitleColor
+import de.ayutv.desktop.data.SubtitlePosition
+import de.ayutv.desktop.data.SubtitleSize
+import de.ayutv.desktop.data.SubtitleTranslation
+import de.ayutv.desktop.data.liveLanguage
+import de.ayutv.desktop.data.openSubtitles
 import de.ayutv.desktop.player.DisplayRate
-import kotlinx.coroutines.delay
 import java.util.Locale
 
-private val MenuSecondary = Color(0xFF9AA7B4)
 private val MenuGood = Color(0xFF7FD69B)
-/** Hintergrund der Menüs rechts: zum Bild hin leicht durchscheinend. */
-private val PanelBrush = androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xE6090A0D), Color(0xF7090A0D)))
+
+/** Schritt des Ton-Bild-Abgleichs im Menü (ms), wie auf dem Fire TV. */
+private const val SYNC_STEP_MS = 20L
 
 /** Verschiebung als Text: „+1,5 s“. */
 fun shiftLabel(ms: Long): String = "%+.1f s".format(Locale.GERMAN, ms / 1000.0)
 
-fun delayLabel(ms: Long): String = if (ms == 0L) "keiner" else "%+.2f s".format(Locale.GERMAN, ms / 1000.0)
-
-@Composable
-private fun MenuHeader(text: String) {
-    // Kleine Versalien mit Sperrung: ruhige, edle Gliederung (wie auf dem Fire TV).
-    Label(text.uppercase(), Type.small.copy(color = MenuSecondary, fontWeight = FontWeight.Bold, fontSize = 11.5.sp, letterSpacing = 1.6.sp),
-        Modifier.padding(start = 14.dp, top = 18.dp, bottom = 6.dp))
-}
-
-@Composable
-private fun MenuHint(text: String) {
-    Label(text, Type.small.copy(color = MenuSecondary), Modifier.padding(horizontal = 12.dp, vertical = 6.dp), maxLines = 5)
-}
-
-/** Zeile im Menü: Auswahlpunkt (eins von mehreren) bzw. Kästchen (an/aus), gezeichnet wie auf dem Fire TV. */
-@Composable
-private fun OptionRow(label: String, selected: Boolean, focusRequester: FocusRequester? = null, check: Boolean = false, onClick: () -> Unit) {
-    Selectable(onClick, Modifier.fillMaxWidth(), focusRequester = focusRequester, shape = RoundedCornerShape(10.dp)) {
-        Indicator(selected, check)
-        Spacer(Modifier.width(14.dp))
-        Label(label, Type.body.copy(color = Color.White, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal), maxLines = 2)
-    }
-}
-
-@Composable
-private fun Indicator(selected: Boolean, check: Boolean) {
-    val shape = if (check) RoundedCornerShape(4.dp) else CircleShape
-    Box(
-        Modifier.size(18.dp).clip(shape)
-            .background(if (selected) Palette.accent else Color.Transparent)
-            .border(2.dp, if (selected) Palette.accent else MenuSecondary, shape),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (selected) {
-            if (check) Label("✓", Type.small.copy(color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp))
-            else Box(Modifier.size(7.dp).clip(CircleShape).background(Color.White))
-        }
-    }
-}
-
-/** Einmalige Aktion (Favorit, Aufnahme, Datei laden …): Symbol statt Auswahlpunkt. */
-@Composable
-private fun ActionRow(icon: String, label: String, focusRequester: FocusRequester? = null, onClick: () -> Unit) {
-    Selectable(onClick, Modifier.fillMaxWidth(), focusRequester = focusRequester, shape = RoundedCornerShape(10.dp)) {
-        Box(Modifier.width(36.dp), contentAlignment = Alignment.Center) { Label(icon, Type.body.copy(color = Palette.accent, fontSize = 17.sp)) }
-        Spacer(Modifier.width(14.dp))
-        Label(label, Type.body.copy(color = Color.White), maxLines = 2)
-    }
-}
-
-/** Zeile der Übersicht: Symbol, Name, aktueller Wert, Pfeil zur Unterseite. */
-@Composable
-private fun PageRow(section: MenuSection, value: String, focusRequester: FocusRequester, onClick: () -> Unit) {
-    Selectable(onClick, Modifier.fillMaxWidth(), focusRequester = focusRequester, shape = RoundedCornerShape(10.dp)) {
-        Box(Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(Palette.accent.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
-            Label(section.icon, Type.body.copy(color = Palette.accent, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold))
-        }
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Label(section.title, Type.body.copy(color = Color.White, fontWeight = FontWeight.Bold))
-            Label(value, Type.small.copy(color = MenuSecondary))
-        }
-        Label("›", Type.body.copy(color = MenuSecondary, fontSize = 24.sp))
-    }
-}
-
-@Composable
-private fun MenuTitle(text: String, back: (() -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth().padding(start = 28.dp, end = 20.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (back != null) {
-            Label("‹", Type.body.copy(color = Palette.accent, fontSize = 26.sp, fontWeight = FontWeight.Bold),
-                Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = back).padding(end = 10.dp))
-        }
-        Label(text, Type.body.copy(color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.3).sp))
-    }
-    // Hauchfeine Linie unter der Überschrift.
-    Box(Modifier.padding(start = 28.dp, end = 28.dp, bottom = 10.dp).fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.07f)))
-}
-
-@Composable
-private fun FocusOnOpen(requester: FocusRequester) {
-    LaunchedEffect(requester) {
-        repeat(20) {
-            if (requester.focusNow()) return@LaunchedEffect
-            delay(16)
-        }
-    }
-}
-
 /** Unterseiten des Player-Menüs. */
-enum class MenuSection(val title: String, val icon: String) {
-    SUBTITLES("Untertitel", "CC"),
-    LOOK("Untertitel-Aussehen", "Aa"),
-    AUDIO("Ton", "♪"),
-    SOUND("Klang", "∿"),
-    PICTURE("Bild", "▣"),
-    SLEEP("Schlaf-Timer", "☾"),
+enum class MenuSection(val title: String) {
+    SUBTITLES("Untertitel"),
+    AUDIO("Tonspur"),
+    SOUND("Klang"),
+    PICTURE("Bild"),
+    LOOK("Untertitel-Aussehen"),
+    SLEEP("Schlaf-Timer"),
 }
 
 /** Was das Menü für Dinge braucht, die nur der Player kennt (Stream-Info, Vollbild, Fenster …). */
 class MenuActions(
-    val nextEpisode: (() -> Unit)?,
+    /** Nächste Folge: Beschriftung („S1 E5“) und was sie startet. */
+    val nextEpisode: Pair<String, () -> Unit>?,
     val tech: Boolean,
     val toggleTech: () -> Unit,
     val fullscreen: Boolean,
     val toggleFullscreen: () -> Unit,
     val openSync: () -> Unit,
     val openLanguages: () -> Unit,
-    val openDelay: () -> Unit,
     val openGuideChoice: (de.ayutv.desktop.data.Channel) -> Unit,
     val close: () -> Unit,
 )
@@ -195,25 +92,22 @@ fun PlayerMenuPanel(
 ) {
     var lastPage by remember { mutableStateOf<MenuSection?>(null) }
     LaunchedEffect(page) { if (page != null) lastPage = page }
-    Column(
-        modifier.fillMaxHeight().width(460.dp).background(PanelBrush, RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp))
-            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp))
-            .padding(top = 28.dp),
-    ) {
+    MenuPanel(modifier) {
         AnimatedContent(
             targetState = page,
             transitionSpec = {
                 // Vor: die Unterseite kommt von rechts, die Übersicht weicht leicht nach links; zurück umgekehrt.
                 val forward = targetState != null
-                val ease = androidx.compose.animation.core.FastOutSlowInEasing
-                (slideInHorizontally(tween(240, easing = ease)) { if (forward) it / 4 else -it / 4 } + fadeIn(tween(200, delayMillis = 40))) togetherWith
-                    (slideOutHorizontally(tween(200, easing = ease)) { if (forward) -it / 6 else it / 6 } + fadeOut(tween(140)))
+                (slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { if (forward) it / 4 else -it / 4 } + fadeIn(tween(200, delayMillis = 40))) togetherWith
+                    (slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { if (forward) -it / 6 else it / 6 } + fadeOut(tween(140)))
             },
         ) { shownPage ->
-            if (shownPage == null) Overview(app, playback, actions, lastPage, onPage)
-            else Column {
-                MenuTitle(shownPage.title) { onPage(null) }
-                SubPage(app, playback, actions, shownPage)
+            Column {
+                if (shownPage == null) Overview(app, playback, actions, lastPage, onPage)
+                else {
+                    MenuTitle(shownPage.title) { onPage(null) }
+                    SubPage(app, playback, actions, shownPage)
+                }
             }
         }
     }
@@ -225,53 +119,79 @@ private fun Overview(app: AppState, playback: Playback, actions: MenuActions, re
     val user by app.store.user.collectAsState()
     val guide by app.store.guide.collectAsState()
     val live = playback as? Playback.Live
-    val shown = app.shownSubtitle
     val rows = remember { MenuSection.entries.associateWith { FocusRequester() } }
     val values = mapOf(
-        MenuSection.SUBTITLES to (shown?.let { "${languageName(it)} · geladen" }
-            ?: player.subtitleTracks.firstOrNull { (id, _) -> id == player.subtitleTrack }?.let { (_, name) -> name } ?: "Aus"),
-        MenuSection.LOOK to "${user.subtitleSize.label} · ${user.subtitleColor.label} · ${user.subtitleBackground.label}",
-        MenuSection.AUDIO to ((player.audioTracks.firstOrNull { (id, _) -> id == player.audioTrack }?.let { (_, name) -> name } ?: if (player.audioTracks.isEmpty()) "keine" else "–") +
-            if (user.audioDelayMs != 0L) " · Versatz ${delayLabel(user.audioDelayMs)}" else ""),
+        MenuSection.SUBTITLES to (app.translating?.let { "${Languages.label(it)} · übersetzt" }
+            ?: app.shownSubtitle?.let { "${Languages.label(it)} · geladen" }
+            ?: player.subtitleTracks.firstOrNull { (id, _) -> id == player.subtitleTrack }?.second ?: "Aus"),
+        MenuSection.AUDIO to (player.audioTracks.firstOrNull { (id, _) -> id == player.audioTrack }?.second ?: if (player.audioTracks.isEmpty()) "keine" else "–"),
         MenuSection.SOUND to user.audioMode.label + if (user.normalizeVolume) " · angeglichen" else "",
         MenuSection.PICTURE to user.pictureFit.label + if (actions.fullscreen) " · Vollbild" else "",
+        MenuSection.LOOK to "${user.subtitleSize.label} · ${user.subtitleColor.label} · ${user.subtitleBackground.label}",
         MenuSection.SLEEP to if (app.sleepAt > 0) "endet ${clockText(app.sleepAt)}" else "Aus",
     )
-    Column {
-        MenuTitle(if (live != null) "Optionen" else "Wiedergabe")
-        LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            actions.nextEpisode?.let { next -> item { ActionRow("⏭", "Nächste Folge") { actions.close(); next() } } }
-            // Auf einen Fernseher übertragen: LG/Samsung (DLNA) oder Fire TV mit DnA-TV.
-            item {
-                val tv = app.castTarget
-                ActionRow("📺", if (tv != null) "Hier weiterschauen (läuft auf ${tv.name})" else "Auf Fernseher abspielen (LG, Fire TV …)") {
-                    actions.close()
-                    if (tv != null) app.stopCast() else app.openCastPicker()
-                }
-            }
-            MenuSection.entries.forEach { section ->
-                item { PageRow(section, values.getValue(section), rows.getValue(section)) { onPage(section) } }
-            }
-            if (live != null) {
-                item { MenuHeader("Sender") }
-                val favorite = live.channel.key in user.favorites
-                item {
-                    ActionRow(if (favorite) "★" else "☆", if (favorite) "Aus Favoriten entfernen" else "Zu Favoriten hinzufügen") {
-                        app.toast(if (app.store.toggleFavorite(live.channel.key)) "★ ${live.channel.name} zu Favoriten hinzugefügt" else "${live.channel.name} aus Favoriten entfernt")
-                    }
-                }
-                guide[live.channel.key]?.let { nowOf(it) }?.let { current ->
-                    item { ActionRow("⏺", "„${current.display()}“ aufnehmen") { app.record(live.channel, current) } }
-                    if (app.store.archiveUrl(live.channel, current.start, current.stop) != null) {
-                        item { ActionRow("⏮", "Sendung von Anfang") { actions.close(); app.playArchive(live.channel, current) } }
-                    }
-                }
-                item { ActionRow("▤", if (live.channel.key in user.guideChoices) "TV-Guide: von Hand zugeordnet …" else "TV-Guide zuordnen …") { actions.close(); actions.openGuideChoice(live.channel) } }
-                item { ActionRow("◫", "Multiview (bis zu 4 Sender gleichzeitig)") { actions.close(); app.openMultiview() } }
+    MenuTitle(if (live != null) "Optionen" else "Wiedergabe")
+    MenuList {
+        actions.nextEpisode?.let { (name, next) -> item { ActionRow("⏭", "Nächste Folge: $name") { actions.close(); next() } } }
+        MenuSection.entries.forEach { section ->
+            item { PageRow(section, values.getValue(section), rows.getValue(section)) { onPage(section) } }
+        }
+        // Auf einen Fernseher übertragen: LG/Samsung (DLNA) oder Fire TV mit DnA-TV.
+        item {
+            val tv = app.castTarget
+            ActionRow("📺", if (tv != null) "Hier weiterschauen (läuft auf ${tv.name})" else "Auf Fernseher abspielen (LG, Fire TV …)") {
+                actions.close()
+                if (tv != null) app.stopCast() else app.openCastPicker()
             }
         }
+        item {
+            ActionRow("📊", if (actions.tech) "Technik-Zeile ausblenden (Puffer, Datenrate)" else "Technik-Zeile anzeigen (Puffer, Datenrate)") { actions.close(); actions.toggleTech() }
+        }
+        if (live != null) {
+            item { MenuHeader("Sender") }
+            val favorite = live.channel.key in user.favorites
+            item {
+                ActionRow(if (favorite) "★" else "☆", if (favorite) "Aus Favoriten entfernen" else "Zu Favoriten hinzufügen") {
+                    app.toast(if (app.store.toggleFavorite(live.channel.key)) "★ ${live.channel.name} zu Favoriten hinzugefügt" else "${live.channel.name} aus Favoriten entfernt")
+                }
+            }
+            guide[live.channel.key]?.let { nowOf(it) }?.let { current ->
+                item { ActionRow("⏺", "Diese Sendung aufnehmen") { app.record(live.channel, current) } }
+                if (app.store.archiveUrl(live.channel, current.start, current.stop) != null) {
+                    item { ActionRow("⏮", "Sendung von Anfang") { actions.close(); app.playArchive(live.channel, current) } }
+                }
+            }
+            item { ActionRow("⧉", "Multiview (bis zu 4 Sender gleichzeitig) …") { actions.close(); app.openMultiview() } }
+            item { ActionRow("📺", "Programm falsch? TV-Guide zuordnen …") { actions.close(); actions.openGuideChoice(live.channel) } }
+        }
     }
-    FocusOnOpen(rows.getValue(returnTo ?: MenuSection.SUBTITLES))
+    // Einmal beim Aufbau festgelegt: Während die Übersicht hinausgleitet, ändert sich [returnTo] schon, und sie nähme der neuen Seite den Fokus weg.
+    val start = remember { returnTo ?: MenuSection.SUBTITLES }
+    FocusOnOpen(rows.getValue(start))
+}
+
+/** Zeilen einer Unterseite; die erste auswählbare bekommt [first], damit die Fernbedienung dort landet. */
+private class MenuRows(private val list: LazyListScope, private val first: FocusRequester) {
+    private var used = false
+    private fun take(): FocusRequester? = if (used) null else first.also { used = true }
+
+    fun option(label: String, selected: Boolean, check: Boolean = false, action: () -> Unit) {
+        val requester = take()
+        list.item { OptionRow(label, selected, requester, check, action) }
+    }
+
+    fun action(icon: String, label: String, action: () -> Unit) {
+        val requester = take()
+        list.item { ActionRow(icon, label, requester, action) }
+    }
+
+    fun header(text: String) = list.item { MenuHeader(text) }
+    fun hint(text: String) = list.item { MenuHint(text) }
+
+    fun <T : Choice> choices(title: String, all: List<T>, current: T, set: (T) -> Unit) {
+        header(title)
+        all.forEach { choice -> option(choice.label, choice == current) { set(choice) } }
+    }
 }
 
 @Composable
@@ -281,102 +201,64 @@ private fun SubPage(app: AppState, playback: Playback, actions: MenuActions, sec
     val guide by app.store.guide.collectAsState()
     val first = remember { FocusRequester() }
     val live = playback as? Playback.Live
-    val vod = playback as? Playback.Vod
-    val preferred = user.subtitleLanguage.ifBlank { "de" }
-    val shown = app.shownSubtitle
-
-    LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        var firstUsed = false
-        fun take(): FocusRequester? = if (firstUsed) null else { firstUsed = true; first }
-        fun LazyListScope.row(label: String, selected: Boolean, check: Boolean = false, action: () -> Unit) {
-            val requester = take()
-            item { OptionRow(label, selected, requester, check, action) }
-        }
-        fun LazyListScope.action(icon: String, label: String, action: () -> Unit) {
-            val requester = take()
-            item { ActionRow(icon, label, requester, action) }
-        }
-        fun <T : Choice> LazyListScope.choices(title: String, all: List<T>, current: T, set: (T) -> Unit) {
-            item { MenuHeader(title) }
-            all.forEach { choice -> row(choice.label, choice == current) { set(choice) } }
-        }
+    MenuList {
+        val rows = MenuRows(this, first)
         when (section) {
-            MenuSection.SUBTITLES -> {
-                row("Aus", shown == null && player.subtitleTrack < 0) { app.subtitlesOff() }
-                player.subtitleTracks.forEach { (id, name) ->
-                    row(name, shown == null && player.subtitleTrack == id) { app.selectSubtitleTrack(id) }
-                }
-                app.loadedSubtitles.keys.toList().forEach { language ->
-                    row("${languageName(language)} (geladen)", shown == language) { app.showLoaded(language) }
-                }
-                if (shown != null) {
-                    item { MenuHeader("Untertitel-Zeit") }
-                    action("⏱", "Untertitel-Zeit einstellen … (${shiftLabel(app.subtitleDelayMs)})") { actions.openSync() }
-                    action("−", "Früher (−0,25 s)") { app.setSubtitleDelay(app.subtitleDelayMs - 250) }
-                    action("+", "Später (+0,25 s)") { app.setSubtitleDelay(app.subtitleDelayMs + 250) }
-                    if (vod != null) action("↻", "Andere Untertitel-Datei laden") { actions.close(); app.otherSubtitleFile(vod) }
-                    item {
-                        MenuHint(
-                            app.subtitleSync?.let { "Ausrichtung: $it" + if (app.subtitleDelayMs != 0L) ", von Hand nachgestellt: ${shiftLabel(app.subtitleDelayMs)}." else "." }
-                                ?: "Verschiebung: ${shiftLabel(app.subtitleDelayMs)}. DnA-TV richtet die Zeiten nach rund einer Minute Gespräch automatisch am Ton aus.",
-                        )
-                    }
-                }
-                if (vod != null) {
-                    item { MenuHeader("Weitere Sprachen") }
-                    if (preferred !in app.loadedSubtitles) action("⬇", "${languageName(preferred)} laden") { actions.close(); app.loadSubtitles(vod, preferred) }
-                    action("🌐", "Andere Sprache laden / übersetzen …") { actions.openLanguages() }
-                    if (user.openSubtitlesKey.isBlank()) item { MenuHint("Für Filme ganz ohne Untertitel: OpenSubtitles-Schlüssel unter Einstellungen → Untertitel eintragen (oder Sicherung vom Fire TV übernehmen).") }
-                }
-            }
+            MenuSection.SUBTITLES -> rows.subtitles(app, playback, actions)
             MenuSection.LOOK -> {
                 item { SubtitlePreview(user, Modifier.fillMaxWidth()) }
-                choices("Größe", SubtitleSize.entries, user.subtitleSize) { v -> app.updateSettings { it.copy(subtitleSize = v) } }
-                choices("Farbe", SubtitleColor.entries, user.subtitleColor) { v -> app.updateSettings { it.copy(subtitleColor = v) } }
-                choices("Hintergrund", SubtitleBackground.entries, user.subtitleBackground) { v -> app.updateSettings { it.copy(subtitleBackground = v) } }
-                choices("Position", SubtitlePosition.entries, user.subtitlePosition) { v -> app.updateSettings { it.copy(subtitlePosition = v) } }
+                rows.choices("Größe", SubtitleSize.entries, user.subtitleSize) { v -> app.updateSettings { it.copy(subtitleSize = v) } }
+                rows.choices("Farbe", SubtitleColor.entries, user.subtitleColor) { v -> app.updateSettings { it.copy(subtitleColor = v) } }
+                rows.choices("Hintergrund", SubtitleBackground.entries, user.subtitleBackground) { v -> app.updateSettings { it.copy(subtitleBackground = v) } }
+                rows.choices("Position", SubtitlePosition.entries, user.subtitlePosition) { v -> app.updateSettings { it.copy(subtitlePosition = v) } }
             }
             MenuSection.AUDIO -> {
-                if (player.audioTracks.isEmpty()) item { MenuHint("Dieser Stream hat keine (oder noch keine) Tonspur") }
-                player.audioTracks.forEach { (id, name) -> row(name, player.audioTrack == id) { player.selectAudio(id) } }
-                item { MenuHeader("Lippensynchron") }
-                action("⇆", "Ton-Versatz … (${delayLabel(user.audioDelayMs)})") { actions.openDelay() }
+                if (player.audioTracks.isEmpty()) rows.action("‹", "Dieser Stream hat keine Tonspur") { actions.close() }
+                player.audioTracks.forEach { (id, name) -> rows.option(name, player.audioTrack == id) { player.selectAudio(id) } }
             }
             MenuSection.SOUND -> {
-                AudioMode.entries.forEach { mode -> row(mode.label, user.audioMode == mode) { app.updateSettings { it.copy(audioMode = mode) } } }
-                item { MenuHeader("Lautstärke") }
-                row("Lautstärke angleichen (alle Sender)", user.normalizeVolume, check = true) { app.updateSettings { it.copy(normalizeVolume = !it.normalizeVolume) } }
-                item { MenuHint("Wirkt, wenn Windows den Ton ausgibt – nicht bei Dolby/DTS, das an Soundbar oder Receiver durchgereicht wird.") }
+                AudioMode.entries.forEach { mode -> rows.option(mode.label, user.audioMode == mode) { app.updateSettings { it.copy(audioMode = mode) } } }
+                rows.header("Lautstärke")
+                rows.option("Lautstärke angleichen (alle Sender)", user.normalizeVolume, check = true) { app.updateSettings { it.copy(normalizeVolume = !it.normalizeVolume) } }
+                rows.hint("Wirkt, wenn Windows den Ton ausgibt – nicht bei Dolby/DTS, das an Soundbar oder Receiver durchgereicht wird.")
+                val what = if (live != null) "diesen Sender" else "diesen Film"
+                val shift = app.sourceSyncMs
+                rows.header("Ton-Bild-Abgleich für $what: ${syncLabel(shift)}")
+                rows.action("⏩", "Ton später (+$SYNC_STEP_MS ms) – Ton kommt vor den Lippen") { app.setSourceSync(shift + SYNC_STEP_MS) }
+                rows.action("⏪", "Ton früher (−$SYNC_STEP_MS ms) – Ton kommt nach den Lippen") { app.setSourceSync(shift - SYNC_STEP_MS) }
+                if (shift != 0L) rows.action("↺", "Zurücksetzen") { app.setSourceSync(0) }
+                rows.hint(
+                    "Wird für $what gemerkt und ab dann automatisch angewendet – andere bleiben, wie sie sind. Für alle Sender (Beamer, Soundbar): " +
+                        "Einstellungen → Wiedergabe → Ton-Bild-Abgleich" + (if (user.audioDelayMs != 0L) " (dort jetzt: ${syncLabel(user.audioDelayMs)})" else "") + ".",
+                )
             }
             MenuSection.PICTURE -> {
-                PictureFit.entries.forEach { fit -> row(fit.label, user.pictureFit == fit) { app.updateSettings { it.copy(pictureFit = fit) } } }
-                item { MenuHeader("Anzeige") }
-                row("Vollbild", actions.fullscreen, check = true) { actions.toggleFullscreen() }
-                row("Stream-Info", actions.tech, check = true) { actions.toggleTech() }
-                if (DisplayRate.supported) row("Bildwiederholrate anpassen (50 Hz, 24 Hz …)", user.matchFrameRate, check = true) {
+                PictureFit.entries.forEach { fit -> rows.option(fit.label, user.pictureFit == fit) { app.updateSettings { it.copy(pictureFit = fit) } } }
+                rows.header("Anzeige")
+                rows.option("Vollbild", actions.fullscreen, check = true) { actions.toggleFullscreen() }
+                if (DisplayRate.supported) rows.option("Bildwiederholrate anpassen (50 Hz, 24 Hz …)", user.matchFrameRate, check = true) {
                     app.updateSettings { it.copy(matchFrameRate = !it.matchFrameRate) }
                     if (app.store.user.value.matchFrameRate) app.toast("Bildwiederholrate passt sich ab dem nächsten Sender bzw. Film an")
                 }
-                item { MenuHeader("Für Fortgeschrittene") }
                 if (player.gpuVideo) {
-                    val nextHdr = HDR_MODES[(HDR_MODES.indexOfFirst { it.first == user.hdrMode } + 1).mod(HDR_MODES.size)]
-                    action("◐", "HDR-Anpassung: ${hdrLabel(user.hdrMode)}") {
-                        app.store.updateUser { it.copy(hdrMode = nextHdr.first) }
+                    val next = HDR_MODES[(HDR_MODES.indexOfFirst { it.first == user.hdrMode } + 1).mod(HDR_MODES.size)]
+                    rows.action("◐", "HDR-Anpassung: ${hdrLabel(user.hdrMode)}") {
+                        app.store.updateUser { it.copy(hdrMode = next.first) }
                         app.applyBuffer()
-                        app.toast("HDR-Anpassung: ${nextHdr.second}")
+                        app.toast("HDR-Anpassung: ${next.second}")
                     }
                 }
             }
             MenuSection.SLEEP -> {
                 val now = System.currentTimeMillis()
-                row("Aus", app.sleepAt <= 0) { app.setSleepTimer(0) }
-                if (app.sleepAt > 0) item { MenuHint("Endet um ${clockText(app.sleepAt)}" + if (app.sleepPc) ", danach schläft der PC" else "") }
-                listOf(15, 30, 45, 60, 90, 120).forEach { minutes -> row("In $minutes Minuten", false) { app.setSleepTimer(now + minutes * 60_000L) } }
+                rows.option("Aus", app.sleepAt <= 0) { app.setSleepTimer(0) }
+                if (app.sleepAt > 0) rows.hint("Endet um ${clockText(app.sleepAt)}" + if (app.sleepPc) ", danach schläft der PC" else "")
+                listOf(15, 30, 45, 60, 90, 120).forEach { minutes -> rows.option("In $minutes Minuten", false) { app.setSleepTimer(now + minutes * 60_000L) } }
                 val end = if (live != null) guide[live.channel.key]?.let { nowOf(it) }?.stop?.takeIf { it > now }
                 else (player.durationMs - player.positionMs).takeIf { player.durationMs > 0 && it > 0 }?.let { now + it }
-                if (end != null) row((if (live != null) "Am Ende der Sendung" else "Am Ende des Films / der Folge") + " (${clockText(end)})", false) { app.setSleepTimer(end) }
+                if (end != null) rows.option((if (live != null) "Am Ende der Sendung" else "Am Ende des Films / der Folge") + " (${clockText(end)})", false) { app.setSleepTimer(end) }
                 if (user.tvMode && de.ayutv.desktop.TvMode.isWindows) {
-                    row("In 60 Minuten, danach PC schlafen legen", false) { app.setSleepTimer(now + 60 * 60_000L, pc = true) }
+                    rows.option("In 60 Minuten, danach PC schlafen legen", false) { app.setSleepTimer(now + 60 * 60_000L, pc = true) }
                 }
             }
         }
@@ -384,27 +266,90 @@ private fun SubPage(app: AppState, playback: Playback, actions: MenuActions, sec
     FocusOnOpen(first)
 }
 
-/** Alle Sprachen: lädt Untertitel (OpenSubtitles) oder übersetzt die englischen (DeepL). */
+/** Seite „Untertitel“: Spuren, geladene Dateien, Übersetzung und weitere Sprachen, in derselben Reihenfolge wie auf dem Fire TV. */
+private fun MenuRows.subtitles(app: AppState, playback: Playback, actions: MenuActions) {
+    val player = app.player
+    val user = app.store.user.value
+    // Aus dem Archiv eines Senders: wie beim Sender selbst.
+    val vod = playback.film
+    val shown = app.shownSubtitle
+    val translating = app.translating
+    val preferred = user.subtitleLanguage.ifBlank { "de" }
+    val translates = user.subtitleTranslation != SubtitleTranslation.OFF
+    fun translatable(language: String) = translates && player.translationSource(language) != null
+
+    option("Aus", shown == null && player.subtitleTrack < 0) { app.subtitlesOff() }
+    // Die geladene Datei führt der Player selbst als Spur; sie steht darunter mit ihrer Sprache.
+    player.subtitleTracks.filter { (id, _) -> id != de.ayutv.desktop.player.VideoPlayer.EXTERNAL }.forEach { (id, name) ->
+        option(name, shown == null && translating == null && player.subtitleTrack == id) { app.selectSubtitleTrack(id) }
+    }
+    app.loadedSubtitles.keys.toList().forEach { language ->
+        option("${Languages.label(language)} (geladen)", shown == language && translating == null) { app.showLoaded(language) }
+    }
+    // Immer die Wahl: Datei von OpenSubtitles oder die Spur des Films übersetzen.
+    val chosen = translating ?: shown
+    if (vod != null && chosen != null && user.openSubtitles.isNotBlank() && translatable(chosen)) {
+        header("${Languages.label(chosen)}: Quelle")
+        option("OpenSubtitles", shown == chosen && translating == null) { if (chosen in app.loadedSubtitles) app.showLoaded(chosen) else app.loadSubtitles(vod, chosen) }
+        option("Übersetzung der Film-Spur (${app.translatorName})", translating == chosen) { app.translateSubtitles(chosen) }
+    }
+    if (shown != null && vod != null) {
+        header("Untertitel-Zeit")
+        action("⏱", "Untertitel-Zeit einstellen … (${shiftLabel(app.subtitleDelayMs)})") { actions.openSync() }
+        action("↻", "Andere Untertitel-Datei laden") { actions.close(); app.otherSubtitleFile(vod) }
+        hint(
+            app.subtitleSync?.let { "Ausrichtung: $it" + if (app.subtitleDelayMs != 0L) ", von Hand nachgestellt: ${shiftLabel(app.subtitleDelayMs)}." else "." }
+                ?: "Verschiebung: ${shiftLabel(app.subtitleDelayMs)}. DnA-TV richtet die Zeiten nach rund einer Minute Gespräch automatisch am Ton aus.",
+        )
+    }
+    if (vod == null) {
+        val target = user.liveLanguage
+        val label = Languages.label(target)
+        header("Sprache")
+        if (translating != target && player.subtitleIn(target) == null && translatable(target)) action("文", "In $label übersetzen (${app.translatorName})") { app.chooseLiveLanguage(target) }
+        action("🌐", "Untertitel-Sprache: $label – andere wählen …") { actions.openLanguages() }
+        if (player.subtitleTracks.isEmpty()) {
+            hint("Dieser Sender schickt gerade keine Untertitel (kein Videotext, keine DVB-Untertitel). $label gilt automatisch, sobald ein Sender welche schickt.")
+        }
+    } else {
+        header("Weitere Sprachen")
+        if (preferred !in app.loadedSubtitles && chosen != preferred) {
+            if (user.openSubtitles.isNotBlank()) action("⬇", "${Languages.label(preferred)} von OpenSubtitles") { actions.close(); app.loadSubtitles(vod, preferred) }
+            if (translatable(preferred)) action("文", "In ${Languages.label(preferred)} übersetzen (${app.translatorName})") { app.translateSubtitles(preferred) }
+        }
+        action("🌐", "Andere Sprache laden / übersetzen …") { actions.openLanguages() }
+    }
+    if (translating != null) option("Live-Übersetzung (${Languages.label(translating)}) beenden", true) { app.endTranslation() }
+    app.translationNote?.let { hint(it) }
+    if (vod != null && user.openSubtitles.isBlank() && !translatable(preferred)) {
+        hint("Für Filme ganz ohne Untertitel: OpenSubtitles verbinden (Einstellungen → Untertitel & Übersetzung → Untertitel aus dem Internet).")
+    }
+}
+
+/** Alle Sprachen. Filme: passende Spur, Datei von OpenSubtitles oder Übersetzung. Sender: gilt für alle. */
 @Composable
-fun SubtitleLanguagePanel(app: AppState, modifier: Modifier = Modifier, onPick: (String) -> Unit) {
+fun SubtitleLanguagePanel(app: AppState, live: Boolean, modifier: Modifier = Modifier, onPick: (String) -> Unit) {
+    val user by app.store.user.collectAsState()
     val first = remember { FocusRequester() }
-    LazyColumn(
-        modifier.fillMaxHeight().width(420.dp).background(PanelBrush, RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp)),
-        contentPadding = PaddingValues(vertical = 28.dp, horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        item { MenuHeader("Untertitel in welcher Sprache?") }
-        item { MenuHint("Erst eine fertige Datei von OpenSubtitles, sonst die englische mit DeepL übersetzt (mit DeepL-Schlüssel).") }
-        itemsIndexed(LANGUAGES) { index, (code, name) ->
-            OptionRow(name + if (code in app.loadedSubtitles) " (geladen)" else "", app.shownSubtitle == code, if (index == 0) first else null) { onPick(code) }
+    MenuPanel(modifier) {
+        MenuList {
+            item { MenuHeader(if (live) "Untertitel-Sprache für Sender" else "Sprache wählen") }
+            item {
+                MenuHint(
+                    if (live) "Gilt für alle Sender: DnA-TV nimmt die Untertitel des Senders in dieser Sprache. Gibt es keine, werden Videotext- bzw. DVB-Untertitel " +
+                        "live übersetzt (${app.translatorName})."
+                    else "DnA-TV nimmt eine passende Spur oder lädt Untertitel. Gibt es keine, werden vorhandene Untertitel automatisch übersetzt (${app.translatorName}).",
+                )
+            }
+            Languages.all.forEachIndexed { index, language ->
+                item {
+                    val selected = if (live) language.code == user.liveLanguage else language.code == (app.translating ?: app.shownSubtitle)
+                    OptionRow(language.label + if (language.code in app.loadedSubtitles) " (geladen)" else "", selected, if (index == 0) first else null) { onPick(language.code) }
+                }
+            }
         }
     }
-    LaunchedEffect(Unit) {
-        repeat(20) {
-            if (first.focusNow()) return@LaunchedEffect
-            delay(16)
-        }
-    }
+    FocusOnOpen(first)
 }
 
 /** Untertitel-Zeit einstellen: Zeile abwarten, OK drücken, sobald sie gesprochen wird (wie auf dem Fire TV). */
@@ -420,15 +365,15 @@ fun SubtitleSyncBar(app: AppState, index: Int, confirmed: String?, modifier: Mod
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Label("Untertitel ausrichten", Type.body.copy(color = Palette.accent), Modifier.weight(1f))
-            Label("jetzt ${shiftLabel(app.subtitleDelayMs)}", Type.body.copy(color = MenuSecondary, fontSize = 14.sp))
+            Label("jetzt ${shiftLabel(app.subtitleDelayMs)}", Type.body.copy(color = Palette.secondary, fontSize = 14.sp))
         }
-        cues.getOrNull(index - 1)?.let { Label(it.second, Type.body.copy(color = MenuSecondary), Modifier.padding(top = 8.dp)) }
+        cues.getOrNull(index - 1)?.let { Label(it.second, Type.body.copy(color = Palette.secondary), Modifier.padding(top = 8.dp)) }
         Label(
             cues.getOrNull(index)?.let { "„${it.second}“" } ?: "Keine Zeilen geladen",
             Type.title.copy(color = Color.White, textAlign = TextAlign.Center),
             Modifier.padding(vertical = 6.dp), maxLines = 3,
         )
-        cues.getOrNull(index + 1)?.let { Label(it.second, Type.body.copy(color = MenuSecondary)) }
+        cues.getOrNull(index + 1)?.let { Label(it.second, Type.body.copy(color = Palette.secondary)) }
         Label(
             confirmed ?: "OK drücken, sobald diese Zeile gesprochen wird",
             Type.body.copy(color = if (confirmed != null) MenuGood else Color.White, fontSize = 17.sp, textAlign = TextAlign.Center),
@@ -436,40 +381,7 @@ fun SubtitleSyncBar(app: AppState, index: Int, confirmed: String?, modifier: Mod
         )
         Label(
             "◀ ▶ andere Zeile   ·   ▲ früher  ▼ später (½ s)   ·   ⏯ Pause   ·   Zurück: fertig",
-            Type.small.copy(color = MenuSecondary), Modifier.padding(top = 6.dp),
+            Type.small.copy(color = Palette.secondary), Modifier.padding(top = 6.dp),
         )
     }
-}
-
-/** Ton-Versatz in Schritten von 50 ms (gilt sofort, für alle Sender). */
-@Composable
-fun AudioDelayDialog(app: AppState, onDismiss: () -> Unit) {
-    val user by app.store.user.collectAsState()
-    fun change(delta: Long) = app.updateSettings { it.copy(audioDelayMs = if (delta == 0L) 0 else (it.audioDelayMs + delta).coerceIn(-5_000, 5_000)) }
-    val first = remember { FocusRequester() }
-    Overlay(app, onDismiss, width = 480) {
-        Column {
-            Label("Ton-Versatz", Type.heading)
-            Label("Plus = Ton später (wenn er vor dem Bild kommt), Minus = Ton früher. Gilt für alle Sender und Filme.", Type.small, maxLines = 2)
-            Spacer(Modifier.height(12.dp))
-            Label(delayLabel(user.audioDelayMs), Type.title)
-            Spacer(Modifier.height(12.dp))
-            Row {
-                TextButton("−0,25 s", { change(-250) })
-                Spacer(Modifier.width(6.dp))
-                TextButton("−0,05 s", { change(-50) }, focusRequester = first)
-                Spacer(Modifier.width(6.dp))
-                TextButton("+0,05 s", { change(50) })
-                Spacer(Modifier.width(6.dp))
-                TextButton("+0,25 s", { change(250) })
-            }
-            Spacer(Modifier.height(10.dp))
-            Row {
-                TextButton("Zurücksetzen", { change(0) })
-                Spacer(Modifier.width(6.dp))
-                TextButton("Fertig", onDismiss, primary = true)
-            }
-        }
-    }
-    FocusOnShow(first)
 }

@@ -145,6 +145,9 @@ sourceSets {
             "de/ayutv/player/SubtitleAlign.kt",
             "de/ayutv/player/SparseAlign.kt",
             "de/ayutv/data/setup/BackupCrypto.kt",
+            "de/ayutv/data/setup/OpenSubtitlesCheck.kt",
+            // Einstellungen: aufklappbare Abschnitte wie auf dem Fire TV.
+            "de/ayutv/ui/components/Sections.kt",
             // Übersetzer: Modelle, Rechenkern, Sätze und Namen, DeepL, Texterkennung (gleich wie in der App).
             "de/ayutv/data/Attempt.kt",
             "de/ayutv/data/Languages.kt",
@@ -193,6 +196,8 @@ dependencies {
     implementation("net.java.dev.jna:jna-platform-jpms:5.16.0")
     // XmlPullParser gibt es unter Android eingebaut, hier aus kxml2.
     implementation("net.sf.kxml:kxml2:2.3.0")
+    // QR-Code für das Handy als Fernbedienung.
+    implementation("com.google.zxing:core:3.5.4")
     testImplementation(kotlin("test"))
     testImplementation("junit:junit:4.13.2")
 }
@@ -224,4 +229,8 @@ compose.desktop {
 
 tasks.test {
     useJUnit()
+    // So viel wie die App selbst (jvmArgs oben): Reicht es hier nicht, reicht es dort auch nicht.
+    maxHeapSize = "1g"
+    // Mit echten Modellen: zeigen, was übersetzt wurde und wie schnell.
+    if (System.getenv("DNA_MODELLE") != null) testLogging.showStandardStreams = true
 }

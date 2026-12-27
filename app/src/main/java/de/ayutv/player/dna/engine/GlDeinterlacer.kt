@@ -37,6 +37,8 @@ internal class GlDeinterlacer(
     private val deinterlace: Boolean = true,
     /** Dolby Vision Profil 5: jedes Bild durchreichen und dabei die Farben umrechnen ([GlDolbyVision.external] vorher prüfen). */
     val dolbyVision: Boolean = false,
+    /** Dolby Vision als echtes HDR ausgeben (im HDR-Testbild gewählt), null = für einen normalen Bildschirm. */
+    private val hdr: HdrVariant? = null,
 ) : SurfaceTexture.OnFrameAvailableListener {
     /** HDR10 (PQ): beim Zeichnen auf SDR abbilden. */
     @Volatile var pq = false
@@ -110,18 +112,18 @@ internal class GlDeinterlacer(
         )
         val configs = arrayOfNulls<EGLConfig>(1)
         val count = IntArray(1)
-        val config = if (dolbyVision) GlDolbyVision.config(display, EGL14.EGL_WINDOW_BIT) else {
+        val config = if (dolbyVision) hdr?.let { GlYuvRenderer.hdrConfig(display, it) } ?: GlDolbyVision.config(display, EGL14.EGL_WINDOW_BIT) else {
             check(EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, count, 0) && count[0] > 0) { "kein EGL-Format" }
             configs[0]!!
         }
         context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT,
             intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, if (dolbyVision) 3 else 2, EGL14.EGL_NONE), 0)
         check(context != EGL14.EGL_NO_CONTEXT) { "eglCreateContext" }
-        eglSurface = EGL14.eglCreateWindowSurface(display, config, output, intArrayOf(EGL14.EGL_NONE), 0)
+        eglSurface = EGL14.eglCreateWindowSurface(display, config, output, GlYuvRenderer.surfaceAttribs(hdr), 0)
         check(eglSurface != EGL14.EGL_NO_SURFACE) { "eglCreateWindowSurface ${EGL14.eglGetError()}" }
         check(EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)) { "eglMakeCurrent" }
 
-        program = if (dolbyVision) GlDolbyVision.externalProgram().also { dvUniforms = GlDolbyVision.Uniforms(it) } else GlDolbyVision.link(VERTEX, FRAGMENT)
+        program = if (dolbyVision) GlDolbyVision.externalProgram(hdr).also { dvUniforms = GlDolbyVision.Uniforms(it) } else GlDolbyVision.link(VERTEX, FRAGMENT)
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         uTex = GLES20.glGetUniformLocation(program, "uTex")
         uH = GLES20.glGetUniformLocation(program, "uH")

@@ -12,6 +12,8 @@ on:
       - "app/src/main/java/de/ayutv/data/translate/**"
       - "app/src/main/java/de/ayutv/data/repo/Translator.kt"
       - "app/src/main/java/de/ayutv/data/setup/BackupCrypto.kt"
+      - "app/src/main/java/de/ayutv/data/setup/OpenSubtitlesCheck.kt"
+      - "app/src/main/java/de/ayutv/ui/components/Sections.kt"
       - "app/src/main/java/de/ayutv/ui/live/BlockMove.kt"
       - "app/src/main/java/de/ayutv/data/sport/**"
       - "app/src/main/java/de/ayutv/data/net/**"
@@ -28,6 +30,8 @@ on:
       - "app/src/main/java/de/ayutv/data/translate/**"
       - "app/src/main/java/de/ayutv/data/repo/Translator.kt"
       - "app/src/main/java/de/ayutv/data/setup/BackupCrypto.kt"
+      - "app/src/main/java/de/ayutv/data/setup/OpenSubtitlesCheck.kt"
+      - "app/src/main/java/de/ayutv/ui/components/Sections.kt"
       - "app/src/main/java/de/ayutv/ui/live/BlockMove.kt"
       - "app/src/main/java/de/ayutv/data/sport/**"
       - "app/src/main/java/de/ayutv/data/net/**"
@@ -57,6 +61,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
       - name: Kompilieren und testen
         run: ./gradlew -p desktop test --console=plain
+      # Übersetzer und Texterkennung mit den echten Modellen (einmal rund 120 MB, danach aus dem Zwischenspeicher).
+      - uses: actions/cache@v4
+        with:
+          path: ~/dna-modelle
+          key: dna-modelle-${{ hashFiles('app/src/main/java/de/ayutv/data/translate/MtModels.kt', 'app/src/main/java/de/ayutv/data/translate/OcrReader.kt') }}
+      - name: Übersetzer mit echten Modellen
+        run: DNA_MODELLE=~/dna-modelle ./gradlew -p desktop test --tests '*RealModelTest*' --console=plain
       - name: Testergebnisse
         if: always()
         uses: actions/upload-artifact@v4

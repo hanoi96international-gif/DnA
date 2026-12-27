@@ -29,11 +29,26 @@ in vec2 vPos;
 out vec4 color;
 """
 
-    private const val SHOW = """
+    /** Licht des Films (1.0 = 10 000 Nits, BT.2020) für die Bildfläche: normaler Bildschirm, oder echtes HDR wie in [HdrVariant]. */
+    private fun show(hdr: HdrVariant?): String = when {
+        hdr == null -> """
 void main() {
     color = vec4(pow(dvSdr(dvLight(picture())), vec3(1.0 / 2.2)), 1.0);
 }
 """
+        // Licht relativ zum Weiß eines normalen Bildschirms (203 Nits = 1.0), Spitzen darüber.
+        hdr.linear -> """
+void main() {
+    color = vec4(max(dvLight(picture()), vec3(0.0)) * (10000.0 / 203.0), 1.0);
+}
+"""
+        else -> """
+void main() {
+    vec3 p = pow(clamp(dvLight(picture()), 0.0, 1.0), vec3(0.1593017578125));
+    color = vec4(pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), vec3(78.84375)), 1.0);
+}
+"""
+    }
 
     /** Bild aus drei Ebenen (eigener Decoder); die erste Zeile liegt oben. */
     const val PLANES = """
@@ -53,24 +68,25 @@ uniform mat4 uTex;
 vec3 picture() { return texture(sTex, (uTex * vec4(vPos, 0.0, 1.0)).xy).xyz; }
 """
 
-    fun fragment(source: String, extensions: String = ""): String = "#version 300 es\n" + extensions + PRECISION + source + DvShader.SOURCE + SHOW
+    fun fragment(source: String, extensions: String = "", hdr: HdrVariant? = null): String =
+        "#version 300 es\n" + extensions + PRECISION + source + DvShader.SOURCE + show(hdr)
 
     /**
      * Programm für Bilder vom Decoder des Geräts. Am liebsten mit voller Genauigkeit (ohne die Angabe dürfte die Grafik auf 8 Bit runden,
      * dunkle Flächen bekämen Stufen); nicht jeder Treiber nimmt jede Schreibweise.
      */
-    fun externalProgram(): Int {
+    fun externalProgram(hdr: HdrVariant? = null): Int {
         val target = "#extension GL_EXT_YUV_target : require\n"
         val both = "#extension GL_OES_EGL_image_external : require\n$target"
         val exact = EXTERNAL.replace("uniform __sampler", "uniform highp __sampler")
         var failed: Throwable? = null
         for ((source, extensions) in listOf(exact to both, EXTERNAL to both, EXTERNAL to target)) {
-            runCatching { link(VERTEX, fragment(source, extensions)) }.onSuccess { return it }.onFailure { if (failed == null) failed = it }
+            runCatching { link(VERTEX, fragment(source, extensions, hdr)) }.onSuccess { return it }.onFailure { if (failed == null) failed = it }
         }
         throw failed!!
     }
 
-    fun planesProgram(): Int = link(VERTEX, fragment(PLANES))
+    fun planesProgram(hdr: HdrVariant? = null): Int = link(VERTEX, fragment(PLANES, hdr = hdr))
 
     /** Kann die Grafik die rohen Bildwerte des Geräte-Decoders lesen? Einmal je App-Start geprüft, samt Übersetzen des Shaders. */
     val external: Boolean by lazy {
@@ -80,7 +96,7 @@ vec3 picture() { return texture(sTex, (uTex * vec4(vPos, 0.0, 1.0)).xy).xyz; }
     }
 
     /** [block] mit einem eigenen kleinen OpenGL-ES-3-Kontext auf diesem Thread. */
-    private fun withContext(block: () -> Boolean): Boolean {
+    fun <T> withContext(block: () -> T): T {
         val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
         val version = IntArray(2)
         check(display != EGL14.EGL_NO_DISPLAY && EGL14.eglInitialize(display, version, 0, version, 1)) { "kein EGL" }

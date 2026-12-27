@@ -2,6 +2,8 @@ package de.ayutv
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.opengl.GLES20
+import android.opengl.GLES30
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
@@ -18,12 +20,20 @@ import de.ayutv.player.PlayerActivity
 import de.ayutv.player.VodRequest
 import de.ayutv.player.dna.engine.DnaEngineCore
 import de.ayutv.player.dna.engine.DnaEnginePlayer
+import de.ayutv.player.dna.engine.DvColor
+import de.ayutv.player.dna.engine.GlDolbyVision
+import de.ayutv.player.dna.engine.HdrVariant
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
+import kotlin.math.pow
 
 /**
  * Film in Dolby Vision Profil 5 auf einem Handy ohne Dolby-Vision-Decoder: Was in der Bildfläche liegt, muss die richtigen Farben haben.
@@ -100,6 +110,52 @@ class DolbyVisionPlayerTest {
             assertTrue("Farben falsch: $seen über $decoder\n$journal", right)
             assertTrue("Nicht als Dolby Vision erkannt: $decoder", decoder.orEmpty().contains("Dolby Vision"))
         }
+    }
+
+    /** Ausgabe als echtes HDR: Was die Grafik für ein Feld schreibt, gegen dieselbe Rechnung in Kotlin. */
+    @Test
+    fun realHdrHasTheRightLight() {
+        // Y, U, V (10 Bit): Grau, rötlich, bläulich, alle dunkler als das Weiß eines normalen Bildschirms.
+        val fields = listOf(floatArrayOf(400f, 512f, 512f), floatArrayOf(420f, 470f, 580f), floatArrayOf(380f, 560f, 480f))
+        for (hdr in HdrVariant.entries) for (field in fields) {
+            val code = FloatArray(3) { field[it] / 1023f }
+            val light = DvColor.DEFAULT.linear(code[0], code[1], code[2]).map { it.coerceAtLeast(0f) }
+            val wanted = light.map { if (hdr.linear) (it * 10_000f / 203f).coerceAtMost(1f) else pq(it) }
+            val seen = GlDolbyVision.withContext { drawField(hdr, code) }
+            for (i in 0..2) assertTrue("${hdr.name}, ${field.toList()}: $seen statt $wanted", abs(seen[i] - wanted[i]) < 2.5f / 255f)
+        }
+    }
+
+    /** Licht (1.0 = 10 000 Nits) → PQ-Wert. */
+    private fun pq(light: Float): Float {
+        val p = light.toDouble().pow(0.1593017578125)
+        return ((0.8359375 + 18.8515625 * p) / (1 + 18.6875 * p)).pow(78.84375).toFloat()
+    }
+
+    private fun drawField(hdr: HdrVariant, code: FloatArray): List<Float> {
+        val program = GlDolbyVision.planesProgram(hdr)
+        GLES20.glUseProgram(program)
+        val textures = IntArray(3).also { GLES20.glGenTextures(3, it, 0) }
+        for (k in 0..2) {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + k)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textures[k])
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
+            val value = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(code[k]); position(0) }
+            GLES30.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES30.GL_R16F, 1, 1, 0, GLES30.GL_RED, GLES20.GL_FLOAT, value)
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "sTex$k"), k)
+        }
+        GlDolbyVision.Uniforms(program).set(DvColor.DEFAULT)
+        val quad = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+            .apply { put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)); position(0) }
+        val aPos = GLES20.glGetAttribLocation(program, "aPos")
+        GLES20.glEnableVertexAttribArray(aPos)
+        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, quad)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        val pixel = ByteBuffer.allocateDirect(4)
+        GLES20.glReadPixels(0, 0, 1, 1, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixel)
+        assertEquals("GL-Fehler", GLES20.GL_NO_ERROR, GLES20.glGetError())
+        return (0..2).map { (pixel.get(it).toInt() and 0xff) / 255f }
     }
 
     private companion object {

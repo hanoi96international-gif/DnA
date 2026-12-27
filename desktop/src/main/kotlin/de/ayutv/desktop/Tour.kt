@@ -21,7 +21,9 @@ import de.ayutv.desktop.data.Sync
 import de.ayutv.desktop.data.display
 import de.ayutv.desktop.input.RemoteButton
 import de.ayutv.desktop.input.RemoteInput
+import de.ayutv.desktop.ui.App
 import de.ayutv.desktop.ui.AppState
+import de.ayutv.desktop.ui.SettingsPage
 import de.ayutv.desktop.ui.Playback
 import de.ayutv.desktop.ui.Screen
 import kotlinx.coroutines.Dispatchers
@@ -55,11 +57,12 @@ object Tour {
             Window(onCloseRequest = { exitApplication() }, state = window, title = "DnA-TV") {
                 val awt = this.window
                 DisposableEffect(awt) {
+                    app.window = WindowControl(store, window).also { it.attach(awt) }
                     input.window = awt
                     app.remote.window = awt
                     onDispose { }
                 }
-                App(app, window)
+                App(app)
                 LaunchedEffect(Unit) {
                     try {
                         suspend fun shot(name: String, wait: Long = 1_400) {
@@ -89,16 +92,32 @@ object Tour {
                         app.phoneSearch = "Sendung"
                         app.screen = Screen.SEARCH
                         shot("07b_search", 2_500)
-                        // Die Einstellungen weiter unten: Wiedergabe, Sicherheit, TV-Guide, Erinnerungen.
+                        // Einstellungen: alle fünf Bereiche, dazu Abschnitte aufgeklappt.
                         app.setAlertKeywords(setOf("Sendung 5"))
-                        for (at in listOf(9, 12, 14, 16, 22, 30)) {
-                            app.screen = Screen.HOME
-                            delay(700)
-                            app.settingsStart = at
+                        for (page in SettingsPage.entries) {
+                            app.settingsGroup = null
+                            app.settingsPage = page
                             app.screen = Screen.SETTINGS
-                            shot("08_settings_$at")
+                            shot("08_settings_${page.ordinal + 1}_${page.name.lowercase()}")
                         }
-                        app.settingsStart = 0
+                        for ((page, group) in listOf(
+                            SettingsPage.PLAYBACK to "tech", SettingsPage.SUBTITLES to "subLook", SettingsPage.SUBTITLES to "translate", SettingsPage.DISPLAY to "window",
+                            SettingsPage.DISPLAY to "guide", SettingsPage.DISPLAY to "look", SettingsPage.DATA to "tunnel", SettingsPage.DATA to "proxy",
+                        )) {
+                            app.settingsPage = page
+                            app.settingsGroup = group
+                            shot("08_settings_$group")
+                        }
+                        app.settingsGroup = null
+                        // Vollbild und zurück zum Fenster, auch aus dem maximierten Fenster.
+                        app.settingsPage = SettingsPage.PLAYLISTS
+                        app.window?.enter()
+                        shot("08_fullscreen", 1_500)
+                        app.window?.mouseMoved(overButtons = true)
+                        shot("08_fullscreen_buttons", 500)
+                        app.window?.mouseMoved(overButtons = false)
+                        app.window?.leave()
+                        shot("08_window_again", 1_500)
                         // Der Notschalter: Auf diesem Rechner läuft kein VPN.
                         store.updateUser { it.copy(vpnGuard = de.ayutv.data.net.VpnGuard.ON) }
                         app.applyProxy()
@@ -128,15 +147,15 @@ object Tour {
                         shot("12_menu_subtitles", 300)
                         press(RemoteButton.BACK, 900)
                         shot("13_menu_back", 300)
-                        repeat(4) { press(RemoteButton.DOWN, 250) }
+                        repeat(3) { press(RemoteButton.DOWN, 250) }
                         press(RemoteButton.OK, 900)
                         shot("14_menu_picture", 300)
                         press(RemoteButton.BACK, 600)
                         press(RemoteButton.BACK, 600)
                         shot("15_menu_closed", 300)
-                        // „TV-Guide zuordnen“ steht unter den Seiten, dem Favoriten und der Aufnahme.
+                        // „TV-Guide zuordnen“ ist der letzte Eintrag: unter den Seiten, Fernseher, Technik-Zeile, Favorit, Aufnahme und Multiview.
                         press(RemoteButton.MENU, 900)
-                        repeat(8) { press(RemoteButton.DOWN, 250) }
+                        repeat(11) { press(RemoteButton.DOWN, 250) }
                         shot("15b_menu_sender", 300)
                         press(RemoteButton.OK, 1_200)
                         shot("15c_guide_choice", 300)
@@ -156,7 +175,7 @@ object Tour {
     }
 
     /** Beispieldaten wie bei einem kleinen Anbieter: Sender mit TV-Guide, Filme, Serien. */
-    private fun fill(store: Store) {
+    internal fun fill(store: Store) {
         val now = System.currentTimeMillis()
         val hour = 3_600_000L
         val start = now - now % hour - hour

@@ -74,6 +74,22 @@ class BackupImportTest {
         assertEquals("Eigener/1", all.userAgent)
         assertEquals(setOf("Krimi", "Finale"), all.alertKeywords)
         assertEquals(GuideSource.OWN_FIRST, all.guideFrom)
+        val more = user(
+            """{ "strings": { "live_subtitle_language": "en", "subtitle_size": "LARGE", "subtitle_color": "YELLOW", "subtitle_position": "CINEMA",
+                              "proxy_mode": "OFF", "proxy_scope": "SELECTED", "proxy_host": "192.0.2.1", "proxy2_host": "198.51.100.2", "proxy_route": "CHAIN" },
+                 "ints": { "epg_shift_hours": -1 }, "booleans": { "opensubtitles_on": false, "merge_variants": false, "auto_next_episode": false },
+                 "stringSets": { "followed_teams": ["Hannover 96"] } }""",
+        )
+        assertEquals("en", more.liveLanguage)
+        assertEquals("de", more.subtitleLanguage)
+        assertEquals(SubtitleSize.LARGE to SubtitleColor.YELLOW, more.subtitleSize to more.subtitleColor)
+        // „Kinoformat“ gibt es nur für die Leinwand am Fire TV.
+        assertEquals(SubtitlePosition.NORMAL, more.subtitlePosition)
+        assertEquals(-1, more.epgShiftHours)
+        assertTrue(!more.onlineSubtitles && !more.mergeVariants && !more.autoNextEpisode)
+        assertEquals(setOf("Hannover 96"), more.followedTeams)
+        // Ausgeschaltet, aber gemerkt, für wen er galt: Der nächste Klick auf „Proxy“ macht dort weiter.
+        assertEquals("OFF" to "SELECTED", more.proxy.mode to more.proxy.nextChoice().mode)
         // Der übliche User-Agent und die Vorgaben des Fire TV sind keine Wünsche des Nutzers.
         val usual = user("""{ "strings": { "user_agent": "${de.ayutv.data.USUAL_USER_AGENT}", "min_quality": "GIBT_ES_NICHT" }, "booleans": { "internet_guide": false, "own_guide_only": false } }""")
         assertEquals("", usual.userAgent)

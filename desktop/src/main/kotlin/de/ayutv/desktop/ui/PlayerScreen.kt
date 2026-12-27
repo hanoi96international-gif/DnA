@@ -64,7 +64,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.WindowState
 import de.ayutv.data.parse.Episodes
 import de.ayutv.desktop.data.Channel
 import de.ayutv.desktop.data.numberOf
@@ -91,7 +90,9 @@ private enum class Layer { NONE, INFO, CHANNELS }
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleFullscreen: () -> Unit) {
+fun PlayerScreen(app: AppState, playback: Playback) {
+    val window = app.window
+    fun toggleFullscreen() { window?.toggle() }
     val player = app.player
     val store = app.store
     val guide by store.guide.collectAsState()
@@ -146,7 +147,7 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
 
     // Nächste Folge (Serien): in der letzten Minute ein Hinweis mit Countdown, am Ende startet sie von selbst.
     // OK startet sofort, eine andere Taste hält den Countdown an (dann endet die Folge ohne Weiterschalten).
-    var nextCancelled by remember(playback) { mutableStateOf(false) }
+    var nextCancelled by remember(playback) { mutableStateOf(!user.autoNextEpisode) }
     val remainingMs = player.durationMs - player.positionMs
     val nextCardVisible = nextEpisode != null && player.durationMs > 0 && remainingMs in 0..NEXT_BEFORE_END_MS && player.positionMs >= player.durationMs / 2
     val nextCountdown = if (nextCardVisible && !nextCancelled && player.playing) ((remainingMs + 999) / 1000).toInt() else -1
@@ -304,14 +305,14 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
                 if (button == null) {
                     // Nur Tastatur: PC-Kürzel.
                     when (e.key) {
-                        Key.F, Key.F11 -> toggleFullscreen()
+                        Key.F -> toggleFullscreen()
                         Key.M -> player.toggleMute()
                         Key.Plus, Key.NumPadAdd, Key.Equals -> { player.changeVolume(5); show() }
                         Key.Minus, Key.NumPadSubtract -> { player.changeVolume(-5); show() }
                         Key.Tab -> openMenu()
                         Key.T -> openMenu(MenuSection.AUDIO)
                         Key.U, Key.C -> openMenu(MenuSection.SUBTITLES)
-                        Key.L -> (playback as? Playback.Vod)?.let { app.loadSubtitles(it) }
+                        Key.L -> playback.film?.let { app.loadSubtitles(it) }
                         Key.G -> shiftSubtitles(-250)
                         Key.H -> shiftSubtitles(250)
                         Key.N -> playNext()
@@ -489,7 +490,7 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
                     }
                 }
                 // Knöpfe oben rechts nur ohne offenes Menü (sie lägen sonst halb verdeckt unter dem Menü).
-                if (panel == Panel.NONE) Row(Modifier.align(Alignment.TopEnd).padding(16.dp)) {
+                if (panel == Panel.NONE) Row(Modifier.align(Alignment.TopEnd).padding(start = 16.dp, end = 16.dp, bottom = 16.dp, top = if (window?.fullscreen == true) 50.dp else 16.dp)) {
                     if (live != null) { TextButton("☰ Senderliste", { show(Layer.CHANNELS) }); Spacer(Modifier.width(8.dp)) }
                     TextButton("☰ Ton / Untertitel / Bild", { openMenu() })
                     Spacer(Modifier.width(8.dp))
@@ -565,8 +566,12 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
         if (syncPanel && panel == Panel.NONE) {
             SubtitleSyncBar(app, syncIndex, syncConfirmed, Modifier.align(Alignment.BottomCenter))
         }
-        app.subtitleBusy?.let { busy ->
+        (app.subtitleBusy ?: app.translationNote)?.let { busy ->
             Notice(busy, Modifier.align(if (panel != Panel.NONE) Alignment.TopStart else Alignment.TopCenter).padding(28.dp))
+        }
+        // Bild hinter dem Menü abdunkeln.
+        AnimatedVisibility(panel != Panel.NONE, Modifier.fillMaxSize(), enter = fadeIn(tween(200)), exit = fadeOut(tween(160))) {
+            Box(Modifier.fillMaxSize().background(MenuScrim))
         }
         // Läuft es auf einem Fernseher: Windows ist die Fernbedienung (Sender, Lautstärke, zurück auf den PC).
         app.castTarget?.let { tv -> CastRemotePanel(app, playback, tv.name) }
@@ -579,14 +584,13 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
             PlayerMenuPanel(
                 app, playback,
                 MenuActions(
-                    nextEpisode = if (nextEpisode != null) ({ playNext() }) else null,
+                    nextEpisode = nextEpisode?.let { (episode, _) -> "S${episode.season} E${episode.episode}" to { playNext() } },
                     tech = tech,
                     toggleTech = { tech = !tech; show() },
-                    fullscreen = window.placement == androidx.compose.ui.window.WindowPlacement.Fullscreen,
-                    toggleFullscreen = toggleFullscreen,
+                    fullscreen = window?.fullscreen == true,
+                    toggleFullscreen = ::toggleFullscreen,
                     openSync = { openSync() },
                     openLanguages = { panel = Panel.LANGUAGES },
-                    openDelay = { menu = { AudioDelayDialog(app, onDismiss = { menu = null }) } },
                     openGuideChoice = { channel -> menu = { GuideChoiceDialog(app, channel, onDismiss = { menu = null }) } },
                     close = { closePanel() },
                 ),
@@ -595,14 +599,14 @@ fun PlayerScreen(app: AppState, playback: Playback, window: WindowState, toggleF
             )
         }
         AnimatedVisibility(
-            visible = panel == Panel.LANGUAGES && playback is Playback.Vod,
+            visible = panel == Panel.LANGUAGES,
             modifier = Modifier.align(Alignment.CenterEnd),
             enter = slideInHorizontally(tween(220)) { it } + fadeIn(tween(160)),
             exit = slideOutHorizontally(tween(180)) { it } + fadeOut(tween(140)),
         ) {
-            if (playback is Playback.Vod) SubtitleLanguagePanel(app) { code ->
+            SubtitleLanguagePanel(app, live = playback.film == null) { code ->
                 closePanel()
-                app.loadSubtitles(playback, code)
+                playback.film?.let { app.chooseLanguage(it, code) } ?: app.chooseLiveLanguage(code)
             }
         }
         menu?.invoke()

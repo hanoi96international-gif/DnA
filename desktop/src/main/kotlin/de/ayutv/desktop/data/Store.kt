@@ -411,6 +411,9 @@ class Store(val dir: File) {
         return set
     }
 
+    /** „Zuletzt gesehen“ und „Weiter schauen“ leeren. */
+    fun clearHistory() = updateUser { it.copy(recent = emptyList(), positions = emptyMap(), durations = emptyMap(), watchedAt = emptyMap()) }
+
     fun removeReminder(reminder: Reminder) = updateUser { it.without(reminder) }
 
     private fun UserData.without(reminder: Reminder) =

@@ -26,10 +26,15 @@ object DisplayRate {
     /** Rate vor dem ersten Umschalten (null = nicht umgeschaltet). */
     @Volatile private var original: Int? = null
 
+    /** Bildschirm, auf dem DnA-TV gerade steht (null = Hauptbildschirm): Nur dessen Rate wechselt. */
+    @Volatile var monitor: () -> String? = { null }
+    /** Bildschirm, dessen Rate gerade umgeschaltet ist. */
+    private var changed: String? = null
+
     val supported: Boolean get() = user32 != null
 
-    /** Aktuelle Rate des Hauptbildschirms (Hz, 0 = unbekannt). */
-    fun current(): Int = read(ENUM_CURRENT_SETTINGS)?.rate ?: 0
+    /** Aktuelle Rate des Bildschirms mit DnA-TV (Hz, 0 = unbekannt). */
+    fun current(): Int = read(monitor(), ENUM_CURRENT_SETTINGS)?.rate ?: 0
 
     /**
      * Für ein Video mit [fps] Bildern pro Sekunde die passende Rate wählen und umschalten. Ergebnis: neue Rate,
@@ -39,8 +44,11 @@ object DisplayRate {
     fun match(fps: Double): Int? {
         val lib = user32 ?: return null
         if (fps < 10 || fps > 125) return null
-        val now = read(ENUM_CURRENT_SETTINGS) ?: return null
-        val rates = modes().filter { it.width == now.width && it.height == now.height && it.bits == now.bits }.map { it.rate }.distinct()
+        val device = monitor()
+        // Das Fenster steht inzwischen auf einem anderen Bildschirm: Der vorige bekommt seine Rate zurück.
+        if (original != null && device != changed) restore()
+        val now = read(device, ENUM_CURRENT_SETTINGS) ?: return null
+        val rates = modes(device).filter { it.width == now.width && it.height == now.height && it.bits == now.bits }.map { it.rate }.distinct()
         val target = choose(fps, rates) ?: return null
         if (target == now.rate) return null
         val mode = Memory(DEVMODE_SIZE).apply { clear() }
@@ -49,9 +57,10 @@ object DisplayRate {
         mode.setInt(OFF_WIDTH, now.width)
         mode.setInt(OFF_HEIGHT, now.height)
         mode.setInt(OFF_FREQUENCY, target)
-        val result = lib.ChangeDisplaySettingsExW(null, mode, null, CDS_FULLSCREEN, null)
+        val result = lib.ChangeDisplaySettingsExW(device?.let(::WString), mode, null, CDS_FULLSCREEN, null)
         if (result != DISP_CHANGE_SUCCESSFUL) return null
         if (original == null) original = now.rate
+        changed = device
         return target
     }
 
@@ -61,7 +70,7 @@ object DisplayRate {
         val lib = user32 ?: return
         if (original == null) return
         original = null
-        runCatching { lib.ChangeDisplaySettingsExW(null, null, null, 0, null) }
+        runCatching { lib.ChangeDisplaySettingsExW(changed?.let(::WString), null, null, 0, null) }
     }
 
     /**
@@ -80,16 +89,16 @@ object DisplayRate {
 
     private data class Mode(val width: Int, val height: Int, val bits: Int, val rate: Int)
 
-    private fun modes(): List<Mode> = buildList {
+    private fun modes(device: String?): List<Mode> = buildList {
         var index = 0
-        while (index < 2_000) add(read(index++) ?: break)
+        while (index < 2_000) add(read(device, index++) ?: break)
     }
 
-    private fun read(index: Int): Mode? {
+    private fun read(device: String?, index: Int): Mode? {
         val lib = user32 ?: return null
         val mode = Memory(DEVMODE_SIZE).apply { clear() }
         mode.setShort(OFF_SIZE, DEVMODE_SIZE.toShort())
-        if (!lib.EnumDisplaySettingsW(null, index, mode)) return null
+        if (!lib.EnumDisplaySettingsW(device?.let(::WString), index, mode)) return null
         return Mode(mode.getInt(OFF_WIDTH), mode.getInt(OFF_HEIGHT), mode.getInt(OFF_BITS), mode.getInt(OFF_FREQUENCY))
     }
 
