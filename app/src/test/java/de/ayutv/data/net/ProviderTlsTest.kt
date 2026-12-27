@@ -751,6 +751,22 @@ class ProviderTlsTest {
         assertEquals(before + 1, it.readable)
     }
 
+    /** Mehrere Videoserver, und einer davon kann HTTPS: Das steht da, und kann er für die übrigen einspringen, tut er es. */
+    @Test
+    fun aServerWithHttpsStepsInForTheOthers() {
+        var stepsIn = false
+        val able = Server(first, OTHER_IP) { path -> if (stepsIn || path.endsWith("/30.ts")) Triple(200, "video/mp2t", "GGG") else Triple(404, "text/plain", "") }
+        val it = Panel { path -> if ("/klartext/" in path && path.endsWith("/30.ts")) Triple(302, "text/plain", "https://verteiler.example:${able.port}/live/marke/30.ts") else if ("/marke/" in path) Triple(404, "text/plain", "") else null }
+        val part = it.search(listOf(1, 2, 30))
+        assertEquals("$part", ProviderTls.State.LISTS_ONLY, part.state)
+        assertTrue("$part", part.detail.startsWith("bei einem Teil der Sender: ") && "Geprüft: 3 Sender und Filme von 2 Servern, einer kommt ganz verschlüsselt" in part.detail)
+        stepsIn = true
+        assertEquals(ProviderTls.State.SELF_SIGNED, it.search(listOf(1, 2, 30)).state)
+        val before = it.readable
+        assertEquals("GGG", get(video(it.plain, number = 3)).second)
+        assertEquals("lesbar: ${it.end.seen}", before, it.readable)
+    }
+
     /** Läuft gerade kein Sender, sagt die Suche nichts darüber, ob es einen Weg gibt. */
     @Test
     fun aSearchWithDeadChannelsSaysNothing() {
@@ -833,6 +849,7 @@ class ProviderTlsTest {
         assertEquals("$status", ProviderTls.State.LISTS_ONLY, status.state)
         val text = ProviderTls.explain(status)
         assertTrue(text, "Auch über den Hauptserver und als HLS kommen sie nicht verschlüsselt" in text && "Passwort stehen dabei nicht offen da" in text)
+        assertTrue(text, "Geprüft: 3 Sender und Filme von einem Server, keiner kommt ganz verschlüsselt." in text)
         assertTrue(text, "443/8443 und " in text && text.endsWith("Den Rest kann nur der Anbieter ändern. OK prüft neu."))
         assertFalse(ProviderTls.worthSearching(list(hidden.plain)))
         val open = Panel(tokenized = false) { null }

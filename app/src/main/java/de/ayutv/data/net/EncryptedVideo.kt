@@ -8,42 +8,37 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
- * Der Anbieter kann HTTPS, schickt die Videos aber von einem anderen Server, der es nicht kann. Oft gibt es dieselben Videos trotzdem ganz
- * verschlüsselt: Der Hauptserver hat sie auch selbst (die andere Adresse ist nur sein direkter Eingang), oder die HLS-Fassung kommt von dort.
- * Ob es so ist, zeigt nur ein Versuch an einem echten Sender ([find]). Dabei geht nichts ohne HTTPS hinaus.
+ * Der Anbieter kann HTTPS, schickt die Videos aber von anderen Servern, die es nicht alle können. Oft gibt es dieselben Videos trotzdem ganz
+ * verschlüsselt: Der Hauptserver oder ein anderer Server des Anbieters hat sie unter derselben Adresse auch, oder die HLS-Fassung kommt von
+ * dort. Ob es so ist, zeigt nur ein Versuch an echten Sendern. Dabei geht nichts ohne HTTPS hinaus.
  *
  * [secure]: dieselbe Adresse mit HTTPS, null = dieser Server kann es nicht. [pauseMs]: So lange zwischen zwei Videos warten, denn mancher
  * Anbieter erlaubt nur eine Verbindung und merkt erst nach einem Augenblick, dass die vorige zu ist.
  */
 internal class EncryptedVideo(http: OkHttpClient, private val agent: String?, private val pauseMs: Long, private val secure: (HttpUrl) -> HttpUrl?) {
-    sealed interface Way
-    /** Schon auf dem gewöhnlichen Weg. */
-    data object Direct : Way
-    /** Statt von [end] vom Hauptserver, unter derselben Adresse. */
-    class Around(val end: HttpUrl) : Way
-    /** Als HLS statt MPEG-TS. */
-    data object Hls : Way
-    /** Nur ohne HTTPS, von [end]. */
-    class Plain(val end: HttpUrl) : Way
+    /** Ein anderer Weg zum selben Video: von [server] statt von dem ohne HTTPS, oder (null) als HLS. */
+    class Way(val server: HttpUrl?)
 
     private val calm = http.newBuilder().followRedirects(false).followSslRedirects(false)
         .connectTimeout(WAIT_S, TimeUnit.SECONDS).readTimeout(WAIT_S, TimeUnit.SECONDS).callTimeout(2 * WAIT_S, TimeUnit.SECONDS).build()
 
-    /** [channel]: Adresse eines Senders beim Hauptserver, mit HTTPS. [hls]: auch diese Fassung versuchen. null: Dieser Sender läuft gerade nicht. */
-    fun find(channel: HttpUrl, hls: Boolean): Way? {
-        val target = try {
-            ask(channel).use { response ->
-                if (!response.isRedirect) return if (isVideo(response)) Direct else null
-                response.header("Location")?.let(channel::resolve) ?: return null
-            }
-        } catch (_: IOException) {
-            return null
+    /**
+     * Woher ein Sender oder Film kommt ([channel]: seine Adresse beim Hauptserver, mit HTTPS). Geholt wird nur die Weiterleitung, nicht das
+     * Video. Dieselbe Adresse: Der Hauptserver schickt es selbst. null: Es läuft gerade nicht.
+     */
+    fun source(channel: HttpUrl): HttpUrl? = try {
+        ask(channel).use { response ->
+            if (response.isRedirect) response.header("Location")?.let(channel::resolve) else channel.takeIf { isVideo(response) }
         }
-        val direct = secure(target)
-        if (direct != null) return if (plays(direct)) Direct else null
-        if (target.host != channel.host && plays(target.newBuilder().scheme("https").host(channel.host).port(channel.port).build())) return Around(target)
-        if (hls) hlsForm(channel.toString())?.let(channel::resolve)?.let { if (playsHls(it)) return Hls }
-        return Plain(target)
+    } catch (_: IOException) {
+        null
+    }
+
+    /** Das Video [channel] kommt von [source], einem Server ohne HTTPS. Gibt es das auch von einem der Server [others], oder als HLS ([hls])? */
+    fun around(channel: HttpUrl, source: HttpUrl, others: List<HttpUrl>, hls: Boolean): Way? {
+        for (other in others) if (plays(source.newBuilder().scheme("https").host(other.host).port(other.port).build())) return Way(other)
+        if (hls) hlsForm(channel.toString())?.let(channel::resolve)?.let { if (playsHls(it)) return Way(null) }
+        return null
     }
 
     private fun ask(url: HttpUrl): Response {
@@ -63,7 +58,8 @@ internal class EncryptedVideo(http: OkHttpClient, private val agent: String?, pr
         return null
     }
 
-    private fun plays(url: HttpUrl): Boolean {
+    /** Kommt von [url] (mit HTTPS) wirklich ein Video? */
+    fun plays(url: HttpUrl): Boolean {
         Thread.sleep(pauseMs)
         return try { open(url)?.use(::isVideo) == true } catch (_: IOException) { false }
     }
@@ -94,7 +90,7 @@ internal class EncryptedVideo(http: OkHttpClient, private val agent: String?, pr
         if (!source.request(1)) return false
         source.request(HEAD_BYTES)
         val head = source.buffer.peek().let { it.readByteArray(minOf(HEAD_BYTES, source.buffer.size)) }
-        return head[0] == TS_SYNC || head.size >= 8 && String(head, 4, 4, Charsets.ISO_8859_1) in BOXES || head.size >= 4 && head[0] == 0x1A.toByte() && head[1] == 0x45.toByte()
+        return head[0] == TS_SYNC || head.size >= 8 && String(head, 4, 4, Charsets.ISO_8859_1) in BOXES || String(head, Charsets.ISO_8859_1).startsWith("RIFF") || head.size >= 4 && head[0] == 0x1A.toByte() && head[1] == 0x45.toByte()
     }
 
     private fun isPage(response: Response) = response.header("Content-Type").orEmpty().startsWith("text/html", ignoreCase = true)

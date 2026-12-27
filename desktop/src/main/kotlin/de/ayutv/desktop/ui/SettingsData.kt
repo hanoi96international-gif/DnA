@@ -175,12 +175,18 @@ private fun ProviderRow(app: AppState, playlist: Playlist) {
             checking = false
         }
     }
-    /** Alles neu, und an Sendern, die sicher laufen (zuletzt gesehen, Favoriten), ein ganz verschlüsselter Weg für die Videos. */
+    /**
+     * Alles neu, und ein ganz verschlüsselter Weg für die Videos: gesucht an Sendern, die der Nutzer schaut, und an ein paar quer durch die
+     * Playlist, denn oft verteilt der Anbieter sie auf mehrere Server.
+     */
     suspend fun recheck() = look(searching = true) { streams ->
         // Erst nach dem HTTPS-Port fragen, den der Anbieter nennt: Er gilt meist auch für die Server mit den Videos.
         runCatching { app.sync.account(playlist) }
-        val channels = (app.store.recentChannels() + app.store.favorites()).filter { it.playlistId == playlist.id }.distinctBy { it.key }.take(6).map { it.url }
-        ProviderTls.recheck(playlist.url, streams, channels, app.sync.userAgent)
+        val own = (app.store.recentChannels() + app.store.favorites()).filter { it.playlistId == playlist.id }.distinctBy { it.key }.take(6).map { it.url }
+        val content = app.store.content.value[playlist.id]
+        val others = content?.channels.orEmpty().shuffled().distinctBy { it.group }.take(4).map { it.url } +
+            content?.movies.orEmpty().shuffled().distinctBy { it.category }.take(2).map { it.url }
+        ProviderTls.recheck(playlist.url, streams, own + others, app.sync.userAgent)
     }
     LaunchedEffect(playlist.url, proxy) {
         look { ProviderTls.status(playlist.url, it) }

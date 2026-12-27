@@ -50,6 +50,10 @@ interface ChannelDao {
     @Query("SELECT url FROM channels WHERE playlistId = :playlistId GROUP BY substr(url, 1, instr(substr(url, 9), '/') + 8)")
     suspend fun originsOf(playlistId: Long): List<String>
 
+    /** Quer durch die Playlist: aus zufälligen Gruppen je ein Sender. */
+    @Query("SELECT url FROM visible_channels WHERE playlistId = :playlistId GROUP BY groupTitle ORDER BY RANDOM() LIMIT :limit")
+    suspend fun anyOf(playlistId: Long, limit: Int): List<String>
+
     // Blockierende Varianten für den Import, der auf einem eigenen Thread läuft.
     /** Mit fertiger Zeilennummer (Reihenfolge des Anbieters, siehe ListDiff); ersetzt dieselbe Nummer und denselben Schlüssel. */
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -304,6 +308,10 @@ interface ProgrammeDao {
 
 @Dao
 interface VodDao {
+    /** Quer durch die Playlist: aus zufälligen Kategorien je ein Film. */
+    @Query("SELECT url FROM visible_vod WHERE playlistId = :playlistId GROUP BY category ORDER BY RANDOM() LIMIT :limit")
+    suspend fun anyOf(playlistId: Long, limit: Int): List<String>
+
     @Query("SELECT url FROM vod WHERE playlistId = :playlistId GROUP BY substr(url, 1, instr(substr(url, 9), '/') + 8)")
     suspend fun originsOf(playlistId: Long): List<String>
 

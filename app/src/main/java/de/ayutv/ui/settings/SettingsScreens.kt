@@ -1837,12 +1837,16 @@ private fun ProviderRow(id: Long, name: String, url: String, container: AppConta
             checking = false
         }
     }
-    /** Alles neu, und an Sendern, die sicher laufen (zuletzt gesehen, Favoriten), ein ganz verschlüsselter Weg für die Videos. */
+    /**
+     * Alles neu, und ein ganz verschlüsselter Weg für die Videos: gesucht an Sendern, die der Nutzer schaut, und an ein paar quer durch die
+     * Playlist, denn oft verteilt der Anbieter sie auf mehrere Server.
+     */
     suspend fun recheck() {
         val (channels, agent) = withContext(Dispatchers.IO) {
             val seen = container.db.history().recentLiveKeys(12).mapNotNull { container.db.channels().byKey(it) }
-            (seen + container.db.channels().favorites()).filter { it.playlistId == id }.distinctBy { it.key }.take(6)
-                .let { list -> list.map { it.url } to (list.firstOrNull()?.userAgent ?: container.settings.settings.first().userAgent) }
+            val own = (seen + container.db.channels().favorites()).filter { it.playlistId == id }.distinctBy { it.key }.take(6)
+            own.map { it.url } + container.db.channels().anyOf(id, 4) + container.db.vod().anyOf(id, 2) to
+                (own.firstOrNull()?.userAgent ?: container.settings.settings.first().userAgent)
         }
         look(searching = true) { ProviderTls.recheck(url, it, channels, agent) }
     }
