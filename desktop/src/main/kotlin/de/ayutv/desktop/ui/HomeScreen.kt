@@ -259,13 +259,14 @@ private fun SpotlightCard(item: HomeItem, now: de.ayutv.desktop.data.Programme?,
             Modifier.align(Alignment.BottomStart).fillMaxWidth().fillMaxHeight(0.45f)
                 .background(Brush.verticalGradient(0f to Color.Transparent, 1f to Palette.background.copy(alpha = 0.55f))),
         )
-        Column(Modifier.fillMaxHeight().fillMaxWidth(0.62f).padding(horizontal = 36.dp, vertical = 26.dp), verticalArrangement = Arrangement.Center) {
+        Column(Modifier.fillMaxHeight().fillMaxWidth(0.62f).padding(horizontal = 36.dp, vertical = 14.dp), verticalArrangement = Arrangement.Center) {
             Label(
                 label.uppercase(), Type.small.copy(fontSize = 12.sp, color = if (live) Color.White else accent, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.2.sp),
                 Modifier.background(if (live) Palette.live else accent.copy(alpha = 0.16f), RoundedCornerShape(6.dp)).padding(horizontal = 10.dp, vertical = 4.dp),
             )
             Spacer(Modifier.height(12.dp))
-            Label(title, Type.title.copy(fontSize = 28.sp), maxLines = 2)
+            // Der Titel nimmt nur, was übrig bleibt: Sonst drückte ein zweizeiliger den Knopf zusammen.
+            Label(title, Type.title.copy(fontSize = 28.sp), Modifier.weight(1f, fill = false), maxLines = 2)
             if (!sub.isNullOrBlank()) Label(sub, Type.body.copy(fontSize = 16.sp, color = Palette.secondary), Modifier.padding(top = 6.dp))
             if (progress != null) Box(Modifier.padding(top = 14.dp).width(340.dp)) { Progress(progress) }
             Spacer(Modifier.height(16.dp))

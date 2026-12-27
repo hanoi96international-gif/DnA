@@ -651,7 +651,7 @@ private fun SpotlightCard(spot: Spotlight) {
                 ),
             )
             Column(
-                Modifier.fillMaxHeight().fillMaxWidth(0.62f).padding(horizontal = 36.dp, vertical = 26.dp),
+                Modifier.fillMaxHeight().fillMaxWidth(0.62f).padding(horizontal = 36.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.Center,
             ) {
                 // Kennzeichen: LIVE in Rot gefüllt, sonst als Umriss in der Akzentfarbe.
@@ -672,6 +672,8 @@ private fun SpotlightCard(spot: Spotlight) {
                 Spacer(Modifier.height(12.dp))
                 Text(
                     spot.title,
+                    // Der Titel nimmt nur, was übrig bleibt: Sonst drückte ein zweizeiliger den Knopf zusammen.
+                    modifier = Modifier.weight(1f, fill = false),
                     style = MaterialTheme.typography.headlineMedium,
                     color = AyuColors.TextPrimary,
                     maxLines = 2,

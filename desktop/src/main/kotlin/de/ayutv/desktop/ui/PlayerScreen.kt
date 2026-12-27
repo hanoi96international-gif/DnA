@@ -414,8 +414,10 @@ fun PlayerScreen(app: AppState, playback: Playback) {
 
         val problem = player.error ?: if (!player.available) "Die DNA Engine fehlt. Bitte DnA-TV neu installieren." else null
         val status = app.playerStatus
+        // Meldungen oben: in der Mitte, bei offenem Menü links daneben statt halb dahinter.
+        val noticeSide = if (panel != Panel.NONE) Alignment.TopStart else Alignment.TopCenter
         when {
-            status != null -> Notice(status, Modifier.align(Alignment.TopCenter).padding(top = 32.dp))
+            status != null -> Notice(status, Modifier.align(noticeSide).padding(start = 28.dp, top = 32.dp, end = 28.dp))
             problem != null -> Box(Modifier.align(Alignment.Center).background(Palette.surface, RoundedCornerShape(12.dp)).padding(20.dp)) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Label(problem, Type.heading, maxLines = 3)
@@ -567,7 +569,7 @@ fun PlayerScreen(app: AppState, playback: Playback) {
             SubtitleSyncBar(app, syncIndex, syncConfirmed, Modifier.align(Alignment.BottomCenter))
         }
         (app.subtitleBusy ?: app.translationNote)?.let { busy ->
-            Notice(busy, Modifier.align(if (panel != Panel.NONE) Alignment.TopStart else Alignment.TopCenter).padding(28.dp))
+            Notice(busy, Modifier.align(noticeSide).padding(start = 28.dp, top = if (status != null) 84.dp else 28.dp, end = 28.dp))
         }
         // Bild hinter dem Menü abdunkeln.
         AnimatedVisibility(panel != Panel.NONE, Modifier.fillMaxSize(), enter = fadeIn(tween(200)), exit = fadeOut(tween(160))) {
