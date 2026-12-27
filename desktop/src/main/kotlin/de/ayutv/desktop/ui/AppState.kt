@@ -347,7 +347,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         try {
             if (withContext(Dispatchers.IO) { AppProxy.gateClosed }) return
             val first = store.playlists.value.any { it.enabled && it.lastSync == 0L }
-            val problems = runCatching { sync.refreshDue() }.getOrElse { listOf(it.message ?: "Fehler") }
+            val problems = runCatching { sync.refreshDue() }.getOrElse { listOf(de.ayutv.data.net.NetError.tell(it)) }
             applyProxy()
             if (problems.isNotEmpty()) {
                 problems.forEach { de.ayutv.desktop.Log.warn("Aktualisieren: $it") }
@@ -367,7 +367,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         guideJob = scope.launch {
             delay(2_500)
             guideJob = null
-            launch { runCatching { sync.syncGuide() }.onFailure { toast("TV-Guide: ${it.message}") } }
+            launch { runCatching { sync.syncGuide() }.onFailure { toast("TV-Guide: ${de.ayutv.data.net.NetError.tell(it)}") } }
         }
     }
 
@@ -1062,8 +1062,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             }
             .onFailure {
                 de.ayutv.desktop.Log.warn("Abgleich mit dem Fire TV", it)
-                deviceSyncStatus = "Fehlgeschlagen: ${it.message}"
-                if (!quiet) toast("Abgleich fehlgeschlagen: ${it.message}")
+                deviceSyncStatus = "Fehlgeschlagen: ${de.ayutv.data.net.NetError.tell(it)}"
+                if (!quiet) toast("Abgleich fehlgeschlagen: ${de.ayutv.data.net.NetError.tell(it)}")
             }
     }
 
@@ -1334,7 +1334,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            return e.message ?: "Keine Untertitel"
+            return de.ayutv.data.net.NetError.tell(e)
         } finally {
             subtitleBusy = null
         }
@@ -1714,7 +1714,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     internal fun popBack(handler: () -> Boolean) = backStack.remove(handler)
 
     fun syncNow() = scope.launch {
-        val problems = runCatching { sync.syncAll() }.getOrElse { listOf(it.message ?: "Fehler") }
+        val problems = runCatching { sync.syncAll() }.getOrElse { listOf(de.ayutv.data.net.NetError.tell(it)) }
         problems.firstOrNull()?.let { toast("Laden fehlgeschlagen: $it") }
         applyProxy()
     }

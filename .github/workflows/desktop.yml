@@ -68,6 +68,12 @@ jobs:
           key: dna-modelle-${{ hashFiles('app/src/main/java/de/ayutv/data/translate/MtModels.kt', 'app/src/main/java/de/ayutv/data/translate/OcrReader.kt') }}
       - name: Übersetzer mit echten Modellen
         run: DNA_MODELLE=~/dna-modelle ./gradlew -p desktop test --tests '*RealModelTest*' --console=plain
+      # Bedienung mit Tasten fehlgeschlagen: wie es nach den letzten Tastendrücken aussah, als Text im Protokoll (base64, JPEG).
+      - name: Bilder dazu
+        if: failure()
+        run: |
+          cd desktop/build/reports/tests/bilder 2>/dev/null || exit 0
+          for bild in $(ls | sort -V | tail -14); do echo "BILD $bild"; base64 -w 4000 "$bild"; echo "ENDE"; done
       - name: Testergebnisse
         if: always()
         uses: actions/upload-artifact@v4

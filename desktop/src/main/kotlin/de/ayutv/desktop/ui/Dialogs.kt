@@ -2,6 +2,7 @@ package de.ayutv.desktop.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -22,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,17 +31,25 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 
 /** Eintrag in einem Auswahlmenü. */
 data class MenuItem(val label: String, val action: () -> Unit)
 
-/** Abgedunkelte Fläche mit Kasten in der Mitte (Aussehen wie auf dem Fire TV); Klick daneben oder Esc schließt. */
+/**
+ * Abgedunkelte Fläche mit Kasten in der Mitte (Aussehen wie auf dem Fire TV); Klick daneben oder Esc schließt. Im Kasten ist immer etwas
+ * ausgewählt, und die Pfeiltasten bleiben darin: Sonst wählte man blind auf der Seite dahinter.
+ */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun Overlay(app: AppState, onDismiss: () -> Unit, width: Int = 520, content: @Composable () -> Unit) {
     BackHandler(app) { onDismiss() }
@@ -51,11 +61,23 @@ fun Overlay(app: AppState, onDismiss: () -> Unit, width: Int = 520, content: @Co
     }
     // Weich einblenden: Hintergrund dunkelt ab, der Kasten wächst leicht heran (nur Grafikkarte, kein neues Layout).
     val appear = remember { androidx.compose.animation.core.Animatable(0f) }
-    androidx.compose.runtime.LaunchedEffect(Unit) { appear.animateTo(1f, androidx.compose.animation.core.tween(180)) }
+    LaunchedEffect(Unit) { appear.animateTo(1f, androidx.compose.animation.core.tween(180)) }
+    val box = remember { FocusRequester() }
+    var inside by remember { mutableStateOf(false) }
+    // Hat der Inhalt nicht selbst schon etwas gewählt: das Erste.
+    LaunchedEffect(Unit) {
+        delay(120)
+        repeat(20) {
+            if (inside) return@LaunchedEffect
+            runCatching { box.requestFocus(FocusDirection.Enter) }
+            delay(50)
+        }
+    }
     Box(
         Modifier.fillMaxSize()
             .graphicsLayer { alpha = appear.value }
             .background(Color(0x99000000))
+            .focusProperties { canFocus = false }
             .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
             .padding(vertical = 24.dp),
         contentAlignment = Alignment.Center,
@@ -68,6 +90,11 @@ fun Overlay(app: AppState, onDismiss: () -> Unit, width: Int = 520, content: @Co
                     scaleY = s
                     translationY = (1f - appear.value) * 24f
                 }
+                .focusRequester(box)
+                .onFocusChanged { inside = it.hasFocus }
+                .focusProperties { onExit = { if (requestedFocusDirection !in listOf(FocusDirection.Enter, FocusDirection.Exit)) cancelFocusChange() } }
+                .focusGroup()
+                .focusProperties { canFocus = false }
                 .clickable(remember { MutableInteractionSource() }, indication = null) {}
                 .background(Palette.raised, RoundedCornerShape(14.dp))
                 .padding(24.dp),

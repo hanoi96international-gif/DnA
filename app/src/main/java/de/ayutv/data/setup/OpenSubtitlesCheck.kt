@@ -56,6 +56,6 @@ class OpenSubtitlesCheck(private val http: OkHttpClient, version: String) {
                     }
                 }
             }
-        }.getOrElse { Answer(false, "OpenSubtitles: keine Verbindung (${it.message})") }
+        }.getOrElse { Answer(false, "OpenSubtitles: ${de.ayutv.data.net.NetError.tell(it)}") }
     }
 }

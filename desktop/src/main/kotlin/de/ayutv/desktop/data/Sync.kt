@@ -39,9 +39,9 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
     suspend fun syncAll(): List<String> {
         val problems = ArrayList<String>()
         for (p in store.playlists.value.filter { it.enabled }) {
-            runCatching { syncPlaylist(p.id) }.onFailure { problems += "${p.name}: ${it.message}" }
+            runCatching { syncPlaylist(p.id) }.onFailure { problems += "${p.name}: ${de.ayutv.data.net.NetError.tell(it)}" }
         }
-        runCatching { syncGuide() }.onFailure { problems += "TV-Guide: ${it.message}" }
+        runCatching { syncGuide() }.onFailure { problems += "TV-Guide: ${de.ayutv.data.net.NetError.tell(it)}" }
         return problems
     }
 
@@ -53,11 +53,11 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
         val problems = ArrayList<String>()
         var loaded = false
         for (p in store.playlists.value.filter { it.enabled && de.ayutv.data.parse.SparseSync.due(it.lastSync, PLAYLIST_EVERY, now) }) {
-            runCatching { syncPlaylist(p.id); loaded = true }.onFailure { problems += "${p.name}: ${it.message}" }
+            runCatching { syncPlaylist(p.id); loaded = true }.onFailure { problems += "${p.name}: ${de.ayutv.data.net.NetError.tell(it)}" }
         }
         val guideDue = de.ayutv.data.parse.SparseSync.due(store.user.value.guideSyncedAt, GUIDE_EVERY, now) || store.guide.value.isEmpty()
         if (store.playlists.value.any { it.enabled } && (loaded || guideDue)) {
-            runCatching { syncGuide() }.onFailure { problems += "TV-Guide: ${it.message}" }
+            runCatching { syncGuide() }.onFailure { problems += "TV-Guide: ${de.ayutv.data.net.NetError.tell(it)}" }
         }
         return problems
     }
@@ -140,7 +140,7 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
                 else -> null
             }
         } catch (e: Exception) {
-            "Server nicht erreichbar: ${de.ayutv.data.Redaction.apply(e.message.orEmpty())}"
+            de.ayutv.data.net.NetError.tell(e)
         }
     }
 
@@ -258,7 +258,7 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
                         }
                         .onFailure {
                             de.ayutv.desktop.Log.warn("TV-Guide: ${EpgSources.label(url)} nicht geladen (${it.javaClass.simpleName}: ${it.message})")
-                            failures += "${EpgSources.label(url)} nicht geladen (${it.message ?: it.javaClass.simpleName})"
+                            failures += "${EpgSources.label(url)} nicht geladen (${de.ayutv.data.net.NetError.tell(it)})"
                             // Mittendrin abgebrochen: Was schon da ist, ergänzt unten das bisherige Programm.
                             part.forEach { (key, list) -> partial.getOrPut(key) { ArrayList() } += list }
                         }

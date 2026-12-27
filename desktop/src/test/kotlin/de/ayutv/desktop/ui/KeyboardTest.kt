@@ -23,9 +23,15 @@ import kotlinx.coroutines.swing.Swing
 import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TestWatcher
+import org.junit.runner.Description
+import org.jetbrains.skia.EncodedImageFormat
 import java.io.File
 import java.nio.file.Files
 
@@ -55,6 +61,18 @@ class KeyboardTest {
         frames(30)
         ui { scene.sendKeyEvent(KeyEvent(key, KeyEventType.KeyUp)) }
         frames(60 + then)
+        pictures += "${pictures.size + 1}_${key.keyCode.toString(16)}" to ui { scene.render(System.nanoTime()).encodeToData(EncodedImageFormat.JPEG, 45)?.bytes }
+    }
+
+    /** Wie es nach jedem Tastendruck aussah. Schlägt ein Test fehl, liegen die Bilder beim Bericht; ohne sie ist kaum zu sagen, wo die Auswahl stand. */
+    private val pictures = ArrayList<Pair<String, ByteArray?>>()
+
+    @get:Rule
+    val onFailure = object : TestWatcher() {
+        override fun failed(e: Throwable, description: Description) {
+            val dir = File("build/reports/tests/bilder").apply { mkdirs() }
+            pictures.forEach { (step, jpeg) -> jpeg?.let { File(dir, "${description.methodName}_$step.jpg").writeBytes(it) } }
+        }
     }
 
     private fun waitFor(what: String, condition: () -> Boolean) {
@@ -108,6 +126,8 @@ class KeyboardTest {
         val film = Playback.Vod("test:1", "Testfilm (2020)", File("../app/src/test/resources/dna/texts_ffmpeg.mkv").absolutePath)
         ui { app.player.muted = true; app.play(film) }
         waitFor("Film startet nicht: ${ui { app.player.error }}") { app.player.subtitleTracks.isNotEmpty() }
+        // Der Film ist nach wenigen Millisekunden offen; bis das Bild steht und Tasten annimmt, vergeht ein Augenblick.
+        frames(700)
         press(Key.Tab, then = 600)
         press(Key.Enter, then = 600)
         press(Key.DirectionDown)
@@ -163,5 +183,30 @@ class KeyboardTest {
         assertEquals("Auswahl stand nicht mehr auf dem Knopf", Screen.SETTINGS, ui { app.screen })
         press(Key.Escape, then = 700)
         assertEquals(Screen.HOME, ui { app.screen })
+    }
+
+    @Test
+    fun arrowsStayInTheDialog() {
+        ui { app.settingsPage = SettingsPage.PLAYLISTS; app.screen = Screen.SETTINGS }
+        frames(START_MS)
+        press(Key.DirectionRight, then = 300)
+        press(Key.DirectionDown)
+        press(Key.DirectionDown)
+        press(Key.DirectionLeft)
+        // „Vom Fire TV übernehmen“, der letzte Knopf der Reihe.
+        repeat(3) { press(Key.DirectionRight) }
+        assertNull(ui { TextTarget.current })
+        press(Key.Enter, then = 700)
+        val first = ui { TextTarget.current }
+        assertNotNull("Im Dialog war nichts ausgewählt", first)
+        // Über das erste Feld hinaus und am unteren Ende: Die Auswahl darf nicht auf die Seite dahinter.
+        repeat(3) { press(Key.DirectionUp) }
+        repeat(2) { press(Key.DirectionLeft) }
+        assertSame("Die Auswahl hat den Dialog verlassen", first, ui { TextTarget.current })
+        repeat(6) { press(Key.DirectionDown) }
+        repeat(4) { press(Key.DirectionUp) }
+        assertSame(first, ui { TextTarget.current })
+        press(Key.Escape, then = 500)
+        assertEquals(Screen.SETTINGS, ui { app.screen })
     }
 }

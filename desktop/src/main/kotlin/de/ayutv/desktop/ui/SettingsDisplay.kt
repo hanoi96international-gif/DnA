@@ -172,7 +172,7 @@ private fun LazyListScope.guideGroup(c: SettingsContext) {
             "Das Programm-Raster. Die Programmdaten (Jetzt läuft, Suche, Sport) bleiben auch ausgeblendet aktiv.",
         ) { c.update { it.copy(showGuide = !it.showGuide) } }
         row("TV-Guide neu laden", "", "Holt das Programm sofort neu, sonst alle 8 Stunden.") {
-            app.scope.launch { runCatching { app.sync.syncGuide() }.onFailure { app.toast("TV-Guide: ${it.message}") } }
+            app.scope.launch { runCatching { app.sync.syncGuide() }.onFailure { app.toast("TV-Guide: ${de.ayutv.data.net.NetError.tell(it)}") } }
         }
         item {
             var words by remember(user.alertKeywords) { mutableStateOf(user.alertKeywords.sorted().joinToString(", ")) }

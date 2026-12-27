@@ -142,7 +142,7 @@ internal fun PlaylistDialog(app: AppState, original: Playlist, onDismiss: () -> 
             app.scope.launch {
                 runCatching { app.sync.syncPlaylist(saved.id); app.sync.syncGuide() }
                     .onSuccess { app.toast("${saved.name} geladen") }
-                    .onFailure { app.toast("${saved.name}: ${it.message}") }
+                    .onFailure { app.toast("${saved.name}: ${de.ayutv.data.net.NetError.tell(it)}") }
             }
         }
     }
@@ -213,7 +213,7 @@ internal fun ImportDialog(app: AppState, onDismiss: () -> Unit) {
             app.toast(r.summary)
             app.applyProxy()
             app.syncNow()
-        }.onFailure { app.toast(it.message ?: "Übernehmen fehlgeschlagen") }
+        }.onFailure { app.toast(de.ayutv.data.net.NetError.tell(it)) }
     }
 
     Overlay(app, onDismiss, width = 600) {

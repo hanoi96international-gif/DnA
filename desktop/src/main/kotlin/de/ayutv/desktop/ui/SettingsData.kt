@@ -342,7 +342,7 @@ private fun LazyListScope.test(c: SettingsContext, title: String, description: S
         if (running) return@SettingRow
         running = true
         c.app.scope.launch {
-            result = runCatching { run() }.getOrElse { "✗ ${it.message ?: "fehlgeschlagen"}" }
+            result = runCatching { run() }.getOrElse { "✗ ${de.ayutv.data.net.NetError.tell(it)}" }
             running = false
         }
     }

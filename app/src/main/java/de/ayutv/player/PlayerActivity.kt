@@ -4846,7 +4846,7 @@ class PlayerActivity : ComponentActivity() {
                     Log.w(SUBTITLE_TAG, "Live-Übersetzung fehlgeschlagen", it)
                     if (it is de.ayutv.data.translate.RemoteTranslator.NoAnswer) Translators.remote.abort(it.message.orEmpty())
                     stopLiveTranslation()
-                    subtitleStatus = "Übersetzung nicht möglich: ${it.message ?: it.javaClass.simpleName}"
+                    subtitleStatus = "Übersetzung nicht möglich: ${de.ayutv.data.net.NetError.tell(it)}"
                 }
         }
     }
@@ -5014,7 +5014,7 @@ class PlayerActivity : ComponentActivity() {
                 Log.w(SUBTITLE_TAG, "Übersetzung der Datei fehlgeschlagen", e)
                 if (e is de.ayutv.data.translate.RemoteTranslator.NoAnswer) Translators.remote.abort(e.message.orEmpty())
                 savePartial()
-                subtitleStatus = "Übersetzung nicht möglich: ${e.message ?: e.javaClass.simpleName}"
+                subtitleStatus = "Übersetzung nicht möglich: ${de.ayutv.data.net.NetError.tell(e)}"
                 stopLiveTranslation()
             }
         }

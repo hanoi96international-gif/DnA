@@ -184,7 +184,7 @@ class LiveTranslation(
                     skipped += next.key
                     failures++
                     // Kein Internet beim Laden, Sprache fehlt: nicht jede Zeile neu versuchen. Vorher ein paar Mal, mit Pausen.
-                    if (failures >= GIVE_UP) return onFailed(e.message ?: e.toString())
+                    if (failures >= GIVE_UP) return onFailed(de.ayutv.data.net.NetError.tell(e))
                     delay(RETRY_MS)
                 }
                 if (unsaved >= SAVE_EVERY) { save(); unsaved = 0 }

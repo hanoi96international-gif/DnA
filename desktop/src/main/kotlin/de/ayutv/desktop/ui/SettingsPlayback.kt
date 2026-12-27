@@ -117,7 +117,7 @@ private fun PlaylistRow(c: SettingsContext, p: Playlist, first: FocusRequester?)
         }
         ButtonRow(Modifier.fillMaxWidth().padding(start = 134.dp, top = 8.dp)) {
             TextButton("Gruppen", { c.state.groupsOf = p })
-            TextButton("Aktualisieren", { app.scope.launch { runCatching { app.sync.syncPlaylist(p.id) }.onSuccess { app.toast("${p.name} geladen") }.onFailure { app.toast("${p.name}: ${it.message}") } } })
+            TextButton("Aktualisieren", { app.scope.launch { runCatching { app.sync.syncPlaylist(p.id) }.onSuccess { app.toast("${p.name} geladen") }.onFailure { app.toast("${p.name}: ${de.ayutv.data.net.NetError.tell(it)}") } } })
             if (missing?.isNotEmpty() == true) TextButton("TV-Guide zuordnen", { c.state.guideOf = p })
             if (more || renaming || deleting) {
                 TextButton("Bearbeiten", { c.state.editing = p })
