@@ -117,6 +117,9 @@ class AppContainer(val context: Context) {
         }
     }
 
+    /** Sucht für Videos, die lesbar ankommen, von selbst einen ganz verschlüsselten Weg. */
+    val encryption = de.ayutv.data.net.EncryptionSearch(de.ayutv.data.repo.EncryptionSource(this)) { de.ayutv.Log.i("DnATls", it) }
+
     /** Läuft gerade ein Sender oder Film im Player? */
     val watching: Boolean get() = foreground?.get().let { it is de.ayutv.player.PlayerActivity }
 
@@ -167,6 +170,7 @@ class AppContainer(val context: Context) {
                 override fun put(key: String, value: String?) = servers.edit().putString(key, value).apply()
             })
         }
+        scope.launch { encryption.run() }
         scope.launch {
             // Zuerst der Tunnel: Ist er eingeschaltet, gilt seine Sperre, bevor die erste Verbindung freigegeben wird.
             runCatching {

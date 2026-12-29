@@ -967,8 +967,8 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                     de.ayutv.data.net.OnlyEncrypted.OFF -> "Aus: HTTPS, wo es geht, sonst wie bisher."
                                     de.ayutv.data.net.OnlyEncrypted.ON -> "An: Unverschlüsselt geht nichts mehr hinaus. Läuft ein VPN, spielt auch ein Anbieter ohne HTTPS weiter, " +
                                         "denn bis zum VPN-Server ist dann alles verschlüsselt."
-                                    de.ayutv.data.net.OnlyEncrypted.THROUGHOUT -> "Durchgehend: Auch hinter dem VPN geht nichts ohne HTTPS hinaus. Kann der Server eines Senders oder Films " +
-                                        "es nicht, spielt er nicht."
+                                    de.ayutv.data.net.OnlyEncrypted.THROUGHOUT -> "Durchgehend: Auch hinter dem VPN geht nichts ohne HTTPS hinaus. Kann der Server eines Senders oder Films es nicht, sucht die App einen " +
+                                        "anderen Weg zu ihm. Gibt es keinen, spielt er nicht."
                                 },
                             ) { update { it.withEncryption(it.encryption.next()) } }
                         }
@@ -1837,24 +1837,16 @@ private fun ProviderRow(id: Long, name: String, url: String, container: AppConta
             checking = false
         }
     }
-    /**
-     * Alles neu, und ein ganz verschlüsselter Weg für die Videos: gesucht an Sendern, die der Nutzer schaut, und an ein paar quer durch die
-     * Playlist, denn oft verteilt der Anbieter sie auf mehrere Server.
-     */
+    /** Alles neu, und ein ganz verschlüsselter Weg für die Videos. */
     suspend fun recheck() {
-        val (channels, agent) = withContext(Dispatchers.IO) {
-            val seen = container.db.history().recentLiveKeys(12).mapNotNull { container.db.channels().byKey(it) }
-            val own = (seen + container.db.channels().favorites()).filter { it.playlistId == id }.distinctBy { it.key }.take(6)
-            own.map { it.url } + container.db.channels().anyOf(id, 4) + container.db.vod().anyOf(id, 2) to
-                (own.firstOrNull()?.userAgent ?: container.settings.settings.first().userAgent)
-        }
-        look(searching = true) { ProviderTls.recheck(url, it, channels, agent) }
+        val samples = container.encryption.samples(id)
+        look(searching = true) { ProviderTls.recheck(url, it, samples.urls, samples.agent) }
     }
     LaunchedEffect(url) {
         look { ProviderTls.status(url, it) }
         if (status?.state == ProviderTls.State.UNKNOWN || status?.state == ProviderTls.State.UNREACHABLE) look { ProviderTls.check(url, it) }
-        // Einmal je Start von selbst: Vielleicht gibt es die Videos doch ganz verschlüsselt. Nicht neben einer Aufnahme: Mancher Anbieter
-        // erlaubt nur eine Verbindung.
+        // Hat die Suche nebenbei ([EncryptionSearch]) noch nichts ergeben, dann jetzt: Der Nutzer sieht ja nach. Nicht neben einer Aufnahme:
+        // Mancher Anbieter erlaubt nur eine Verbindung.
         else if (ProviderTls.worthSearching(url) && !container.recordings.running) recheck()
     }
     val shown = status

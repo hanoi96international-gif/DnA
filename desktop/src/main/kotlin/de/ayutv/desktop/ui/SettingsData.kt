@@ -131,7 +131,7 @@ private fun LazyListScope.tunnelGroup(c: SettingsContext) {
             when (user.encryption) {
                 OnlyEncrypted.OFF -> "Aus: HTTPS, wo es geht, sonst wie bisher."
                 OnlyEncrypted.ON -> "An: Unverschlüsselt geht nichts mehr hinaus. Läuft ein VPN, spielt auch ein Anbieter ohne HTTPS weiter, denn bis zum VPN-Server ist dann alles verschlüsselt."
-                OnlyEncrypted.THROUGHOUT -> "Durchgehend: Auch hinter dem VPN geht nichts ohne HTTPS hinaus. Kann der Server eines Senders oder Films es nicht, spielt er nicht."
+                OnlyEncrypted.THROUGHOUT -> "Durchgehend: Auch hinter dem VPN geht nichts ohne HTTPS hinaus. Kann der Server eines Senders oder Films es nicht, sucht die App einen anderen Weg zu ihm. Gibt es keinen, spielt er nicht."
             },
         ) { v -> c.update { it.withEncryption(v) }; app.applyProxy() }
     }
@@ -161,37 +161,27 @@ private fun ProviderRow(app: AppState, playlist: Playlist) {
     var status by remember { mutableStateOf<ProviderTls.Status?>(null) }
     var checking by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf(false) }
-    suspend fun look(searching: Boolean = false, ask: (List<String>) -> ProviderTls.Status) = withContext(Dispatchers.IO) {
+    suspend fun look(searching: Boolean = false, ask: suspend (List<String>) -> ProviderTls.Status) = withContext(Dispatchers.IO) {
         checking = true
         search = searching
         try {
-            // Je Server eine Adresse genügt.
-            val content = app.store.content.value[playlist.id]
-            val streams = LinkedHashMap<String, String>()
-            content?.channels?.forEach { s -> AppProxy.hostOf(s.url)?.let { streams.putIfAbsent(it, s.url) } }
-            content?.movies?.forEach { m -> AppProxy.hostOf(m.url)?.let { streams.putIfAbsent(it, m.url) } }
-            status = ask(streams.values.toList())
+            status = ask(app.encryptionSource.streams(playlist.id))
         } finally {
             checking = false
         }
     }
-    /**
-     * Alles neu, und ein ganz verschlüsselter Weg für die Videos: gesucht an Sendern, die der Nutzer schaut, und an ein paar quer durch die
-     * Playlist, denn oft verteilt der Anbieter sie auf mehrere Server.
-     */
+    /** Alles neu, und ein ganz verschlüsselter Weg für die Videos. */
     suspend fun recheck() = look(searching = true) { streams ->
         // Erst nach dem HTTPS-Port fragen, den der Anbieter nennt: Er gilt meist auch für die Server mit den Videos.
         runCatching { app.sync.account(playlist) }
-        val own = (app.store.recentChannels() + app.store.favorites()).filter { it.playlistId == playlist.id }.distinctBy { it.key }.take(6).map { it.url }
-        val content = app.store.content.value[playlist.id]
-        val others = content?.channels.orEmpty().shuffled().distinctBy { it.group }.take(4).map { it.url } +
-            content?.movies.orEmpty().shuffled().distinctBy { it.category }.take(2).map { it.url }
-        ProviderTls.recheck(playlist.url, streams, own + others, app.sync.userAgent)
+        val samples = app.encryptionSource.samples(playlist.id)
+        ProviderTls.recheck(playlist.url, streams, samples.urls, samples.agent)
     }
     LaunchedEffect(playlist.url, proxy) {
         look { ProviderTls.status(playlist.url, it) }
         if (status?.state == ProviderTls.State.UNKNOWN || status?.state == ProviderTls.State.UNREACHABLE) look { ProviderTls.check(playlist.url, it) }
-        // Einmal je Start von selbst: Vielleicht gibt es die Videos doch ganz verschlüsselt. Nicht, solange etwas läuft: Mancher Anbieter erlaubt nur eine Verbindung.
+        // Hat die Suche nebenbei (EncryptionSearch) noch nichts ergeben, dann jetzt: Der Nutzer sieht ja nach. Nicht, solange etwas läuft:
+        // Mancher Anbieter erlaubt nur eine Verbindung.
         else if (ProviderTls.worthSearching(playlist.url) && app.playing == null) recheck()
     }
     val shown = status

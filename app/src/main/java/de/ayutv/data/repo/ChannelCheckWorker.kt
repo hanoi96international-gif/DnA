@@ -104,6 +104,15 @@ class ChannelCheck(private val context: Context, private val container: AppConta
 
     /** [quick]: nur Favoriten, Sportsender und zuletzt geschaute Sender (für „Best of“ gleich nach dem Import). */
     suspend fun run(budgetMs: Long, maxChannels: Int = Int.MAX_VALUE, quick: Boolean = false): String {
+        running = true
+        try {
+            return check(budgetMs, maxChannels, quick)
+        } finally {
+            running = false
+        }
+    }
+
+    private suspend fun check(budgetMs: Long, maxChannels: Int, quick: Boolean): String {
         val started = SystemClock.elapsedRealtime()
         val now = System.currentTimeMillis()
         val all = container.db.channels().all()
@@ -190,10 +199,13 @@ class ChannelCheck(private val context: Context, private val container: AppConta
         result
     }
 
-    private companion object {
-        const val RECHECK_MS = 3 * 24 * 3_600_000L
-        const val PROBE_TIMEOUT_MS = 10_000L
-        const val OUTAGE_AFTER = 8
-        const val DEFAULT_AGENT = de.ayutv.data.AppSettings.DEFAULT_USER_AGENT
+    companion object {
+        /** Prüft gerade: Die Verbindung zum Anbieter ist belegt. */
+        @Volatile var running = false
+            private set
+        private const val RECHECK_MS = 3 * 24 * 3_600_000L
+        private const val PROBE_TIMEOUT_MS = 10_000L
+        private const val OUTAGE_AFTER = 8
+        private const val DEFAULT_AGENT = de.ayutv.data.AppSettings.DEFAULT_USER_AGENT
     }
 }

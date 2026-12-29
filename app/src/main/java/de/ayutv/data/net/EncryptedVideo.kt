@@ -13,14 +13,27 @@ import java.util.concurrent.TimeUnit
  * dort. Ob es so ist, zeigt nur ein Versuch an echten Sendern. Dabei geht nichts ohne HTTPS hinaus.
  *
  * [secure]: dieselbe Adresse mit HTTPS, null = dieser Server kann es nicht. [pauseMs]: So lange zwischen zwei Videos warten, denn mancher
- * Anbieter erlaubt nur eine Verbindung und merkt erst nach einem Augenblick, dass die vorige zu ist.
+ * Anbieter erlaubt nur eine Verbindung und merkt erst nach einem Augenblick, dass die vorige zu ist. [stop] beendet alles sofort: Der Nutzer
+ * will etwas anschauen.
  */
 internal class EncryptedVideo(http: OkHttpClient, private val agent: String?, private val pauseMs: Long, private val secure: (HttpUrl) -> HttpUrl?) {
     /** Ein anderer Weg zum selben Video: von [server] statt von dem ohne HTTPS, oder (null) als HLS. */
     class Way(val server: HttpUrl?)
 
+    /** So eine Anfrage fragt, wohin der Anbieter wirklich schickt: [ProviderTls] nimmt für sie keinen Umweg und zieht keine Schlüsse aus ihr. */
+    object AsIs
+
     private val calm = http.newBuilder().followRedirects(false).followSslRedirects(false)
         .connectTimeout(WAIT_S, TimeUnit.SECONDS).readTimeout(WAIT_S, TimeUnit.SECONDS).callTimeout(2 * WAIT_S, TimeUnit.SECONDS).build()
+
+    @Volatile var stopped = false
+        private set
+    @Volatile private var current: okhttp3.Call? = null
+
+    fun stop() {
+        stopped = true
+        current?.cancel()
+    }
 
     /**
      * Woher ein Sender oder Film kommt ([channel]: seine Adresse beim Hauptserver, mit HTTPS). Geholt wird nur die Weiterleitung, nicht das
@@ -43,7 +56,10 @@ internal class EncryptedVideo(http: OkHttpClient, private val agent: String?, pr
 
     private fun ask(url: HttpUrl): Response {
         if (!url.isHttps) throw IOException("nur mit HTTPS")
-        return calm.newCall(Request.Builder().url(url).apply { agent?.let { header("User-Agent", it) } }.build()).execute()
+        val call = calm.newCall(Request.Builder().url(url).tag(AsIs::class.java, AsIs).apply { agent?.let { header("User-Agent", it) } }.build())
+        current = call
+        if (stopped) throw IOException("beendet")
+        return call.execute()
     }
 
     /** Folgt Umleitungen, solange es verschlüsselt weitergeht. */
@@ -60,12 +76,17 @@ internal class EncryptedVideo(http: OkHttpClient, private val agent: String?, pr
 
     /** Kommt von [url] (mit HTTPS) wirklich ein Video? */
     fun plays(url: HttpUrl): Boolean {
-        Thread.sleep(pauseMs)
+        pause()
         return try { open(url)?.use(::isVideo) == true } catch (_: IOException) { false }
     }
 
+    private fun pause() {
+        val until = System.nanoTime() + pauseMs * 1_000_000
+        while (!stopped && System.nanoTime() < until) Thread.sleep(minOf(pauseMs, 100))
+    }
+
     private fun playsHls(url: HttpUrl, depth: Int = 0): Boolean {
-        if (depth == 0) Thread.sleep(pauseMs)
+        if (depth == 0) pause()
         return try {
             val (base, text) = open(url)?.use { it.request.url to if (it.isSuccessful) it.peekBody(MAX_LIST).string() else "" } ?: return false
             val entries = entries(text)
@@ -101,7 +122,7 @@ internal class EncryptedVideo(http: OkHttpClient, private val agent: String?, pr
 
         /** Eine HLS-Liste, nicht die Playlist eines Anbieters (beide beginnen mit #EXTM3U). */
         fun isHls(text: String) = text.trimStart('\uFEFF', ' ', '\r', '\n').startsWith("#EXTM3U") && "#EXT-X-" in text
-        private fun isMaster(text: String) = "#EXT-X-STREAM-INF" in text
+        fun isMaster(text: String) = "#EXT-X-STREAM-INF" in text
         /** Die Adressen darin, wie sie dastehen. */
         fun entries(text: String): List<String> = if (isHls(text)) text.lines().map(String::trim).filter { it.isNotEmpty() && !it.startsWith("#") } else emptyList()
 

@@ -12,6 +12,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import de.ayutv.data.Languages
 import de.ayutv.data.net.AppProxy
+import de.ayutv.data.net.ProviderTls
 import de.ayutv.data.parse.XtreamEpisode
 import de.ayutv.data.repo.Translator
 import de.ayutv.data.translate.DeepLTranslator
@@ -137,6 +138,12 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     val channelCheck = de.ayutv.desktop.player.ChannelCheck(store) { sync.userAgent }
     /** Zuletzt etwas abgespielt (der Sender-Check wartet danach 5 Minuten). */
     @Volatile private var lastPlaybackAt = System.currentTimeMillis()
+    val encryptionSource = de.ayutv.desktop.data.EncryptionSource(store, { sync.userAgent }, { lastPlaybackAt }) {
+        playing != null || multiview != null || castTarget != null || channelCheck.running || VpnSwitch.blocking.value ||
+            store.user.value.recordings.any { it.state == de.ayutv.desktop.data.Recording.RUNNING }
+    }
+    /** Sucht für Videos, die lesbar ankommen, von selbst einen ganz verschlüsselten Weg. */
+    private val encryption = de.ayutv.data.net.EncryptionSearch(encryptionSource) { de.ayutv.desktop.Log.info(it) }
     /** Ergebnis des letzten Abgleichs mit dem Fire TV (für die Einstellungen). */
     var deviceSyncStatus by mutableStateOf<String?>(null); private set
 
@@ -283,6 +290,11 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                 }
                 delay(5 * 60_000L)
             }
+        }
+        scope.launch {
+            // Erst müssen die Playlists geladen sein.
+            delay(15_000)
+            encryption.run()
         }
         scope.launch(Dispatchers.IO) { updater.tidy(); runCatching { de.ayutv.desktop.data.StorageCleaner.clean(store.dir) } }
         // VPN auf dem PC: Fällt es aus, geht nichts mehr hinaus; ist es wieder da, gleich nachholen, was in der Zeit nicht ging.
@@ -475,6 +487,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     var playerStatus by mutableStateOf<String?>(null); private set
     /** Fassungen, die für den laufenden Sender schon versucht wurden. */
     private var triedVariants = mutableSetOf<String>()
+    /** Sender und Filme, für die seit dem Start schon ein Zuschauer auf einen verschlüsselten Weg wartete. */
+    private val searchedEncrypted = HashSet<String>()
     private var watchdog: Job? = null
 
     fun play(playback: Playback) {
@@ -862,9 +876,21 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                     continue
                 }
                 de.ayutv.desktop.Log.warn("Watchdog: ${playback.title}: ${player.error ?: "Bild steht"} (Versuch ${attempts + 1})")
+                val live = playback as? Playback.Live
+                // „Nur verschlüsselt“ sperrt ihn, und dabei bleibt es: Einmal neu verbinden genügt, vielleicht schickt der Anbieter dann zu einem
+                // Server, der HTTPS kann.
+                val blocked = ProviderTls.blocked(player.error)?.takeIf(ProviderTls::blockedForGood)
+                if (blocked != null && live != null) {
+                    val before = sync.liveUrl(live.channel)
+                    ProviderTls.noHls(live.channel.url)
+                    if (sync.liveUrl(live.channel) != before) {
+                        start(playback)
+                        continue
+                    }
+                }
                 // Zweimal kein Bild: Vielleicht gibt es den Sender nicht als HLS. Dann der nächste Versuch wie in der Playlist.
-                if (!player.hasFrame && attempts == 1) (playback as? Playback.Live)?.let { de.ayutv.data.net.ProviderTls.noHls(it.channel.url) }
-                if (attempts < MAX_RETRIES) {
+                if (!player.hasFrame && attempts == 1) live?.let { ProviderTls.noHls(it.channel.url) }
+                if (attempts < if (blocked == null) MAX_RETRIES else 1) {
                     attempts++
                     playerStatus = (if (failed) "Stream unterbrochen" else "Bild steht") + " – verbinde neu ($attempts/$MAX_RETRIES) …"
                     delay(500L shl (attempts - 1))
@@ -872,9 +898,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                     start(playback, atMs = (playback as? Playback.Vod)?.let { player.positionMs })
                     continue
                 }
-                val live = playback as? Playback.Live
                 val next = live?.let { l -> store.alternatives(l.channel).firstOrNull { it.key !in triedVariants } }
-                live?.let { de.ayutv.data.parse.ChannelQuality.recordFailure(it.channel.key) }
+                if (blocked == null) live?.let { de.ayutv.data.parse.ChannelQuality.recordFailure(it.channel.key) }
                 if (live != null && next != null) {
                     de.ayutv.desktop.Log.info("Ausweichen: ${live.channel.name} → ${next.name}")
                     triedVariants.add(next.key)
@@ -885,6 +910,21 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                     start(switched)
                     watch(switched)
                     return@launch
+                }
+                val url = if (playback is Playback.Vod) playback.url else live?.channel?.url
+                if (blocked != null && url != null && searchedEncrypted.add(url)) {
+                    playerStatus = "Suche einen verschlüsselten Weg …"
+                    val way = encryption.now(url) { playing !== playback }
+                    if (playing !== playback) {
+                        searchedEncrypted -= url
+                        break
+                    }
+                    if (way) {
+                        attempts = 0
+                        healthySince = System.currentTimeMillis()
+                        start(playback, atMs = (playback as? Playback.Vod)?.let { player.positionMs })
+                        continue
+                    }
                 }
                 playerStatus = null
                 if (player.error == null) player.stopWithError("Der Stream liefert kein Bild. Später noch einmal versuchen oder einen anderen Sender wählen.")
