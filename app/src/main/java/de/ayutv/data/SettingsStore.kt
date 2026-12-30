@@ -265,7 +265,7 @@ data class AppSettings(
     /** Welche Proxys: nur Proxy 1, nur Proxy 2 oder beide als Kette (DnA-TV → Proxy 1 → Proxy 2 → Anbieter). */
     val proxyRoute: ProxyRoute = ProxyRoute.FIRST,
     /** „Nur verschlüsselt“ mit VPN: Proxys, die nur offen übertragen, trotzdem benutzen (sonst ruhen sie). */
-    val proxyEvenOpen: Boolean = false,
+    val proxyEvenOpen: Boolean = true,
     /** „Gilt für“: alle Verbindungen oder nur ausgewählte Playlists (bleibt gemerkt, solange der Proxy aus ist). */
     val proxyScope: ProxyMode = ProxyMode.ALL,
     val proxy2Type: ProxyType = ProxyType.HTTP,
@@ -416,7 +416,8 @@ class SettingsStore(private val context: Context) {
         val proxyPlaylists = stringSetPreferencesKey("proxy_playlists")
         val proxyStreams = booleanPreferencesKey("proxy_streams")
         val proxySubtitles = booleanPreferencesKey("proxy_subtitles")
-        val proxyEvenOpen = booleanPreferencesKey("proxy_even_open")
+        /** Bis 0.80.4 „proxy_even_open“: Dort stand nach jeder Änderung irgendeiner Einstellung „Ruhen“, ohne dass es jemand gewählt hatte. Das zählt nicht. */
+        val proxyEvenOpen = booleanPreferencesKey("proxy_use_open")
         /** Nur noch zum Lesen älterer Stände (Kette ein/aus), ersetzt durch [proxyRoute]. */
         val proxyChain = booleanPreferencesKey("proxy_chain")
         val proxyRoute = stringPreferencesKey("proxy_route")
@@ -702,7 +703,7 @@ class SettingsStore(private val context: Context) {
         proxyMode = enumOrDefault(this[Keys.proxyMode], ProxyMode.OFF),
         proxyStreams = this[Keys.proxyStreams] ?: true,
         proxySubtitles = this[Keys.proxySubtitles] ?: true,
-        proxyEvenOpen = this[Keys.proxyEvenOpen] ?: false,
+        proxyEvenOpen = this[Keys.proxyEvenOpen] ?: true,
         proxyType = enumOrDefault(this[Keys.proxyType], ProxyType.HTTP),
         proxyHost = this[Keys.proxyHost].orEmpty(),
         proxyPort = this[Keys.proxyPort] ?: 0,

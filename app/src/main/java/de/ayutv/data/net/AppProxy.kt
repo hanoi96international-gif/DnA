@@ -74,8 +74,11 @@ data class ProxyConfig(
     val subtitles: Boolean = true,
     /** Auch die Videos. Aus: Der Player verbindet sich selbst direkt; hier steht es nur, damit [ProviderTls] den Weg richtig beurteilt. */
     val streams: Boolean = true,
-    /** „Nur verschlüsselt“ mit VPN: auch einen Proxy benutzen, der nur offen spricht ([AppProxy.resting]). */
-    val evenOpen: Boolean = false,
+    /**
+     * „Nur verschlüsselt“ mit VPN: auch einen Proxy benutzen, der nur offen spricht ([AppProxy.resting]). Mit 0.80.3 und 0.80.4 war das aus, und wessen
+     * Anbieter die Adressen von VPNs ablehnt, der hatte mit „An“ kein Bild mehr.
+     */
+    val evenOpen: Boolean = true,
 ) {
     /** Proxy 1 (die Felder oben). */
     val first: ProxyHop get() = ProxyHop(type, host.trim(), port, user, password, "Proxy 1")
@@ -158,9 +161,9 @@ data class ProxyConfig(
  */
 object AppProxy {
     /** Einstellung „Proxys ohne Verschlüsselung“ (Fire TV und Windows). */
-    const val REST_TEXT = "HTTP und SOCKS5 übertragen offen. „Ruhen“: Läuft dein VPN, geht alles ohne Umweg über den Proxy. Der VPN-Server holt Sender und Filme direkt " +
-        "beim Anbieter und verschlüsselt sie sofort; deine eigene Adresse sieht niemand. „Benutzen“: Alles läuft weiter über den Proxy, was der Anbieter offen " +
-        "schickt, ist dann auch zwischen Proxy und VPN lesbar. Nur nötig, wenn der Anbieter die Adresse deines VPN nicht zulässt. Mit „Durchgehend“ ruhen sie immer, mit der Art „HTTPS“ nie."
+    const val REST_TEXT = "HTTP und SOCKS5 übertragen offen. „Benutzen“: Alles läuft über den Proxy. Was der Anbieter offen schickt, ist dann auch zwischen Proxy und VPN lesbar. " +
+        "„Ruhen“: Läuft dein VPN, geht alles am Proxy vorbei. Der VPN-Server holt Sender und Filme direkt beim Anbieter und verschlüsselt sie sofort; deine eigene " +
+        "Adresse sieht niemand. Das geht nur, wenn der Anbieter die Adresse deines VPN zulässt. Mit „Durchgehend“ ruhen sie immer, mit der Art „HTTPS“ nie."
 
     @Volatile private var config: ProxyConfig? = null
     @Volatile private var hosts: Set<String> = emptySet()

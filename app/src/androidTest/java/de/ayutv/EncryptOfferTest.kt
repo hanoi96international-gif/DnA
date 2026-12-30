@@ -76,7 +76,8 @@ class EncryptOfferTest {
         }
         app.container.settings.update {
             it.copy(proxyMode = ProxyMode.ALL, proxyRoute = ProxyRoute.CHAIN, proxyType = ProxyType.SOCKS5, proxyHost = "127.0.0.1", proxyPort = proxies.port,
-                proxyUser = "wer", proxyPassword = "geheim", proxy2Type = ProxyType.HTTP, proxy2Host = "127.0.0.1", proxy2Port = proxies.port)
+                proxyUser = "wer", proxyPassword = "geheim", proxy2Type = ProxyType.HTTP, proxy2Host = "127.0.0.1", proxy2Port = proxies.port,
+                proxyEvenOpen = false)
         }
         app.container.settings.update { it.withEncryption(OnlyEncrypted.THROUGHOUT) }
         assertTrue("Einstellung kommt nicht an", waitFor(10_000) { ProviderTls.onlyEncrypted && ProviderTls.throughout && AppProxy.resting })
@@ -88,7 +89,7 @@ class EncryptOfferTest {
     fun tearDown(): Unit = runBlocking {
         app.container.settings.update {
             it.copy(proxyMode = ProxyMode.OFF, proxyRoute = ProxyRoute.FIRST, proxyHost = "", proxyPort = 0, proxyUser = "", proxyPassword = "", proxy2Host = "",
-                proxy2Port = 0, proxyEvenOpen = false).withEncryption(OnlyEncrypted.OFF)
+                proxy2Port = 0, proxyEvenOpen = true).withEncryption(OnlyEncrypted.OFF)
         }
         ProviderTls.pathEncrypted = vpn
         AppProxy.gate = gate
@@ -124,6 +125,32 @@ class EncryptOfferTest {
     fun aFilmRefusedByTheProviderPlaysThroughTheProxies() {
         val request = VodRequest("test:vod:abgelehnt", HistoryKind.VOD, "Abgelehnter Film", null, null, "${provider.url}/movie/test/test/1001.mkv")
         refused { ActivityScenario.launch(PlayerActivity.vodIntent(app, request)) }
+    }
+
+    /**
+     * Mit 0.80.4 blieb es mit „An“ schwarz und lief nur mit „Aus“: Die Proxys ruhten von selbst. Wer sie eingestellt hat, dessen Sender laufen auch mit
+     * „An“ sofort über sie, ohne Meldung und ohne Taste.
+     */
+    @Test
+    fun onlyEncryptedPlaysThroughTheProxiesByItself() {
+        runBlocking { app.container.settings.update { it.copy(proxyEvenOpen = true).withEncryption(OnlyEncrypted.ON) } }
+        assertTrue("Einstellung kommt nicht an", waitFor(10_000) { ProviderTls.onlyEncrypted && !ProviderTls.throughout && !AppProxy.resting })
+        provider.refusesDirect = true
+        proxies.provider = provider
+        val channel = runBlocking { app.container.content.zapList(null, false, merge = false) }.first { it.name == CHANNEL }
+        ActivityScenario.launch<PlayerActivity>(PlayerActivity.liveIntent(app, channel.key, null)).use { scenario ->
+            fun <T> read(what: (PlayerActivity) -> T): T {
+                var value: T? = null
+                scenario.onActivity { value = what(it) }
+                @Suppress("UNCHECKED_CAST")
+                return value as T
+            }
+            fun state() = "Meldung=${read { it.message }} Angebot=${read { it.proxyOffer }} beim Anbieter=${provider.seen.toList()} Proxys=${proxies.asked}\n" +
+                DnaEngineCore.journal().takeLast(25).joinToString("\n")
+            assertTrue("Mit „An“ läuft nichts: ${state()}", waitFor(45_000) { read { (it.player as? DnaEnginePlayer)?.renderedFrames ?: 0 } > 10 })
+            assertEquals(state(), null, read { it.proxyOffer })
+            assertTrue(read { it.routeText() }, read { it.routeText() }.startsWith("über Proxy 1"))
+        }
     }
 
     private fun refused(launch: () -> ActivityScenario<PlayerActivity>) {

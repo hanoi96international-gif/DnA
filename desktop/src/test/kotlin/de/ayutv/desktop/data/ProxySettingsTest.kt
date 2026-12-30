@@ -13,6 +13,15 @@ class ProxySettingsTest {
         assertEquals(listOf("OFF" to null, "ALL" to "FIRST", "ALL" to "SECOND", "ALL" to "CHAIN", "OFF" to null), steps)
     }
 
+    /** Einstellungen aus 0.80.4, in denen niemand etwas dazu gewählt hat: Die Proxys gelten auch mit „Nur verschlüsselt“. Eine eigene Wahl bleibt. */
+    @Test
+    fun theProxiesRestOnlyIfTheUserWantsIt() {
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = false }
+        assertEquals(true, json.decodeFromString(ProxySettings.serializer(), """{"mode":"ALL","host":"192.0.2.1","port":1080}""").evenOpen)
+        val rests = json.encodeToString(ProxySettings.serializer(), both.copy(evenOpen = false))
+        assertEquals(false, json.decodeFromString(ProxySettings.serializer(), rests).evenOpen)
+    }
+
     @Test
     fun remembersForWhomItWas() {
         val selected = both.copy(mode = "ALL", route = "CHAIN", playlists = setOf(3L)).nextScope()

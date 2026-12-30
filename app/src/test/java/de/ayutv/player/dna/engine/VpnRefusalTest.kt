@@ -25,7 +25,8 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Foto 30.12. mit 0.80.4: Die Proxys ruhen, und der Anbieter lehnt die Adresse des VPN-Servers ab. 37× „HTTP 511“, dazu nur „Stream hängt“. */
 class VpnRefusalTest {
-    private val chain = ProxyConfig(ProxyMode.ALL, ProxyType.SOCKS5, host = "fr.example", port = 1080, route = ProxyRoute.CHAIN, second = ProxyHop(ProxyType.HTTP, "at.example", 8080))
+    private val chain = ProxyConfig(ProxyMode.ALL, ProxyType.SOCKS5, host = "fr.example", port = 1080, route = ProxyRoute.CHAIN, second = ProxyHop(ProxyType.HTTP, "at.example", 8080),
+        evenOpen = false)
     private val sender = "http://anbieter.example/live/a/b/1.ts"
 
     @Before fun vpn() {
