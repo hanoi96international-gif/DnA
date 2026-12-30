@@ -628,6 +628,14 @@ jobs:
           disable-animations: true
           script: ci/run-random-keys.sh suche ${{ matrix.anfang }}
 
+      - name: Ergebnisse hochladen
+        if: failure()
+        uses: actions/upload-artifact@v5
+        with:
+          name: hangs-results-${{ matrix.anfang }}
+          path: ci-keys
+          retention-days: 7
+
   # So langsam wie ein Fire TV Stick: findet Warten und Wettläufe, die auf dem schnellen Emulator nie auffallen.
   slow:
     if: github.event_name == 'workflow_dispatch' && inputs.langsam

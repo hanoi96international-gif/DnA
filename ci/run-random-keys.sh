@@ -109,13 +109,22 @@ for run in "${runs[@]}"; do
       echo "::error::Zufällige Tasten, Lauf $seed: Das ganze Gerät startete neu"
       echo "-- Grund laut Gerät"
       adb shell getprop | grep -iE "boot.*reason|reboot"
+      # Stürzte der Kern ab (30.12.: kernel_panic), steht seine Spur nur noch hier. Lesen darf das nur Root.
+      echo "-- Absturzspur des Kerns"
+      adb root > /dev/null 2>&1 && adb wait-for-device
+      adb shell 'cat /sys/fs/pstore/console-ramoops*' > "ci-keys/absturz_kern_$seed.txt" 2>&1
+      grep -vE "x86/PAT|healthd" "ci-keys/absturz_kern_$seed.txt" | tail -90 | cut -c1-240
       echo "-- Letzte Meldungen des Kerns"
-      tail -60 "ci-keys/kern_$seed.txt" | cut -c1-240
+      grep -vE "x86/PAT|healthd" "ci-keys/kern_$seed.txt" | tail -30 | cut -c1-240
       echo "-- Letztes Protokoll davor"
       grep -E "AndroidRuntime|FATAL|Fatal signal|DEBUG  |Watchdog|SurfaceFlinger|lowmemorykiller|lmkd|ShutdownThread|PowerManager|init  |AyuKeys" "ci-keys/strom_$seed.txt" | tail -40 | cut -c1-300
       tail -60 "ci-keys/strom_$seed.txt" | cut -c1-240
     fi
     tail -20 "ci-keys/lauf_$seed.txt"
+    # „Process crashed“ heißt nur: Der Prozess ist weg. Ob Programmfehler, Speichermangel oder von der App selbst beendet, weiß Android.
+    echo "-- Warum der Prozess endete"
+    adb shell dumpsys activity exit-info de.ayutv 2>/dev/null | grep -vE "^\s*$" | head -30 | cut -c1-300
+    grep -E "ActivityManager|lowmemorykiller|lmkd|crash_dump|tombstoned|debuggerd|Zygote|libc |AyuPlayer|DnaEngine|AyuApp" "ci-keys/logcat_$seed.txt" | tail -60 | cut -c1-260
     grep -E "AndroidRuntime|ANR in|Fatal signal|DEBUG  " "ci-keys/logcat_$seed.txt" | tail -60
     # Was das System dazu sagt: Am 24.12. stand der Hauptthread 4 s, weil die Bildausgabe des Emulators keinen Speicher hergab
     # („dequeueBuffer failed“), und der nächste Lauf bekam nie den Fokus. Ohne diese Zeilen war das nur mühsam zu finden.
