@@ -44,7 +44,7 @@ class NetworkPrefetchTest {
     fun passesEverythingThroughInOrderEvenWithSmallRing() {
         val data = Random(1).nextBytes(3_000_000)
         // Ring kleiner als die Daten: der Netz-Thread muss warten und weiterschreiben, ohne etwas zu verlieren.
-        val prefetch = NetworkPrefetch(Source(data), 100_000)
+        val prefetch = NetworkPrefetch(Source(data), 100_000, cancel = {})
         assertArrayEquals(data, readAll(prefetch, 65_536))
         prefetch.close()
     }
@@ -52,7 +52,7 @@ class NetworkPrefetchTest {
     @Test
     fun readsAheadWhileTheConsumerIsBusy() {
         val data = Random(2).nextBytes(500_000)
-        val prefetch = NetworkPrefetch(Source(data), 1_000_000)
+        val prefetch = NetworkPrefetch(Source(data), 1_000_000, cancel = {})
         // Der Leser „zerlegt“ gerade (tut nichts) – die Verbindung wird trotzdem leer gelesen.
         val until = System.currentTimeMillis() + 2_000
         while (prefetch.buffered < data.size && System.currentTimeMillis() < until) Thread.sleep(10)
@@ -64,7 +64,7 @@ class NetworkPrefetchTest {
     @Test
     fun errorComesAfterTheDataAlreadyReceived() {
         val data = Random(3).nextBytes(200_000)
-        val prefetch = NetworkPrefetch(Source(data, failAtEnd = true), 1_000_000)
+        val prefetch = NetworkPrefetch(Source(data, failAtEnd = true), 1_000_000, cancel = {})
         val out = ByteArrayOutputStream()
         val buffer = ByteArray(8_192)
         var failed = false
@@ -100,7 +100,7 @@ class NetworkPrefetchTest {
                 return n
             }
         }
-        val prefetch = NetworkPrefetch(source, 48 * 1024 * 1024)
+        val prefetch = NetworkPrefetch(source, 48 * 1024 * 1024, cancel = {})
         val out = ByteArrayOutputStream()
         val buffer = ByteArray(50_000)
         while (true) {
@@ -118,7 +118,7 @@ class NetworkPrefetchTest {
     fun growsUpToTheLimitWhenTheReaderFallsBehind() {
         val limit = 5_000_000
         val data = Random(7).nextBytes(12_000_000)
-        val prefetch = NetworkPrefetch(Source(data), limit)
+        val prefetch = NetworkPrefetch(Source(data), limit, cancel = {})
         // Erst etwas abholen, damit der Ring beim Wachsen nicht vorn beginnt.
         val out = ByteArrayOutputStream()
         val buffer = ByteArray(70_001)

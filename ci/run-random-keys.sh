@@ -66,12 +66,13 @@ adb logcat -d -v time > ci-keys/logcat_ruhe.txt 2>&1 || true
 grep -E "AyuStart|AyuRuhe|AyuSeiten|Seitenwechsel: Player schließt" ci-keys/logcat_ruhe.txt | cut -c1-300
 grep -q "^OK (" ci-keys/ruhe.txt || { echo "::error::Startseite, Listen, Ruhebildschirm, Textfelder oder Einstellungen verhalten sich falsch"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/ruhe.txt | tail -40; status=1; }
 adb shell am force-stop de.ayutv
-# Zurück aus dem Player, während sich an seinem Fenster noch etwas ändert: Die App darf dabei nicht stehen bleiben (PlayerCloseTest).
+# Zurück aus dem Player, während sich an seinem Fenster noch etwas ändert: Die App darf dabei nicht stehen bleiben, und der eigene Decoder
+# darf nicht in eine Bildfläche zeichnen, die es nicht mehr gibt (PlayerCloseTest).
 adb logcat -c
-timeout 300 adb shell am instrument -w -e class de.ayutv.PlayerCloseTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/schluss.txt
+timeout 600 adb shell am instrument -w -e class de.ayutv.PlayerCloseTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/schluss.txt
 adb logcat -d -v time > ci-keys/logcat_schluss.txt 2>&1 || true
-grep -E "AyuSchluss|dequeueBuffer failed" ci-keys/logcat_schluss.txt | cut -c1-500
-grep -q "^OK (" ci-keys/schluss.txt || { echo "::error::App steht beim Schließen des Players"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/schluss.txt | tail -40; status=1; }
+grep -E "AyuSchluss|dequeueBuffer failed|EGL_BAD_SURFACE|no connected producer|Decoder gab die Bildfläche|Bildfläche nach" ci-keys/logcat_schluss.txt | cut -c1-500
+grep -q "^OK (" ci-keys/schluss.txt || { echo "::error::App steht beim Schließen des Players oder zeichnet danach weiter"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/schluss.txt | tail -40; status=1; }
 adb shell am force-stop de.ayutv
 fi
 # Bildausgabe mitschreiben: Steht sie, steht der Grund in dieser Aufzeichnung. Beim Suchen liest ihn der Test auch gleich ab
@@ -82,8 +83,13 @@ adb shell atrace --async_start -c -b 16384 gfx view
 for run in "${runs[@]}"; do
   seed=${run%% *}
   adb logcat -c
+  # Startet das ganze Gerät neu, ist sein Protokoll weg (29.12., Lauf 3). Deshalb schreibt der Rechner mit, auch was der Kern meldet.
+  boot=$(adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')
+  adb logcat -v time > "ci-keys/strom_$seed.txt" 2>&1 & stream=$!
+  adb shell dmesg -w > "ci-keys/kern_$seed.txt" 2>&1 & kernel=$!
   timeout 420 adb shell am instrument -w -e class de.ayutv.RandomKeysTest -e sekunden 180 $look -e seed $run de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > "ci-keys/lauf_$seed.txt"
   adb logcat -d -v time > "ci-keys/logcat_$seed.txt" 2>&1 || true
+  kill "$stream" "$kernel" 2> /dev/null
   # Stand die Bildausgabe, die Aufzeichnung der letzten Sekunden gleich sichern: Sie läuft weiter und überschreibt sich.
   if grep -q "dequeueBuffer failed" "ci-keys/logcat_$seed.txt"; then
     adb shell atrace --async_dump -b 16384 gfx view > "ci-keys/bild_$seed.txt"
@@ -99,7 +105,27 @@ for run in "${runs[@]}"; do
   fi
   if ! grep -q "^OK (" "ci-keys/lauf_$seed.txt"; then
     echo "::error::Zufällige Tasten, Lauf $seed: Absturz oder Hänger"
+    timeout 180 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'
+    if [ "$(adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')" != "$boot" ]; then
+      echo "::error::Zufällige Tasten, Lauf $seed: Das ganze Gerät startete neu"
+      echo "-- Grund laut Gerät"
+      adb shell getprop | grep -iE "boot.*reason|reboot"
+      # Stürzte der Kern ab (30.12.: kernel_panic), steht seine Spur nur noch hier. Lesen darf das nur Root.
+      echo "-- Absturzspur des Kerns"
+      adb root > /dev/null 2>&1 && adb wait-for-device
+      adb shell 'cat /sys/fs/pstore/console-ramoops*' > "ci-keys/absturz_kern_$seed.txt" 2>&1
+      grep -vE "x86/PAT|healthd" "ci-keys/absturz_kern_$seed.txt" | tail -90 | cut -c1-240
+      echo "-- Letzte Meldungen des Kerns"
+      grep -vE "x86/PAT|healthd" "ci-keys/kern_$seed.txt" | tail -30 | cut -c1-240
+      echo "-- Letztes Protokoll davor"
+      grep -E "AndroidRuntime|FATAL|Fatal signal|DEBUG  |Watchdog|SurfaceFlinger|lowmemorykiller|lmkd|ShutdownThread|PowerManager|init  |AyuKeys" "ci-keys/strom_$seed.txt" | tail -40 | cut -c1-300
+      tail -60 "ci-keys/strom_$seed.txt" | cut -c1-240
+    fi
     tail -20 "ci-keys/lauf_$seed.txt"
+    # „Process crashed“ heißt nur: Der Prozess ist weg. Ob Programmfehler, Speichermangel oder von der App selbst beendet, weiß Android.
+    echo "-- Warum der Prozess endete"
+    adb shell dumpsys activity exit-info de.ayutv 2>/dev/null | grep -vE "^\s*$" | head -30 | cut -c1-300
+    grep -E "ActivityManager|lowmemorykiller|lmkd|crash_dump|tombstoned|debuggerd|Zygote|libc |AyuPlayer|DnaEngine|AyuApp" "ci-keys/logcat_$seed.txt" | tail -60 | cut -c1-260
     grep -E "AndroidRuntime|ANR in|Fatal signal|DEBUG  " "ci-keys/logcat_$seed.txt" | tail -60
     # Was das System dazu sagt: Am 24.12. stand der Hauptthread 4 s, weil die Bildausgabe des Emulators keinen Speicher hergab
     # („dequeueBuffer failed“), und der nächste Lauf bekam nie den Fokus. Ohne diese Zeilen war das nur mühsam zu finden.

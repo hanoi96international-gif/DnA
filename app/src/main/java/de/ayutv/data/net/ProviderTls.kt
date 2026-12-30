@@ -15,12 +15,16 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLEngine
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509ExtendedTrustManager
+import kotlin.concurrent.thread
 
 /**
  * HTTPS zum IPTV-Anbieter, wo er es kann. Fast alle Playlists nennen „http://“-Adressen: Benutzername, Passwort und jeder
@@ -34,7 +38,10 @@ import javax.net.ssl.X509ExtendedTrustManager
  *    Anfrage sofort wie bisher gestellt und HTTPS erst später wieder versucht: nach 10 Minuten, einer Stunde, einem Tag ([refuseWay]).
  *    Listen, Bilder und Videos werden getrennt beurteilt: Mancher Anbieter liefert nur die Listen über HTTPS. Bleibt auf einem
  *    bewährten Weg ein Video aus, zeigt der Vergleich ohne HTTPS, woran es liegt ([mayCompare]).
- * 3. Leitet der Anbieter auf einen anderen Server um (Lastverteiler), gilt für den dasselbe ([redirects]).
+ * 3. Leitet der Anbieter auf einen anderen Server um (Lastverteiler), gilt für den dasselbe ([redirects]). Kann der es nicht, sucht die App
+ *    einen Weg, auf dem die Videos trotzdem ganz verschlüsselt kommen: über den Hauptserver ([detours]) oder als HLS ([asHls]). Mit „Nur
+ *    verschlüsselt“ versucht sie den Hauptserver gleich beim ersten Video. Alles Übrige prüft sie, sobald niemand schaut ([wanted],
+ *    [searchQuietly]), oder wenn der Nutzer neu prüfen lässt ([recheck]). Was dabei herauskam, gilt drei Tage ([Tried]).
  *
  * Jedes Nein gilt nur für den Weg, auf dem es kam: Mit einem anderen Proxy wird neu geprüft ([wayIs]).
  *
@@ -52,6 +59,12 @@ object ProviderTls : Interceptor {
     }
 
     @Volatile var onlyEncrypted = false
+        set(value) {
+            val on = value && !field
+            field = value
+            // Als HLS sucht die App nur damit: Vielleicht ist jetzt wieder etwas offen.
+            if (on) signal()
+        }
     /** „Durchgehend“: Ein VPN oder ein Proxy der Art „HTTPS“ genügt nicht, denn hinter ihm wäre es lesbar. Gilt nur mit [onlyEncrypted]. */
     @Volatile var throughout = false
     private val strict: Boolean get() = onlyEncrypted && throughout
@@ -105,9 +118,19 @@ object ProviderTls : Interceptor {
     /**
      * Auf diesem Weg kam schon etwas Brauchbares. [video]: nachweislich ein Video – dann ist ein Nein des Servers ein echtes Nein. [plainEnd]:
      * Das Video selbst schickte zuletzt dieser andere Server des Anbieters, und zwar ohne HTTPS (leer: welcher, ist nicht bekannt, bis 0.75.2).
+     * [named]: In dessen Adresse stehen auch Benutzername oder Passwort (null: nicht bekannt, bis 0.80.0).
      */
-    private data class Proof(val video: Boolean, val plainEnd: String? = null) {
-        override fun toString() = "ok" + (if (video) " $MEDIA" else "") + (if (plainEnd != null) " offen $plainEnd".trimEnd() else "")
+    private data class Proof(val video: Boolean, val plainEnd: String? = null, val named: Boolean? = null) {
+        override fun toString() = "ok" + (if (video) " $MEDIA" else "") +
+            (if (plainEnd != null) " offen $plainEnd".trimEnd() + (if (plainEnd.isEmpty() || named == null) "" else if (named) " mit" else " ohne") else "")
+
+        companion object {
+            fun read(parts: List<String>): Proof {
+                val open = parts.indexOf("offen")
+                if (open < 0) return Proof(MEDIA in parts)
+                return Proof(MEDIA in parts, parts.getOrElse(open + 1) { "" }, when (parts.getOrNull(open + 2)) { "mit" -> true; "ohne" -> false; else -> null })
+            }
+        }
     }
 
     @Volatile private var memory: Memory? = null
@@ -132,6 +155,70 @@ object ProviderTls : Interceptor {
     private val hints = ConcurrentHashMap<String, Int>()
     /** Server, auf die ein anderer weiterleitete → HTTPS-Ports, die für jenen gelten. Anbieter nehmen meist für alle ihre Server denselben. */
     private val near = ConcurrentHashMap<String, Set<Int>>()
+    /** Server mit Videos, der kein HTTPS kann → „name:port“ des Hauptservers, der sie unter derselben Adresse auch selbst schickt, mit HTTPS. */
+    private val detours = ConcurrentHashMap<String, String>()
+    /** Anbieter, deren Sender nur als HLS ganz verschlüsselt kommen. */
+    private val asHls: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** Sender, die es dort nicht als HLS gibt. */
+    private val notAsHls: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** Server mit Videos ohne HTTPS → was dabei herauskam, als die App für sie einen anderen Weg suchte. */
+    private val searched = ConcurrentHashMap<String, Tried>()
+    /** Server mit Videos → Sender (Pfade), die nur er schickt und der Hauptserver nicht. */
+    private val elsewhere = ConcurrentHashMap<String, MutableSet<String>>()
+    /** … und wie viele es zuletzt nacheinander waren ([miss]). */
+    private val misses = ConcurrentHashMap<String, Int>()
+
+    private enum class Found {
+        /** Beim Abspielen: Der Hauptserver schickt sie nicht selbst. Mehr ist noch nicht versucht. */
+        NOT_FROM_MAIN,
+        /** Gerade lief kein Sender, das sagt nichts. */
+        NOTHING_PLAYED,
+        /** Es gibt keinen anderen Weg. Als HLS ist es nicht versucht, das geht nur mit [onlyEncrypted]. */
+        NO_WAY,
+        /** Es gibt keinen anderen Weg, auch nicht als HLS. */
+        NO_WAY_NOR_HLS,
+    }
+
+    /** Ergebnis einer Suche von [at]. */
+    private class Tried(val at: Long, val found: Found) {
+        /** Gilt noch. Danach sucht die App von selbst noch einmal: Anbieter stellen um. */
+        val active: Boolean get() = now() - at in 0 until if (found == Found.NOTHING_PLAYED) 6 * HOUR else 3 * DAY
+        /** Bis dahin ist die Frage beantwortet. */
+        val settled: Boolean get() = active && when (found) { Found.NOT_FROM_MAIN -> false; Found.NO_WAY -> !onlyEncrypted; else -> true }
+        /** Der Hauptserver springt nicht ein. */
+        val closed: Boolean get() = active && found != Found.NOTHING_PLAYED
+        override fun toString() = "$SEARCHED $at $found"
+
+        companion object {
+            fun read(parts: List<String>): Tried? = runCatching { Tried(parts[1].toLong(), Found.valueOf(parts[2])) }.getOrNull()
+        }
+    }
+
+    private val signals = MutableStateFlow(0)
+    /** Ändert sich, sobald ein Video lesbar kam und offen ist, ob es auch anders ginge ([worthSearching]). Dann sucht die App, sobald niemand schaut. */
+    val wanted: StateFlow<Int> get() = signals
+    /** Immer nur eine Suche: Mancher Anbieter erlaubt nur eine Verbindung. */
+    private val searching = java.util.concurrent.locks.ReentrantLock()
+    /** Der Nutzer lässt gerade selbst prüfen: Die Suche nebenbei macht Platz. */
+    private val asking = java.util.concurrent.atomic.AtomicInteger()
+
+    /** Wie die letzten Sender und Filme ankamen: Adresse → ganz verschlüsselt? Nur im Speicher ([arrival]). */
+    private val arrivals = Recent<Boolean>()
+    /** Unterlisten eines HLS-Senders → seine Adresse. */
+    private val parents = Recent<String>()
+    /** Sender (Pfad) → der Server ohne HTTPS, zu dem der Anbieter ihn zuletzt schickte. */
+    private val ends = Recent<String>()
+
+    private class Recent<T> {
+        private val values = object : LinkedHashMap<String, T>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, T>?) = size > 100
+        }
+        operator fun get(key: String): T? = synchronized(values) { values[key] }
+        operator fun set(key: String, value: T) = synchronized(values) { values[key] = value }
+        fun clear() = synchronized(values) { values.clear() }
+    }
+    /** Für Tests kürzer. */
+    @Volatile internal var pauseMs = 1_500L
     private val probing = ConcurrentHashMap<String, CountDownLatch>()
     private val locks = ConcurrentHashMap<String, Any>()
     private val background by lazy { Executors.newSingleThreadExecutor { r -> Thread(r, "ProviderTls").apply { isDaemon = true } } }
@@ -141,9 +228,16 @@ object ProviderTls : Interceptor {
     @Volatile private var knownWay: String? = null
 
     /** Versuch einer Anfrage: Welche HTTPS-Wege hat sie benutzt (der Reihe nach), und welche zum Vergleich ausgelassen? */
-    private class Attempt(val path: String) {
+    private class Attempt(val path: String, val mayDetour: Boolean) {
         val used: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList()
         val skipped: MutableSet<String> = ConcurrentHashMap.newKeySet()
+        /** Server, statt dem der Hauptserver gefragt wurde ([detours]). */
+        @Volatile var around: String? = null
+        @Volatile var main: String? = null
+        /** Ob der Hauptserver einspringt, zeigt erst dieser Versuch. */
+        @Volatile var trial = false
+        /** Auch der Hauptserver schickte wieder zu einem Server ohne HTTPS. */
+        @Volatile var ledBack = false
         /** Hat geantwortet und weitergeleitet. */
         val passed: MutableSet<String> = ConcurrentHashMap.newKeySet()
         /**
@@ -162,7 +256,11 @@ object ProviderTls : Interceptor {
             val parts = value.split(' ')
             when (parts[0]) {
                 "tls" -> parts.getOrNull(1)?.toIntOrNull()?.let { found[key] = Tls(it, parts.getOrNull(2)) }
-                "ok" -> proven[key] = Proof(MEDIA in parts, if ("offen" in parts) parts.getOrElse(parts.indexOf("offen") + 1) { "" } else null)
+                "ok" -> proven[key] = Proof.read(parts)
+                AROUND -> parts.getOrNull(1)?.let { detours[key.substringBefore(' ')] = it }
+                HLS -> asHls += key.substringBefore(' ')
+                SEARCHED -> Tried.read(parts)?.let { searched[key.substringBefore(' ')] = it }
+                SURVEY -> Survey.read(parts)?.let { surveys[key.substringBefore(' ')] = it }
                 "nein" -> No.read(value)?.let { refused[key] = it } ?: memory.put(key, null)
                 WAY -> knownWay = parts.getOrNull(1)
                 PORT -> parts.getOrNull(1)?.toIntOrNull()?.let { hints[key.substringBefore(' ')] = it }
@@ -170,7 +268,10 @@ object ProviderTls : Interceptor {
         }
         this.memory = memory
         compareWay()
+        if (proven.values.any { worth(it.plainEnd) }) signal()
     }
+
+    private fun signal() = signals.update { it + 1 }
 
     /**
      * Ab jetzt geht es auf diesem Weg hinaus ([next] erkennt ihn wieder: „direkt“ oder welche Proxys). War es vorher ein anderer, zählt kein Nein von dort:
@@ -195,8 +296,9 @@ object ProviderTls : Interceptor {
 
     /** Was über HTTPS kam und was nicht. Dass ein Server es kann, hängt nicht am Weg und bleibt. */
     private fun dropVerdicts() {
-        val keys = refused.keys + proven.keys
+        val keys = refused.keys + proven.keys + searched.keys.map { "$it $SEARCHED" } + surveys.keys.map { "$it $SURVEY" }
         refused.clear(); proven.clear(); failures.clear(); unproven.clear(); stuck.clear(); doubted.clear(); vain.clear()
+        searched.clear(); surveys.clear(); elsewhere.clear(); misses.clear()
         for (key in keys) if (!found.containsKey(key)) memory?.put(key, null)
     }
 
@@ -236,8 +338,23 @@ object ProviderTls : Interceptor {
         return status(url, streams)
     }
 
-    /** Wie [check], aber alles neu und gründlich: Was vorher herauskam, zählt nicht mehr, und gefragt wird mit Geduld und auch an seltenen Ports. */
-    fun recheck(url: String, streams: Collection<String> = emptyList()): Status {
+    /**
+     * Wie [check], aber alles neu und gründlich: Was vorher herauskam, zählt nicht mehr, und gefragt wird mit Geduld und auch an seltenen Ports.
+     * Kommen die Videos von einem Server ohne HTTPS, sucht die App an [channels] (Adressen von Sendern und Filmen, die laufen sollten, die
+     * wichtigsten zuerst) nach einem anderen Weg; [agent]: Kennung des Players.
+     */
+    fun recheck(url: String, streams: Collection<String> = emptyList(), channels: Collection<String> = emptyList(), agent: String? = null): Status {
+        asking.incrementAndGet()
+        searching.lock()
+        try {
+            return recheckNow(url, streams, channels, agent)
+        } finally {
+            searching.unlock()
+            asking.decrementAndGet()
+        }
+    }
+
+    private fun recheckNow(url: String, streams: Collection<String>, channels: Collection<String>, agent: String?): Status {
         val servers = servers(url, streams)
         // Von welchem Server die Videos zuletzt lesbar kamen, bleibt bekannt: Auch der wird neu gefragt.
         val ends = (listOf(url) + streams).mapNotNull(::parse).map { "${keyOf(it)} $MEDIA" }.distinct()
@@ -249,8 +366,194 @@ object ProviderTls : Interceptor {
             proof.plainEnd?.let { nearTo(it, use.substringBefore(' ')) }
         }
         for (key in (servers + ends.mapNotNull { it.second.plainEnd?.ifEmpty { null } }).distinct()) probe(key, again = true, thorough = true)
+        val before = ends.toMap()
+        val line = way
+        for (use in uses(url, streams)) {
+            search(use, before[use], channels, agent)
+            // Kam dabei nichts heraus, bleibt es, wie es war.
+            if (surveys[use.substringBefore(' ')] == null && line == way) before[use]?.let { prove(use, it) }
+        }
         return status(url, streams)
     }
+
+    private fun uses(url: String, streams: Collection<String>) = (listOf(url) + streams).mapNotNull(::parse).map { "${keyOf(it)} $MEDIA" }.distinct().take(MAX_SERVERS)
+
+    /** Der Sender [url] war eben gesperrt. Gibt es für ihn inzwischen einen verschlüsselten Weg? */
+    fun hasWay(url: String): Boolean = playable(url) != url || parse(url)?.encodedPath?.let { path ->
+        ends[path]?.let { found.containsKey(it) || detours.containsKey(it) && elsewhere[it]?.contains(path) != true }
+    } == true
+
+    /** Kommen Videos vom Server [end] lesbar, und ist offen, ob es auch anders ginge? */
+    private fun worth(end: String?): Boolean = !end.isNullOrEmpty() && !found.containsKey(end) && !detours.containsKey(end) && searched[end]?.settled != true
+
+    /** Lohnt es sich, für die Sender von [url] nach einem ganz verschlüsselten Weg zu suchen? */
+    fun worthSearching(url: String, streams: Collection<String> = emptyList()): Boolean = uses(url, streams).any { worth(proven[it]?.plainEnd) }
+
+    /**
+     * Nebenbei nach einem ganz verschlüsselten Weg suchen, wo es sich lohnt. Anders als bei [recheck] bleibt sonst alles, wie es ist. [stopped]: Der
+     * Nutzer braucht die Verbindung, sofort aufhören; dann ist die Frage noch offen. Zurück kommt, ob die Suche zu Ende lief.
+     */
+    fun searchQuietly(url: String, streams: Collection<String>, channels: Collection<String>, agent: String?, stopped: () -> Boolean): Boolean {
+        // Die Suche nebenbei macht einem Zuschauer, der wartet, gleich Platz.
+        if (!searching.tryLock(2, TimeUnit.SECONDS)) return false
+        try {
+            for (use in uses(url, streams)) {
+                val proof = proven[use]?.takeIf { worth(it.plainEnd) } ?: continue
+                if (!search(use, proof, channels, agent) { stopped() || asking.get() > 0 }) return false
+            }
+            return true
+        } finally {
+            searching.unlock()
+        }
+    }
+
+    /** Was die letzte Suche bei einem Anbieter ergab: So viele Sender und Filme liefen, und so viele davon kommen ganz verschlüsselt. */
+    private class Survey(val at: Long, val asked: Int, val encrypted: Int, val servers: Int) {
+        val text: String get() = "Geprüft am ${java.text.SimpleDateFormat("dd.MM.", java.util.Locale.GERMANY).format(java.util.Date(at))}: " +
+            (if (asked == 1) "ein Sender" else "$asked Sender und Filme") + " von " + (if (servers == 1) "einem Server" else "$servers Servern") +
+            when (encrypted) { 0 -> ", keiner kommt"; 1 -> ", einer kommt"; else -> ", $encrypted kommen" } + " ganz verschlüsselt"
+        override fun toString() = "$SURVEY $at $asked $encrypted $servers"
+
+        companion object {
+            fun read(parts: List<String>): Survey? = runCatching { Survey(parts[1].toLong(), parts[2].toInt(), parts[3].toInt(), parts[4].toInt()) }.getOrNull()
+        }
+    }
+    private val surveys = ConcurrentHashMap<String, Survey>()
+
+    /**
+     * Woher kommen die Sender und Filme [channels] des Anbieters auf dem Weg [use], und kommen sie ganz verschlüsselt? Für jeden Server, der
+     * kein HTTPS kann, sucht die App einen anderen Weg und merkt ihn sich. [proof]: was bisher bekannt war. false: [stopped] kam dazwischen, oder
+     * der Weg ins Internet ist jetzt ein anderer.
+     */
+    private fun search(use: String, proof: Proof?, channels: Collection<String>, agent: String?, stopped: (() -> Boolean)? = null): Boolean {
+        val http = client ?: return true
+        val key = use.substringBefore(' ')
+        val samples = channels.mapNotNull(::parse).filter { keyOf(it) == key }.distinct().take(MAX_SAMPLES)
+        val main = samples.firstOrNull()?.let(::encrypted)
+        if (main == null) {
+            // Nichts zum Fragen: Sonst versuchte es die App gleich wieder.
+            proof?.plainEnd?.takeIf(::worth)?.let { tried(it, Found.NOTHING_PLAYED) }
+            return true
+        }
+        val finder = EncryptedVideo(http, agent, pauseMs, ::encrypted)
+        val done = java.util.concurrent.atomic.AtomicBoolean()
+        if (stopped != null) thread(isDaemon = true, name = "https-suche-halt") {
+            while (!done.get()) if (runCatching(stopped).getOrDefault(true)) { finder.stop(); break } else Thread.sleep(100)
+        }
+        try {
+            return search(use, key, proof, samples, main, finder)
+        } finally {
+            done.set(true)
+        }
+    }
+
+    private fun search(use: String, key: String, proof: Proof?, samples: List<HttpUrl>, main: HttpUrl, finder: EncryptedVideo): Boolean {
+        val line = way
+        fun over() = finder.stopped || line != way
+        var until = now() + SEARCH_MS / 2
+        // Jeder Server einmal, in der Reihenfolge der Sender: Zuerst stehen die, die der Nutzer schaut.
+        val sources = LinkedHashMap<String, MutableList<Pair<HttpUrl, HttpUrl>>>()
+        for (sample in samples) {
+            if (now() > until || over()) break
+            val start = encrypted(sample) ?: break
+            finder.source(start)?.let { sources.getOrPut(if (it == start) key else keyOf(it)) { ArrayList() } += start to it }
+        }
+        if (over()) return false
+        for (end in sources.keys - key) nearTo(end, key, main.port)
+        // Nebeneinander, denn ein Server, der schweigt, kostet lange.
+        (sources.keys - key).filter { !found.containsKey(it) && !isRefused(it) }.take(MAX_SERVERS)
+            .map { thread(isDaemon = true, name = "https-suche") { runCatching { probe(it, thorough = true) } } }.forEach { while (it.isAlive && !over()) it.join(100) }
+        if (over()) return false
+        until = now() + SEARCH_MS
+        // Der Hauptserver zuerst, dann die übrigen, die HTTPS können.
+        val able = (listOf(main) + sources.values.mapNotNull { encrypted(it.first().second) }).distinctBy { it.host to it.port }.take(1 + TRIES)
+        var asked = 0
+        var good = 0
+        var open: Pair<HttpUrl, HttpUrl>? = null
+        val hls = onlyEncrypted
+        var needsHls = false
+        for ((end, group) in sources) {
+            // Der Hauptserver schickte das Video gerade selbst.
+            var works: Boolean? = if (end == key) true else null
+            for ((start, source) in group.take(TRIES)) {
+                if (works == true || now() > until && asked > 0) break
+                val direct = encrypted(source)
+                if (direct != null) { if (finder.plays(direct)) works = true; continue }
+                // HLS schaltet langsamer um: nur, wenn Verschlüsselung ausdrücklich verlangt ist.
+                val other = finder.around(start, source, able, hls)
+                if (over()) return false
+                works = other != null
+                if (other?.server != null) detour(end, "${other.server.host}:${other.server.port}")
+                else if (other != null) {
+                    needsHls = true
+                    asHls += key
+                    notAsHls.clear()
+                    memory?.put("$key $HLS", HLS)
+                }
+            }
+            if (over()) return false
+            // Läuft von dort gerade nichts, sagt das nichts.
+            if (works == null) continue
+            asked += group.size
+            if (works) {
+                good += group.size
+                elsewhere.remove(end)
+                misses.remove(end)
+            } else {
+                detour(end, null)
+                tried(end, if (hls) Found.NO_WAY_NOR_HLS else Found.NO_WAY)
+                if (open == null) open = group.first()
+            }
+        }
+        // Der Server, um den es ging, war nicht dabei, oder von ihm lief gerade nichts.
+        proof?.plainEnd?.takeIf(::worth)?.let { tried(it, Found.NOTHING_PLAYED) }
+        if (asked == 0) return true
+        if (!needsHls && hls && asHls.remove(key)) memory?.put("$key $HLS", null)
+        surveys[key] = Survey(now(), asked, good, sources.size).also { memory?.put("$key $SURVEY", it.toString()) }
+        prove(use, open?.let { (start, source) -> Proof(true, keyOf(source), names(start, source) ?: proof?.named) } ?: Proof(true))
+        return true
+    }
+
+    private fun tried(end: String, found: Found) {
+        // Was die Suche ergab, wiegt mehr als ein einzelner Sender.
+        if (found == Found.NOT_FROM_MAIN && searched[end]?.closed == true) return
+        searched[end] = Tried(now(), found).also { memory?.put("$end $SEARCHED", it.toString()) }
+    }
+
+    /**
+     * Den Sender [path] schickt der Hauptserver nicht, der Server [end] ohne HTTPS schon. Er kommt ab jetzt gleich von dort. Beim zweiten
+     * nacheinander nützt der ganze Umweg nichts (mehr).
+     */
+    private fun miss(end: String, path: String) {
+        if (elsewhere.computeIfAbsent(end) { ConcurrentHashMap.newKeySet() }.add(path) && misses.merge(end, 1, Int::plus)!! >= MISSES) {
+            misses.remove(end)
+            detour(end, null)
+            tried(end, Found.NOT_FROM_MAIN)
+        }
+    }
+
+    /** Videos vom Server [end] kommen ab jetzt vom Hauptserver [main] (null: nicht mehr). */
+    private fun detour(end: String, main: String?) {
+        if (main == null) { if (detours.remove(end) == null) return } else detours[end] = main
+        memory?.put("$end $AROUND", main?.let { "$AROUND $it" })
+    }
+
+    /** [url] mit HTTPS; null: Dieser Server kann es nicht. */
+    private fun encrypted(url: HttpUrl): HttpUrl? {
+        if (url.isHttps) return url
+        val key = keyOf(url)
+        if (!found.containsKey(key) && !isRefused(key)) probe(key)
+        return found[key]?.let { url.newBuilder().scheme("https").port(it.port).build() }
+    }
+
+    /** Adresse, unter der ein Sender spielen soll: als HLS, wenn er nur so ganz verschlüsselt kommt und das verlangt ist. */
+    fun playable(url: String): String {
+        if (!onlyEncrypted || asHls.isEmpty() || url in notAsHls) return url
+        return url.takeIf { parse(it)?.let(::keyOf) in asHls }?.let(EncryptedVideo::hlsForm) ?: url
+    }
+
+    /** Diesen Sender gibt es nicht als HLS. */
+    fun noHls(url: String) { notAsHls += url }
 
     /** [key] gehört zum selben Anbieter wie [source], der gerade auf [port] über HTTPS antwortete (null: nicht bekannt). */
     private fun nearTo(key: String, source: String?, port: Int? = null) {
@@ -264,7 +567,9 @@ object ProviderTls : Interceptor {
     fun forget() {
         for (key in found.keys) memory?.put(key, null)
         for (key in hints.keys) memory?.put("$key $PORT", null)
-        found.clear(); hints.clear(); near.clear()
+        for (key in detours.keys) memory?.put("$key $AROUND", null)
+        for (key in asHls) memory?.put("$key $HLS", null)
+        found.clear(); hints.clear(); near.clear(); detours.clear(); asHls.clear(); notAsHls.clear(); arrivals.clear(); parents.clear(); ends.clear()
         unconfirmed.clear()
         dropVerdicts()
     }
@@ -283,7 +588,7 @@ object ProviderTls : Interceptor {
     }
 
     /** Wie die App gerade mit einem Anbieter spricht: [state], und was dazu zu wissen ist ([detail], leer = nichts). Ohne Namen und Adressen. */
-    class Status(val state: State, val detail: String = "") {
+    class Status(val state: State, val detail: String = "", internal val proxied: Boolean = false) {
         val label: String get() = if (pathEncrypted() && !strict) throughVpn(state) else state.label
         override fun toString() = label + if (detail.isEmpty()) "" else " – $detail"
     }
@@ -306,28 +611,30 @@ object ProviderTls : Interceptor {
         // Ein einziger Server ohne HTTPS genügt, damit Sender lesbar ankommen.
         val videos = servers.firstOrNull { it.plain != null } ?: servers.firstOrNull { it.how != How.YES } ?: servers.first()
         val next = "zeigt der nächste Sender"
+        val proxied = AppProxy.proxies(address.host)
         val listsPlain = lists.plain
         val videosPlain = videos.plain
         return when {
             lists.how == How.YES && videosPlain != null ->
-                Status(State.LISTS_ONLY, (if (servers.any { it.how == How.YES }) "bei einem Teil der Sender: " else "") + videos.note)
+                Status(State.LISTS_ONLY, (if (videos.part || servers.any { it.how == How.YES }) "bei einem Teil der Sender: " else "") + videos.note, proxied)
             lists.how == How.YES -> Status(if (lists.own) State.SELF_SIGNED else State.ENCRYPTED, if (videos.how == How.YES) "" else "ob auch Videos so kommen, $next")
             lists.how == How.STUCK -> Status(State.UNREACHABLE, lists.note)
             listsPlain == null -> Status(State.UNKNOWN)
-            videos.how == How.YES -> Status(State.VIDEOS_ONLY, lists.note)
-            videosPlain == null -> Status(listsPlain, "Listen: ${lists.note}; ob Videos verschlüsselt kommen, $next")
+            videos.how == How.YES -> Status(State.VIDEOS_ONLY, lists.note, proxied)
+            videosPlain == null -> Status(listsPlain, "Listen: ${lists.note}; ob Videos verschlüsselt kommen, $next", proxied)
             else -> Status(
                 // Verschiedene Gründe: der, der am wenigsten behauptet.
                 if (listsPlain == videosPlain) listsPlain else State.NO_ANSWER,
                 if (lists.note == videos.note) lists.note else "Listen: ${lists.note}; Videos: ${videos.note}",
+                proxied,
             )
         }
     }
 
     private enum class How { YES, NO, STUCK, OPEN }
 
-    /** Wie Anfragen einer Art bei einem Server ankommen; [plain]: unverschlüsselt, und warum. [own]: mit selbst ausgestelltem Zertifikat. */
-    private class Look(val how: How, val note: String = "", val plain: State? = null, val own: Boolean = false)
+    /** Wie Anfragen einer Art bei einem Server ankommen; [plain]: unverschlüsselt, und warum. [own]: mit selbst ausgestelltem Zertifikat. [part]: nicht alle. */
+    private class Look(val how: How, val note: String = "", val plain: State? = null, val own: Boolean = false, val part: Boolean = false)
 
     private fun look(address: HttpUrl, kind: String): Look {
         val key = keyOf(address)
@@ -338,10 +645,17 @@ object ProviderTls : Interceptor {
             // Und welcher es war, merkte sich bis 0.75.2 niemand: Dann zeigt erst der nächste Sender, wie es jetzt ist.
             if (end.isEmpty() || found.containsKey(end) && refused["$end $MEDIA"]?.active != true) return Look(How.OPEN, own = found[key]?.pin != null)
             val no = refused["$end $MEDIA"]?.takeIf { found.containsKey(end) } ?: refused[end]
-            return Look(How.NO, OTHER_SERVER + when {
+            val inside = when (proof.named) { true -> ", mit Benutzername und Passwort in der Adresse"; false -> "; Benutzername und Passwort stehen dabei nicht offen da"; null -> "" }
+            val tried = searched[end]?.takeIf { it.active }?.found
+            return Look(How.NO, OTHER_SERVER + inside + when {
                 no != null -> ". Dort geht es nicht: ${no.text}"
                 else -> ". Ob er es kann, ist noch nicht geprüft"
-            }, State.PLAIN)
+            } + when (tried) {
+                Found.NO_WAY -> ". Auch über den Hauptserver kommen sie nicht verschlüsselt"
+                Found.NO_WAY_NOR_HLS -> ". Auch über den Hauptserver und als HLS kommen sie nicht verschlüsselt"
+                else -> ""
+            } + surveys[key]?.let { ". ${it.text}" }.orEmpty(),
+                State.PLAIN, part = (surveys[key]?.encrypted ?: 0) > 0)
         }
         if (address.isHttps) return Look(How.YES)
         // Zuletzt kam gar nichts durch: Dann ist offen, wie es wäre, wenn wieder etwas geht.
@@ -358,15 +672,54 @@ object ProviderTls : Interceptor {
         return Look(if (tls != null && key !in unconfirmed && (kind == LIST || proof?.video == true)) How.YES else How.OPEN, own = tls?.pin != null)
     }
 
+    /** Alles, was in den Einstellungen unter „Verbindung zu …“ steht, auf dem Fernseher wie unter Windows. */
+    fun explain(status: Status?): String {
+        val open = status?.let(::meaning).orEmpty()
+        return listOfNotNull(
+            status?.detail?.ifEmpty { null }?.let { it.replaceFirstChar(Char::uppercase) + "." },
+            // Steht schon da, was gerade nicht geht, braucht es die allgemeine Erklärung nicht.
+            open.ifEmpty { "Kann der Server HTTPS, nimmt die App es von selbst: Zugangsdaten und Sender sind dann bis zum Anbieter nicht lesbar." },
+            "OK prüft neu.",
+        ).joinToString(" ")
+    }
+
     /** Was ein [Status] für den Nutzer heißt, solange etwas unverschlüsselt ist; leer, wenn nichts zu sagen ist. */
     fun meaning(status: Status): String = when {
         status.state !in setOf(State.LISTS_ONLY, State.VIDEOS_ONLY, State.PLAIN, State.NO_ANSWER, State.BLOCKED) -> ""
         strict -> "Das ist gesperrt, weil „Nur verschlüsselt“ auf „Durchgehend“ steht."
-        pathEncrypted() -> "Dein VPN verschlüsselt den Weg bis zum VPN-Server, danach ist das lesbar. Den Rest kann nur der Anbieter ändern."
+        pathEncrypted() -> "Dein VPN verschlüsselt den Weg bis zum VPN-Server, danach ist das lesbar" + when {
+            !status.proxied || !AppProxy.current.streams && status.state == State.LISTS_ONLY -> ""
+            AppProxy.current.chained -> ", auch für deine beiden Proxys"
+            else -> ", auch für deinen Proxy"
+        } + ". Den Rest kann nur der Anbieter ändern."
         AppProxy.current.encrypted -> "Bis zum Proxy ist der Weg verschlüsselt, danach ist das lesbar."
         onlyEncrypted -> "Das ist gesperrt, weil „Nur verschlüsselt“ an ist."
-        else -> "Das ist auf dem ganzen Weg lesbar."
+        else -> "Das ist auf dem ganzen Weg lesbar. Bis zu einem VPN-Server verschlüsselt es ein VPN oder der eigene Tunnel hier, den Rest kann nur der Anbieter ändern."
     }
+
+    /** Wie der Sender oder Film mit der Adresse [url] ankommt, kurz für die Stream-Info. null: noch nicht bekannt, oder er kommt aus dem Heimnetz. */
+    fun arrival(url: String?): String? {
+        val address = url?.let(::parse) ?: return null
+        return when {
+            arrivals[address.toString()] ?: return null -> "ganz verschlüsselt"
+            pathEncrypted() -> "bis zum VPN-Server verschlüsselt"
+            AppProxy.current.let { it.encrypted && it.streams } && AppProxy.proxies(address.host) -> "bis zum Proxy verschlüsselt"
+            else -> "nicht verschlüsselt"
+        }
+    }
+
+    /**
+     * Hat „Nur verschlüsselt“ die Verbindung verhindert? Dann der Grund aus der Fehlermeldung [message], ohne das, was der Player davor schreibt.
+     * Sonst sucht der Nutzer den Fehler beim Sender: Bis 0.80.0 stand dort „Keine Verbindung zum Server“.
+     */
+    fun blocked(message: String?): String? {
+        val end = message?.indexOf(BLOCKED)?.takeIf { it > 0 } ?: return null
+        val rest = message.indexOf(WHERE, end).takeIf { it > 0 } ?: return null
+        return message.substring(0, rest + WHERE.length).let { text -> WRAPPED.find(text)?.let { text.substring(it.range.last + 1) } ?: text }
+    }
+
+    /** Und bleibt das so, wenn man es gleich noch einmal versucht? */
+    fun blockedForGood(reason: String): Boolean = CANNOT.any { it in reason }
 
     // ------------------------------------------------------------------ Anfragen
 
@@ -405,8 +758,20 @@ object ProviderTls : Interceptor {
             }
             blamed.clear()
         }
+        // Eine Frage der Suche ([EncryptedVideo]).
+        val asIs = request.tag(EncryptedVideo.AsIs::class.java) != null
+        // Über den Hauptserver kam nichts ([detours]): Jetzt zeigt sich, ob es am Umweg lag.
+        var around: String? = null
+        fun inVain() = around?.let { end -> vain.compute("$end $AROUND") { _, old -> old?.takeIf { now() - it.since < HOUR } ?: Vain() }!!.paths += path }
+        fun detourFailed(attempt: Attempt): Boolean {
+            val end = attempt.around ?: return false
+            // Beim bloßen Versuch sagt erst der gewohnte Weg, woran es liegt, auch wenn er gesperrt ist.
+            if (around != null || !attempt.trial && !mayCompare("$end $AROUND", request.url)) return false
+            around = end
+            return true
+        }
         repeat(MAX_TRIES) {
-            val attempt = Attempt(path)
+            val attempt = Attempt(path, mayDetour = around == null && !asIs)
             val start = now()
             val url = secure(request.url, attempt)
             if (!url.isHttps) try {
@@ -428,6 +793,12 @@ object ProviderTls : Interceptor {
                         doubted += attempt.suspects.filter { failures.merge(it, 1, Int::plus)!! >= if (proven.containsKey(it)) MAX_FAILURES else 2 }
                     throw e
                 }
+                if (attempt.ledBack) attempt.around?.let { miss(it, path) }
+                if (!AppProxy.gateClosed) inVain()
+                if (!AppProxy.gateClosed && !attempt.ledBack && detourFailed(attempt)) {
+                    last = e
+                    return@repeat
+                }
                 // Ist nur das VPN gerade weg, sagt das nichts über HTTPS.
                 val broken = if (AppProxy.stoppedByGate(url.toString()) || AppProxy.gateClosed) emptyList() else fresh.ifEmpty { failedAgain(attempt.suspects, request.url) }
                 if (broken.isEmpty()) {
@@ -445,6 +816,20 @@ object ProviderTls : Interceptor {
             blame(attempt.skipped, Finding(Why.SILENT, "es kam nichts, bis umgeschaltet wurde"), quick = false)
             val fresh = attempt.suspects.filterNot(proven::containsKey)
             val good = usable(response, kind)
+            if (!good) inVain() else {
+                around?.let { miss(it, path) }
+                attempt.around?.let { end ->
+                    // Auch von dort ging es wieder zu einem Server ohne HTTPS: Der Umweg nützt nichts.
+                    if (attempt.ledBack) miss(end, path) else {
+                        misses.remove(end)
+                        if (attempt.main != detours[end]) detour(end, attempt.main)
+                    }
+                }
+            }
+            if (!good && response.code !in NO_VERDICT && detourFailed(attempt)) {
+                response.close()
+                return@repeat
+            }
             val broken = when {
                 good || response.code in NO_VERDICT -> emptyList()
                 fresh.isNotEmpty() -> fresh
@@ -457,18 +842,25 @@ object ProviderTls : Interceptor {
                 if (!good) acquit()
                 val type = response.header("Content-Type").orEmpty().lowercase()
                 // Ein Bild ohne Endung in der Adresse beweist nichts über Videos.
-                if (good && !(kind == MEDIA && type.startsWith("image/"))) {
+                if (good && !asIs && !(kind == MEDIA && type.startsWith("image/"))) {
                     val video = kind == MEDIA && VIDEO_TYPES.any(type::contains)
-                    // Wohin auch immer weitergeleitet wurde: Kam das Bild selbst am Ende verschlüsselt?
-                    val open = response.request.url.takeIf { video && !it.isHttps }?.let(::keyOf)
+                    // Wohin auch immer weitergeleitet wurde: Kam das Bild selbst am Ende verschlüsselt? Bei HLS zählen die Stücke, nicht die Liste.
+                    val stream = request.url.toString().let { parents[it] ?: it }
+                    val end = response.request.url.takeIf { video }?.let { if (it.isHttps) plainPiece(response, request.url, stream) else it }
+                    if (video) arrivals[stream] = end == null
+                    val open = Proof(video = true, end?.let(::keyOf), end?.let { names(request.url, it) })
+                    fun after(known: Proof?) = if (open.named == null && known != null && known.plainEnd == open.plainEnd) open.copy(named = known.named) else open
                     for (use in attempt.used) {
                         val known = proven[use]
-                        val proof = if (video) Proof(true, open) else known ?: Proof(false)
+                        val proof = if (video) after(known) else known ?: Proof(false)
                         if (proof != known) prove(use, proof)
                     }
                     // Playlists mit https-Adresse gehen immer verschlüsselt los. Gemerkt wird nur, wenn der Anbieter danach woandershin schickt.
-                    if (request.isHttps && video) "${keyOf(request.url)} $MEDIA".let { use ->
-                        if (open != null || proven.containsKey(use)) prove(use, Proof(true, open))
+                    // Bei HLS sind es die Stücke eines Senders, der mit „http://“ in der Playlist steht: Dann gilt es für den.
+                    if (request.isHttps && video) for (use in usesOf(request.url)) {
+                        val known = proven[use]
+                        val proof = after(known)
+                        if (proof != known && (end != null || known != null)) prove(use, proof)
                     }
                 }
                 return response
@@ -479,6 +871,41 @@ object ProviderTls : Interceptor {
         }
         acquit()
         throw last ?: IOException("Keine brauchbare Antwort vom Server")
+    }
+
+    /**
+     * Eine HLS-Liste kam verschlüsselt. Und die Stücke, die darin stehen? Kommen sie von einem Server ohne HTTPS, dessen Adresse, sonst null. Bis
+     * 0.80.0 zählte nur die Liste, und die Anzeige sagte „verschlüsselt“, während die Bilder lesbar kamen. [asked]: die verlangte Adresse, [stream]: die des
+     * Senders.
+     */
+    private fun plainPiece(response: Response, asked: HttpUrl, stream: String): HttpUrl? {
+        val url = response.request.url
+        if (!url.encodedPath.endsWith(".m3u8", ignoreCase = true) && "mpegurl" !in response.header("Content-Type").orEmpty().lowercase()) return null
+        val text = runCatching { response.peekBody(EncryptedVideo.MAX_LIST).string() }.getOrDefault("")
+        val entries = EncryptedVideo.entries(text)
+        // Eine Liste der Auflösungen: Was in den Unterlisten steht, gehört zum selben Sender. Der Player fragt sie von der Adresse aus, unter der
+        // die Liste am Ende kam, oder von der aus, unter der er sie verlangte.
+        if (EncryptedVideo.isMaster(text)) for (entry in entries.take(20)) for (base in setOf(url, asked)) base.resolve(entry)?.let { parents[it.toString()] = stream }
+        val piece = entries.firstOrNull()?.let(url::resolve)?.takeIf { !it.isHttps && !AppProxy.isLocal(it.host) } ?: return null
+        val key = keyOf(piece)
+        nearTo(key, null, url.port)
+        if (!found.containsKey(key) && !isRefused(key)) later(key)
+        return piece.takeIf { !found.containsKey(key) }
+    }
+
+    /** Stehen Benutzername oder Passwort aus [from] (Xtream: „/live/name/passwort/1.ts“) auch in [to]? */
+    private fun names(from: HttpUrl, to: HttpUrl): Boolean? {
+        val parts = from.pathSegments
+        val secret = if (parts.size == 4 && parts[0] in setOf("live", "movie", "series")) parts.subList(1, 3).filter { it.length > 2 } else emptyList()
+        if (secret.isEmpty()) return null
+        val seen = to.pathSegments + to.queryParameterNames.flatMap(to::queryParameterValues).filterNotNull()
+        return secret.any(seen::contains)
+    }
+
+    /** Wege, für die ein Video von dieser https-Adresse zählt: sie selbst, und der Server ohne „s“, der dorthin gehört. */
+    private fun usesOf(url: HttpUrl): List<String> {
+        val host = url.host.lowercase()
+        return (found.entries.filter { it.value.port == url.port && it.key.substringBeforeLast(':') == host }.map { it.key } + keyOf(url)).map { "$it $MEDIA" }
     }
 
     /**
@@ -502,10 +929,29 @@ object ProviderTls : Interceptor {
         val target = if (response.isRedirect) response.header("Location")?.let(request.url::resolve) else null
         if (target == null || target.isHttps || AppProxy.isLocal(target.host)) return@Interceptor response
         val key = keyOf(target)
+        val here = "${request.url.host}:${request.url.port}"
+        fun around(attempt: Attempt, main: String): Response {
+            attempt.around = key
+            attempt.main = main
+            attempt.trial = !detours.containsKey(key)
+            val url = target.newBuilder().scheme("https").host(main.substringBeforeLast(':')).port(main.substringAfterLast(':').toInt()).build()
+            return response.newBuilder().header("Location", url.toString()).build()
+        }
+        val open = kindOf(target) == MEDIA && !found.containsKey(key) && attempt?.mayDetour == true && attempt.around == null && elsewhere[key]?.contains(attempt.path) != true
+        // Dieser Server kann kein HTTPS, der Hauptserver hat dieselben Videos aber auch.
+        // Springt er für einen Server ein, dann oft auch für die übrigen, auf die der Anbieter verteilt.
+        if (open) (detours[key] ?: here.takeIf { searched[key]?.closed != true && it in detours.values })?.let { return@Interceptor around(attempt, it) }
         nearTo(key, attempt?.used?.lastOrNull()?.substringBefore(' ') ?: keyOf(request.url), request.url.port.takeIf { request.isHttps })
         // Darf dorthin nichts unverschlüsselt, scheiterte die Anfrage gleich: lieber kurz auf die Probe warten.
         if (!found.containsKey(key) && !isRefused(key)) if (!plainAllowed(target)) probe(key) else later(key)?.let { if (kindOf(target) != IMAGE) await(it, chain) }
         if (attempt == null) return@Interceptor response
+        // Er kann es nicht (oder schweigt noch). „Nur verschlüsselt“ ist an: gleich versuchen, ob der Hauptserver das Video unter dieser Adresse
+        // selbst schickt. Das kostet einmal eine Anfrage. Steht dort dieselbe Adresse wie eben, käme nur wieder dieselbe Weiterleitung.
+        if (open && onlyEncrypted && request.isHttps && !found.containsKey(key) && searched[key]?.closed != true &&
+            (target.encodedPath != request.url.encodedPath || target.encodedQuery != request.url.encodedQuery)
+        ) return@Interceptor around(attempt, here)
+        if (attempt.around != null && !found.containsKey(key)) attempt.ledBack = true
+        if (kindOf(target) == MEDIA) ends[attempt.path] = key
         // Von dort kommt gleich nichts, weil es gesperrt ist. In den Einstellungen steht dann auch, warum.
         if (kindOf(target) == MEDIA && refused[key]?.active == true && !plainAllowed(target)) attempt.used.toList().forEach { prove(it, Proof(true, key)) }
         val secure = secure(target, attempt)
@@ -531,11 +977,11 @@ object ProviderTls : Interceptor {
             connection != null && pathEncrypted() && !strict -> "Die Verbindung zu $name geht am VPN vorbei"
             stuck.containsKey(key) -> "$name ist gerade nicht zu erreichen (${stuck[key]})"
             refused[key]?.why == Why.BLOCKED -> "Der Proxy lässt kein HTTPS zu $name durch"
-            found.containsKey(key) -> "$name schickt das nicht über HTTPS"
-            isRefused(key) -> "$name kann kein HTTPS"
+            found.containsKey(key) -> "$name ${CANNOT[1]}"
+            isRefused(key) -> "$name ${CANNOT[0]}"
             else -> "Ob $name HTTPS kann, ist noch nicht geprüft"
         }
-        throw IOException("$why, und „Nur verschlüsselt“ ${if (strict) "steht auf „Durchgehend“" else "ist an"} (Einstellungen → Netz & Daten)")
+        throw IOException("$why$BLOCKED ${if (strict) "steht auf „Durchgehend“" else "ist an"} $WHERE")
     }
 
     private fun secure(url: HttpUrl, attempt: Attempt): HttpUrl {
@@ -573,6 +1019,7 @@ object ProviderTls : Interceptor {
         use.substringBefore(' ').let { unconfirmed -= it; stuck.remove(it) }
         refused.remove(use)
         memory?.put(use, proof.toString())
+        if (worth(proof.plainEnd)) signal()
     }
 
     /** Auf [use] kam nichts, ohne HTTPS schon. */
@@ -675,8 +1122,11 @@ object ProviderTls : Interceptor {
                 if (reason.isNullOrEmpty() && (thorough || tookMs > SLOW_MS)) {
                     // Brach schon das erste Verbinden ab, kamen die übrigen Ports noch gar nicht dran.
                     val open = slow + (candidates() + if (thorough) RARE else emptySet()).filter { it !in tried }
-                    val late = patiently(http, host, open, (tookMs * 6).coerceIn(PATIENCE_MS, 4 * PATIENCE_MS), tried)
+                    val waitMs = (tookMs * 6).coerceIn(PATIENCE_MS, 4 * PATIENCE_MS)
+                    val late = patiently(http, host, open, waitMs, tried)
                     if (late is Tls) return take(late)
+                    // Mancher Server spricht auf seinem gewöhnlichen Port beides.
+                    if (thorough) ask(patient(http, waitMs), host, key.substringAfterLast(':').toInt(), mayWait = true)?.let { if (it is Tls) return take(it) }
                     if (line != way) return
                     no = late as Finding? ?: no
                     silent = silent || late?.why == Why.SILENT
@@ -728,8 +1178,7 @@ object ProviderTls : Interceptor {
         } finally {
             pool.shutdownNow()
         }
-        val calm = http.newBuilder().connectTimeout(waitMs, TimeUnit.MILLISECONDS).readTimeout(waitMs, TimeUnit.MILLISECONDS)
-            .callTimeout(2 * waitMs, TimeUnit.MILLISECONDS).followRedirects(false).retryOnConnectionFailure(false).build()
+        val calm = patient(http, waitMs)
         var first: Finding? = null
         for ((port, closed) in connects) {
             val answer = closed ?: ask(calm, host, port, mayWait = false) ?: continue
@@ -740,9 +1189,14 @@ object ProviderTls : Interceptor {
         return first
     }
 
-    /** „Port 443: keine Antwort, Port 8443: der HTTPS-Port ist zu“, bei gleichem Ergebnis zusammengefasst. */
+    private fun patient(http: OkHttpClient, waitMs: Long): OkHttpClient =
+        http.newBuilder().connectTimeout(waitMs, TimeUnit.MILLISECONDS).readTimeout(waitMs, TimeUnit.MILLISECONDS)
+            .callTimeout(2 * waitMs, TimeUnit.MILLISECONDS).followRedirects(false).retryOnConnectionFailure(false).build()
+
+    /** „Port 443/8443 und 8 weitere: keine Antwort, Port 2053: der HTTPS-Port ist zu“, bei gleichem Ergebnis zusammengefasst. */
     private fun told(tried: Map<Int, String>): String = tried.entries.groupBy({ it.value }, { it.key }).entries.joinToString(", ") { (note, ports) ->
-        "Port ${ports.joinToString("/")}: $note"
+        val named = if (ports.size > MAX_NAMED) ports.sortedBy { it !in USUAL }.take(2) else ports
+        "Port ${named.joinToString("/")}${if (named.size < ports.size) " und ${ports.size - named.size} weitere" else ""}: $note"
     }
 
     /** Spricht [port] TLS? [mayWait]: Unverschlüsselt ginge es auch, dann zählt nur eine Antwort. null: Schon der Weg dorthin war gestört (VPN, Netz, Proxy), das sagt nichts über den Server. */
@@ -901,6 +1355,23 @@ object ProviderTls : Interceptor {
     private val CUT = listOf("terminated the handshake", "closed", "reset", "broken pipe", "unexpected end", "EOF")
     private const val WAY = "weg"
     private const val PORT = "port"
+    private const val AROUND = "umweg"
+    private const val HLS = "hls"
+    private const val SEARCHED = "suche"
+    private const val SURVEY = "stand"
+    /** Aufbau der Meldung, wenn „Nur verschlüsselt“ etwas verhindert ([refusePlain], [blocked]). */
+    private const val BLOCKED = ", und „Nur verschlüsselt“"
+    private const val WHERE = "(Einstellungen → Netz & Daten)"
+    private val CANNOT = listOf("kann kein HTTPS", "schickt das nicht über HTTPS")
+    /** Was die Leser der DNA Engine davorsetzen. */
+    private val WRAPPED = Regex("""^(?:Stream nicht erreichbar|HLS nicht abspielbar|Datei lässt sich nicht lesen) \(""")
+    /** So viele Sender nacheinander, die der Hauptserver nicht hat, beenden den Umweg über ihn. */
+    private const val MISSES = 2
+    /** An so vielen Sendern und Filmen und so lange sucht die App nach einem ganz verschlüsselten Weg. */
+    private const val MAX_SAMPLES = 12
+    private const val SEARCH_MS = 40_000L
+    /** So viele Sender je Server, und so viele andere Server, sind einen Versuch wert. */
+    private const val TRIES = 2
     private val USUAL = listOf(443, 8443)
     /** HTTPS-Port, den die verbreitete Server-Software der Anbieter vorgibt, und welcher zu einem ungewöhnlichen Port ohne HTTPS gehört. */
     private const val PRESET = 25463
@@ -909,6 +1380,8 @@ object ProviderTls : Interceptor {
     private val RARE = setOf(PRESET, 2053, 2083, 2087, 2096, 4443, 9443, 10443)
     private const val OTHER_SERVER = "die Videos kommen von einem anderen Server des Anbieters, und zwar ohne HTTPS"
     private const val MAX_TRIES = 4
+    /** Bis zu so viele Ports nennt die Anzeige einzeln. */
+    private const val MAX_NAMED = 3
     private const val MAX_FAILURES = 3
     private const val MAX_COMPARES = 10
     private const val HOUR = 3_600_000L

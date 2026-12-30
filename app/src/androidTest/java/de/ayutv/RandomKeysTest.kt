@@ -127,7 +127,12 @@ class RandomKeysTest {
             Thread.sleep(250)
             val since = pressedAt.takeIf { it != 0L } ?: continue
             val ms = (System.nanoTime() - since) / 1_000_000
-            if (ms > SLOW_MS) log("seit $ms ms: " + main.stackTrace.filter { "de.ayutv" in it.className }.take(6).joinToString(" < ") { "${it.fileName}:${it.lineNumber}" }.ifEmpty { main.stackTrace.take(4).toString() })
+            if (ms > SLOW_MS) {
+                val all = main.stackTrace
+                val own = all.filter { "de.ayutv" in it.className }.take(6).joinToString(" < ") { "${it.fileName}:${it.lineNumber}" }
+                // Auch die Stelle ganz oben: Am 30.12. hing es in OkHttp, zu sehen war nur unsere Zeile, die es aufrief.
+                log("seit $ms ms: " + if (own.isEmpty()) all.take(4).toString() else "$own, darin ${all.take(3).joinToString(" < ")}")
+            }
             if (ms > SLOW_MS && main.stackTrace.firstOrNull()?.methodName == "nSyncAndDrawFrame") log("  Zeichen-Faden: ${drawing()}")
             if (closely && ms > LOOK_MS && looked != since) {
                 looked = since

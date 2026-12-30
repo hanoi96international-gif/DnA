@@ -17,10 +17,15 @@ import java.io.InterruptedIOException
  * Der Ring beginnt klein und wächst nur, wenn der Leser nicht nachkommt. Bisher war er sofort so groß wie erlaubt, auf dem Fire TV
  * mit Puffer „Stabil“ 48 MB: Jeder Senderwechsel (auch jedes Zurückspulen im Zwischenspeicher) verlangte 48 MB am Stück, dafür musste
  * erst aufgeräumt werden, und weil der Strom reihum schrieb, waren nach einer Minute alle 48 MB belegt – für meist unter 1 MB Inhalt.
+ *
+ * [source] gehört ab jetzt dem Netz-Thread, nur er schließt sie ([SharedStream] erklärt, warum). [close] ruft [cancel], damit er sofort
+ * aufhört, und wartet nicht auf ihn: Der nächste Sender soll gleich starten.
  */
 class NetworkPrefetch(
     private val source: InputStream,
     private val capacity: Int,
+    /** Trennt die Verbindung von außen, während gelesen wird (`Call.cancel`). */
+    private val cancel: () -> Unit,
     name: String = "dna-net-prefetch",
     /** Bytes für [NetRate] zählen (nur bei einer Verbindung ins Netz, nicht beim Lesen vom Gerät selbst). */
     private val countRate: Boolean = false,
@@ -103,6 +108,7 @@ class NetworkPrefetch(
                 ended = true
                 lock.notifyAll()
             }
+            runCatching { source.close() }
         }
     }
 
@@ -146,8 +152,11 @@ class NetworkPrefetch(
 
     override fun close() {
         closed = true
-        synchronized(lock) { lock.notifyAll() }
-        runCatching { source.close() }
+        val reading = synchronized(lock) {
+            lock.notifyAll()
+            !ended
+        }
+        if (reading) runCatching(cancel)
         thread.interrupt()
     }
 

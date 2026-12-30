@@ -131,7 +131,7 @@ private fun LazyListScope.tunnelGroup(c: SettingsContext) {
             when (user.encryption) {
                 OnlyEncrypted.OFF -> "Aus: HTTPS, wo es geht, sonst wie bisher."
                 OnlyEncrypted.ON -> "An: Unverschlüsselt geht nichts mehr hinaus. Läuft ein VPN, spielt auch ein Anbieter ohne HTTPS weiter, denn bis zum VPN-Server ist dann alles verschlüsselt."
-                OnlyEncrypted.THROUGHOUT -> "Durchgehend: Auch hinter dem VPN geht nichts ohne HTTPS hinaus. Kann der Server eines Senders oder Films es nicht, spielt er nicht."
+                OnlyEncrypted.THROUGHOUT -> "Durchgehend: Auch hinter dem VPN geht nichts ohne HTTPS hinaus. Kann der Server eines Senders oder Films es nicht, sucht die App einen anderen Weg zu ihm. Gibt es keinen, spielt er nicht."
             },
         ) { v -> c.update { it.withEncryption(v) }; app.applyProxy() }
     }
@@ -160,40 +160,37 @@ private fun ProviderRow(app: AppState, playlist: Playlist) {
     val proxy = app.store.user.value.proxy
     var status by remember { mutableStateOf<ProviderTls.Status?>(null) }
     var checking by remember { mutableStateOf(false) }
-    suspend fun look(ask: (List<String>) -> ProviderTls.Status) = withContext(Dispatchers.IO) {
+    var search by remember { mutableStateOf(false) }
+    suspend fun look(searching: Boolean = false, ask: suspend (List<String>) -> ProviderTls.Status) = withContext(Dispatchers.IO) {
         checking = true
+        search = searching
         try {
-            // Je Server eine Adresse genügt.
-            val content = app.store.content.value[playlist.id]
-            val streams = LinkedHashMap<String, String>()
-            content?.channels?.forEach { s -> AppProxy.hostOf(s.url)?.let { streams.putIfAbsent(it, s.url) } }
-            content?.movies?.forEach { m -> AppProxy.hostOf(m.url)?.let { streams.putIfAbsent(it, m.url) } }
-            status = ask(streams.values.toList())
+            status = ask(app.encryptionSource.streams(playlist.id))
         } finally {
             checking = false
         }
     }
+    /** Alles neu, und ein ganz verschlüsselter Weg für die Videos. */
+    suspend fun recheck() = look(searching = true) { streams ->
+        // Erst nach dem HTTPS-Port fragen, den der Anbieter nennt: Er gilt meist auch für die Server mit den Videos.
+        runCatching { app.sync.account(playlist) }
+        val samples = app.encryptionSource.samples(playlist.id)
+        ProviderTls.recheck(playlist.url, streams, samples.urls, samples.agent)
+    }
     LaunchedEffect(playlist.url, proxy) {
         look { ProviderTls.status(playlist.url, it) }
         if (status?.state == ProviderTls.State.UNKNOWN || status?.state == ProviderTls.State.UNREACHABLE) look { ProviderTls.check(playlist.url, it) }
+        // Hat die Suche nebenbei (EncryptionSearch) noch nichts ergeben, dann jetzt: Der Nutzer sieht ja nach. Nicht, solange etwas läuft:
+        // Mancher Anbieter erlaubt nur eine Verbindung.
+        else if (ProviderTls.worthSearching(playlist.url) && app.playing == null) recheck()
     }
     val shown = status
     SettingRow(
         "Verbindung zu ${playlist.name}",
-        if (checking) "prüft …" else shown?.label.orEmpty(),
-        listOfNotNull(
-            shown?.detail?.takeIf { it.isNotEmpty() && !checking }?.let { it.replaceFirstChar(Char::uppercase) + "." },
-            shown?.takeIf { !checking }?.let(ProviderTls::meaning)?.ifEmpty { null },
-            "Kann der Server HTTPS, nimmt die App es von selbst: Zugangsdaten und Sender sind dann bis zum Anbieter nicht lesbar. OK prüft neu.",
-        ).joinToString(" "),
+        if (checking) (if (search) "sucht einen verschlüsselten Weg …" else "prüft …") else shown?.label.orEmpty(),
+        ProviderTls.explain(shown.takeIf { !checking }),
     ) {
-        if (!checking) app.scope.launch {
-            look {
-                // Erst nach dem HTTPS-Port fragen, den der Anbieter nennt: Er gilt meist auch für die Server mit den Videos.
-                runCatching { app.sync.account(playlist) }
-                ProviderTls.recheck(playlist.url, it)
-            }
-        }
+        if (!checking) app.scope.launch { recheck() }
     }
 }
 

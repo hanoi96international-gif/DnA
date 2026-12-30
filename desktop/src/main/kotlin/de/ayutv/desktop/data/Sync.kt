@@ -302,9 +302,9 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
     /** Womit sich DnA-TV beim Anbieter meldet. */
     val userAgent: String get() = store.user.value.userAgent.ifBlank { USER_AGENT }
 
-    /** Adresse eines Senders im gewählten Format (HLS gibt es so nur bei Xtream). */
+    /** Adresse eines Senders im gewählten Format (HLS gibt es so nur bei Xtream), oder als HLS, wenn er nur so ganz verschlüsselt kommt. */
     fun liveUrl(channel: Channel): String =
-        if (store.user.value.liveHls && "/live/" in channel.url && channel.url.endsWith(".ts")) channel.url.removeSuffix(".ts") + ".m3u8" else channel.url
+        if (store.user.value.liveHls && "/live/" in channel.url && channel.url.endsWith(".ts")) channel.url.removeSuffix(".ts") + ".m3u8" else de.ayutv.data.net.ProviderTls.playable(channel.url)
 
     /**
      * Event-Sender (PPV) ohne TV-Guide: das Spiel aus dem Sendernamen („NEXT | HSV II VS HANNOVER 96 II | Sun 01 Nov 14:00 CET“),

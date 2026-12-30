@@ -33,6 +33,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -72,7 +73,9 @@ import de.ayutv.desktop.input.RemoteButton
 import de.ayutv.desktop.input.digit
 import de.ayutv.desktop.input.remote
 import de.ayutv.desktop.player.StreamInfo
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /** Was über dem Bild liegt. */
 private enum class Layer { NONE, INFO, CHANNELS }
@@ -444,7 +447,7 @@ fun PlayerScreen(app: AppState, playback: Playback) {
                 is Playback.Live -> app.sync.liveUrl(playback.channel)
                 is Playback.Vod -> playback.url
             }
-            TechPanel(info, routeOf(url), if (playback is Playback.Live) streamSays(app) else "", Modifier.align(Alignment.TopStart).padding(24.dp))
+            TechPanel(info, routeOf(url) + arrivalOf(url), if (playback is Playback.Live) streamSays(app) else "", Modifier.align(Alignment.TopStart).padding(24.dp))
         }
 
         // Leisten blenden weich ein und aus (wie auf dem Fire TV).
@@ -644,6 +647,15 @@ private fun routeOf(url: String?): String {
         ?.let { " · Kette: $it ${if (it == 1) "Verbindung" else "Verbindungen"} offen" }.orEmpty()
     return de.ayutv.data.net.ProxyCheck.routeText(host) + tunnels
 }
+
+/** Wie das Video ankommt: „ · ganz verschlüsselt“, „ · bis zum VPN-Server verschlüsselt“ …; leer, solange es nicht bekannt ist. */
+@Composable
+private fun arrivalOf(url: String): String = produceState("", url) {
+    while (true) {
+        value = withContext(Dispatchers.IO) { de.ayutv.data.net.ProviderTls.arrival(url)?.let { " · $it" }.orEmpty() }
+        delay(2_000)
+    }
+}.value
 
 /** Was der Sender im Strom über sich sagt und was der Abgleich mit dem TV-Guide ergab. */
 private fun streamSays(app: AppState): String = listOfNotNull(

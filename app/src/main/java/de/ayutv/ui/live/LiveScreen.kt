@@ -846,7 +846,7 @@ private fun rememberLivePreview(focused: State<ChannelEntity?>): LivePreview {
             preview.stop()
             return@collectLatest
         }
-        player.setMediaItem(androidx.media3.common.MediaItem.fromUri(channel.url))
+        player.setMediaItem(androidx.media3.common.MediaItem.fromUri(de.ayutv.data.net.ProviderTls.playable(channel.url)))
         player.prepare()
         player.play()
         preview.key = channel.key

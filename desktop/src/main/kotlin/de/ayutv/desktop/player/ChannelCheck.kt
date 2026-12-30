@@ -53,7 +53,7 @@ class ChannelCheck(private val store: Store, private val agent: () -> String = {
                 val started = System.currentTimeMillis()
                 // Bis zu 10 Sekunden auf das erste Schlüsselbild warten.
                 val height = runCatching {
-                    de.ayutv.player.dna.engine.DnaProbe.videoHeight(Network.http, channel.url, agent()) {
+                    de.ayutv.player.dna.engine.DnaProbe.videoHeight(Network.http, de.ayutv.data.net.ProviderTls.playable(channel.url), agent()) {
                         !idle() || System.currentTimeMillis() - started > 10_000
                     }
                 }.getOrDefault(0).coerceAtLeast(0)

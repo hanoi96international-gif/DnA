@@ -232,31 +232,31 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 val current = http.newCall(request)
                 call = current
                 if (closed || !sink.alive(gen)) return
-                current.execute().use { response ->
-                    if (!response.isSuccessful) {
-                        val code = response.code
-                        // 5xx: kurzer Backoff, dann neu versuchen (temporäre Fehler). Ablehnungen (Limit) warten unten länger.
-                        if (code in 500..599 && !ProviderRefusal.isRefusal(code)) {
-                            DnaLog.w(TAG, "HTTP $code – warte kurz und verbinde neu")
-                            Thread.sleep(if (code == 509) 1500L else if (code == 429) 2500L else 1200L)
-                        }
-                        throw IOException("HTTP $code")
+                val response = current.execute()
+                if (!response.isSuccessful) {
+                    val code = response.code
+                    response.close()
+                    // 5xx: kurzer Backoff, dann neu versuchen (temporäre Fehler). Ablehnungen (Limit) warten unten länger.
+                    if (code in 500..599 && !ProviderRefusal.isRefusal(code)) {
+                        DnaLog.w(TAG, "HTTP $code – warte kurz und verbinde neu")
+                        Thread.sleep(if (code == 509) 1500L else if (code == 429) 2500L else 1200L)
                     }
-                    // Eigener Netz-Thread liest die Verbindung ständig leer (4K: kein Stau beim Anbieter, keine Trennung).
-                    val input = NetworkPrefetch(response.body.byteStream(), config.prefetchBytes,
-                        countRate = NetRate.isNetwork(response.request.url.host))
-                    attempt = 0
-                    refusals = 0
-                    connectedAt = (System.nanoTime() / 1_000_000)
-                    // Immer schließen, auch wenn das Warten auf Platz unterbrochen wird (angehaltenen Sender verlassen): Sein Thread
-                    // wartete sonst für immer auf einen freien Ring und hielt ihn fest – bis zu 48 MB.
-                    input.use {
-                        while (sink.alive(gen)) {
-                            sink.awaitRoom(gen, if (live) config.liveBufferUs else config.vodBufferUs)
-                            val n = input.read(buffer)
-                            if (n < 0) break
-                            demuxer.feed(buffer, 0, n)
-                        }
+                    throw IOException("HTTP $code")
+                }
+                // Eigener Netz-Thread liest die Verbindung ständig leer (4K: kein Stau beim Anbieter, keine Trennung). Nur er schließt sie auch.
+                val input = NetworkPrefetch(response.body.byteStream(), config.prefetchBytes, current::cancel,
+                    countRate = NetRate.isNetwork(response.request.url.host))
+                attempt = 0
+                refusals = 0
+                connectedAt = (System.nanoTime() / 1_000_000)
+                // Immer schließen, auch wenn das Warten auf Platz unterbrochen wird (angehaltenen Sender verlassen): Sein Thread
+                // wartete sonst für immer auf einen freien Ring und hielt ihn fest – bis zu 48 MB.
+                input.use {
+                    while (sink.alive(gen)) {
+                        sink.awaitRoom(gen, if (live) config.liveBufferUs else config.vodBufferUs)
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        demuxer.feed(buffer, 0, n)
                     }
                 }
                 demuxer.flush()

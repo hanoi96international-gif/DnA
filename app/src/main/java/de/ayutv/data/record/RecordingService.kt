@@ -146,7 +146,9 @@ class RecordingService : Service() {
         fun wanted() = job?.isActive != false && System.currentTimeMillis() < (recordings.all.value.firstOrNull { it.id == r.id }?.until ?: 0L)
         fun clocked(b: ByteArray, o: Int, l: Int, write: (ByteArray, Int, Int) -> Unit) = if (replay.isTs) continuity.process(b, o, l, write) else write(b, o, l)
         fun newHls() = HlsCopy(http, r.userAgent, continuity, running = ::wanted)
-        var hls = if (Recordings.isHls(r.url)) newHls() else null
+        // Kommt der Sender nur als HLS ganz verschlüsselt, wird er auch so aufgenommen.
+        var source = de.ayutv.data.net.ProviderTls.playable(r.url)
+        var hls = if (Recordings.isHls(source)) newHls() else null
         while (scope.isActive && wanted()) {
             if (recordings.freeBytes() < MIN_FREE) throw StorageFull()
             replay.reconnected()
@@ -170,13 +172,13 @@ class RecordingService : Service() {
                     val parts = hls
                     if (parts != null) {
                         try {
-                            parts.open(r.url, write)
+                            parts.open(source, write)
                             while (parts.step()) report()
                         } finally {
                             parts.close()
                         }
                     } else {
-                        val request = Request.Builder().url(r.url).header("User-Agent", r.userAgent).build()
+                        val request = Request.Builder().url(source).header("User-Agent", r.userAgent).build()
                         http.newCall(request).execute().use { response ->
                             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
                             val input = response.body.byteStream()
@@ -209,6 +211,13 @@ class RecordingService : Service() {
                 // versuchen: Bisher endete eine Aufnahme nach gut vier Minuten Störung, der Rest der Sendung fehlte.
                 if (waitedForGate(r.url, ::wanted)) {
                     if (!wanted() && SealedMedia.length(file) == 0L) throw e
+                    continue
+                }
+                // Zweimal nichts: Vielleicht gibt es ihn doch nicht als HLS.
+                if (source != r.url && failures > 0 && SealedMedia.length(file) == 0L) {
+                    de.ayutv.data.net.ProviderTls.noHls(r.url)
+                    source = r.url
+                    hls = null
                     continue
                 }
                 failures++

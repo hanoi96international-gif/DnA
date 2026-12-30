@@ -491,10 +491,17 @@ class DnaEngineCore(
         val posted = videoHandler?.post {
             // Neue Bildfläche: Decoder neu (ein Wechsel per setOutputSurface ist auf manchen Geräten unzuverlässig).
             releaseVideo()
-            after?.invoke()
+            if (after != null) {
+                softDrawing.await(DETACH_WAIT_MS)
+                after()
+            }
             feedVideo()
         }
-        if (posted != true) after?.invoke()
+        if (posted != true && after != null) {
+            // Schon angehalten: Die Freigabe läuft auf dem alten Bild-Thread, darauf warten.
+            awaitPictureFree(SystemClock.elapsedRealtime())
+            after()
+        }
     }
 
     /**
@@ -531,10 +538,17 @@ class DnaEngineCore(
                 Thread.currentThread().interrupt()
             }
         }
-        decoderReleases.await((DETACH_WAIT_MS - (SystemClock.elapsedRealtime() - start)).coerceAtLeast(0))
+        awaitPictureFree(start)
         val waited = SystemClock.elapsedRealtime() - start
         if (waited >= DETACH_WAIT_MS) DnaLog.w(TAG, "Bild: Decoder gab die Bildfläche in $waited ms nicht frei")
         else if (waited >= 200) DnaLog.i(TAG, "Bild: Bildfläche nach $waited ms frei")
+    }
+
+    /** Bis kein Decoder mehr in die Bildfläche schreibt, höchstens [DETACH_WAIT_MS] ab [start]. */
+    private fun awaitPictureFree(start: Long) {
+        decoderReleases.await((DETACH_WAIT_MS - (SystemClock.elapsedRealtime() - start)).coerceAtLeast(0))
+        // Der eigene Decoder zeichnet in seinem Thread, das Freigeben davor sagt ihm nur Bescheid.
+        softDrawing.await((DETACH_WAIT_MS - (SystemClock.elapsedRealtime() - start)).coerceAtLeast(0))
     }
 
     fun setPaused(paused: Boolean) {
@@ -1843,6 +1857,9 @@ class DnaEngineCore(
         @Volatile private var released = false
         @Volatile private var firstFrameShown = false
         private val frameLock = Object()
+        /** Hält der Anzeige-Thread die Bildfläche noch? Seit wann das Ende läuft, zählt [softDrawing]. Beides unter [frameLock]. */
+        private var drawing = true
+        private var ending = 0
         /** Fertige Bilder für die Anzeige, nach Zeit. */
         private val ready = ArrayDeque<NativeVideo.Frame>()
         /** Gezeigte Bilder zum Wiederverwenden (keine neuen Puffer je Bild). */
@@ -2155,6 +2172,10 @@ class DnaEngineCore(
                 synchronized(lock) { lock.notifyAll() }
                 synchronized(frameLock) { frameLock.notifyAll() }
                 runCatching { renderer?.release() }
+                synchronized(frameLock) {
+                    drawing = false
+                    softDrawing.done(ending)
+                }
             }
         }
 
@@ -2181,7 +2202,8 @@ class DnaEngineCore(
             }
             // Bis kurz vor der Anzeigezeit warten (nicht länger als 0,5 s am Stück, dann neu rechnen).
             while (firstFrameShown && alive() && earlyUs > 2_000) {
-                Thread.sleep((earlyUs / 1000).coerceIn(1, 500))
+                // Kein Schlafen: [release] weckt, denn beim Verlassen wartet der Hauptthread auf diesen hier.
+                synchronized(frameLock) { if (alive()) frameLock.wait((earlyUs / 1000).coerceIn(1, 500)) }
                 if (paused || buffering) return show(renderer, frame)
                 earlyUs = ((ptsUs - clock.nowUs() - avSyncUs) / playSpeed).toLong()
             }
@@ -2202,6 +2224,7 @@ class DnaEngineCore(
         }
 
         fun release() {
+            synchronized(frameLock) { if (drawing && ending == 0) ending = softDrawing.begin() }
             if (released) return
             released = true
             synchronized(lock) { lock.notifyAll() }
@@ -4511,6 +4534,12 @@ class DnaEngineCore(
     companion object {
         /** Bild-Decoder, deren Freigabe noch läuft (voriger Stream, eben geschlossener Player) – über alle Engines. */
         internal val decoderReleases = DecoderReleases()
+        /**
+         * Dasselbe für die Anzeige des eigenen Decoders. Bis 0.80.0 wartete darauf niemand: Beim Verlassen zeichnete sie noch in eine
+         * Bildfläche, die es nicht mehr gab („BufferQueue has no connected producer“, 30.12.). Eigene Zählung, denn hier hängt nie der
+         * Decoder des Geräts, und nur dann darf die App neu starten.
+         */
+        internal val softDrawing = DecoderReleases()
         /** So lange wartet der Hauptthread höchstens, bis der Decoder die Bildfläche losgelassen hat (wie Media3). Üblich: unter 0,3 s. */
         private const val DETACH_WAIT_MS = 2_000L
         /** Abbruch, weil der Decoder des Geräts blockiert ist – Wiederholen ändert daran nichts, nur ein Neustart. */

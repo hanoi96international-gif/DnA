@@ -1507,17 +1507,20 @@ class PlayerActivity : ComponentActivity() {
     /**
      * Weg dieses Streams: „direkt“ oder „über Proxy 1 (SOCKS5 · Netherlands (NL) · 5.6.7.8) → Proxy 2 (HTTP · Germany (DE)
      * · 9.9.9.9) → Anbieter · geprüft 21.11. 12:52“ – bei „nur Proxy 1“ bzw. „nur Proxy 2“ nur dieser eine. [live]: dazu,
-     * wie viele Verbindungen gerade durch die Kette laufen (nur für die Anzeige, nicht fürs Protokoll).
+     * wie viele Verbindungen gerade durch die Kette laufen (nur für die Anzeige, nicht fürs Protokoll). Dazwischen steht, wie das Video
+     * ankommt: „ganz verschlüsselt“, „bis zum VPN-Server verschlüsselt“ …
      */
     fun routeText(live: Boolean = true): String {
-        val host = de.ayutv.data.net.AppProxy.hostOf(originalUrl())
+        val url = originalUrl()
+        val host = de.ayutv.data.net.AppProxy.hostOf(url)
         val proxied = de.ayutv.data.net.AppProxy.proxies(host)
-        if (proxied && !settings.proxyStreams) return "direkt (${de.ayutv.data.net.AppProxy.current.label} nur für Listen und Anmeldung)"
+        val encrypted = de.ayutv.data.net.ProviderTls.arrival(url)?.let { " · $it" }.orEmpty()
+        if (proxied && !settings.proxyStreams) return "direkt (${de.ayutv.data.net.AppProxy.current.label} nur für Listen und Anmeldung)$encrypted"
         // Land/IP stammen aus der letzten Proxy-Prüfung, nicht aus diesem Stream: Wechselt der Proxy den Ausgang, stand hier
         // ein alter Standort (Kurzbericht 21.11.: Wiedergabe „France“, Prüfung desselben Tages „Austria“). Deshalb mit Zeit.
         val tunnels = de.ayutv.data.net.AppProxy.chainTunnels()?.takeIf { live && proxied }
             ?.let { " · Kette: $it ${if (it == 1) "Verbindung" else "Verbindungen"} offen" }.orEmpty()
-        return de.ayutv.data.net.ProxyCheck.routeText(host) + tunnels
+        return de.ayutv.data.net.ProxyCheck.routeText(host) + encrypted + tunnels
     }
 
     /** Zeiten (elapsedRealtime) der letzten Bild-Decoder-Fehler nach dem ersten Bild, für [decoderStorm]. */
@@ -1579,6 +1582,47 @@ class PlayerActivity : ComponentActivity() {
                 try { playChannel(chosen) } finally { switchingVariant = false }
             }
         }, wait * 1000L)
+    }
+
+    /** Sender und Filme, für die hier schon nach einem verschlüsselten Weg gesucht wurde. */
+    private val searchedEncrypted = HashSet<String>()
+
+    /**
+     * „Nur verschlüsselt“ sperrt diesen Sender oder Film ([reason]), und beim nächsten Versuch wäre es genauso: gleich eine andere Fassung nehmen.
+     * Gibt es keine, sucht die App einen verschlüsselten Weg. Bis 0.80.0 versuchte sie es immer wieder und schrieb „Keine Verbindung zum Server“.
+     */
+    private fun onlyEncryptedStops(reason: String) {
+        if (!tryNextVariant(reason, countFailure = false) { searchEncrypted(reason) }) searchEncrypted(reason)
+    }
+
+    private fun searchEncrypted(reason: String) {
+        // Lief schon eine Ausweich-Fassung: Es geht um den Sender, den der Zuschauer gewählt hat.
+        val channel = if (vod == null) chosenChannel ?: playing else null
+        val url = vod?.url ?: channel?.url ?: return
+        val generation = streamGeneration
+        fun gone() = generation != streamGeneration || isFinishing || hidden || castingRemote
+        fun giveUp() {
+            fatalError = true
+            message = if (isLive || isPhoneDevice) reason else "$reason\nOK versucht es noch einmal"
+        }
+        if (url in searchedEncrypted) return giveUp()
+        message = "$reason\nSuche einen verschlüsselten Weg …"
+        lifecycleScope.launch {
+            val way = container.encryption.now(url, ::gone)
+            if (generation != streamGeneration || isFinishing) return@launch
+            message = null
+            // Nicht mehr zu sehen oder auf einem Fernseher: Beim Zurückkommen fängt er neu an.
+            if (gone()) return@launch
+            searchedEncrypted += url
+            presenceNote(if (way) "Verschlüsselter Weg gefunden" else "Kein verschlüsselter Weg")
+            if (!way) return@launch giveUp()
+            failedVariants.clear()
+            if (channel == null) restartStream(keepPaused = true)
+            else {
+                switchingVariant = true
+                try { playChannel(channel) } finally { switchingVariant = false }
+            }
+        }
     }
 
     private fun retryLater() {
@@ -2212,9 +2256,9 @@ class PlayerActivity : ComponentActivity() {
     private fun adaptLiveUrl(url: String): String =
         if (settings.liveFormat == LiveFormat.HLS && "/live/" in url && url.endsWith(".ts") &&
             de.ayutv.data.net.AppProxy.hostOf(url).let { it == null || it !in noHlsHosts }
-        ) url.removeSuffix(".ts") + ".m3u8" else url
+        ) url.removeSuffix(".ts") + ".m3u8" else de.ayutv.data.net.ProviderTls.playable(url)
 
-    /** Läuft gerade die HLS-Fassung eines eigentlich als MPEG-TS gelieferten Senders (Einstellung „Live-Format: HLS“)? */
+    /** Läuft gerade die HLS-Fassung eines eigentlich als MPEG-TS gelieferten Senders (Einstellung „Live-Format: HLS“ oder nur so verschlüsselt)? */
     private fun playingAdaptedHls(p: Player): Boolean {
         val channelUrl = playing?.url ?: return false
         val now = p.currentMediaItem?.localConfiguration?.uri?.toString() ?: return false
@@ -7464,6 +7508,8 @@ class PlayerActivity : ComponentActivity() {
                 return
             }
             if (decoderStorm(error)) return
+            val blocked = de.ayutv.data.net.ProviderTls.blocked(error.message)
+            val blockedForGood = blocked != null && de.ayutv.data.net.ProviderTls.blockedForGood(blocked)
             when {
                 // Fehler während des HDMI-Moduswechsels: einfach weiterspielen, nichts umbauen.
                 displaySwitching() && displaySwitchErrors < 3 -> {
@@ -7484,16 +7530,19 @@ class PlayerActivity : ComponentActivity() {
                 // Live-Format HLS eingestellt, der Anbieter liefert diesen Sender aber nicht als HLS (404, kaputte
                 // Liste …): sofort über MPEG-TS, und für diesen Anbieter bis zum App-Neustart gleich so (kein
                 // dreimaliges Wiederholen einer Adresse, die es nicht gibt, und kein „Sender läuft nicht“).
-                isLive && !everReady && playingAdaptedHls(p) && error.errorCode in HLS_MISSING -> {
+                isLive && !everReady && playingAdaptedHls(p) && (if (blocked == null) error.errorCode in HLS_MISSING else blockedForGood) -> {
                     val channel = playing ?: return
                     de.ayutv.data.net.AppProxy.hostOf(channel.url)?.let { noHlsHosts += it }
-                    statusHistory += "HLS beim Anbieter nicht verfügbar (${error.errorCodeName}), weiter über MPEG-TS"
-                    val text = "Dein Anbieter liefert diesen Sender nicht als HLS – er läuft über MPEG-TS."
+                    de.ayutv.data.net.ProviderTls.noHls(channel.url)
+                    statusHistory += "HLS beim Anbieter nicht ${if (blocked == null) "verfügbar (${error.errorCodeName})" else "verschlüsselt"}, weiter über MPEG-TS"
+                    val text = "Dein Anbieter liefert diesen Sender nicht ${if (blocked == null) "" else "verschlüsselt "}als HLS – er läuft über MPEG-TS."
                     handler.post {
                         playChannel(channel)
                         showNotice(text, 6_000)
                     }
                 }
+                // Einmal neu verbinden: Vielleicht schickt der Anbieter dann zu einem Server, der HTTPS kann.
+                blocked != null && blockedForGood && retries >= 1 -> onlyEncryptedStops(blocked)
                 // Viele Playlists liefern HLS ohne .m3u8-Endung. Dann einmal explizit als HLS versuchen,
                 // aber nur vor dem ersten Bild: Später ist ein Lesefehler kaputte Daten, kein falsches Format.
                 !triedHls && !everReady && error.isContainerError() -> {
@@ -7557,7 +7606,7 @@ class PlayerActivity : ComponentActivity() {
                     retryLater()
                 }
                 else -> {
-                    val reason = when (error.errorCode) {
+                    val reason = blocked ?: when (error.errorCode) {
                         PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "Der Anbieter lehnt den Stream ab (z. B. zu viele Verbindungen oder Konto abgelaufen)"
                         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
                         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "Keine Verbindung zum Server"

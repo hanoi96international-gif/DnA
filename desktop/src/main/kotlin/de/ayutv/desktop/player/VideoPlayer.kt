@@ -220,7 +220,8 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
         }
 
         override fun onError(message: String) = event {
-            error = "Der Stream lässt sich nicht abspielen ($message)"
+            // Sperrt „Nur verschlüsselt“ die Verbindung, sagt der Grund allein genug.
+            error = de.ayutv.data.net.ProviderTls.blocked(message) ?: "Der Stream lässt sich nicht abspielen ($message)"
             playing = false
             de.ayutv.desktop.Log.warn("DNA Engine: $message")
         }
