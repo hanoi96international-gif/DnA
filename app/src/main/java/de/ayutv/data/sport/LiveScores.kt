@@ -1,5 +1,6 @@
 package de.ayutv.data.sport
 
+import de.ayutv.data.net.textUpTo
 import de.ayutv.data.parse.Hid
 
 import de.ayutv.data.parse.ProgrammeText
@@ -100,7 +101,7 @@ class LiveScores(
             LEAGUES.map { league ->
                 league to runCatching {
                     http.newCall(Request.Builder().url("$base${Hid.s("awkkWTk3YzmrbSUaIAI=")}$league").build()).execute().use { response ->
-                        if (!response.isSuccessful) null else parse(response.body.string(), league)
+                        if (!response.isSuccessful) null else parse(response.body.textUpTo(), league)
                     }
                 }.getOrNull()
             }
@@ -120,7 +121,7 @@ class LiveScores(
                             async {
                                 runCatching {
                                     http.newCall(Request.Builder().url(url).build()).execute().use { response ->
-                                        if (!response.isSuccessful) null else IntlScores.parse(response.body.string(), league)
+                                        if (!response.isSuccessful) null else IntlScores.parse(response.body.textUpTo(), league)
                                     }
                                 }.getOrNull()
                             }

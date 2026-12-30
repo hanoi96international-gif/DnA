@@ -194,7 +194,7 @@ object ProxyCheck {
                 client.newCall(Request.Builder().url(url).header("Accept", "application/json").build()).execute().use { response ->
                     if (response.code == 407) throw ProxyAuthException()
                     if (!response.isSuccessful) error("HTTP ${response.code}")
-                    return parse(response.body.string()) ?: error("unbekannte Antwort")
+                    return parse(response.body.textUpTo()) ?: error("unbekannte Antwort")
                 }
             } catch (e: ProxyAuthException) {
                 throw e

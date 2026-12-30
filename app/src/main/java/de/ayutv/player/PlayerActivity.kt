@@ -7608,6 +7608,8 @@ class PlayerActivity : ComponentActivity() {
             if (decoderStorm(error)) return
             val blocked = de.ayutv.data.net.ProviderTls.blocked(error.message)
             val blockedForGood = blocked != null && de.ayutv.data.net.ProviderTls.blockedForGood(blocked)
+            // Schon beim ersten Mal sagen, was hilft. Der zweite Versuch läuft trotzdem, und findet er einen verschlüsselten Weg, spielt es von selbst.
+            if (blockedForGood) encryptOffer = blockedUrl()?.let(de.ayutv.data.net.ProviderTls::wouldPlayOn)
             // Die Leser der Engine melden es erst, wenn es feststeht. Was sie sonst durchreichen (HLS), zählt ab dem zweiten Mal.
             val refused = if (everReady) null else de.ayutv.player.dna.engine.VpnRefusal.code(error.message, originalUrl())
                 ?.takeIf { de.ayutv.player.dna.engine.VpnRefusal.certain(error.message, originalUrl(), if (retries >= 1) MAX_RETRIES else 1) }

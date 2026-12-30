@@ -162,7 +162,7 @@ data class Recording(
 
 /** Profil: eigene Favoriten, Gruppen, Verlauf, Erinnerungen. [pin] schützt das Profil (leer = offen). */
 @Serializable
-data class Profile(val id: Long, val name: String, val pin: String = "")
+data class Profile(val id: Long, val name: String, val pin: String = "", val tries: String = "")
 
 /** Eigene Sendergruppe (Sender aus allen Playlists, in eigener Reihenfolge). */
 @Serializable
@@ -243,6 +243,8 @@ data class UserData(
     val recordings: List<Recording> = emptyList(),
     /** Kindersicherung: PIN und gesperrte Gruppen ("LIVE|<Playlist>|<Gruppe>", ebenso VOD und SERIES). */
     val parentalPin: String = "",
+    /** Falsche PIN-Eingaben, siehe [de.ayutv.data.parental.PinLock.Tries]. */
+    val parentalTries: String = "",
     val lockedGroups: Set<String> = emptySet(),
     /** Mit der PIN entsperrt (nur bis zum Beenden, wird nicht gespeichert). */
     @Transient val parentalUnlocked: Boolean = false,

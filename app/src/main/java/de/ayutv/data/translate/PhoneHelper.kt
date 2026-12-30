@@ -1,5 +1,6 @@
 package de.ayutv.data.translate
 
+import de.ayutv.data.net.bytesUpTo
 import de.ayutv.data.security.Seal
 import de.ayutv.Log
 import de.ayutv.data.attempt
@@ -106,7 +107,7 @@ class HelperAwareTranslator(private val local: RemoteTranslator, http: OkHttpCli
         call.timeout().timeout(if (cold) 40_000L else 3_000L + 600L * request.texts.size, TimeUnit.MILLISECONDS)
         call.execute().use { response ->
             if (!response.isSuccessful) throw IOException("Handy: HTTP ${response.code}")
-            val plain = seal.open("reply", response.body.bytes()) ?: throw IOException("Handy: Antwort nicht lesbar")
+            val plain = seal.open("reply", response.body.bytesUpTo()) ?: throw IOException("Handy: Antwort nicht lesbar")
             val reply = json.decodeFromString(HelperReply.serializer(), plain.toString(Charsets.UTF_8))
             if (reply.texts.size != request.texts.size) throw IOException("Handy: ${reply.texts.size} statt ${request.texts.size} Zeilen")
             return reply.texts

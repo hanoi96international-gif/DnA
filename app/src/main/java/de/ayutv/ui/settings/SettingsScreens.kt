@@ -2291,7 +2291,7 @@ private fun ParentalSettings() {
             } else if (!unlocked) {
                 Button(onClick = {
                     scope.launch {
-                        info = if (container.parental.unlock(pin)) "Entsperrt." else "Falsche PIN."
+                        info = if (container.parental.unlock(pin)) "Entsperrt." else container.parental.refusal()
                         pin = ""
                     }
                 }) { Text("Entsperren") }
@@ -2299,7 +2299,8 @@ private fun ParentalSettings() {
                 Button(onClick = { scope.launch { container.parental.lock(); info = "Wieder gesperrt." } }) { Text("Wieder sperren") }
                 OutlinedButton(onClick = {
                     scope.launch {
-                        info = if (container.parental.removePin(pin)) "PIN entfernt, Kindersicherung aus." else "Zum Entfernen die PIN eingeben."
+                        info = if (container.parental.removePin(pin)) "PIN entfernt, Kindersicherung aus."
+                            else if (pin.isEmpty()) "Zum Entfernen die PIN eingeben." else container.parental.refusal()
                         pin = ""
                     }
                 }) { Text("PIN entfernen") }

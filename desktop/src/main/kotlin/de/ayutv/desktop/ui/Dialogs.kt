@@ -208,7 +208,7 @@ fun ProfileDialog(app: AppState, onDismiss: () -> Unit) {
                 itemsIndexed(profiles) { index, p ->
                     MenuRow("👤  ${p.name}" + if (p.pin.isNotEmpty()) "  🔒" else "", p.id == current, if (index == 0) first else null) {
                         if (p.pin.isEmpty() || p.id == current) app.switchProfile(p.id)
-                        else dialog = { PinDialog(app, "PIN für „${p.name}“", { pin -> app.switchProfile(p.id, pin) }, { dialog = null }) }
+                        else dialog = { PinDialog(app, "PIN für „${p.name}“", { pin -> app.switchProfile(p.id, pin) }, { dialog = null }, { app.store.profilePinRefusal(p.id) }) }
                     }
                 }
                 item {
@@ -223,9 +223,9 @@ fun ProfileDialog(app: AppState, onDismiss: () -> Unit) {
     dialog?.invoke()
 }
 
-/** PIN eingeben (Kindersicherung). [onPin] liefert true, wenn die PIN stimmt. */
+/** PIN eingeben (Kindersicherung). [onPin] liefert true, wenn die PIN stimmt, [refusal] sonst, was dasteht. */
 @Composable
-fun PinDialog(app: AppState, title: String, onPin: (String) -> Boolean, onDismiss: () -> Unit) {
+fun PinDialog(app: AppState, title: String, onPin: (String) -> Boolean, onDismiss: () -> Unit, refusal: () -> String = { "Falsche PIN." }) {
     var pin by remember { mutableStateOf("") }
     val field = remember { FocusRequester() }
     Overlay(app, onDismiss) {
@@ -236,7 +236,7 @@ fun PinDialog(app: AppState, title: String, onPin: (String) -> Boolean, onDismis
                 if (onPin(pin)) {
                     onDismiss()
                 } else {
-                    app.toast("Falsche PIN")
+                    app.toast(refusal())
                     pin = ""
                 }
             }

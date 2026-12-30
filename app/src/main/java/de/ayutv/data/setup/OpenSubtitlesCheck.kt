@@ -1,5 +1,6 @@
 package de.ayutv.data.setup
 
+import de.ayutv.data.net.textUpTo
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -33,7 +34,7 @@ class OpenSubtitlesCheck(private val http: OkHttpClient, version: String) {
                 val request = Request.Builder().url("$base/login").post(body)
                     .header("Api-Key", key).header("User-Agent", agent).header("Accept", "application/json").build()
                 http.newCall(request).execute().use { response ->
-                    val text = response.body.string()
+                    val text = response.body.textUpTo()
                     when (response.code) {
                         200 -> {
                             val allowed = (json.parseToJsonElement(text) as? JsonObject)?.get("user")

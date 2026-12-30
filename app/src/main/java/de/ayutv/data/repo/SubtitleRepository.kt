@@ -1,5 +1,6 @@
 package de.ayutv.data.repo
 
+import de.ayutv.data.net.textUpTo
 import de.ayutv.data.security.SealedStore
 import de.ayutv.data.security.readSealedLines
 import de.ayutv.data.security.appendSealed
@@ -413,7 +414,7 @@ class SubtitleRepository(
             val link = downloadLink(apiKey, best.fileId, settings) ?: return null
             val text = http.newCall(Request.Builder().url(link).build()).execute().use { response ->
                 if (!response.isSuccessful) throw IOException("Untertitel-Download: HTTP ${response.code}")
-                response.body.string()
+                response.body.textUpTo()
             }
             val other = otherLanguage(language ?: best.language, text)
             if (other != null && language != null) {
@@ -501,7 +502,7 @@ class SubtitleRepository(
             val link = downloadLink(apiKey, candidate.fileId, settings) ?: return@withContext null
             val text = http.newCall(Request.Builder().url(link).build()).execute().use { response ->
                 if (!response.isSuccessful) throw IOException("Untertitel-Download: HTTP ${response.code}")
-                response.body.string()
+                response.body.textUpTo()
             }
             // Falsch zugeordneter Hash (kommt vor): Eine Datei, die nicht zur Filmlänge passt, taugt nicht als Taktgeber.
             val last = OpenSubtitlesParsing.lastCueEndMs(text) ?: continue
@@ -539,7 +540,7 @@ class SubtitleRepository(
             val link = downloadLink(apiKey, fileId, settings) ?: return@withContext null
             val text = http.newCall(Request.Builder().url(link).build()).execute().use { response ->
                 if (!response.isSuccessful) throw IOException("Untertitel-Download: HTTP ${response.code}")
-                response.body.string()
+                response.body.textUpTo()
             }
             val other = otherLanguage(language, text)
             if (other != null) noteOtherLanguage(language, other, "„${parts.getOrNull(2).orEmpty()}“")
@@ -711,7 +712,7 @@ class SubtitleRepository(
                 if (response.code == 429) blockedUntil = System.currentTimeMillis() + 10_000
                 return null
             }
-            response.body.string()
+            response.body.textUpTo()
         }
         val movie = OpenSubtitlesParsing.bestMovie(OpenSubtitlesParsing.features(body), query, year)
         if (movie == null) noMovie += cacheKey else movieCache[cacheKey] = movie
@@ -732,7 +733,7 @@ class SubtitleRepository(
                 if (response.code == 429) blockedUntil = System.currentTimeMillis() + 10_000
                 return null
             }
-            response.body.string()
+            response.body.textUpTo()
         }
         val show = OpenSubtitlesParsing.bestShow(OpenSubtitlesParsing.features(body), query, year)
         if (show == null) noShow += cacheKey else showCache[cacheKey] = show
@@ -757,7 +758,7 @@ class SubtitleRepository(
         val quick = http.newBuilder().callTimeout(8, TimeUnit.SECONDS).build()
         val body = quick.newCall(Request.Builder().url(url).header("User-Agent", userAgent).build()).execute().use { response ->
             if (!response.isSuccessful) return null
-            response.body.string()
+            response.body.textUpTo()
         }
         val info = (Json.parseToJsonElement(body) as? JsonObject)?.get("info") as? JsonObject ?: return null
         fun text(vararg names: String) = names.firstNotNullOfOrNull { name ->
@@ -782,7 +783,7 @@ class SubtitleRepository(
         val quick = http.newBuilder().callTimeout(6, TimeUnit.SECONDS).build()
         val body = quick.newCall(Request.Builder().url(url).header("User-Agent", userAgent).build()).execute().use { response ->
             if (!response.isSuccessful) return null
-            response.body.string()
+            response.body.textUpTo()
         }
         val info = (Json.parseToJsonElement(body) as? JsonObject)?.get("info") as? JsonObject ?: return null
         fun text(vararg names: String) = names.firstNotNullOfOrNull { name ->
@@ -890,7 +891,7 @@ class SubtitleRepository(
             all.toSortedMap().forEach { (k, v) -> addQueryParameter(k, v.lowercase()) }
         }.build()
         http.newCall(apiRequest(apiKey).url(url).get().build()).execute().use { response ->
-            val body = response.body.string()
+            val body = response.body.textUpTo()
             if (!response.isSuccessful) {
                 if (response.code == 429) {
                     val seconds = response.header("Retry-After")?.toLongOrNull()?.coerceIn(1, 300) ?: 10
@@ -947,7 +948,7 @@ class SubtitleRepository(
             .apply { if (bearer != null) header("Authorization", "Bearer $bearer") }
             .build()
         http.newCall(request).execute().use { response ->
-            val body = response.body.string()
+            val body = response.body.textUpTo()
             if (!response.isSuccessful) {
                 if (bearer != null && OpenSubtitlesParsing.isTokenProblem(response.code, body)) throw TokenRejected()
                 val message = OpenSubtitlesParsing.message(body) ?: "Download nicht möglich (HTTP ${response.code})"
@@ -995,7 +996,7 @@ class SubtitleRepository(
         var refused = false
         return runCatching {
             http.newCall(request).execute().use { response ->
-                val body = response.body.string()
+                val body = response.body.textUpTo()
                 refused = !response.isSuccessful && response.code != 429 && response.code < 500
                 if (!response.isSuccessful) Log.w(TAG, "Anmeldung bei OpenSubtitles fehlgeschlagen: HTTP ${response.code} ${OpenSubtitlesParsing.message(body)}")
                 // VIP-Konten: Das Token gilt nur am eigenen Server (sonst „invalid token“).

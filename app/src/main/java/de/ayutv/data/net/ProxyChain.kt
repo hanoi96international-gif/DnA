@@ -183,6 +183,7 @@ object ProxyChain {
         val host = hop.host.trim().trim('[', ']')
         val tls = tlsFactory.createSocket(socket, host, hop.port, true) as javax.net.ssl.SSLSocket
         tls.soTimeout = socket.soTimeout
+        StrongTls.harden(tls)
         tls.startHandshake()
         if (!okhttp3.internal.tls.OkHostnameVerifier.verify(host, tls.session)) throw javax.net.ssl.SSLException(OTHER_NAME)
         tls

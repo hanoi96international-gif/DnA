@@ -1,5 +1,6 @@
 package de.ayutv.data.remote
 
+import de.ayutv.data.net.bytesUpTo
 import de.ayutv.data.security.securePrefs
 import android.content.Context
 import android.net.nsd.NsdManager
@@ -129,7 +130,7 @@ class RemoteClient(private val context: Context, private val container: AppConta
 
     private fun connect(address: String, name: String, secret: ByteArray) = LocalLink.Client(name, secret) { path, body ->
         val request = Request.Builder().url(address.trimEnd('/') + path).post(body.toRequestBody("application/octet-stream".toMediaType())).build()
-        http.newCall(request).execute().use { LocalLink.Answer(it.code, it.body.bytes()) }
+        http.newCall(request).execute().use { LocalLink.Answer(it.code, it.body.bytesUpTo()) }
     }
 
     @Synchronized private fun pairNow(address: String, pin: String) {

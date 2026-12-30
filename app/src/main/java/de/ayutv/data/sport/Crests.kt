@@ -1,5 +1,6 @@
 package de.ayutv.data.sport
 
+import de.ayutv.data.net.textUpTo
 import de.ayutv.data.security.readSealedLines
 import de.ayutv.data.security.appendSealed
 import de.ayutv.data.parse.Hid
@@ -99,7 +100,7 @@ class Crests(
                     INTL_LEAGUES.flatMap { league ->
                         runCatching {
                             http.newCall(Request.Builder().url("$intl${Hid.s("aw8xRCd5ZDO3bGsYcwInJngot3prHS5ONzNldQ==")}$league${Hid.s("axokTDkl")}").build()).execute().use { r ->
-                                if (r.isSuccessful) parseIntlTeams(r.body.string()) else emptyList()
+                                if (r.isSuccessful) parseIntlTeams(r.body.textUpTo()) else emptyList()
                             }
                         }.getOrDefault(emptyList())
                     }
@@ -119,7 +120,7 @@ class Crests(
                     listOf(Hid.s("JgJw"), Hid.s("JgJz"), Hid.s("JgJy")).flatMap { league ->
                         runCatching {
                             http.newCall(Request.Builder().url("$openLigaDb${Hid.s("awkkWTUgdjOvaCYCJFkxN3op7A==")}$league/$season").build()).execute().use { r ->
-                                if (r.isSuccessful) parseOpenLigaTeams(r.body.string()) else emptyList()
+                                if (r.isSuccessful) parseOpenLigaTeams(r.body.textUpTo()) else emptyList()
                             }
                         }.getOrDefault(emptyList())
                     }
@@ -135,7 +136,7 @@ class Crests(
             val url = "$sportsDb${Hid.s("ax0kTCY1fy6maCkdb108Jg==")}".toHttpUrl().newBuilder().addQueryParameter("t", query.trim()).build()
             http.newCall(Request.Builder().url(url).header(Hid.s("ER0kX3kXcD+tfQ=="), Hid.s("AAAAAAAA")).build()).execute().use { r ->
                 // Der Inhalt lässt sich nur einmal lesen.
-                if (r.isSuccessful) r.body.string().let { parseSportsDb(it, query) ?: parseSportsDb(it, team) } else null
+                if (r.isSuccessful) r.body.textUpTo().let { parseSportsDb(it, query) ?: parseSportsDb(it, team) } else null
             }
         }.getOrNull()
     }

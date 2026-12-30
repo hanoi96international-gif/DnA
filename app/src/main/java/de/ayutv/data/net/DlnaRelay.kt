@@ -579,7 +579,7 @@ class DlnaRelay(
     }
 
     private fun fetchText(url: String): String? = runCatching {
-        fetch(http.newCall(request(url))) { if (it.isSuccessful) it.body.string() else { lastError = "Anbieter antwortet mit ${it.code}"; null } }
+        fetch(http.newCall(request(url))) { if (it.isSuccessful) it.body.textUpTo() else { lastError = "Anbieter antwortet mit ${it.code}"; null } }
     }.getOrElse { lastError = "Anbieter nicht erreichbar (${it.javaClass.simpleName})"; null }
 
     // ------------------------------------------------------------------ HLS als HLS (für LG webOS)
@@ -1121,7 +1121,7 @@ class DlnaRelay(
             if (!r.isSuccessful) {
                 lastError = "Anbieter antwortet mit ${r.code}"
                 null
-            } else r.body.string().also { fetched.addAndGet(it.length.toLong()) } to r.request.url.toString()
+            } else r.body.textUpTo().also { fetched.addAndGet(it.length.toLong()) } to r.request.url.toString()
         }
     }.getOrElse {
         lastError = "Anbieter nicht erreichbar (${it.javaClass.simpleName})"
@@ -1168,7 +1168,7 @@ class DlnaRelay(
                 if (!r.isSuccessful) {
                     lastError = "Anbieter antwortet mit ${r.code}"
                     null
-                } else r.body.string() to r.request.url.toString()
+                } else r.body.textUpTo() to r.request.url.toString()
             }
         }.getOrElse {
             lastError = "Anbieter nicht erreichbar (${it.javaClass.simpleName})"
@@ -1219,7 +1219,7 @@ class DlnaRelay(
                         lastError = "Anbieter antwortet mit ${r.code}"
                         null
                     } else {
-                        val data = r.body.bytes()
+                        val data = r.body.bytesUpTo(AnswerLimit.PIECE)
                         fetched.addAndGet(data.size.toLong())
                         data to (r.header("Content-Type")?.takeIf { it.isNotBlank() } ?: "video/mp2t")
                     }

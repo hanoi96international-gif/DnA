@@ -1,5 +1,7 @@
 package de.ayutv.player.dna.engine
 
+import de.ayutv.data.net.bytesUpTo
+import de.ayutv.data.net.AnswerLimit
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -250,7 +252,7 @@ internal class HlsLoader(
         if (!running()) throw IOException("abgebrochen")
         current.execute().use { r ->
             if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
-            return r.body.bytes()
+            return r.body.bytesUpTo(AnswerLimit.PIECE)
         }
     }
 

@@ -81,7 +81,7 @@ fun ProfilePicker(onClose: () -> Unit) {
 
     suspend fun switch(p: Profile, pin: String? = null) {
         attempt { profiles.switchTo(p, pin) }
-            .onSuccess { if (it) onClose() else info = "Falsche PIN" }
+            .onSuccess { if (it) onClose() else info = container.parental.refusal() }
             .onFailure { info = "Das Profil lässt sich gerade nicht wechseln (Speicher voll?)" }
     }
 

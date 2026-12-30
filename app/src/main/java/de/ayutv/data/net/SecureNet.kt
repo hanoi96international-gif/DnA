@@ -183,7 +183,7 @@ object SecureDns : Dns {
         val url = "$resolver?name=${java.net.URLEncoder.encode(hostname, "UTF-8")}&type=$type"
         val request = Request.Builder().url(url).header("Accept", "application/dns-json").apply { if (hostname != allowed) tag(String::class.java, hostname) }.build()
         return (if (hostname == allowed) client else guarded).newCall(request).execute().use { response ->
-            if (!response.isSuccessful) null else parseAnswer(response.body.string(), type)
+            if (!response.isSuccessful) null else parseAnswer(response.body.textUpTo(), type)
         }
     }
 

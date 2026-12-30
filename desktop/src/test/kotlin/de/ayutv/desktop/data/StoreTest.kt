@@ -276,6 +276,39 @@ class StoreTest {
         assertTrue(Store.JSON.encodeToString(UserData.serializer(), s.user.value.copy(parentalUnlocked = true)).contains(Hid.s("NA8zSDoidjaWZygBIkYxMg==")).not())
     }
 
+    /** Bis 0.80.5 stand die PIN lesbar in der (verschlüsselten) Datei, und Raten ging ohne Pause. */
+    @Test
+    fun guessingThePinIsStoppedAndAnOldPinIsStoredAnew() {
+        val s = store()
+        s.updateUser { it.copy(parentalPin = "1234") }
+        assertTrue(s.unlock("1234"))
+        assertTrue("1234" !in s.user.value.parentalPin)
+        s.relock()
+        repeat(5) { assertEquals(false, s.unlock("000$it")) }
+        assertEquals(false, s.unlock("1234"))
+        assertTrue(s.pinRefusal(), "warten" in s.pinRefusal())
+        assertEquals(false, s.removePin("1234"))
+        s.updateUser { it.copy(parentalTries = "5:0") }
+        assertTrue(s.unlock("1234"))
+        assertEquals("", s.user.value.parentalTries)
+        assertTrue(s.removePin("1234"))
+        assertEquals("", s.user.value.parentalPin)
+    }
+
+    /** Bis 0.80.5 ließ sich die PIN eines Profils aus jedem anderen heraus entfernen, ohne sie zu kennen. */
+    @Test
+    fun aProfilePinCanOnlyBeRemovedWithThePin() {
+        val s = store()
+        val parents = s.createProfile("Eltern", pin = "4711")
+        assertEquals(false, s.removeProfilePin(parents.id, ""))
+        assertEquals(false, s.removeProfilePin(parents.id, "0000"))
+        s.setProfilePin(parents.id, "0000")
+        assertEquals(false, s.switchProfile(parents.id, "0000"))
+        assertEquals(false, s.switchProfile(parents.id))
+        assertTrue(s.removeProfilePin(parents.id, "4711"))
+        assertTrue(s.switchProfile(parents.id))
+    }
+
     @Test
     fun profilesKeepOwnFavoritesAndSurviveRestart() {
         val dir = Files.createTempDirectory(Hid.s("IAAgACcieCim")).toFile()

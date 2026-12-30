@@ -1,5 +1,6 @@
 package de.ayutv.data.sport
 
+import de.ayutv.data.net.textUpTo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -66,7 +67,7 @@ object LeagueTable {
             synchronized(cache) { cache[league]?.takeIf { now - it.first < FRESH_MS }?.second }?.let { return@withContext it }
             val rows = runCatching {
                 http.newCall(Request.Builder().url("$base/getbltable/$league/${season(now)}").build()).execute().use { r ->
-                    if (!r.isSuccessful) null else parse(r.body.string())
+                    if (!r.isSuccessful) null else parse(r.body.textUpTo())
                 }
             }.getOrNull()
             if (rows != null && rows.isNotEmpty()) synchronized(cache) { cache[league] = now to rows }

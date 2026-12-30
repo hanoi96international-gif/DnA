@@ -1,5 +1,6 @@
 package de.ayutv.desktop.data
 
+import de.ayutv.data.net.bytesUpTo
 import de.ayutv.data.setup.LocalLink
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -57,6 +58,6 @@ class FireTvLink(private val store: Store, http: OkHttpClient) {
 
         fun post(http: OkHttpClient, url: String, body: ByteArray): LocalLink.Answer =
             http.newCall(Request.Builder().url(url).post(body.toRequestBody("application/octet-stream".toMediaType())).build()).execute()
-                .use { LocalLink.Answer(it.code, it.body.bytes()) }
+                .use { LocalLink.Answer(it.code, it.body.bytesUpTo()) }
     }
 }

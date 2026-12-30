@@ -1,5 +1,6 @@
 package de.ayutv.desktop.data
 
+import de.ayutv.data.parental.PinLock
 import de.ayutv.data.parse.ChannelQuality
 import de.ayutv.data.reminders.Declined
 import de.ayutv.data.parse.ChannelVariants
@@ -140,10 +141,28 @@ class Store(val dir: File) {
     }
 
     /** Mit der PIN entsperren (bis zum Beenden) bzw. wieder sperren. */
-    fun unlock(pin: String): Boolean {
-        if (pin != _user.value.parentalPin || pin.isEmpty()) return false
-        updateUser { it.copy(parentalUnlocked = true) }
-        return true
+    fun unlock(pin: String): Boolean = checkPin(pin).also { right -> if (right) updateUser { it.copy(parentalUnlocked = true) } }
+
+    fun setPin(pin: String) = updateUser { it.copy(parentalPin = PinLock.hash(pin), parentalTries = "") }
+
+    /** PIN entfernen (nur mit der richtigen PIN): Danach ist nichts mehr gesperrt. */
+    fun removePin(pin: String): Boolean =
+        checkPin(pin).also { right -> if (right) updateUser { it.copy(parentalPin = "", lockedGroups = emptySet(), parentalUnlocked = false) } }
+
+    /** Was nach einer abgelehnten Eingabe dasteht (siehe [PinLock.Tries]). */
+    fun pinRefusal(now: Long = System.currentTimeMillis()): String =
+        PinLock.Tries.of(_user.value.parentalTries).waitSeconds(now).let { if (it > 0) PinLock.waitText(it) else "Falsche PIN." }
+
+    @Synchronized private fun checkPin(pin: String, now: Long = System.currentTimeMillis()): Boolean {
+        val stored = _user.value.parentalPin
+        val tries = PinLock.Tries.of(_user.value.parentalTries)
+        if (pin.isEmpty() || stored.isEmpty() || tries.waitSeconds(now) > 0) return false
+        val right = PinLock.matches(pin, stored)
+        if (!right) updateUser { it.copy(parentalTries = tries.failed(now).toString()) }
+        else if (tries.wrong > 0 || PinLock.outdated(stored)) {
+            updateUser { it.copy(parentalTries = "", parentalPin = if (PinLock.outdated(stored)) PinLock.hash(pin) else stored) }
+        }
+        return right
     }
 
     fun relock() = updateUser { it.copy(parentalUnlocked = false) }
@@ -619,7 +638,7 @@ class Store(val dir: File) {
      */
     fun createProfile(name: String, pin: String = ""): Profile {
         val id = (_profiles.value.maxOfOrNull { it.id } ?: 0) + 1
-        val profile = Profile(id, name.trim().ifEmpty { "Profil $id" }, pin)
+        val profile = Profile(id, name.trim().ifEmpty { "Profil $id" }, if (pin.isEmpty()) "" else PinLock.hash(pin))
         val base = _user.value.copy(
             favorites = emptyList(), customGroups = emptyList(), groupOrder = emptyMap(), recent = emptyList(),
             positions = emptyMap(), durations = emptyMap(), watchedAt = emptyMap(), reminders = emptyList(), declinedReminders = emptySet(),
@@ -647,11 +666,37 @@ class Store(val dir: File) {
         File(dir, userFile(id) + ".sicher").delete()
     }
 
+    /** PIN eines Profils festlegen. Hat es schon eine, geht das nur mit ihr ([removeProfilePin]). */
+    fun setProfilePin(id: Long, pin: String) {
+        val profile = _profiles.value.firstOrNull { it.id == id && it.pin.isEmpty() } ?: return
+        updateProfile(profile.copy(pin = PinLock.hash(pin), tries = ""))
+    }
+
+    /** Nur mit der PIN: Bis 0.80.5 ließ sie sich aus jedem Profil heraus ohne sie entfernen. */
+    fun removeProfilePin(id: Long, pin: String): Boolean = checkProfilePin(id, pin).also { right ->
+        if (right) _profiles.value.firstOrNull { it.id == id }?.let { updateProfile(it.copy(pin = "", tries = "")) }
+    }
+
+    fun profilePinRefusal(id: Long, now: Long = System.currentTimeMillis()): String =
+        PinLock.Tries.of(_profiles.value.firstOrNull { it.id == id }?.tries).waitSeconds(now).let { if (it > 0) PinLock.waitText(it) else "Falsche PIN." }
+
+    @Synchronized private fun checkProfilePin(id: Long, pin: String, now: Long = System.currentTimeMillis()): Boolean {
+        val profile = _profiles.value.firstOrNull { it.id == id } ?: return false
+        if (profile.pin.isEmpty()) return true
+        val tries = PinLock.Tries.of(profile.tries)
+        if (pin.isEmpty() || tries.waitSeconds(now) > 0) return false
+        val right = PinLock.matches(pin, profile.pin)
+        if (!right) updateProfile(profile.copy(tries = tries.failed(now).toString()))
+        else if (tries.wrong > 0 || PinLock.outdated(profile.pin)) {
+            updateProfile(profile.copy(tries = "", pin = if (PinLock.outdated(profile.pin)) PinLock.hash(pin) else profile.pin))
+        }
+        return right
+    }
+
     /** Zu Profil [id] wechseln; false bei falscher PIN. */
     @Synchronized
     fun switchProfile(id: Long, pin: String = ""): Boolean {
-        val target = _profiles.value.firstOrNull { it.id == id } ?: return false
-        if (target.pin.isNotEmpty() && target.pin != pin) return false
+        if (_profiles.value.none { it.id == id } || !checkProfilePin(id, pin)) return false
         if (id == _profile.value) return true
         save(userFile(_profile.value), UserData.serializer(), _user.value)
         _profile.value = id

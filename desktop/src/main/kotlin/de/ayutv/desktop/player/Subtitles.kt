@@ -1,5 +1,6 @@
 package de.ayutv.desktop.player
 
+import de.ayutv.data.net.textUpTo
 import de.ayutv.data.security.writeSealed
 import de.ayutv.data.parse.OpenSubtitlesParsing
 import de.ayutv.data.parse.SubtitleCandidate
@@ -114,7 +115,7 @@ class Subtitles(private val http: OkHttpClient, private val dir: File) {
         // OpenSubtitles erwartet alphabetisch sortierte Parameter in Kleinbuchstaben (sonst Umleitung).
         val url = "$API/subtitles".toHttpUrl().newBuilder().apply { all.forEach { (k, v) -> addQueryParameter(k, v.lowercase()) } }.build()
         http.newCall(api(apiKey).url(url).get().build()).execute().use { response ->
-            val body = response.body.string()
+            val body = response.body.textUpTo()
             if (!response.isSuccessful) throw IOException("OpenSubtitles: ${OpenSubtitlesParsing.message(body) ?: "HTTP ${response.code}"}")
             return OpenSubtitlesParsing.searchResults(body).filter { it.language.equals(language, ignoreCase = true) }
         }
@@ -134,7 +135,7 @@ class Subtitles(private val http: OkHttpClient, private val dir: File) {
             .build()
         val body = http.newCall(api(apiKey).url(url).get().build()).execute().use { response ->
             if (!response.isSuccessful) return null
-            response.body.string()
+            response.body.textUpTo()
         }
         val show = OpenSubtitlesParsing.bestShow(OpenSubtitlesParsing.features(body), query, year)
         if (show == null) noShow += cacheKey else shows[cacheKey] = show
@@ -172,7 +173,7 @@ class Subtitles(private val http: OkHttpClient, private val dir: File) {
             .addQueryParameter(param.first, param.second)
             .build()
         val quick = http.newBuilder().callTimeout(8, TimeUnit.SECONDS).build()
-        val body = quick.newCall(Request.Builder().url(url).build()).execute().use { r -> if (r.isSuccessful) r.body.string() else return null }
+        val body = quick.newCall(Request.Builder().url(url).build()).execute().use { r -> if (r.isSuccessful) r.body.textUpTo() else return null }
         return (Json.parseToJsonElement(body) as? JsonObject)?.get("info") as? JsonObject
     }
 
@@ -202,7 +203,7 @@ class Subtitles(private val http: OkHttpClient, private val dir: File) {
         }
         return http.newCall(Request.Builder().url(link).build()).execute().use { response ->
             if (!response.isSuccessful) throw IOException("Untertitel-Download: HTTP ${response.code}")
-            response.body.string()
+            response.body.textUpTo()
         }
     }
 
@@ -213,7 +214,7 @@ class Subtitles(private val http: OkHttpClient, private val dir: File) {
         val request = api(apiKey).url("${if (bearer != null) tokenApi else API}/download").post(payload.toRequestBody(JSON))
             .apply { if (bearer != null) header("Authorization", "Bearer $bearer") }.build()
         return http.newCall(request).execute().use { response ->
-            val body = response.body.string()
+            val body = response.body.textUpTo()
             if (!response.isSuccessful) {
                 if (bearer != null && OpenSubtitlesParsing.isTokenProblem(response.code, body)) throw TokenRejected()
                 throw IOException("OpenSubtitles: ${OpenSubtitlesParsing.message(body) ?: "Download nicht möglich (HTTP ${response.code})"}")
@@ -238,7 +239,7 @@ class Subtitles(private val http: OkHttpClient, private val dir: File) {
         }.toString()
         val result = runCatching {
             http.newCall(api(account.apiKey).url("$API/login").post(payload.toRequestBody(JSON)).build()).execute().use { response ->
-                val body = response.body.string()
+                val body = response.body.textUpTo()
                 tokenApi = OpenSubtitlesParsing.loginApi(body) ?: API
                 OpenSubtitlesParsing.loginToken(body).takeIf { response.isSuccessful }
             }

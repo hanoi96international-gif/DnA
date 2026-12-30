@@ -1,5 +1,6 @@
 package de.ayutv.data
 
+import de.ayutv.data.net.bytesUpTo
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -144,7 +145,7 @@ object FireTvHome {
     private fun load(container: AppContainer, url: String): Bitmap? = runCatching {
         container.http.newCall(Request.Builder().url(url).build()).execute().use { response ->
             if (!response.isSuccessful) return null
-            val bytes = response.body.bytes()
+            val bytes = response.body.bytesUpTo()
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             var sample = 1

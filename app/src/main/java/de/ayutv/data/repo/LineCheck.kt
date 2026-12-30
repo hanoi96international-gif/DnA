@@ -1,5 +1,6 @@
 package de.ayutv.data.repo
 
+import de.ayutv.data.net.textUpTo
 import android.os.SystemClock
 import de.ayutv.data.BufferProfile
 import de.ayutv.data.db.ChannelEntity
@@ -113,7 +114,7 @@ class LineCheck(private val http: OkHttpClient) {
         val client = http.newBuilder().readTimeout(8, TimeUnit.SECONDS).build()
         fun get(u: String) = client.newCall(Request.Builder().url(u).header("User-Agent", userAgent).build()).execute().use {
             if (!it.isSuccessful) error("HTTP ${it.code}")
-            it.body.string()
+            it.body.textUpTo()
         }
         runCatching {
             var media = url
@@ -158,7 +159,7 @@ class LineCheck(private val http: OkHttpClient) {
 
     /** Bei HLS: das erste Segment der (ersten) Wiedergabeliste. */
     private fun firstSegment(client: OkHttpClient, url: String, userAgent: String, depth: Int = 0): String? = runCatching {
-        val body = client.newCall(Request.Builder().url(url).header("User-Agent", userAgent).build()).execute().use { it.body.string() }
+        val body = client.newCall(Request.Builder().url(url).header("User-Agent", userAgent).build()).execute().use { it.body.textUpTo() }
         val line = body.lines().map { it.trim() }.firstOrNull { it.isNotEmpty() && !it.startsWith("#") } ?: return null
         val next = java.net.URI(url).resolve(line).toString()
         if (depth == 0 && line.substringBefore('?').endsWith(".m3u8")) firstSegment(client, next, userAgent, 1) else next

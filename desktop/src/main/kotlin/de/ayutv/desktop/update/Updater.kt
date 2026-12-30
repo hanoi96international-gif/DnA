@@ -1,5 +1,6 @@
 package de.ayutv.desktop.update
 
+import de.ayutv.data.net.textUpTo
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -59,7 +60,7 @@ class Updater(private val http: OkHttpClient, val currentVersion: String = insta
         val request = Request.Builder().url(LATEST_URL).header("Accept", "application/vnd.github+json").build()
         val body = http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-            response.body.string()
+            response.body.textUpTo()
         }
         return parseRelease(body)
     }

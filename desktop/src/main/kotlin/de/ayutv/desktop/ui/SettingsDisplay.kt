@@ -232,10 +232,11 @@ private fun ParentalSettings(app: AppState) {
     fun enter() {
         info = when {
             !hasPin && pin.length < 4 -> "Bitte mindestens 4 Ziffern eingeben."
-            !hasPin -> { val fresh = pin; app.store.updateUser { it.copy(parentalPin = fresh) }; "PIN gespeichert. Jetzt Gruppen sperren: In Live TV ☰ oder Rechtsklick auf eine Gruppe → „Mit PIN sperren“." }
-            !user.parentalUnlocked -> if (app.store.unlock(pin)) "Entsperrt." else "Falsche PIN."
-            pin == user.parentalPin -> { app.store.updateUser { it.copy(parentalPin = "", lockedGroups = emptySet(), parentalUnlocked = false) }; "PIN entfernt, Kindersicherung aus." }
-            else -> "Zum Entfernen die PIN eingeben."
+            !hasPin -> { app.store.setPin(pin); "PIN gespeichert. Jetzt Gruppen sperren: In Live TV ☰ oder Rechtsklick auf eine Gruppe → „Mit PIN sperren“." }
+            !user.parentalUnlocked -> if (app.store.unlock(pin)) "Entsperrt." else app.store.pinRefusal()
+            pin.isEmpty() -> "Zum Entfernen die PIN eingeben."
+            app.store.removePin(pin) -> "PIN entfernt, Kindersicherung aus."
+            else -> app.store.pinRefusal()
         }
         pin = ""
     }
@@ -327,10 +328,12 @@ private fun LazyListScope.profilesGroup(c: SettingsContext) {
                     c.menu(p.name, buildList {
                         add(MenuItem("Umbenennen") { c.show { NameDialog(app, "Profil umbenennen", p.name, { app.store.updateProfile(p.copy(name = it)) }, c::close) } })
                         add(MenuItem(if (p.pin.isEmpty()) "🔒 PIN festlegen" else "PIN entfernen") {
-                            if (p.pin.isNotEmpty()) app.store.updateProfile(p.copy(pin = ""))
+                            if (p.pin.isNotEmpty()) c.show {
+                                PinDialog(app, "PIN von „${p.name}“ entfernen", { app.store.removeProfilePin(p.id, it) }, c::close) { app.store.profilePinRefusal(p.id) }
+                            }
                             else c.show { NameDialog(app, "PIN für „${p.name}“ (Ziffern)", onDone = { pin ->
                                 val digits = pin.filter(Char::isDigit)
-                                if (digits.isEmpty()) app.toast("Bitte nur Ziffern eingeben") else app.store.updateProfile(p.copy(pin = digits))
+                                if (digits.isEmpty()) app.toast("Bitte nur Ziffern eingeben") else app.store.setProfilePin(p.id, digits)
                             }, onDismiss = c::close) }
                         })
                         // Weg sind auch Favoriten, Gruppen und Verlauf: erst fragen.
@@ -339,7 +342,7 @@ private fun LazyListScope.profilesGroup(c: SettingsContext) {
                         })
                     })
                 },
-            ) { if (!app.switchProfile(p.id)) c.show { PinDialog(app, "PIN für „${p.name}“", { app.switchProfile(p.id, it) }, c::close) } }
+            ) { if (!app.switchProfile(p.id)) c.show { PinDialog(app, "PIN für „${p.name}“", { app.switchProfile(p.id, it) }, c::close) { app.store.profilePinRefusal(p.id) } } }
         }
         row("＋ Profil anlegen", "", "Playlists und Einstellungen werden übernommen. Beim Start fragt DnA-TV dann, wer schaut.") {
             c.show { NameDialog(app, "Neues Profil", onDone = { app.store.createProfile(it) }, onDismiss = c::close) }

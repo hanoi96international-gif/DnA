@@ -120,7 +120,7 @@ object DlnaCast {
             locations.toList().map { location ->
                 async {
                     runCatching {
-                        val xml = http.newCall(Request.Builder().url(location).build()).execute().use { if (it.isSuccessful) it.body.string() else null }
+                        val xml = http.newCall(Request.Builder().url(location).build()).execute().use { if (it.isSuccessful) it.body.textUpTo() else null }
                         xml?.let { parseDescription(it, location) }
                     }.getOrNull()
                 }
@@ -300,7 +300,7 @@ object DlnaCast {
             .post(body.toRequestBody("text/xml; charset=\"utf-8\"".toMediaType()))
             .build()
         http.newCall(request).execute().use { response ->
-            val text = response.body.string()
+            val text = response.body.textUpTo()
             if (response.isSuccessful) SoapResult(null, text)
             else SoapResult("Fernseher lehnt ab (${response.code}" + (tag(text, "errorDescription")?.let { ": $it" } ?: "") + ")", text)
         }

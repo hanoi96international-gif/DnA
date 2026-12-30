@@ -1,5 +1,6 @@
 package de.ayutv.data.update
 
+import de.ayutv.data.net.textUpTo
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -81,7 +82,7 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
         val request = Request.Builder().url(LATEST_URL).header("Accept", "application/vnd.github+json").build()
         val body = http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-            response.body.string()
+            response.body.textUpTo()
         }
         return parseRelease(body, if (browserOnly) PHONE_APK else TV_APK) ?: parseRelease(body, TV_APK)
     }

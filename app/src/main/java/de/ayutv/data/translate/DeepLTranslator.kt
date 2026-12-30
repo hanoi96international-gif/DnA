@@ -1,5 +1,6 @@
 package de.ayutv.data.translate
 
+import de.ayutv.data.net.textUpTo
 import de.ayutv.data.Languages
 import de.ayutv.data.repo.Translator
 import kotlinx.coroutines.Dispatchers
@@ -148,7 +149,7 @@ class DeepLTranslator(
                 throw IOException("DeepL nicht erreichbar (${de.ayutv.data.net.NetError.tell(e)})", e)
             }
             response.use {
-                val text = response.body.string()
+                val text = response.body.textUpTo()
                 when (response.code) {
                     200 -> {
                         // Eine Anmeldeseite (Hotel-WLAN) antwortet auch mit 200: wie „unvollständig“ behandeln, damit das Gerät einspringt.
@@ -191,7 +192,7 @@ class DeepLTranslator(
         val call = Request.Builder().url("${baseUrl ?: base(key)}/v2/usage").header("Authorization", "DeepL-Auth-Key $key").build()
         client.newCall(call).execute().use { response ->
             if (response.code != 200) throw IOException(explain(response.code))
-            val json = Json.parseToJsonElement(response.body.string()).jsonObject
+            val json = Json.parseToJsonElement(response.body.textUpTo()).jsonObject
             Usage(
                 json["character_count"]?.jsonPrimitive?.longOrNull ?: 0L,
                 json["character_limit"]?.jsonPrimitive?.longOrNull ?: 0L,

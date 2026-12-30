@@ -168,7 +168,7 @@ object OpenStretch {
     private fun place(http: OkHttpClient, ip: String?): Place? {
         val quick = http.newBuilder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS).callTimeout(6, TimeUnit.SECONDS).build()
         fun ask(url: String): String? = runCatching {
-            quick.newCall(Request.Builder().url(url).header("Accept", "application/json").build()).execute().use { if (it.isSuccessful) it.body.string() else null }
+            quick.newCall(Request.Builder().url(url).header("Accept", "application/json").build()).execute().use { if (it.isSuccessful) it.body.textUpTo() else null }
         }.getOrNull()
         for (base in directory) ask(base + ip.orEmpty())?.let(::parse)?.let { return it }
         return if (ip == null) ask(trace)?.let(::parseTrace) else null

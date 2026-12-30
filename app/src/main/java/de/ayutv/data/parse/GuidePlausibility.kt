@@ -6,6 +6,10 @@ package de.ayutv.data.parse
  * „Sendername“). Dann soll eine andere Quelle (freier TV-Guide) zum Zug kommen.
  */
 object GuidePlausibility {
+    // Einmal übersetzt: Beide laufen beim Einlesen über jeden Sendernamen.
+    private val PREFIXES = Regex("""^(?:\s*[^:|]{1,24}?\s*[:|]+\s*)+""")
+    private val SPORT = Regex(Hid.s("bFEoBCcmeCi3dSAPO0MoJXwj4zYjAQ=="))
+
     class Item(val title: String, val subtitle: String?, val category: String?, val start: Long, val stop: Long)
 
     /** Platzhalter statt Sendung. */
@@ -26,13 +30,13 @@ object GuidePlausibility {
 
     /** Sportart, die der Sendername verspricht („Sendername“ → Fußball), sonst [SportKinds.Kind.OTHER]. */
     fun expectedKind(channelName: String): SportKinds.Kind {
-        val bare = channelName.replace(Regex("""^(?:\s*[^:|]{1,24}?\s*[:|]+\s*)+"""), "")
+        val bare = channelName.replace(PREFIXES, "")
         return SportKinds.kind(bare, null, null, null)
     }
 
     /** Lohnt die Prüfung (Sport-Sender: eigene Sportart im Namen oder „Sport“)? */
     fun isSportChannel(channelName: String): Boolean =
-        expectedKind(channelName) != SportKinds.Kind.OTHER || Regex(Hid.s("bFEoBCcmeCi3dSAPO0MoJXwj4zYjAQ==")).containsMatchIn(channelName)
+        expectedKind(channelName) != SportKinds.Kind.OTHER || SPORT.containsMatchIn(channelName)
 
     /**
      * Was das Programm von [channelName] im Zeitraum [from, to) taugt:
