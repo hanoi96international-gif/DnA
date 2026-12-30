@@ -187,6 +187,7 @@ class LiveTimeshift(
                         if (n < 0) {
                             val lasted = clock() - connectedAt
                             if (!closed) runCatching { onDrop?.invoke(if (lasted < SHORT_CONNECTION_MS) ENDED_AT_ONCE else "Anbieter hat die Verbindung beendet") }
+                            if (!closed && lasted < SHORT_CONNECTION_MS) de.ayutv.data.net.ProviderTls.endedAtOnce(source)
                             if (droppedAt == 0L) droppedAt = clock()
                             // Kurz nach dem Verbinden wieder beendet: zählt als Fehlversuch, damit die Wartezeit wächst. Vorher
                             // ging es sofort wieder los – Kurzbericht 29.11.: 9× „Anbieter hat die Verbindung beendet“ in zwei

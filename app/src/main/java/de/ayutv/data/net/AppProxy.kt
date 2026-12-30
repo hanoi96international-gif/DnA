@@ -159,8 +159,8 @@ data class ProxyConfig(
 object AppProxy {
     /** Einstellung „Proxys ohne Verschlüsselung“ (Fire TV und Windows). */
     const val REST_TEXT = "HTTP und SOCKS5 übertragen offen. „Ruhen“: Läuft dein VPN, geht alles ohne Umweg über den Proxy. Der VPN-Server holt Sender und Filme direkt " +
-        "beim Anbieter und verschlüsselt sie sofort; deine eigene Adresse sieht niemand. „Benutzen“: Alles läuft weiter über den Proxy, was der Anbieter offen " +
-        "schickt, ist dann auch zwischen Proxy und VPN lesbar. Nur nötig, wenn der Anbieter die Adresse deines VPN nicht zulässt. Mit „Durchgehend“ ruhen sie immer, mit der Art „HTTPS“ nie."
+        "beim Anbieter und verschlüsselt sie sofort; deine eigene Adresse sieht niemand. „Benutzen“: Listen und Abruf laufen verschlüsselt über den " +
+        "Proxy. Videos ohne HTTPS holt trotzdem der VPN-Server, wenn der Anbieter ihn dort zulässt; sonst kommen sie über den Proxy und sind bis zum VPN lesbar. Nur nötig, wenn der Anbieter die Adresse deines VPN nicht zulässt. Mit „Durchgehend“ ruhen sie immer, mit der Art „HTTPS“ nie."
 
     @Volatile private var config: ProxyConfig? = null
     @Volatile private var hosts: Set<String> = emptySet()
@@ -208,6 +208,7 @@ object AppProxy {
             rested = now
         }
         de.ayutv.player.dna.engine.VpnRefusal.forget()
+        BesideWay.forget()
         config?.let { ProviderTls.wayIs(wayOf(it)) }
         if (config != null) onNewWay()
     }
@@ -278,6 +279,7 @@ object AppProxy {
         if (changed) {
             learned.clear()
             de.ayutv.player.dna.engine.VpnRefusal.forget()
+            BesideWay.forget()
             denials.clear()
             lastFailure = null
         }
@@ -512,7 +514,7 @@ object AppProxy {
                     fail(stoppedOpen(c, uri?.host).orEmpty())
                     listOf(NOWHERE)
                 }
-                !proxies(uri?.host) -> listOf(Proxy.NO_PROXY)
+                !proxies(uri?.host) || BesideWay.uses(uri?.scheme, uri?.host, uri?.port ?: -1) -> listOf(Proxy.NO_PROXY)
                 viaRelay(c) -> listOf(chainRoute())
                 else -> listOf(c.toProxy())
             }
@@ -576,6 +578,13 @@ object AppProxy {
         if (c.mode != ProxyMode.OFF && !c.complete && wanted(c, host)) throw IOException(c.missing.orEmpty())
         stoppedOpen(c, host)?.let { throw IOException(it) }
         if (proxies(host)) return ProxyChain.open(c.hops, host, port, timeoutMs, timeoutMs)
+        return reachDirect(host, port, timeoutMs, find)
+    }
+
+    /** Kommt der VPN-Server bei [host] selbst an ([BesideWay])? Gesendet wird nichts. */
+    internal fun reachBeside(host: String, port: Int, timeoutMs: Int): java.net.Socket = reachDirect(host, port, timeoutMs, SecureDns::lookup)
+
+    private fun reachDirect(host: String, port: Int, timeoutMs: Int, find: (String) -> List<java.net.InetAddress>): java.net.Socket {
         requireGate(host)
         val plain = host.trim('[', ']')
         val addresses = ProxyChain.literal(host)?.let { listOf(java.net.InetAddress.getByAddress(plain, it)) } ?: find(plain)

@@ -126,7 +126,27 @@ class EncryptOfferTest {
         refused { ActivityScenario.launch(PlayerActivity.vodIntent(app, request)) }
     }
 
-    private fun refused(launch: () -> ActivityScenario<PlayerActivity>) {
+    /** Der Anbieter leitet weiter, und sein Videoserver lässt den VPN-Server zu: Der holt das Video selbst, die Proxys bekommen nur den Abruf. */
+    @Test
+    fun theVpnServerFetchesTheVideoItself() {
+        provider.redirects = true
+        val channel = runBlocking { app.container.content.zapList(null, false, merge = false) }.first { it.name == CHANNEL }
+        refused("Abruf über Proxy 1") { ActivityScenario.launch(PlayerActivity.liveIntent(app, channel.key, null)) }
+        assertTrue("Das Video kam nicht direkt: ${provider.seen.toList()}", provider.videosDirect.get() > 0)
+        assertEquals("Das Video ging über die Proxys", 0, provider.videosProxied.get())
+    }
+
+    /** Der Videoserver lässt ihn auch nicht zu: Es läuft trotzdem, ohne dass der Zuschauer etwas tun muss. */
+    @Test
+    fun aVideoServerThatRefusesTooStillPlaysThroughTheProxies() {
+        provider.redirects = true
+        provider.videoRefusesDirect = true
+        val channel = runBlocking { app.container.content.zapList(null, false, merge = false) }.first { it.name == CHANNEL }
+        refused { ActivityScenario.launch(PlayerActivity.liveIntent(app, channel.key, null)) }
+        assertTrue("Das Video kam nicht über die Proxys: ${provider.seen.toList()}", provider.videosProxied.get() > 0)
+    }
+
+    private fun refused(route: String = "über Proxy 1", launch: () -> ActivityScenario<PlayerActivity>) {
         runBlocking { app.container.settings.update { it.withEncryption(OnlyEncrypted.ON) } }
         assertTrue("Einstellung kommt nicht an", waitFor(10_000) { !ProviderTls.throughout && AppProxy.resting })
         provider.refusesDirect = true
@@ -157,7 +177,8 @@ class EncryptOfferTest {
             val now = runBlocking { app.container.settings.settings.first() }
             assertTrue(now.proxyEvenOpen && now.encryption == OnlyEncrypted.ON)
             assertEquals(state(), null, read { it.proxyOffer })
-            assertTrue(read { it.routeText() }, read { it.routeText() }.startsWith("über Proxy 1"))
+            assertTrue(read { it.routeText() }, read { it.routeText() }.startsWith(route))
+            assertTrue(read { it.routeText() }, "bis zum VPN-Server verschlüsselt" in read { it.routeText() })
         }
     }
 
@@ -325,6 +346,11 @@ class EncryptOfferTest {
         /** Nur wer über die Proxys kommt, bekommt Videos. */
         @Volatile var refusesDirect = false
         val throughProxies: MutableSet<Int> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+        /** Schickt für Videos zu einem eigenen Videoserver weiter ([VIDEO_HOST], derselbe Rechner). Lässt der auch nur die Proxys zu? */
+        @Volatile var redirects = false
+        @Volatile var videoRefusesDirect = false
+        val videosDirect = AtomicInteger()
+        val videosProxied = AtomicInteger()
         /** Was lesbar bei ihm ankam. */
         val seen: MutableList<String> = Collections.synchronizedList(ArrayList())
 
@@ -355,7 +381,7 @@ class EncryptOfferTest {
             val head = head(client.getInputStream()) ?: return
             val (method, path) = head.lineSequence().first().split(' ')
             if (path.startsWith("/dns-query")) {
-                val known = "name=$HOST&" in path
+                val known = "name=$HOST&" in path || "name=$VIDEO_HOST&" in path
                 return answer(client, "200 OK", if (known) """{"Status":0,"Answer":[{"type":1,"TTL":300,"data":"127.0.0.1"}]}""" else """{"Status":3}""", "application/dns-json")
             }
             if (path.startsWith("/wo/")) {
@@ -364,7 +390,16 @@ class EncryptOfferTest {
             }
             seen += "$method $path"
             if (path == "/liste.m3u") return answer(client, "200 OK", "#EXTM3U\n#EXTINF:-1 group-title=\"Gesperrt\",$CHANNEL\n$url/hd50.ts\n", "audio/x-mpegurl")
-            if (refusesDirect && client.port !in throughProxies) return answer(client, "511 Network Authentication Required")
+            val direct = client.port !in throughProxies
+            if (head.contains("\r\nHost: $VIDEO_HOST", ignoreCase = true)) {
+                if (videoRefusesDirect && direct) return answer(client, "511 Network Authentication Required")
+                (if (direct) videosDirect else videosProxied).incrementAndGet()
+            } else {
+                if (refusesDirect && direct) return answer(client, "511 Network Authentication Required")
+                if (redirects) return client.getOutputStream().write(
+                    "HTTP/1.1 302 Found\r\nLocation: http://$VIDEO_HOST:$port$path\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(),
+                )
+            }
             Socket(TEST_SERVER, 8000).use { far ->
                 val rest = head.lineSequence().drop(1).filterNot { it.startsWith("Connection:", true) || it.isBlank() }
                 far.getOutputStream().write(("$method $path HTTP/1.1\r\n" + rest.joinToString("") { "$it\r\n" } + "Connection: close\r\n\r\n").toByteArray())
@@ -379,6 +414,7 @@ class EncryptOfferTest {
         const val TAG = "AyuAngebot"
         const val CHANNEL = "Gesperrter Sender"
         const val HOST = "sender.example"
+        const val VIDEO_HOST = "video.example"
         const val TEST_SERVER = "10.0.2.2"
     }
 }

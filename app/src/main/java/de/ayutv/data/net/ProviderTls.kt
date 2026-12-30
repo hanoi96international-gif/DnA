@@ -208,6 +208,8 @@ object ProviderTls : Interceptor {
 
     /** Wie die letzten Sender und Filme ankamen: Adresse → ganz verschlüsselt? Nur im Speicher ([arrival]). */
     private val arrivals = Recent<Boolean>()
+    /** Holte das Video der letzten Sender und Filme der VPN-Server selbst ([BesideWay])? Dann, von welchem Server. */
+    private val besides = Recent<String>()
     /** Unterlisten eines HLS-Senders → seine Adresse. */
     private val parents = Recent<String>()
     /** Sender (Pfad) → der Server ohne HTTPS, zu dem der Anbieter ihn zuletzt schickte. */
@@ -245,6 +247,11 @@ object ProviderTls : Interceptor {
         @Volatile var trial = false
         /** Auch der Hauptserver schickte wieder zu einem Server ohne HTTPS. */
         @Volatile var ledBack = false
+        /** Darf der VPN-Server das Video selbst holen ([BesideWay])? */
+        @Volatile var mayBeside = true
+        /** Dieser Server ohne HTTPS wurde vom VPN-Server selbst gefragt, an den Proxys vorbei. */
+        @Volatile var beside: String? = null
+        @Volatile var besideSocket: Socket? = null
         /** Hat geantwortet und weitergeleitet. */
         val passed: MutableSet<String> = ConcurrentHashMap.newKeySet()
         /**
@@ -602,7 +609,7 @@ object ProviderTls : Interceptor {
         for (key in hints.keys) memory?.put("$key $PORT", null)
         for (key in detours.keys) memory?.put("$key $AROUND", null)
         for (key in asHls) memory?.put("$key $HLS", null)
-        found.clear(); hints.clear(); near.clear(); detours.clear(); asHls.clear(); notAsHls.clear(); arrivals.clear(); parents.clear(); ends.clear(); sentTo.clear()
+        found.clear(); hints.clear(); near.clear(); detours.clear(); asHls.clear(); notAsHls.clear(); arrivals.clear(); besides.clear(); parents.clear(); ends.clear(); sentTo.clear()
         OpenStretch.forget()
         unconfirmed.clear()
         dropVerdicts()
@@ -749,6 +756,18 @@ object ProviderTls : Interceptor {
         }
     }
 
+    /** Holt das Video [url] der VPN-Server selbst, während der Abruf über die Proxys lief ([BesideWay])? */
+    fun fetchedByVpn(url: String?): Boolean = url?.let(::parse)?.let { besides[it.toString()] }?.isNotEmpty() == true
+
+    /**
+     * Der Anbieter beendete den Sender [url] gleich wieder. Mancher schickt Adressen, die er nicht zulässt, nur einen kurzen Ersatzfilm: Holte ihn
+     * der VPN-Server selbst, geht es das nächste Mal über die Proxys.
+     */
+    fun endedAtOnce(url: String?) {
+        val address = url?.let(::parse) ?: return
+        besides[address.toString()]?.ifEmpty { null }?.let(BesideWay::refuse)
+    }
+
     /**
      * Hat „Nur verschlüsselt“ die Verbindung verhindert? Dann der Grund aus der Fehlermeldung [message], ohne das, was der Player davor schreibt.
      * Sonst sucht der Nutzer den Fehler beim Sender: Bis 0.80.0 stand dort „Keine Verbindung zum Server“.
@@ -827,8 +846,19 @@ object ProviderTls : Interceptor {
             around = end
             return true
         }
+        // Der VPN-Server fragte den Videoserver selbst, und es kam nichts: Jetzt zeigt sich, ob es daran lag.
+        var beside: String? = null
+        fun besideFailed(attempt: Attempt): Boolean {
+            val key = attempt.beside?.takeIf { beside == null } ?: return false
+            beside = key
+            // Diese Anfrage hält die Verbindung noch. Offen gelassen, liefe der zweite Versuch wieder über sie statt über die Proxys.
+            runCatching { attempt.besideSocket?.close() }
+            BesideWay.refuse(key)
+            return true
+        }
         repeat(MAX_TRIES) {
             val attempt = Attempt(path, mayDetour = around == null && !asIs)
+            attempt.mayBeside = beside == null && !asIs
             val start = now()
             val url = secure(request.url, attempt)
             if (!url.isHttps) try {
@@ -849,12 +879,16 @@ object ProviderTls : Interceptor {
                     // Schwieg der Umweg über den Hauptserver, liegt es an dem: Auf dem Weg davor hat er ja geantwortet. Bis 0.80.2 galt der ganze
                     // Hauptserver als stumm, und seine Adressen mit Benutzername und Passwort gingen danach lesbar hinaus, obwohl er HTTPS kann
                     // (Kurzbericht 30.12.: „Videos … es kam nichts, bis umgeschaltet wurde“).
-                    if (now() - start > silentMs && !AppProxy.gateClosed) attempt.around?.let { miss(it, path) } ?: run {
+                    if (now() - start > silentMs && !AppProxy.gateClosed) attempt.beside?.let(BesideWay::refuse) ?: attempt.around?.let { miss(it, path) } ?: run {
                         doubted += attempt.suspects.filter { failures.merge(it, 1, Int::plus)!! >= if (proven.containsKey(it)) MAX_FAILURES else 2 }
                     }
                     throw e
                 }
                 if (attempt.ledBack) attempt.around?.let { miss(it, path) }
+                if (!AppProxy.gateClosed && besideFailed(attempt)) {
+                    last = e
+                    return@repeat
+                }
                 if (!AppProxy.gateClosed) inVain()
                 if (!AppProxy.gateClosed && !attempt.ledBack && detourFailed(attempt)) {
                     last = e
@@ -877,6 +911,13 @@ object ProviderTls : Interceptor {
             blame(attempt.skipped, Finding(Why.SILENT, "es kam nichts, bis umgeschaltet wurde"), quick = false)
             val fresh = attempt.suspects.filterNot(proven::containsKey)
             val good = usable(response, kind)
+            if (!good && attempt.beside != null) {
+                response.close()
+                if (besideFailed(attempt)) return@repeat
+            }
+            if (good) attempt.beside?.let(BesideWay::worked)
+            // Über die Proxys geht es auch nicht: Es liegt am Sender oder am Zugang.
+            else beside?.let(BesideWay::acquit)
             if (!good) inVain() else {
                 around?.let { miss(it, path) }
                 attempt.around?.let { end ->
@@ -908,7 +949,10 @@ object ProviderTls : Interceptor {
                     // Wohin auch immer weitergeleitet wurde: Kam das Bild selbst am Ende verschlüsselt? Bei HLS zählen die Stücke, nicht die Liste.
                     val stream = request.url.toString().let { parents[it] ?: it }
                     val end = response.request.url.takeIf { video }?.let { if (it.isHttps) plainPiece(response, request.url, stream) else it }
-                    if (video) arrivals[stream] = end == null
+                    if (video) {
+                        arrivals[stream] = end == null
+                        besides[stream] = attempt.beside.orEmpty()
+                    }
                     val open = Proof(video = true, end?.let(::keyOf), end?.let { names(request.url, it) })
                     fun after(known: Proof?) = if (open.named == null && known != null && known.plainEnd == open.plainEnd) open.copy(named = known.named) else open
                     for (use in attempt.used) {
@@ -984,9 +1028,16 @@ object ProviderTls : Interceptor {
     val redirects = Interceptor { chain ->
         val request = chain.request()
         if (!request.isHttps && !AppProxy.isLocal(request.url.host)) refusePlain(request.url, chain.connection())
+        val attempt = request.tag(Attempt::class.java)
+        // Was zählt, ist die Verbindung, über die es gleich wirklich hinausgeht.
+        if (attempt != null && BesideWay.uses(request.url.scheme, request.url.host, request.url.port) &&
+            chain.connection()?.route()?.proxy?.type() == java.net.Proxy.Type.DIRECT
+        ) {
+            attempt.beside = keyOf(request.url)
+            attempt.besideSocket = chain.connection()?.socket()
+        }
         val response = chain.proceed(request)
         if (request.tag(Probing::class.java) != null) return@Interceptor response
-        val attempt = request.tag(Attempt::class.java)
         if (response.isRedirect && request.isHttps) attempt?.used?.lastOrNull()?.let { attempt.passed += it }
         val target = if (response.isRedirect) response.header("Location")?.let(request.url::resolve) else null
         if (target == null || target.isHttps || AppProxy.isLocal(target.host)) return@Interceptor response
@@ -1020,6 +1071,7 @@ object ProviderTls : Interceptor {
         // Von dort kommt gleich nichts, weil es gesperrt ist. In den Einstellungen steht dann auch, warum.
         if (kindOf(target) == MEDIA && refused[key]?.active == true && !plainAllowed(target)) attempt.used.toList().forEach { prove(it, Proof(true, key)) }
         val secure = secure(target, attempt)
+        if (secure == target && kindOf(target) == MEDIA && attempt.mayBeside) BesideWay.offer(request.url.host, target.host, target.port)
         if (secure == target) response else response.newBuilder().header("Location", secure.toString()).build()
     }
 

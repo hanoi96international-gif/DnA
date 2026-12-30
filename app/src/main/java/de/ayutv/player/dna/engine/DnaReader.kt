@@ -264,6 +264,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 }
                 demuxer.flush()
                 if (!sink.alive(gen)) return
+                if ((System.nanoTime() / 1_000_000) - connectedAt < 3_000) de.ayutv.data.net.ProviderTls.endedAtOnce(target)
                 quickCloses = if ((System.nanoTime() / 1_000_000) - connectedAt < 10_000) quickCloses + 1 else 0
                 sink.onInfo("Anbieter hat die Verbindung beendet – verbinde neu …")
             } catch (e: InterruptedException) {

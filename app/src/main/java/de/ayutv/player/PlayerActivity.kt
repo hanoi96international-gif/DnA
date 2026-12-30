@@ -1527,7 +1527,7 @@ class PlayerActivity : ComponentActivity() {
         // ein alter Standort (Kurzbericht 21.11.: Wiedergabe „France“, Prüfung desselben Tages „Austria“). Deshalb mit Zeit.
         val tunnels = de.ayutv.data.net.AppProxy.chainTunnels()?.takeIf { live && proxied }
             ?.let { " · Kette: $it ${if (it == 1) "Verbindung" else "Verbindungen"} offen" }.orEmpty()
-        return de.ayutv.data.net.ProxyCheck.routeText(host) + encrypted + tunnels
+        return de.ayutv.data.net.ProxyCheck.routeText(host, url) + encrypted + tunnels
     }
 
     /** Zeiten (elapsedRealtime) der letzten Bild-Decoder-Fehler nach dem ersten Bild, für [decoderStorm]. */
