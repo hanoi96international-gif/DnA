@@ -714,6 +714,28 @@ class ProviderTlsTest {
     }
 
     /** Der Server mit den Videos kann kein HTTPS, der Hauptserver schickt sie unter derselben Adresse aber auch selbst: Dann kommen sie von dort. */
+    /**
+     * Auf die Frage nach „/“ verweist mancher Server über HTTPS auf seine Adresse ohne HTTPS. War dorthin alles gesperrt („Durchgehend“), fragte die
+     * App deshalb bis 0.80.2 gleich noch einmal, ob er HTTPS kann, bekam denselben Verweis und so weiter, bis der Speicher dafür voll war.
+     */
+    @Test
+    fun aServerThatPointsBackToPlainIsAskedOnlyOnce() {
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        lateinit var plain: Server
+        val answer: (String) -> Triple<Int, String, String> = { path ->
+            if (path != "/") panel(path) else { asked.incrementAndGet(); Triple(302, "", "http://anbieter.example:${plain.port}/") }
+        }
+        plain = Server(null, answer)
+        val secure = Server(first, answer)
+        ProviderTls.onlyEncrypted = true
+        ProviderTls.throughout = true
+        hintOnly(list(plain), secure.port)
+        assertEquals(200 to "GGG", get(video(plain)))
+        assertEquals("Fragen", 1, asked.get())
+        assertEquals(200 to "{\"user_info\":{}}", get(list(plain)))
+        assertTrue("lesbar gesendet: ${plain.seen}", plain.seen.isEmpty())
+    }
+
     @Test
     fun videosComeFromTheMainServerIfTheOtherCannotDoHttps() {
         var has = true

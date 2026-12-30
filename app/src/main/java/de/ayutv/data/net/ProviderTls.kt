@@ -753,7 +753,7 @@ object ProviderTls : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
-        if (AppProxy.isLocal(request.url.host)) return chain.proceed(request)
+        if (AppProxy.isLocal(request.url.host) || request.tag(Probing::class.java) != null) return chain.proceed(request)
         val kind = kindOf(request.url)
         if (request.url.scheme == "http") {
             val key = keyOf(request.url)
@@ -956,6 +956,7 @@ object ProviderTls : Interceptor {
         val request = chain.request()
         if (!request.isHttps && !AppProxy.isLocal(request.url.host)) refusePlain(request.url, chain.connection())
         val response = chain.proceed(request)
+        if (request.tag(Probing::class.java) != null) return@Interceptor response
         val attempt = request.tag(Attempt::class.java)
         if (response.isRedirect && request.isHttps) attempt?.used?.lastOrNull()?.let { attempt.passed += it }
         val target = if (response.isRedirect) response.header("Location")?.let(request.url::resolve) else null
@@ -1231,6 +1232,12 @@ object ProviderTls : Interceptor {
         "Port ${named.joinToString("/")}${if (named.size < ports.size) " und ${ports.size - named.size} weitere" else ""}: $note"
     }
 
+    /**
+     * So eine Anfrage will nur wissen, ob dort HTTPS geht. Wohin der Server dabei verweist, ist gleich: Viele verweisen auf ihre Adresse ohne HTTPS. Bis
+     * 0.80.2 fragte die App mit „Durchgehend“ deshalb wieder nach HTTPS, bekam denselben Verweis und so fort, bis sie abbrach.
+     */
+    private object Probing
+
     /** Spricht [port] TLS? [mayWait]: Unverschlüsselt ginge es auch, dann zählt nur eine Antwort. null: Schon der Weg dorthin war gestört (VPN, Netz, Proxy), das sagt nichts über den Server. */
     private fun ask(http: OkHttpClient, host: String, port: Int, mayWait: Boolean): Answer? {
         Trust.learning[host] = ""
@@ -1242,7 +1249,7 @@ object ProviderTls : Interceptor {
         return try {
             AppProxy.trying(host, port) { trial ->
                 try {
-                    watched.newCall(Request.Builder().url(HttpUrl.Builder().scheme("https").host(host).port(port).build()).head().build()).execute().close()
+                    watched.newCall(Request.Builder().url(HttpUrl.Builder().scheme("https").host(host).port(port).build()).head().tag(Probing::class.java, Probing).build()).execute().close()
                     tls()
                 } catch (e: IOException) {
                     trial.gaveUp = !greeted
