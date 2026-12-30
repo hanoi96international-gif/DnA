@@ -82,8 +82,13 @@ adb shell atrace --async_start -c -b 16384 gfx view
 for run in "${runs[@]}"; do
   seed=${run%% *}
   adb logcat -c
+  # Startet das ganze Gerät neu, ist sein Protokoll weg (29.12., Lauf 3). Deshalb schreibt der Rechner mit, auch was der Kern meldet.
+  boot=$(adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')
+  adb logcat -v time > "ci-keys/strom_$seed.txt" 2>&1 & stream=$!
+  adb shell dmesg -w > "ci-keys/kern_$seed.txt" 2>&1 & kernel=$!
   timeout 420 adb shell am instrument -w -e class de.ayutv.RandomKeysTest -e sekunden 180 $look -e seed $run de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > "ci-keys/lauf_$seed.txt"
   adb logcat -d -v time > "ci-keys/logcat_$seed.txt" 2>&1 || true
+  kill "$stream" "$kernel" 2> /dev/null
   # Stand die Bildausgabe, die Aufzeichnung der letzten Sekunden gleich sichern: Sie läuft weiter und überschreibt sich.
   if grep -q "dequeueBuffer failed" "ci-keys/logcat_$seed.txt"; then
     adb shell atrace --async_dump -b 16384 gfx view > "ci-keys/bild_$seed.txt"
@@ -99,6 +104,17 @@ for run in "${runs[@]}"; do
   fi
   if ! grep -q "^OK (" "ci-keys/lauf_$seed.txt"; then
     echo "::error::Zufällige Tasten, Lauf $seed: Absturz oder Hänger"
+    timeout 180 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'
+    if [ "$(adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')" != "$boot" ]; then
+      echo "::error::Zufällige Tasten, Lauf $seed: Das ganze Gerät startete neu"
+      echo "-- Grund laut Gerät"
+      adb shell getprop | grep -iE "boot.*reason|reboot"
+      echo "-- Letzte Meldungen des Kerns"
+      tail -60 "ci-keys/kern_$seed.txt" | cut -c1-240
+      echo "-- Letztes Protokoll davor"
+      grep -E "AndroidRuntime|FATAL|Fatal signal|DEBUG  |Watchdog|SurfaceFlinger|lowmemorykiller|lmkd|ShutdownThread|PowerManager|init  |AyuKeys" "ci-keys/strom_$seed.txt" | tail -40 | cut -c1-300
+      tail -60 "ci-keys/strom_$seed.txt" | cut -c1-240
+    fi
     tail -20 "ci-keys/lauf_$seed.txt"
     grep -E "AndroidRuntime|ANR in|Fatal signal|DEBUG  " "ci-keys/logcat_$seed.txt" | tail -60
     # Was das System dazu sagt: Am 24.12. stand der Hauptthread 4 s, weil die Bildausgabe des Emulators keinen Speicher hergab

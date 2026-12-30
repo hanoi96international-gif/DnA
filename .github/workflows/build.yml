@@ -104,8 +104,7 @@ jobs:
       - name: Umverpacken testen
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg > /dev/null
+          ci/install-tools.sh ffmpeg
           ci/test-remux.sh /tmp/remux-test
 
       - name: Umverpacken bauen
@@ -405,7 +404,7 @@ jobs:
 
       - name: Testinhalte erzeugen und bereitstellen
         run: |
-          command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+          command -v ffmpeg || ci/install-tools.sh ffmpeg
           ci/make-test-media.sh ci-media
           nohup python3 ci/test_server.py ci-media > http.log 2>&1 &
 
@@ -485,7 +484,7 @@ jobs:
 
       - name: Testinhalte erzeugen und bereitstellen
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg espeak-ng > /dev/null
+          ci/install-tools.sh ffmpeg espeak-ng
           ci/make-test-media.sh ci-media
           nohup python3 ci/test_server.py ci-media > http.log 2>&1 &
 
@@ -607,7 +606,7 @@ jobs:
 
       - name: Testinhalte erzeugen und bereitstellen
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg espeak-ng > /dev/null
+          ci/install-tools.sh ffmpeg espeak-ng
           ci/make-test-media.sh ci-media
           nohup python3 ci/test_server.py ci-media > http.log 2>&1 &
 
@@ -650,7 +649,7 @@ jobs:
 
       - name: Testinhalte erzeugen und bereitstellen
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg espeak-ng > /dev/null
+          ci/install-tools.sh ffmpeg espeak-ng
           ci/make-test-media.sh ci-media
           nohup python3 ci/test_server.py ci-media > http.log 2>&1 &
 
@@ -689,7 +688,7 @@ jobs:
 
       - name: Testinhalte erzeugen und bereitstellen
         run: |
-          command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg)
+          command -v ffmpeg || ci/install-tools.sh ffmpeg
           ci/make-test-media.sh ci-media
           nohup python3 ci/test_server.py ci-media > http.log 2>&1 &
 

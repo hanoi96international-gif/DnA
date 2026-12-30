@@ -32,9 +32,14 @@ class EncryptionSearch(private val source: Source, private val log: (String) -> 
 
     /** Läuft, solange die App läuft. */
     suspend fun run() {
-        ProviderTls.wanted.collect {
+        ProviderTls.wanted.collect { times ->
+            // Beim Start ist meist nichts offen. Dann bleiben die Playlists ungelesen: Auf dem Fire TV Stick dauert das, und die Menüs gehen vor.
+            if (times == 0) return@collect
             try {
-                withContext(Dispatchers.IO) { for (provider in source.providers()) whenQuiet(provider) }
+                withContext(Dispatchers.IO) {
+                    awaitQuiet()
+                    for (provider in source.providers()) whenQuiet(provider)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -45,14 +50,18 @@ class EncryptionSearch(private val source: Source, private val log: (String) -> 
 
     private suspend fun whenQuiet(provider: Provider) {
         while (ProviderTls.worthSearching(provider.url, provider.streams)) {
-            do {
-                while (source.busy()) delay(CHECK_MS)
-                source.awaitQuiet()
-            } while (source.busy())
+            awaitQuiet()
             if (search(provider, null, source::busy)) return
             // Etwas kam dazwischen, die Frage ist noch offen: später weiter, sobald wieder niemand schaut.
             delay(PAUSE_MS)
         }
+    }
+
+    private suspend fun awaitQuiet() {
+        do {
+            while (source.busy()) delay(CHECK_MS)
+            source.awaitQuiet()
+        } while (source.busy())
     }
 
     /**

@@ -958,11 +958,14 @@ class ProviderTlsTest {
         val panel = Panel { path -> if ("/klartext/" in path && path.endsWith("/30.ts")) Triple(302, "text/plain", "https://verteiler.example:${able.port}/live/marke/30.ts") else if ("/marke/" in path) Triple(404, "text/plain", "") else null }
         val before = panel.readable
         val source = object : EncryptionSearch.Source {
-            var quiet = 0
-            override suspend fun providers() = listOf(EncryptionSearch.Provider(1, list(panel.plain), emptyList()))
+            val steps: MutableList<String> = Collections.synchronizedList(ArrayList())
+            override suspend fun providers(): List<EncryptionSearch.Provider> {
+                steps += "gelesen"
+                return listOf(EncryptionSearch.Provider(1, list(panel.plain), emptyList()))
+            }
             override suspend fun samples(id: Long) = EncryptionSearch.Samples(listOf(2, 30).map { video(panel.plain, number = it) }, "Test")
             override fun busy() = false
-            override suspend fun awaitQuiet() { quiet++ }
+            override suspend fun awaitQuiet() { steps += "ruhig" }
         }
         val log = Collections.synchronizedList(ArrayList<String>())
         val search = EncryptionSearch(source) { log += it }
@@ -982,10 +985,11 @@ class ProviderTlsTest {
         memory.putAll(kept)
         start()
         assertTrue(ProviderTls.worthSearching(list(panel.plain)))
+        source.steps.clear()
         val job = launch { search.run() }
         kotlinx.coroutines.withTimeout(20_000) { while (ProviderTls.worthSearching(list(panel.plain))) kotlinx.coroutines.delay(50) }
         job.cancel()
-        assertEquals(1, source.quiet)
+        assertTrue("Erst warten, dann die Playlists lesen: ${source.steps}", source.steps.first() == "ruhig" && "gelesen" in source.steps)
         assertEquals("GGG", get(video(panel.plain, number = 5)).second)
         assertEquals("lesbar: ${panel.end.seen}", before, panel.readable)
         assertFalse("$log", log.any { ".example" in it })
