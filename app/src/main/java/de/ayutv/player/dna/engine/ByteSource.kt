@@ -75,6 +75,19 @@ private val closer = java.util.concurrent.Executors.newCachedThreadPool { r -> T
 internal fun closeAside(response: Closeable) = closer.execute { runCatching { response.close() } }
 
 /**
+ * Antwort aus dem Netz, die ein anderer Thread schließen darf als der, der sie liest: Das Schließen wartet, bis das Lesen vorbei ist
+ * (vorher `cancel()`, dann dauert das nicht). OkHttp erlaubt nur Abbrechen von außen. Schließt jemand, während gelesen wird, landet
+ * derselbe Puffer zweimal im Vorrat, den sich alle Verbindungen und sogar das Zerlegen von Adressen teilen: Daten geraten durcheinander,
+ * oder ein ganz anderer Thread dreht sich endlos (30.12.: der Oberflächen-Thread, 5 s lang, bis Android die App beendete).
+ */
+internal class SharedStream(private val input: InputStream) : InputStream() {
+    private val lock = Any()
+    override fun read(): Int = synchronized(lock) { input.read() }
+    override fun read(b: ByteArray, off: Int, len: Int): Int = synchronized(lock) { input.read(b, off, len) }
+    override fun close() = synchronized(lock) { input.close() }
+}
+
+/**
  * HTTP mit Range: Spulen = neue Anfrage ab der Stelle (kurze Sprünge nach vorn werden überlesen, das ist schneller als
  * eine neue Verbindung). Bricht die Verbindung ab, geht es an derselben Stelle weiter (bis [retries] Mal hintereinander).
  * Beim Schließen wird der Abruf sofort abgebrochen (Konten mit nur einer Verbindung).
@@ -132,7 +145,7 @@ class HttpByteSource(
         // Der Server sagt selbst, dass er nicht springen kann: gleich merken, nicht erst beim ersten Spulen.
         else if (response.header("Accept-Ranges")?.trim().equals("none", ignoreCase = true)) rangeSupported = false
         val body = response.body
-        val stream = body.byteStream()
+        val stream = SharedStream(body.byteStream())
         if (at > 0 && response.code != 206) {
             // Server ignoriert Range: bis zur Stelle überlesen.
             rangeSupported = false

@@ -1,9 +1,9 @@
 package de.ayutv.data.net
 
+import de.ayutv.player.dna.engine.SharedStream
 import de.ayutv.player.dna.engine.closeAside
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
@@ -34,7 +34,8 @@ class HttpRangeSource(
 
     private var pos = 0L
     @Volatile private var call: okhttp3.Call? = null
-    @Volatile private var response: Response? = null
+    /** Die offene Antwort, zum Schließen von außen. */
+    @Volatile private var open: SharedStream? = null
     private var stream: InputStream? = null
     private var streamPos = 0L
     @Volatile private var closed = false
@@ -116,7 +117,7 @@ class HttpRangeSource(
             // Hinter dem Ende (416): Ende der Datei.
             return null
         }
-        var input = r.body.byteStream()
+        val input = SharedStream(r.body.byteStream())
         when (r.code) {
             206 -> {
                 r.header("Content-Range")?.substringAfter('/')?.trim()?.toLongOrNull()?.let { size = it }
@@ -149,23 +150,21 @@ class HttpRangeSource(
             }
         }
         if (size < 0) r.body.contentLength().takeIf { it >= 0 }?.let { size = at + it }
-        response = r
+        open = input
         // Während der Anfrage geschlossen (anderer Thread): nicht offen liegen lassen.
         if (closed) {
             disconnect()
             return null
         }
-        input = input.buffered(256 * 1024)
-        stream = input
         streamPos = at
-        return input
+        return input.buffered(256 * 1024).also { stream = it }
     }
 
     private fun disconnect() {
         // Erst trennen: Bei Konten mit nur einer Verbindung lehnte der Anbieter sonst den nächsten Sender ab.
         call?.cancel()
-        response?.let(::closeAside)
-        response = null
+        open?.let(::closeAside)
+        open = null
         stream = null
     }
 
