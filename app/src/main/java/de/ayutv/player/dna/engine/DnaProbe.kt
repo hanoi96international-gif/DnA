@@ -5,10 +5,17 @@ import okhttp3.Request
 
 /**
  * Sender prüfen, ohne abzuspielen: Strom (TS oder HLS) lesen, bis das erste Schlüsselbild mit Parametersätzen da ist,
- * und dessen Bildhöhe liefern (0 = kein Bild). Liest höchstens ein paar MB und bricht sofort ab, wenn [cancelled].
+ * und dessen Bildhöhe liefern (0 = kein Bild, −1 = nicht zu sagen). Liest höchstens ein paar MB und bricht sofort ab, wenn [cancelled].
  */
 object DnaProbe {
-    fun videoHeight(http: OkHttpClient, url: String, userAgent: String?, cancelled: () -> Boolean): Int {
+    fun videoHeight(http: OkHttpClient, url: String, userAgent: String?, cancelled: () -> Boolean): Int = try {
+        read(http, url, userAgent, cancelled)
+    } catch (_: SenderCheck.Substitute) {
+        // Gemessen wäre der Ersatzfilm, und der Sender kann nichts dafür.
+        -1
+    }
+
+    private fun read(http: OkHttpClient, url: String, userAgent: String?, cancelled: () -> Boolean): Int {
         var height = 0
         val demuxer = TsDemuxer(object : TsDemuxer.Output {
             override fun onTracks(tracks: List<Track>) = Unit
@@ -44,7 +51,12 @@ object DnaProbe {
         val call = http.newCall(request)
         call.execute().use { response ->
             if (!response.isSuccessful) return 0
-            val input = response.body.byteStream()
+            val input = try {
+                SenderCheck.admit(url, response.body.byteStream())
+            } catch (e: SenderCheck.Substitute) {
+                call.cancel()
+                throw e
+            }
             val buffer = ByteArray(64 * 1024)
             var total = 0L
             while (height == 0 && total < MAX_BYTES) {

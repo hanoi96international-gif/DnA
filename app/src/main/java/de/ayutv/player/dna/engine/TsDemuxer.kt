@@ -8,7 +8,11 @@ package de.ayutv.player.dna.engine
  * E-AC-3, MPEG-Audio) mit Zeitstempel in Mikrosekunden. Kaputte Pakete werden übersprungen; ein Fehler in einer Spur
  * beendet nie den Strom. Zusatz-Tonspuren für Hör-/Sehbehinderte (ISO-639 audio_type 2/3) werden nicht ausgegeben.
  */
-class TsDemuxer(private val output: Output) {
+class TsDemuxer(
+    private val output: Output,
+    /** Nichts ins Protokoll: Denselben Strom liest gleich noch jemand. */
+    private val quiet: Boolean = false,
+) {
 
     interface Output {
         /** Spuren des Programms (nach jeder neuen PMT-Version). */
@@ -310,7 +314,7 @@ class TsDemuxer(private val output: Output) {
         }
         streams.filterKeys { it !in seen }.values.forEach { it.last() }
         streams.keys.retainAll(seen)
-        DnaLog.i("DnaTs", (if (before) "Spuren im Strom geändert: " else "Spuren im Strom: ") + summary.joinToString() +
+        if (!quiet) DnaLog.i("DnaTs", (if (before) "Spuren im Strom geändert: " else "Spuren im Strom: ") + summary.joinToString() +
             (if (tracks.none { it.codec == Codec.TELETEXT || it.codec == Codec.DVBSUB }) " – keine Untertitel/Videotext vom Anbieter" else ""))
         output.onTracks(tracks)
     }

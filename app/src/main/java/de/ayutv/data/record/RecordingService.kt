@@ -19,6 +19,7 @@ import de.ayutv.R
 import de.ayutv.player.TsContinuity
 import de.ayutv.player.TsReplayFilter
 import de.ayutv.player.dna.engine.HlsCopy
+import de.ayutv.player.dna.engine.SenderCheck
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -181,7 +182,8 @@ class RecordingService : Service() {
                         val request = Request.Builder().url(source).header("User-Agent", r.userAgent).build()
                         http.newCall(request).execute().use { response ->
                             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-                            val input = response.body.byteStream()
+                            // Aufgenommen wird nur der Sender, nie der Ersatzfilm des Anbieters.
+                            val input = SenderCheck.admit(source, response.body.byteStream())
                             val buffer = ByteArray(64 * 1024)
                             var first = before == 0L
                             while (wanted()) {
@@ -206,6 +208,10 @@ class RecordingService : Service() {
                 }
             } catch (e: StorageFull) {
                 throw e
+            } catch (e: SenderCheck.Substitute) {
+                // Der Sender ist in Ordnung, nur die Verbindung ist noch belegt: Das zählt nicht als Ausfall.
+                Log.w(TAG, "Aufnahme ${r.title}: ${e.message}")
+                delay(SenderCheck.rejected(source, http, r.userAgent, alive = ::wanted))
             } catch (e: IOException) {
                 // Kam noch nie etwas, ist der Fehler echt. Läuft die Aufnahme schon, nach langem Ausfall jede Minute weiter
                 // versuchen: Bisher endete eine Aufnahme nach gut vier Minuten Störung, der Rest der Sendung fehlte.

@@ -835,7 +835,7 @@ private fun rememberLivePreview(focused: State<ChannelEntity?>): LivePreview {
         // Läuft eine Aufnahme und erlaubt das Konto nur eine Verbindung, risse die Vorschau die Aufnahme ab.
         if (container.recordings.running && container.accountLimits.maxConnections(channel.playlistId) == 1) return@collectLatest
         preview.agent = channel.userAgent ?: settings?.userAgent ?: de.ayutv.data.AppSettings().userAgent
-        val player = preview.player ?: de.ayutv.player.dna.engine.DnaEnginePlayer.preview(container.http) { preview.agent }.also { created ->
+        val player = preview.player ?: de.ayutv.player.dna.engine.DnaEnginePlayer.preview(de.ayutv.data.net.ProviderTls.aside(container.http)) { preview.agent }.also { created ->
             created.addListener(object : androidx.media3.common.Player.Listener {
                 // Läuft der Sender nicht: Vorschau einfach weglassen, das Logo bleibt.
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) { preview.key = null }

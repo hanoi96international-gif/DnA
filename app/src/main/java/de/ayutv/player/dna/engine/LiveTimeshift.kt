@@ -165,7 +165,7 @@ class LiveTimeshift(
         var refusals = 0
         var refusalCode = 0
         var pauseNoted = false
-        /** So oft in Folge nahm der Anbieter an und beendete die Verbindung gleich wieder (siehe [ProviderRefusal.waitAfterShortMs]). */
+        /** So oft in Folge nahm der Anbieter an und beendete die Verbindung gleich wieder, oder er schickte einen Ersatzfilm (siehe [ProviderRefusal.waitAfterShortMs]). */
         var shortOnes = 0
         while (!closed) {
             try {
@@ -179,13 +179,15 @@ class LiveTimeshift(
                 current.execute().use { response ->
                     if (!response.isSuccessful) throw java.io.IOException("HTTP ${response.code}")
                     response.body.source().timeout().timeout(READ_MS.toLong(), TimeUnit.MILLISECONDS)
-                    val input = response.body.byteStream()
                     silence.connected(clock())
                     receiving = true
+                    // Erst wenn feststeht, dass es der Sender ist, kommt etwas davon in die Aufzeichnung.
+                    val input = SenderCheck.admit(source, response.body.byteStream()) { lastDataAt = clock(); silence.data(lastDataAt) }
                     while (!closed) {
                         val n = input.read(buffer)
                         if (n < 0) {
                             val lasted = clock() - connectedAt
+                            SenderCheck.ended(source, lasted)
                             if (!closed) runCatching { onDrop?.invoke(if (lasted < SHORT_CONNECTION_MS) ENDED_AT_ONCE else "Anbieter hat die Verbindung beendet") }
                             if (droppedAt == 0L) droppedAt = clock()
                             // Kurz nach dem Verbinden wieder beendet: zählt als Fehlversuch, damit die Wartezeit wächst. Vorher
@@ -223,6 +225,17 @@ class LiveTimeshift(
                 // Auch Errors: Der Wächter und der VPN-Notschalter trennen die Verbindung mitten im Lesen, Okio wirft dabei auf Android
                 // AssertionError – ungefangen beendete das die ganze App (siehe NetworkPrefetch).
                 if (closed) break
+                if (e is SenderCheck.Substitute) {
+                    // Keine Störung: Nur diese Verbindung taugt nichts. Gleich zu, damit der Anbieter sie nicht auch noch mitzählt.
+                    receiving = false
+                    call?.cancel()
+                    if (droppedAt == 0L) droppedAt = clock()
+                    shortOnes++
+                    val waitMs = SenderCheck.rejected(source, http, userAgent) { !closed }
+                    // Läuft das Bild noch aus dem Vorrat, eilt es nicht.
+                    if (!closed) Thread.sleep(maxOf(waitMs, ProviderRefusal.waitAfterShortMs(shortOnes, reserve())))
+                    continue
+                }
                 shortOnes = 0
                 val silent = e is java.net.SocketTimeoutException || (call != null && silentCall === call)
                 lastError = if (silent) "Zeitüberschreitung" else e.message ?: e.javaClass.simpleName

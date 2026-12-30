@@ -29,6 +29,7 @@ import de.ayutv.data.net.ProxyMode
 import de.ayutv.data.net.ProxyRoute
 import de.ayutv.data.net.ProxySpeedTest
 import de.ayutv.data.net.ProxyType
+import de.ayutv.data.net.Shield
 import de.ayutv.data.net.VpnGuard
 import de.ayutv.desktop.data.Network
 import de.ayutv.desktop.data.Playlist
@@ -38,7 +39,9 @@ import de.ayutv.desktop.data.StorageCleaner
 import de.ayutv.desktop.data.VpnPath
 import de.ayutv.desktop.data.config
 import de.ayutv.desktop.data.encryption
+import de.ayutv.desktop.data.shield
 import de.ayutv.desktop.data.withEncryption
+import de.ayutv.desktop.data.withShield
 import de.ayutv.desktop.update.Updater
 import de.ayutv.ui.components.section
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +53,7 @@ import java.time.Instant
 internal fun LazyListScope.dataPage(c: SettingsContext) {
     val app = c.app
     val user = c.user
+    shieldGroup(c)
     tunnelGroup(c)
     proxyGroup(c)
     switch(
@@ -89,6 +93,34 @@ internal fun LazyListScope.dataPage(c: SettingsContext) {
     }
 }
 
+// ---------------------------------------------------------------- Schutzschild
+
+private fun LazyListScope.shieldGroup(c: SettingsContext) {
+    val parts = Shield.parts(c.user.shield, c.ways)
+    fun set(change: (Shield.Choice) -> Shield.Choice) {
+        c.update { it.withShield(change(it.shield)) }
+        c.app.applyProxy()
+    }
+    item(key = de.ayutv.ui.components.Sections.keyOf("shield")) {
+        SettingRow(
+            if (c.app.settingsGroup == "shield") "Schutzschild  ▾" else "Schutzschild  ›", Shield.label(parts),
+            "Alles, was DnA-TV zum Schutz kann, auf einen Blick, mit einer Taste für alles.", focusRequester = c.first,
+        ) { c.sections.toggle("shield") }
+    }
+    section(c.sections, "shield") {
+        Shield.raised(c.user.shield, parts)?.let { full ->
+            row(
+                "Alles einschalten", "${parts.count { it.fix != null }} noch aus",
+                parts.filter { it.fix != null }.joinToString(", ", postfix = ". Kein Sender hört dadurch auf.") { it.title },
+            ) { set { full } }
+        }
+        items(parts, key = { "shield-${it.title}" }) { part ->
+            SettingRow((if (part.good) "✓  " else "○  ") + part.title, part.value, part.text) { part.fix?.let(::set) }
+        }
+        row("✓  Immer an", "", Shield.ALWAYS) {}
+    }
+}
+
 // ---------------------------------------------------------------- VPN und Verschlüsselung
 
 private fun LazyListScope.tunnelGroup(c: SettingsContext) {
@@ -98,7 +130,7 @@ private fun LazyListScope.tunnelGroup(c: SettingsContext) {
         val vpn = runningVpn()
         SettingRow(
             if (app.settingsGroup == "tunnel") "VPN-Tunnel & Verschlüsselung  ▾" else "VPN-Tunnel & Verschlüsselung  ›", if (vpn?.name != null) "VPN läuft" else "",
-            "Läuft ein VPN, was passiert, wenn es ausfällt, und ob dein Anbieter verschlüsselt sendet.", focusRequester = c.first,
+            "Läuft ein VPN, was passiert, wenn es ausfällt, und ob dein Anbieter verschlüsselt sendet.",
         ) { c.sections.toggle("tunnel") }
     }
     section(c.sections, "tunnel") {
@@ -160,6 +192,7 @@ private fun runningVpn(): Vpn? = produceState<Vpn?>(null) {
 @Composable
 private fun ProviderRow(app: AppState, playlist: Playlist) {
     val proxy = app.store.user.value.proxy
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     var status by remember { mutableStateOf<ProviderTls.Status?>(null) }
     var checking by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf(false) }
@@ -174,10 +207,12 @@ private fun ProviderRow(app: AppState, playlist: Playlist) {
     }
     /** Alles neu, und ein ganz verschlüsselter Weg für die Videos. */
     suspend fun recheck() = look(searching = true) { streams ->
+        // Wer die Seite verlässt, startet vielleicht gleich einen Sender: Die Suche belegte ihm sonst die eine Verbindung.
+        val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
         // Erst nach dem HTTPS-Port fragen, den der Anbieter nennt: Er gilt meist auch für die Server mit den Videos.
         runCatching { app.sync.account(playlist) }
         val samples = app.encryptionSource.samples(playlist.id)
-        ProviderTls.recheck(playlist.url, streams, samples.urls, samples.agent)
+        ProviderTls.recheck(playlist.url, streams, samples.urls, samples.agent) { job?.isActive == false }
     }
     LaunchedEffect(playlist.url, proxy) {
         look { ProviderTls.status(playlist.url, it) }
@@ -192,7 +227,7 @@ private fun ProviderRow(app: AppState, playlist: Playlist) {
         if (checking) (if (search) "sucht einen verschlüsselten Weg …" else "prüft …") else shown?.label.orEmpty(),
         ProviderTls.explain(shown.takeIf { !checking }),
     ) {
-        if (!checking) app.scope.launch { recheck() }
+        if (!checking) scope.launch { recheck() }
     }
     if (shown != null && !checking) StretchRow(app, playlist, shown)
 }

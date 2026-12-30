@@ -1023,6 +1023,38 @@ class ProviderTlsTest {
         assertEquals(ProviderTls.State.SELF_SIGNED, ProviderTls.state(list(it.plain)))
     }
 
+    /**
+     * Kurzbericht 30.12.: In den Einstellungen lief „sucht einen verschlüsselten Weg …“, der Nutzer startete einen Sender, und die Suche fragte weiter.
+     * Der Anbieter erlaubt eine Verbindung und schickte statt des Senders schwarze Ersatzfilme.
+     */
+    @Test
+    fun aViewerEndsTheSearchFromTheSettingsAtOnce() {
+        val it = Panel { null }
+        val channels = (1..8).map { n -> video(it.plain, number = n) }
+        val before = ProviderTls.state(list(it.plain))
+        fun asked() = it.secure.seen.count { "/live/" in it }
+        val start = asked()
+        // Jede Frage der Suche braucht so lange, dass sie sicher noch läuft.
+        ProviderTls.pauseMs = 60_000
+        var status: ProviderTls.Status? = null
+        val search = kotlin.concurrent.thread { status = ProviderTls.recheck(list(it.plain), channels = channels, agent = "Test") }
+        val until = System.nanoTime() + 20_000_000_000
+        while (asked() == start && System.nanoTime() < until) Thread.sleep(20)
+        assertTrue("Die Suche läuft", asked() > start && search.isAlive)
+        assertEquals("GGG", get(video(it.plain, number = 9)).second)
+        search.join(3_000)
+        assertFalse("Sie macht Platz", search.isAlive)
+        val then = asked()
+        Thread.sleep(500)
+        assertEquals("Danach fragt sie nichts mehr", then, asked())
+        assertEquals("Es bleibt, wie es war", before, status?.state)
+        assertTrue("und offen: Sie sucht weiter, wenn niemand schaut", ProviderTls.worthSearching(list(it.plain)))
+        // Seite verlassen: Auch dann bleibt alles, wie es war.
+        val known = HashMap(memory)
+        ProviderTls.recheck(list(it.plain), channels = channels, agent = "Test") { true }
+        assertEquals(known, HashMap(memory))
+    }
+
     /** Dieselbe Suche, wie Fire TV und Windows sie nebenbei laufen lassen, und während ein Zuschauer vor einem gesperrten Sender wartet. */
     @Test
     fun theSearchRunsWhenNobodyWatches() = kotlinx.coroutines.runBlocking {

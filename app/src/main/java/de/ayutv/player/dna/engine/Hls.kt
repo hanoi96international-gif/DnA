@@ -235,6 +235,8 @@ internal class HlsLoader(
     var live = true
         private set
     private var lastSequence = -1L
+    /** Die Adresse des Senders, solange noch offen ist, ob er selbst kommt oder ein Ersatzfilm ([SenderCheck]). */
+    private var unproven: String? = null
     private val keys = HashMap<String, ByteArray>()
     private val inits = HashMap<String, ByteArray>()
     @Volatile private var call: okhttp3.Call? = null
@@ -269,6 +271,7 @@ internal class HlsLoader(
 
     /** Übersicht bzw. Abschnittsliste laden und eine Fassung wählen. */
     fun open(url: String) {
+        unproven = url
         val text = String(get(url), Charsets.UTF_8)
         if (HlsPlaylist.isMaster(text)) {
             val master = HlsPlaylist.parseMaster(text, url)
@@ -397,6 +400,7 @@ internal class HlsLoader(
             cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
             data = cipher.doFinal(data)
         }
+        unproven?.let { if (!live || segment.initUrl != null || SenderCheck.admit(it, data)) unproven = null }
         return data
     }
 

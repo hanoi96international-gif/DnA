@@ -174,6 +174,7 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
     var openGroup by rememberSaveable { mutableStateOf<String?>(null) }
     var proxyEdits by remember { mutableIntStateOf(0) }
     val verdict = proxyVerdict(settings, container, proxyEdits)
+    val ways = shieldWays(page == SettingsPage.DATA, playlists, settings, container)
     // Bereich erst nach kurzem Verweilen wechseln: Beim schnellen Durchscrollen wird nicht jede Seite aufgebaut.
     var pendingPage by remember { mutableStateOf<SettingsPage?>(null) }
     LaunchedEffect(pendingPage) {
@@ -934,6 +935,27 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                     }
                 }
                 SettingsPage.DATA -> {
+                    val shield = de.ayutv.data.net.Shield
+                    val parts = shield.parts(settings.shield, ways)
+                    item(key = Sections.keyOf("shield")) {
+                        SettingRow(
+                            if (openGroup == "shield") "Schutzschild  ▾" else "Schutzschild  ›", shield.label(parts),
+                            "Alles, was DnA-TV zum Schutz kann, auf einen Blick, mit einer Taste für alles.",
+                        ) { sections.toggle("shield") }
+                    }
+                    section(sections, "shield") {
+                        shield.raised(settings.shield, parts)?.let { full ->
+                            item {
+                                SettingRow("Alles einschalten", "${parts.count { it.fix != null }} noch aus", parts.filter { it.fix != null }.joinToString(", ", postfix = ". Kein Sender hört dadurch auf.") { it.title }) {
+                                    update { it.withShield(full) }
+                                }
+                            }
+                        }
+                        items(parts, key = { "shield-${it.title}" }) { part ->
+                            SettingRow((if (part.good) "✓  " else "○  ") + part.title, part.value, part.text) { part.fix?.let { fix -> update { it.withShield(fix(it.shield)) } } }
+                        }
+                        item { SettingRow("✓  Immer an", "", de.ayutv.data.net.Shield.ALWAYS) {} }
+                    }
                     item(key = Sections.keyOf("tunnel")) {
                         val tunnel by de.ayutv.data.net.SecureTunnel.state.collectAsStateWithLifecycle()
                         val vpn by de.ayutv.data.net.DeviceVpn.active.collectAsStateWithLifecycle()
@@ -1188,7 +1210,7 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                     val channel = container.db.history().recentLiveKeys(1).firstOrNull()?.let { container.db.channels().byKey(it) }
                                         ?: container.db.favorites().keys().firstOrNull()?.let { container.db.channels().byKey(it) }
                                         ?: container.db.channels().all().firstOrNull()
-                                    val check = de.ayutv.data.repo.LineCheck(container.http)
+                                    val check = de.ayutv.data.repo.LineCheck(ProviderTls.aside(container.http))
                                     variants = null
                                     val live = channel?.let { check.run(it, it.userAgent ?: settings.userAgent) }
                                     result = live
@@ -1850,6 +1872,23 @@ private fun PlaylistRow(
 /**
  * Wie verschlüsselt der Anbieter einer Playlist sendet. Was noch offen ist, prüft die Zeile gleich selbst, etwa nach einem Wechsel des Proxys.
  */
+/** Wie die Sender jeder Playlist ankommen, für das Schutzschild. Hier wird nichts geprüft, nur nachgesehen, was schon bekannt ist. */
+@Composable
+private fun shieldWays(shown: Boolean, playlists: List<de.ayutv.data.db.PlaylistEntity>, settings: AppSettings, container: AppContainer): List<de.ayutv.data.net.Shield.Way> {
+    val vpn by de.ayutv.data.net.DeviceVpn.active.collectAsStateWithLifecycle()
+    var ways by remember { mutableStateOf(emptyList<de.ayutv.data.net.Shield.Way>()) }
+    LaunchedEffect(shown, playlists, settings.proxyConfig, settings.encryption, vpn) {
+        // Die Zeile „Verbindung zu …“ darunter prüft vielleicht gerade: Das Ergebnis steht dann auch hier.
+        while (shown) {
+            ways = withContext(Dispatchers.IO) {
+                playlists.map { de.ayutv.data.net.Shield.way(it.name, it.url, container.db.channels().originsOf(it.id) + container.db.vod().originsOf(it.id)) }
+            }
+            delay(5_000)
+        }
+    }
+    return ways
+}
+
 @Composable
 private fun ProviderRow(id: Long, name: String, url: String, container: AppContainer) {
     val scope = rememberCoroutineScope()
@@ -1868,7 +1907,9 @@ private fun ProviderRow(id: Long, name: String, url: String, container: AppConta
     /** Alles neu, und ein ganz verschlüsselter Weg für die Videos. */
     suspend fun recheck() {
         val samples = container.encryption.samples(id)
-        look(searching = true) { ProviderTls.recheck(url, it, samples.urls, samples.agent) }
+        // Wer die Seite verlässt, startet vielleicht gleich einen Sender: Die Suche belegte ihm sonst die eine Verbindung.
+        val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+        look(searching = true) { ProviderTls.recheck(url, it, samples.urls, samples.agent) { job?.isActive == false } }
     }
     LaunchedEffect(url) {
         look { ProviderTls.status(url, it) }

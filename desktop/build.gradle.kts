@@ -90,6 +90,7 @@ sourceSets {
             "de/ayutv/data/net/StrongTls.kt",
             "de/ayutv/data/parental/PinLock.kt",
             "de/ayutv/data/net/OnlyEncrypted.kt",
+            "de/ayutv/data/net/Shield.kt",
             "de/ayutv/data/net/AppProxy.kt",
             "de/ayutv/data/net/ProxyChain.kt",
             "de/ayutv/data/net/ProxyCheck.kt",
@@ -144,6 +145,7 @@ sourceSets {
             // Von DnaReader benutzt (Ablehnungen des Anbieters, Wartezeit).
             "de/ayutv/player/dna/engine/ProviderRefusal.kt",
             "de/ayutv/player/dna/engine/StreamStop.kt",
+            "de/ayutv/player/dna/engine/SenderCheck.kt",
             "de/ayutv/player/dna/engine/VpnRefusal.kt",
             "de/ayutv/player/dna/engine/NetworkPrefetch.kt",
             "de/ayutv/player/dna/engine/NetRate.kt",

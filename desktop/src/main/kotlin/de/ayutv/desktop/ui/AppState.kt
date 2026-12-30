@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import de.ayutv.data.Languages
 import de.ayutv.data.net.AppProxy
 import de.ayutv.data.net.ProviderTls
+import de.ayutv.player.dna.engine.SenderCheck
 import de.ayutv.player.dna.engine.VpnRefusal
 import de.ayutv.data.parse.XtreamEpisode
 import de.ayutv.data.repo.Translator
@@ -833,7 +834,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         // Eine Aufnahme braucht die Verbindung: Bei Konten mit nur einer risse die Vorschau sie ab.
         if (recorder.busy) return stopPreview()
         if (previewKey == channel.key) return
-        val p = preview ?: VideoPlayer().also { created ->
+        val p = preview ?: VideoPlayer(aside = true).also { created ->
             created.muted = true
             created.networkCacheMs = 1_200
             created.videoLayout = store.user.value.videoLayout
@@ -892,7 +893,20 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                 // Radiosender haben kein Bild: die zählen nicht als eingefroren, solange der Ton läuft.
                 val stalled = !player.paused && now - player.lastFrameAt > STALL_MS && !(player.playing && !player.hasVideo)
                 val failed = player.error != null
-                if (!failed && !stalled) {
+                val live = playback as? Playback.Live
+                // Statt des Senders kam ein Ersatzfilm, der Leser holt ihn gerade neu: Von vorn anzufangen hielte das nur auf.
+                if (!failed && live != null && SenderCheck.waiting(sync.liveUrl(live.channel))) {
+                    healthySince = now
+                    val busy = SenderCheck.busyMs(sync.liveUrl(live.channel)) > BUSY_NOTE_MS
+                    if (busy) playerStatus = BUSY else if (playerStatus == BUSY) playerStatus = null
+                    continue
+                }
+                if (playerStatus == BUSY) playerStatus = null
+                // Der Anbieter hat für diesen Sender wirklich nur ein stehendes Bild: Eine andere Fassung ist besser, wenn es eine gibt.
+                val standing = !failed && live != null && SenderCheck.stands(sync.liveUrl(live.channel)) &&
+                    store.alternatives(live.channel).any { it.key !in triedVariants }
+                if (standing) attempts = MAX_RETRIES
+                if (!failed && !stalled && !standing) {
                     if (player.playing && now - healthySince > HEALTHY_MS) attempts = 0
                     if (player.playing && playerStatus != null && now - player.lastFrameAt < 1_000) playerStatus = null
                     continue
@@ -911,7 +925,6 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                     continue
                 }
                 de.ayutv.desktop.Log.warn("Watchdog: ${playback.title}: ${player.error ?: "Bild steht"} (Versuch ${attempts + 1})")
-                val live = playback as? Playback.Live
                 // Der Anbieter lässt die Adresse des VPN-Servers nicht zu: Neu verbinden ändert daran nichts, die Proxys schon.
                 val source = if (playback is Playback.Vod) playback.url else live?.let { sync.liveUrl(it.channel) }
                 val refused = if (player.hasFrame) null else VpnRefusal.code(player.error, source)
@@ -1815,6 +1828,9 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         const val REFRESH_CHECK_MS = 15 * 60_000L
         /** So lange ohne neues Bild gilt ein Stream als eingefroren. */
         const val STALL_MS = 12_000L
+        /** So lange ist der Zugang belegt, bis der Player es sagt. */
+        const val BUSY_NOTE_MS = 12_000L
+        const val BUSY = "Dein Anbieter meldet deinen Zugang noch als belegt. Der Sender startet von selbst, sobald er frei ist."
         const val HEALTHY_MS = 30_000L
         const val MAX_RETRIES = 3
         /** So lange läuft ein Sender, bevor der TV-Guide mit ihm verglichen wird. */

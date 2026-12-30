@@ -5,6 +5,7 @@ import de.ayutv.desktop.data.Network
 import de.ayutv.player.TsContinuity
 import de.ayutv.player.TsReplayFilter
 import de.ayutv.player.dna.engine.HlsCopy
+import de.ayutv.player.dna.engine.SenderCheck
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
@@ -78,9 +79,14 @@ class Recorder(val folder: File = defaultFolder(), private val minFreeBytes: Lon
             var failures = 0
             while (job.running) {
                 val before = file.length()
-                runCatching { source.copy(out) }.onFailure { if (job.running) Log.warn("Aufnahme: ${it.message}") }
+                val failed = runCatching { source.copy(out) }.onFailure { if (job.running) Log.warn("Aufnahme: ${it.message}") }.exceptionOrNull()
                 val ok = file.length() > before
                 if (!job.running) break
+                if (failed is SenderCheck.Substitute) {
+                    // Der Sender ist in Ordnung, nur die Verbindung ist noch belegt: Das zählt nicht als Ausfall.
+                    runCatching { Thread.sleep(SenderCheck.rejected(url, Network.http, userAgent) { job.running }) }
+                    continue
+                }
                 // Laufwerk voll: Neu verbinden hilft nicht, es hielte nur die Leitung beim Anbieter besetzt.
                 if (!ok && full(file)) {
                     Log.warn("Aufnahme angehalten, das Laufwerk ist voll: ${file.name}")
@@ -121,7 +127,8 @@ class Recorder(val folder: File = defaultFolder(), private val minFreeBytes: Lon
             replay.reconnected()
             call.execute().use { r ->
                 if (!r.isSuccessful) throw java.io.IOException("HTTP ${r.code}")
-                val input = r.body.byteStream()
+                // Aufgenommen wird nur der Sender, nie der Ersatzfilm des Anbieters.
+                val input = SenderCheck.admit(url, r.body.byteStream())
                 val buffer = ByteArray(256 * 1024)
                 var first = true
                 while (job.running) {

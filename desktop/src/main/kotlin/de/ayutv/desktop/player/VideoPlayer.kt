@@ -21,7 +21,11 @@ import javax.swing.SwingUtilities
  * übergeben ([currentFrame], YUV-Ebenen + Shader); so liegen Senderinfo, Untertitel und Steuerleiste über dem Video.
  * Untertitel (aus dem Stream oder als Datei) zeichnet die Oberfläche selbst ([subtitleText], [subtitleImages]).
  */
-class VideoPlayer(initialOptions: List<String> = emptyList()) {
+class VideoPlayer(
+    initialOptions: List<String> = emptyList(),
+    /** Nur nebenbei (Vorschau): Wer richtig schaut, bekommt die Verbindung ([de.ayutv.data.net.ProviderTls.aside]). */
+    aside: Boolean = false,
+) {
     /** RGB-Bild (nur wenn die Grafik den Shader nicht kann; die DNA Engine liefert sonst YUV). */
     var frame by mutableStateOf<ImageBitmap?>(null); private set
     var playing by mutableStateOf(false); private set
@@ -90,7 +94,7 @@ class VideoPlayer(initialOptions: List<String> = emptyList()) {
      */
     @Volatile private var session = 0
 
-    private val engine: DesktopEngine? = runCatching { DesktopEngine(de.ayutv.desktop.data.Network.http, Output()) }
+    private val engine: DesktopEngine? = runCatching { DesktopEngine(de.ayutv.desktop.data.Network.http.let { if (aside) de.ayutv.data.net.ProviderTls.aside(it) else it }, Output()) }
         .onFailure { error = "DNA Engine startet nicht: ${it.message}" }.getOrNull()
 
     val available: Boolean get() = engine != null

@@ -321,6 +321,15 @@ data class AppSettings(
     val encryption: de.ayutv.data.net.OnlyEncrypted get() = de.ayutv.data.net.OnlyEncrypted.of(onlyEncrypted, encryptedThroughout)
     fun withEncryption(next: de.ayutv.data.net.OnlyEncrypted): AppSettings =
         copy(onlyEncrypted = next != de.ayutv.data.net.OnlyEncrypted.OFF, encryptedThroughout = next == de.ayutv.data.net.OnlyEncrypted.THROUGHOUT)
+
+    /** Was davon das Schutzschild betrifft ([de.ayutv.data.net.Shield]). */
+    val shield: de.ayutv.data.net.Shield.Choice get() = de.ayutv.data.net.Shield.Choice(
+        encryption, secureDns, vpnGuard, wipeOnClose, proxyMode != ProxyMode.OFF, proxyMode == ProxyMode.ALL, proxyStreams, proxySubtitles,
+    )
+    fun withShield(next: de.ayutv.data.net.Shield.Choice): AppSettings = withEncryption(next.encryption).copy(
+        secureDns = next.secureDns, vpnGuard = next.vpnGuard, wipeOnClose = next.wipe, proxyStreams = next.proxyStreams, proxySubtitles = next.proxySubtitles,
+        proxyMode = if (next.proxy && next.proxyAll) ProxyMode.ALL else proxyMode, proxyScope = if (next.proxy && next.proxyAll) ProxyMode.ALL else proxyScope,
+    )
     val onlineSubtitlesEnabled: Boolean get() = onlineSubtitles && openSubtitlesApiKey.isNotBlank()
     val translationEnabled: Boolean get() = translationProvider != TranslationProvider.NONE
 

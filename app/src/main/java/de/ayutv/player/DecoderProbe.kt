@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.view.Surface
 import de.ayutv.player.dna.engine.DnaEngineCore
+import de.ayutv.player.dna.engine.SenderCheck
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -43,7 +44,7 @@ object DecoderProbe {
             val file = File(dir, "decoder-test.ts")
             try {
                 status("Decoder-Test: lade einige Sekunden des Senders …")
-                val bytes = download(http, url, userAgent, file)
+                val bytes = SenderCheck.persist(url, http, userAgent) { download(http, url, userAgent, file) }
                 if (bytes < 256 * 1024) return@withContext "Sender lieferte zu wenig Daten (${bytes / 1024} KB)"
                 val probe = MediaExtractor().apply { setDataSource(file.path) }
                 val track = (0 until probe.trackCount).firstOrNull {
@@ -80,7 +81,7 @@ object DecoderProbe {
         var total = 0L
         http.newCall(request).execute().use { response ->
             check(response.isSuccessful) { "Anbieter antwortet mit ${response.code}" }
-            val input = response.body.byteStream()
+            val input = SenderCheck.admit(url, response.body.byteStream())
             val until = SystemClock.elapsedRealtime() + DOWNLOAD_MS
             file.outputStream().use { out ->
                 val buf = ByteArray(64 * 1024)

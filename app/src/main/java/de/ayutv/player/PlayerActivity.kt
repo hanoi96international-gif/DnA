@@ -717,6 +717,30 @@ class PlayerActivity : ComponentActivity() {
         return shift
     }
 
+    private var busyNotice: String? = null
+
+    /**
+     * Kam statt des Senders ein Ersatzfilm, holt ihn der Leser gerade neu ([de.ayutv.player.dna.engine.SenderCheck]): true = nicht dazwischengehen, von vorn
+     * anzufangen hielte das nur auf. Gibt es für den Sender wirklich nur ein stehendes Bild, geht es mit einer anderen Fassung weiter, wenn eine da ist.
+     */
+    private fun awaitSender(): Boolean {
+        val url = originalUrl()
+        val check = de.ayutv.player.dna.engine.SenderCheck
+        val waits = check.waiting(url)
+        // Bis dahin kann die App nur warten: Ein anderes Gerät schaut mit demselben Zugang, oder der Anbieter zählt eine alte Verbindung noch mit.
+        if (waits && !everReady && check.busyMs(url) > BUSY_NOTE_MS) {
+            val text = "Dein Anbieter meldet deinen Zugang noch als belegt. Der Sender startet von selbst, sobald er frei ist."
+            if (busyNotice == null) presenceNote("Zugang laut Anbieter belegt")
+            busyNotice = text
+            message = text
+        } else if (busyNotice != null) {
+            if (message == busyNotice) message = null
+            busyNotice = null
+        }
+        if (!waits && !timeshifted && !castingRemote && check.stands(url) && hasAlternative()) tryNextVariant("schickt nur ein stehendes Bild")
+        return waits
+    }
+
     /**
      * Zeitversatz „erst beim Anhalten“: Die Aufzeichnung übernimmt die Verbindung zum Anbieter (die direkte schließt sofort,
      * die Aufzeichnung ruft kurz danach ab – weiterhin nur eine Verbindung), die Engine liest ab jetzt aus dem Speicher und
@@ -994,6 +1018,7 @@ class PlayerActivity : ComponentActivity() {
             val frozen = active && p.playbackState == Player.STATE_READY && p.currentPosition == lastPosition
             lastPosition = p.currentPosition
             stalledSeconds = if (waiting || frozen) stalledSeconds + 1 else 0
+            if (isLive && awaitSender()) stalledSeconds = 0
             // Bild steht, Ton läuft weiter (Decoder hängt): an den Decoder-Zählern erkennen.
             // Nur wenn die Zähler auf diesem Gerät überhaupt laufen (sonst nie eingreifen).
             val frames = if (p.videoFormat != null) p.renderedFrames else null
@@ -8390,6 +8415,8 @@ class PlayerActivity : ComponentActivity() {
         private const val DISPLAY_SWITCH_GRACE_MS = 6_000L
         const val SUBTITLE_TAG = "AyuSubtitles"
         private val STANDARD_FRAME_RATES = listOf(23.976f, 24f, 25f, 29.97f, 30f, 48f, 50f, 59.94f, 60f)
+        /** So lange ist der Zugang belegt, bis der Player es sagt. */
+        private const val BUSY_NOTE_MS = 12_000L
         private const val LIVE_STALL_SECONDS = 8
         /** LG, Umschalten im laufenden Mediaplayer: so lange darf er nach dem ersten neuen Stück brauchen, es abzuholen. */
         private const val SWITCH_FOLLOW_MS = 8_000L

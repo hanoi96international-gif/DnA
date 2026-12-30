@@ -4,6 +4,7 @@ import de.ayutv.data.net.textUpTo
 import android.os.SystemClock
 import de.ayutv.data.BufferProfile
 import de.ayutv.data.db.ChannelEntity
+import de.ayutv.player.dna.engine.SenderCheck
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -74,11 +75,12 @@ class LineCheck(private val http: OkHttpClient) {
             firstSegment(client, channel.url, userAgent) ?: channel.url
         } else channel.url
         val hlsKbps = if (url != channel.url) hls(channel.url, userAgent) else null
-        val started = SystemClock.elapsedRealtime()
-        runCatching {
+        // Ein Ersatzfilm des Anbieters braucht fast keine Daten: Gemessen gälte die Leitung als viel zu langsam.
+        runCatching { SenderCheck.persist(url, client, userAgent) {
+            val started = SystemClock.elapsedRealtime()
             client.newCall(Request.Builder().url(url).header("User-Agent", userAgent).build()).execute().use { response ->
                 if (!response.isSuccessful) return@withContext Result(channel.name, 0, 0, 0, 0, "HTTP ${response.code}")
-                val stream = response.body.byteStream()
+                val stream = SenderCheck.admit(url, response.body.byteStream(), part = hlsKbps != null)
                 val buffer = ByteArray(64 * 1024)
                 var firstByte = -1L
                 var bytes = 0L
@@ -103,7 +105,7 @@ class LineCheck(private val http: OkHttpClient) {
                 // Segmentgröße je Sekunde Laufzeit.
                 Result(channel.name, firstByte.coerceAtLeast(0), hlsKbps ?: (bytes * 8 / measuredMs).toInt(), stalls, longest)
             }
-        }.getOrElse { Result(channel.name, 0, 0, 0, 0, it.message ?: it.javaClass.simpleName) }
+        } }.getOrElse { Result(channel.name, 0, 0, 0, 0, it.message ?: it.javaClass.simpleName) }
     }
 
     /**

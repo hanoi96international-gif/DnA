@@ -185,7 +185,7 @@ class SettingsPagesTest {
             "Wiedergabe" to listOf("Technik"),
             "Untertitel & Übersetzung" to listOf("Aussehen der Untertitel", "Untertitel aus dem Internet", "Übersetzung"),
             "Bedienung" to listOf("Doppelte Sender", "TV-Guide", "Aussehen", "Kindersicherung"),
-            "Netz & Daten" to listOf("VPN-Tunnel & Verschlüsselung", "Proxy", "Prüfen & Testen"),
+            "Netz & Daten" to listOf("Schutzschild", "VPN-Tunnel & Verschlüsselung", "Proxy", "Prüfen & Testen"),
         )
         const val NAME = "Erste"
         const val OTHER = "Zweite"

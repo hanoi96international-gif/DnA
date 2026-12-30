@@ -356,5 +356,14 @@ fun UserData.numberOf(channel: Channel, fallback: Int): Int =
 val UserData.encryption: OnlyEncrypted get() = OnlyEncrypted.of(onlyEncrypted, encryptedThroughout)
 fun UserData.withEncryption(next: OnlyEncrypted): UserData = copy(onlyEncrypted = next != OnlyEncrypted.OFF, encryptedThroughout = next == OnlyEncrypted.THROUGHOUT)
 
+/** Was davon das Schutzschild betrifft. Videos laufen unter Windows immer über den Proxy, wenn einer an ist. */
+val UserData.shield: de.ayutv.data.net.Shield.Choice get() = de.ayutv.data.net.Shield.Choice(
+    encryption, secureDns, vpnGuard, wipeOnClose, proxy.mode != "OFF", proxy.mode == "ALL", proxyStreams = true, proxySubtitles = proxy.subtitles,
+)
+fun UserData.withShield(next: de.ayutv.data.net.Shield.Choice): UserData = withEncryption(next.encryption).copy(
+    secureDns = next.secureDns, vpnGuard = next.vpnGuard, wipeOnClose = next.wipe,
+    proxy = if (next.proxy && next.proxyAll) proxy.copy(mode = "ALL", scope = "ALL", subtitles = next.proxySubtitles) else proxy,
+)
+
 /** Die gewählte Quelle des TV-Guides. */
 val UserData.guideFrom: GuideSource get() = guideSource ?: if (publicEpg) GuideSource.PROVIDER_FIRST else GuideSource.PROVIDER

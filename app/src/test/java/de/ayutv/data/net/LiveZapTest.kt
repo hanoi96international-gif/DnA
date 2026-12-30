@@ -32,7 +32,8 @@ class LiveZapTest {
                 (0x21 or ((pts shr 29) and 0x0e).toInt()).toByte(), (pts shr 22).toByte(), (((pts shr 14) and 0xfe) or 1).toByte(),
                 (pts shr 7).toByte(), (((pts shl 1) and 0xfe) or 1).toByte(), 0, 0, 0, 1, 0x65)
             packet(0x100, true, cc++, if (i % gop == 0) byteArrayOf(0x40) else null, pes)
-            packet(0x100, false, cc++, null, ByteArray(100) { marker.toByte() })
+            // So viel wie in einem echten Sender: Fast leere Bilder hielte die App für einen Ersatzfilm (SenderCheck).
+            repeat(4) { packet(0x100, false, cc++, null, ByteArray(184) { marker.toByte() }) }
         }
         return out.toByteArray()
     }

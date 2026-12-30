@@ -67,7 +67,7 @@ class EmbeddedPrep(private val context: Context, private val container: AppConta
             // Neuer Film (nicht weiterlesen): zählt gegen die Grenze je Nacht.
             if (resumeUs == 0L && !takeRead()) return Outcome.LIMIT
             val settings = container.settings.current()
-            val reader = EmbeddedReader(container.http, settings.userAgent)
+            val reader = EmbeddedReader(de.ayutv.data.net.ProviderTls.aside(container.http), settings.userAgent)
             val result = attempt {
                 withContext(Dispatchers.IO) {
                     reader.read(

@@ -133,7 +133,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
             SourceKind.LIVE_TS -> readLiveTs(gen)
             SourceKind.TS_FILE -> synchronized(lock) { readTsFile(gen, startUs) }
             SourceKind.CONTAINER -> synchronized(lock) { readContainer(gen, startUs, first) }
-            SourceKind.HLS -> synchronized(lock) { readHls(gen, startUs) }
+            SourceKind.HLS -> synchronized(lock) { while (!readHls(gen, startUs)) Unit }
         }
     }
 
@@ -244,9 +244,18 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                     }
                     throw IOException("HTTP $code")
                 }
+                val network = NetRate.isNetwork(response.request.url.host)
+                val stream = response.body.byteStream()
+                val sender = try {
+                    // Aus der eigenen Aufzeichnung kommt nur noch Geprüftes.
+                    if (network) SenderCheck.admit(target, stream) else stream
+                } catch (e: Throwable) {
+                    current.cancel()
+                    response.close()
+                    throw e
+                }
                 // Eigener Netz-Thread liest die Verbindung ständig leer (4K: kein Stau beim Anbieter, keine Trennung). Nur er schließt sie auch.
-                val input = NetworkPrefetch(response.body.byteStream(), config.prefetchBytes, current::cancel,
-                    countRate = NetRate.isNetwork(response.request.url.host))
+                val input = NetworkPrefetch(sender, config.prefetchBytes, current::cancel, countRate = network)
                 attempt = 0
                 refusals = 0
                 connectedAt = (System.nanoTime() / 1_000_000)
@@ -264,10 +273,17 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 }
                 demuxer.flush()
                 if (!sink.alive(gen)) return
-                quickCloses = if ((System.nanoTime() / 1_000_000) - connectedAt < 10_000) quickCloses + 1 else 0
+                val lasted = (System.nanoTime() / 1_000_000) - connectedAt
+                if (network) SenderCheck.ended(target, lasted)
+                quickCloses = if (lasted < 10_000) quickCloses + 1 else 0
                 sink.onInfo("Anbieter hat die Verbindung beendet – verbinde neu …")
             } catch (e: InterruptedException) {
                 return
+            } catch (e: SenderCheck.Substitute) {
+                // Nur diese Verbindung taugt nichts, der Sender ist in Ordnung: ohne Meldung neu holen, bis er selbst kommt.
+                if (!sink.alive(gen)) return
+                try { Thread.sleep(SenderCheck.rejected(target, http, userAgent) { sink.alive(gen) }) } catch (_: InterruptedException) { return }
+                continue
             } catch (e: Exception) {
                 if (!sink.alive(gen)) return
                 attempt++
@@ -480,20 +496,21 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
         return (if (firstUs == Long.MIN_VALUE) 0 else firstUs) to lastUs
     }
 
-    private fun Session.readHls(gen: Int, startUs: Long) {
+    /** false = gleich noch einmal: Statt des Senders kam ein Ersatzfilm. */
+    private fun Session.readHls(gen: Int, startUs: Long): Boolean {
         try {
             val loader = hls?.takeIf { it.media != null } ?: HlsLoader(http, userAgent, { sink.alive(gen) }, config.maxVideoHeight, config.maxBandwidth, config.audioLanguage).also {
                 // Vor dem Laden bekannt machen: Nur so bricht [stop] auch die erste Anfrage ab.
                 hls = it
-                it.open(url ?: return)
+                it.open(url ?: return true)
             }
             loader.running = { !closed && sink.alive(gen) }
-            if (!sink.alive(gen)) return
+            if (!sink.alive(gen)) return true
             live = loader.live
             durationUs = if (loader.live) -1 else loader.media?.durationUs ?: -1
             seekable = !loader.live && durationUs > 0
             sink.onPrepared(durationUs, seekable, loader.live)
-            var segment = loader.firstSegment(startUs) ?: run { sink.onEnded(gen); return }
+            var segment = loader.firstSegment(startUs) ?: run { sink.onEnded(gen); return true }
             // Live: lückenlos, auch wenn die Uhr ohne Ankündigung springt. Filme: Stelle des Abschnitts in der Liste.
             val timeline = if (loader.live) liveTimeline(gen) else null
             fun deliver(sample: Sample) = if (timeline != null) timeline.accept(sample) else sink.onSample(rebase(sample), gen)
@@ -532,11 +549,13 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
             var fmp4Tracks = false
             while (sink.alive(gen)) {
                 sink.awaitRoom(gen, if (live) config.liveBufferUs else config.vodBufferUs)
-                if (!sink.alive(gen)) return
+                if (!sink.alive(gen)) return true
                 val data = try {
                     loader.load(segment)
+                } catch (e: SenderCheck.Substitute) {
+                    throw e
                 } catch (e: IOException) {
-                    if (!sink.alive(gen)) return
+                    if (!sink.alive(gen)) return true
                     failures++
                     // Live: Diesen Abschnitt gibt es nicht (mehr) – der nächste zählt. Früher hing der Sender 10 s daran und startete dann neu.
                     if (live && failures == 2 && GONE.any { it in e.message.orEmpty() }) {
@@ -582,12 +601,20 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 sink.onEnded(gen)
             }
         } catch (e: InterruptedException) {
-            return
+            return true
+        } catch (e: SenderCheck.Substitute) {
+            val target = url
+            if (!sink.alive(gen) || target == null) return true
+            // Diese Liste gehört zum Ersatzfilm: Die nächste ist vielleicht die des Senders.
+            hls = null
+            try { Thread.sleep(SenderCheck.rejected(target, http, userAgent) { sink.alive(gen) }) } catch (_: InterruptedException) { return true }
+            return !sink.alive(gen)
         } catch (e: Exception) {
-            if (!sink.alive(gen)) return
+            if (!sink.alive(gen)) return true
             DnaLog.i(TAG, "HLS: ${e.message}")
             sink.onError("HLS nicht abspielbar (${e.message})", fatal = true)
         }
+        return true
     }
 
     companion object {

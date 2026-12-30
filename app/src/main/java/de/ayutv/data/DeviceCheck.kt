@@ -92,7 +92,7 @@ object DeviceCheck {
         val channel = container.db.history().recentLiveKeys(1).firstOrNull()?.let { container.db.channels().byKey(it) }
             ?: container.db.favorites().keys().firstOrNull()?.let { container.db.channels().byKey(it) }
             ?: return "Leitung: kein Sender zum Messen (erst einen Sender schauen)"
-        return runCatching { "Leitung: " + de.ayutv.data.repo.LineCheck(container.http).run(channel, channel.userAgent ?: settings.userAgent, seconds = 6).summary }
+        return runCatching { "Leitung: " + de.ayutv.data.repo.LineCheck(de.ayutv.data.net.ProviderTls.aside(container.http)).run(channel, channel.userAgent ?: settings.userAgent, seconds = 6).summary }
             .getOrElse { "Leitung: ${it.message}" }
     }
 }

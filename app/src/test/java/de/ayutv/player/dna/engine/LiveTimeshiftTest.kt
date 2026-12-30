@@ -13,6 +13,9 @@ import kotlin.concurrent.thread
 
 /** Aufzeichnung des laufenden Senders gegen einen echten Server – alle Zeiten auf ein Zehntel verkürzt. */
 class LiveTimeshiftTest {
+    /** Jeder Test zeigt denselben Sender unter einer anderen Adresse. */
+    @org.junit.Before fun fresh() = SenderCheck.forget()
+
     /** Nimmt Verbindungen an; [serve] schreibt auf die Verbindung (Nummer ab 1), danach bleibt sie offen und still. */
     private class Provider(private val serve: (Int, Socket) -> Unit) : AutoCloseable {
         val connections = CopyOnWriteArrayList<Socket>()
@@ -37,7 +40,18 @@ class LiveTimeshiftTest {
     }
 
     private fun Socket.answer() = getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\n\r\n".toByteArray())
-    private fun Socket.section(packets: Int = 200) = getOutputStream().write(ByteArray(packets * 188) { if (it % 188 == 0) 0x47 else 0 })
+    /** Ein echter Sender: Was sich nicht bewegt, hielte die Aufzeichnung für einen Ersatzfilm ([SenderCheck]). */
+    private val stream = javaClass.getResourceAsStream("/dna/sender_sd.ts")!!.readBytes()
+    private val at = java.util.concurrent.ConcurrentHashMap<Socket, Int>()
+    private val opened = java.util.concurrent.atomic.AtomicInteger()
+    private fun Socket.section(packets: Int = 200) {
+        // Jede neue Verbindung steigt später ein.
+        val from = at[this] ?: (opened.getAndIncrement() * 230)
+        at[this] = from + packets
+        val out = ByteArray(packets * 188)
+        for (k in 0 until packets) System.arraycopy(stream, (from + k) % (stream.size / 188) * 188, out, k * 188, 188)
+        getOutputStream().write(out)
+    }
 
     private fun record(provider: Provider, ms: Long, reserveMs: Long): List<String> {
         val drops = CopyOnWriteArrayList<String>()
@@ -73,6 +87,19 @@ class LiveTimeshiftTest {
         Provider { number, socket ->
             socket.answer()
             socket.section()
+            if (number == 2) while (true) { Thread.sleep(100); socket.section(20) }
+        }.use { provider ->
+            assertEquals(listOf("Zeitüberschreitung (keine Daten)"), record(provider, 3_000, reserveMs = 1_200))
+            assertEquals(2, provider.connections.size)
+        }
+    }
+
+    /** Verstummt er, bevor genug zu sehen war, um den Sender zu erkennen: ebenso. */
+    @Test
+    fun silenceWhileCheckingIsNoticedToo() {
+        Provider { number, socket ->
+            socket.answer()
+            socket.section(20)
             if (number == 2) while (true) { Thread.sleep(100); socket.section(20) }
         }.use { provider ->
             assertEquals(listOf("Zeitüberschreitung (keine Daten)"), record(provider, 3_000, reserveMs = 1_200))

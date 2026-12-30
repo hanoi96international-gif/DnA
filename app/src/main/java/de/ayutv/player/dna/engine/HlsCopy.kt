@@ -112,6 +112,8 @@ class HlsCopy(
         while (true) {
             try {
                 return loader.load(segment) to loader.init(segment)
+            } catch (e: SenderCheck.Substitute) {
+                throw e
             } catch (e: IOException) {
                 if (!running()) throw e
                 failures++

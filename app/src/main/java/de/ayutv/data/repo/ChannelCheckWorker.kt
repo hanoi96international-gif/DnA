@@ -141,7 +141,12 @@ class ChannelCheck(private val context: Context, private val container: AppConta
             if (busy() || (weak && shown != null)) break
             val result = probe(channel, stopWhenWatching = true)
             // Mitten im Test wurde ein Sender gestartet: sofort aufgehört, nichts eintragen.
-            if (result.first < 0) break
+            if (result.first < 0 && busy()) break
+            if (result.first < 0) {
+                // Ersatzfilm statt des Senders: Die vorige Verbindung ist beim Anbieter noch nicht zu. Über den Sender sagt das nichts.
+                delay(3_000)
+                continue
+            }
             checked++
             val at = SystemClock.elapsedRealtime()
             if (result.first > 0) {
@@ -173,7 +178,7 @@ class ChannelCheck(private val context: Context, private val container: AppConta
         fun late() = SystemClock.elapsedRealtime() - started > PROBE_TIMEOUT_MS
         // Eigene Aufrufliste, damit sich genau dieser Test kappen lässt: Er steht meist in einem blockierenden Lesen, und ohne
         // Kappen hielt er die einzige Verbindung beim Anbieter bis zu 30 Sekunden fest – auch wenn schon ein Sender startete.
-        val http = container.http.newBuilder().dispatcher(okhttp3.Dispatcher()).build()
+        val http = de.ayutv.data.net.ProviderTls.aside(container.http).newBuilder().dispatcher(okhttp3.Dispatcher()).build()
         val stopped = java.util.concurrent.atomic.AtomicBoolean(false)
         val guard = launch(Dispatchers.Default) {
             try {
@@ -191,7 +196,7 @@ class ChannelCheck(private val context: Context, private val container: AppConta
         guard.cancel()
         val result = when {
             height > 0 -> height to SystemClock.elapsedRealtime() - started
-            stopWhenWatching && busy() -> -1 to 0L
+            height < 0 && !stopped.get() || stopWhenWatching && busy() -> -1 to 0L
             else -> 0 to 0L
         }
         // Dem Anbieter Zeit geben, die Verbindung zu schließen (sonst 403 „zu viele Verbindungen“ beim nächsten).

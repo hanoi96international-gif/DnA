@@ -44,6 +44,7 @@ import de.ayutv.desktop.data.Choice
 import de.ayutv.desktop.data.Network
 import de.ayutv.desktop.data.Playlist
 import de.ayutv.desktop.data.UserData
+import de.ayutv.desktop.data.encryption
 import de.ayutv.desktop.data.config
 import de.ayutv.ui.components.Sections
 import de.ayutv.ui.components.section
@@ -59,6 +60,8 @@ internal class SettingsContext(
     val first: FocusRequester,
     private val dialog: MutableState<(@Composable () -> Unit)?>,
     val state: SettingsState,
+    /** Wie die Sender jeder Playlist ankommen, für das Schutzschild. */
+    val ways: List<de.ayutv.data.net.Shield.Way>,
 ) {
     fun update(transform: (UserData) -> UserData) = app.store.updateUser(transform)
     fun show(content: @Composable () -> Unit) { dialog.value = content }
@@ -102,6 +105,16 @@ fun SettingsScreen(app: AppState) {
         app.settingsPage = target
     }
     CheckProxyAfterEdit(user, state)
+    // Nur nachgesehen, was schon bekannt ist. Geprüft wird in den Zeilen „Verbindung zu …“, das Ergebnis steht dann auch hier.
+    var ways by remember { mutableStateOf(emptyList<de.ayutv.data.net.Shield.Way>()) }
+    LaunchedEffect(page, playlists, user.proxy, user.encryption) {
+        while (page == SettingsPage.DATA) {
+            ways = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                playlists.map { de.ayutv.data.net.Shield.way(it.name, it.url, app.encryptionSource.streams(it.id)) }
+            }
+            delay(5_000)
+        }
+    }
 
     if (state.pickingLanguage) {
         LanguageList(app, user.subtitleLanguage, onClose = { state.pickingLanguage = false; drill.close() }) { code ->
@@ -127,7 +140,7 @@ fun SettingsScreen(app: AppState) {
             val list = rememberLazyListState(app.settingsStart)
             val sections = remember(list) { Sections(list, { app.settingsGroup }) { app.settingsGroup = it } }
             val first = remember { FocusRequester() }
-            val context = SettingsContext(app, user, playlists, sections, first, dialog, state)
+            val context = SettingsContext(app, user, playlists, sections, first, dialog, state, ways)
             LazyColumn(
                 state = list,
                 modifier = Modifier.weight(1f).fillMaxHeight().drillContent(app, drill).keepVerticalFocus()

@@ -1,6 +1,7 @@
 package de.ayutv.data.net
 
 import de.ayutv.player.dna.engine.HlsCopy
+import de.ayutv.player.dna.engine.SenderCheck
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedInputStream
@@ -363,34 +364,10 @@ class DlnaRelay(
 
         private fun pump() {
             try {
-                val c = http.newCall(request(source))
-                call = c
-                if (stopped) return
-                c.execute().use { response ->
-                    if (!response.isSuccessful) {
-                        failed = "Anbieter antwortet mit ${response.code}"
-                        lastError = failed
-                        return
-                    }
-                    val input = response.body.byteStream()
-                    val chunk = ByteArray(64 * 1024)
-                    while (!stopped && !closed) {
-                        if (readers.get() == 0 && System.currentTimeMillis() - idleSince > IDLE_MS) break
-                        val n = input.read(chunk)
-                        if (n < 0) break
-                        synchronized(lock) {
-                            var off = 0
-                            while (off < n) {
-                                val at = ((written + off) % RING_BYTES).toInt()
-                                val len = minOf(n - off, RING_BYTES - at)
-                                System.arraycopy(chunk, off, ring, at, len)
-                                off += len
-                            }
-                            written += n
-                            fetched.addAndGet(n.toLong())
-                            lock.notifyAll()
-                        }
-                    }
+                while (!stopped && !closed && !feed()) {
+                    // Solange nur ein Ersatzfilm kommt, wartet der Fernseher: Er soll den Sender zeigen und nichts anderes.
+                    call?.cancel()
+                    Thread.sleep(SenderCheck.rejected(source, http, userAgent) { !stopped && !closed })
                 }
             } catch (e: Throwable) {
                 // Auch Errors: Wird die Verbindung beim Lesen von außen getrennt, wirft Okio auf Android AssertionError.
@@ -402,6 +379,40 @@ class DlnaRelay(
                 ended = true
                 synchronized(lock) { lock.notifyAll() }
             }
+        }
+
+        /** Eine Verbindung bis zu ihrem Ende. false = gleich eine neue: Statt des Senders kam ein Ersatzfilm. */
+        private fun feed(): Boolean {
+            val c = http.newCall(request(source))
+            call = c
+            if (stopped) return true
+            c.execute().use { response ->
+                if (!response.isSuccessful) {
+                    failed = "Anbieter antwortet mit ${response.code}"
+                    lastError = failed
+                    return true
+                }
+                val input = try { SenderCheck.admit(source, response.body.byteStream()) } catch (_: SenderCheck.Substitute) { return false }
+                val chunk = ByteArray(64 * 1024)
+                while (!stopped && !closed) {
+                    if (readers.get() == 0 && System.currentTimeMillis() - idleSince > IDLE_MS) break
+                    val n = input.read(chunk)
+                    if (n < 0) break
+                    synchronized(lock) {
+                        var off = 0
+                        while (off < n) {
+                            val at = ((written + off) % RING_BYTES).toInt()
+                            val len = minOf(n - off, RING_BYTES - at)
+                            System.arraycopy(chunk, off, ring, at, len)
+                            off += len
+                        }
+                        written += n
+                        fetched.addAndGet(n.toLong())
+                        lock.notifyAll()
+                    }
+                }
+            }
+            return true
         }
 
         /** Für einen Abruf: Strom ab kurz vor dem neuesten Stand an [out] geben, bis der Fernseher abbricht. */
@@ -472,6 +483,8 @@ class DlnaRelay(
         var headerSent = false
         var first = true
         var missed = 0
+        /** Es ist der Sender, kein Ersatzfilm ([SenderCheck]). */
+        var proven = false
         while (!closed) {
             val text = fetchText(playlist) ?: run {
                 lastError = lastError ?: "Wiedergabeliste nicht erreichbar"
@@ -502,11 +515,21 @@ class DlnaRelay(
             // Beim Einstieg nur die letzten drei Segmente (Live-Kante), sonst liefe der Fernseher weit hinterher.
             val fresh = parsed.segments.filter { it !in sent }.let { if (first && parsed.live) it.takeLast(3) else it }
             first = false
+            var substitute = false
             for (segment in fresh) {
                 if (closed) return
-                relaySegment(segment, out)
+                substitute = !relaySegment(segment, out, check = parsed.live && !proven) { proven = true }
+                if (substitute) break
                 sent += segment
                 if (sent.size > 200) sent.remove(sent.first())
+            }
+            if (substitute) {
+                // Diese Liste gehört zum Ersatzfilm: Die nächste ist vielleicht die des Senders.
+                Thread.sleep(SenderCheck.rejected(source, http, userAgent) { !closed })
+                playlist = source
+                sent.clear()
+                first = true
+                continue
             }
             out.flush()
             if (!parsed.live) return
@@ -541,6 +564,9 @@ class DlnaRelay(
                     if (!writing) parts.close()
                 }
                 if (parts.finished) return
+            } catch (e: SenderCheck.Substitute) {
+                if (closed) throw e
+                Thread.sleep(SenderCheck.rejected(source, http, userAgent) { !closed })
             } catch (e: java.io.IOException) {
                 // Der Fernseher ist weg, oder die Übertragung ist beendet.
                 if (writing || closed) throw e
@@ -552,16 +578,19 @@ class DlnaRelay(
         }
     }
 
-    /** Ein Stück an den Fernseher. Fällt es beim Anbieter aus, geht es mit dem nächsten weiter; bricht der Fernseher ab, endet alles. */
-    private fun relaySegment(segment: String, out: OutputStream) {
+    /**
+     * Ein Stück an den Fernseher. Fällt es beim Anbieter aus, geht es mit dem nächsten weiter; bricht der Fernseher ab, endet alles. Mit [check] nur,
+     * wenn es zum Sender gehört, sonst false.
+     */
+    private fun relaySegment(segment: String, out: OutputStream, check: Boolean, proven: () -> Unit): Boolean {
         var writing = false
         try {
             fetch(http.newCall(request(segment))) { response ->
                 if (!response.isSuccessful) {
                     lastError = "Anbieter antwortet mit ${response.code}"
-                    return
+                    return true
                 }
-                val input = response.body.byteStream()
+                val input = response.body.byteStream().let { if (check) SenderCheck.admit(source, it, part = true, onSender = proven) else it }
                 val buffer = ByteArray(64 * 1024)
                 while (!closed) {
                     val n = input.read(buffer)
@@ -572,10 +601,13 @@ class DlnaRelay(
                     bytes.addAndGet(n.toLong())
                 }
             }
+        } catch (_: SenderCheck.Substitute) {
+            return false
         } catch (e: java.io.IOException) {
             if (writing || closed) throw e
             lastError = "Stück nicht geladen (${e.javaClass.simpleName})"
         }
+        return true
     }
 
     private fun fetchText(url: String): String? = runCatching {
@@ -876,6 +908,8 @@ class DlnaRelay(
     private fun feedLoop() {
         var generation = -1
         var mediaUrl: String? = null
+        /** Es ist der Sender, kein Ersatzfilm ([SenderCheck]). */
+        var proven = false
         val seen = LinkedHashSet<String>()
         var lastList = 0L
         var listInterval = 1_000L
@@ -883,6 +917,7 @@ class DlnaRelay(
             if (generation != switchGeneration) {
                 generation = switchGeneration
                 mediaUrl = null
+                proven = false
                 seen.clear()
                 lastList = 0L
                 synchronized(window) { nextPublish = 0L }
@@ -931,7 +966,7 @@ class DlnaRelay(
                         if (closed || generation != switchGeneration) break
                         // Schon beim Laden in Teile (je etwa 1 s): Beim Start geht jeder gleich raus, sobald er da ist –
                         // der Fernseher bekommt nach dem Umschalten so nach gut einer Sekunde Bild das erste.
-                        val whole = downloadParts(segment.second, segment.first, generation) { part ->
+                        val whole = try { downloadParts(segment.second, segment.first, generation, check = { proven = true }.takeIf { !proven }) { part ->
                             synchronized(window) {
                                 if (generation != switchGeneration) return@synchronized
                                 val discontinuity = pendingDiscontinuity || part.jump
@@ -939,6 +974,13 @@ class DlnaRelay(
                                 if (starting && index == 0) publish(part, discontinuity) else backlog.addLast(part to discontinuity)
                                 (window as Object).notifyAll()
                             }
+                        } } catch (_: SenderCheck.Substitute) {
+                            // Diese Liste gehört zum Ersatzfilm: Die nächste ist vielleicht die des Senders.
+                            awaitSender(generation)
+                            mediaUrl = null
+                            seen.clear()
+                            lastList = 0L
+                            break
                         }
                         // Es fehlt ein Stück: Der Fernseher muss wissen, dass die Zeit hier nicht nahtlos weiterläuft.
                         if (!whole) synchronized(window) { if (generation == switchGeneration) pendingDiscontinuity = true }
@@ -973,7 +1015,7 @@ class DlnaRelay(
                     }
                     lastError = null
                     val splitter = TsSplitter.Progressive(TsSplitter.TARGET_SECONDS)
-                    val input = r.body.byteStream()
+                    val input = SenderCheck.admit(source, r.body.byteStream())
                     val buffer = ByteArray(64 * 1024)
                     while (!closed && generation == switchGeneration) {
                         val n = input.read(buffer)
@@ -1001,6 +1043,10 @@ class DlnaRelay(
                     true
                 }
             }.getOrElse {
+                if (it is SenderCheck.Substitute) {
+                    awaitSender(generation)
+                    continue
+                }
                 if (generation == switchGeneration && !closed) lastError = "Strom abgebrochen (${it.javaClass.simpleName})"
                 false
             }
@@ -1014,6 +1060,19 @@ class DlnaRelay(
                 runCatching { Thread.sleep(150) }
             }
         }
+    }
+
+    /** Statt des Senders kam ein Ersatzfilm: warten, bis sich eine neue Verbindung lohnt. Was noch vorrätig ist, spielt der Fernseher so lange weiter. */
+    private fun awaitSender(generation: Int) {
+        fun wanted() = !closed && generation == switchGeneration
+        fun pause(ms: Long) {
+            val until = System.currentTimeMillis() + ms
+            while (wanted() && System.currentTimeMillis() < until) {
+                publishDue()
+                Thread.sleep(150)
+            }
+        }
+        pause(SenderCheck.rejected(source, http, userAgent, ::pause, ::wanted))
     }
 
     /** Wann der nächste zurückgehaltene Teil frei wird (unter [window]). */
@@ -1054,9 +1113,10 @@ class DlnaRelay(
 
     /**
      * Stück laden und schon dabei in Teile zerlegen ([TsSplitter.Progressive]); jeden fertigen Teil an [onPart]. Wird
-     * umgeschaltet ([generation] veraltet), bricht der Abruf sofort ab, statt das alte Stück zu Ende zu laden.
+     * umgeschaltet ([generation] veraltet), bricht der Abruf sofort ab, statt das alte Stück zu Ende zu laden. [check]: Noch ist offen, ob das der Sender
+     * ist; wird gerufen, sobald es feststeht.
      */
-    private fun downloadParts(url: String, seconds: Double, generation: Int, onPart: (TsSplitter.Part) -> Unit): Boolean = runCatching {
+    private fun downloadParts(url: String, seconds: Double, generation: Int, check: (() -> Unit)?, onPart: (TsSplitter.Part) -> Unit): Boolean = runCatching {
         val call = http.newCall(request(url))
         feedCall = call
         if (generation != switchGeneration) {
@@ -1069,7 +1129,7 @@ class DlnaRelay(
                 return@fetch false
             }
             val splitter = TsSplitter.Progressive(seconds)
-            val input = r.body.byteStream()
+            val input = r.body.byteStream().let { if (check != null) SenderCheck.admit(source, it, part = true, onSender = check) else it }
             val buffer = ByteArray(64 * 1024)
             while (true) {
                 if (closed || generation != switchGeneration) return@fetch false
@@ -1085,6 +1145,7 @@ class DlnaRelay(
             true
         }
     }.getOrElse {
+        if (it is SenderCheck.Substitute) throw it
         if (generation == switchGeneration && !closed) lastError = "Stück nicht geladen (${it.javaClass.simpleName})"
         false
     }.also { if (feedCall != null && generation == switchGeneration) feedCall = null }

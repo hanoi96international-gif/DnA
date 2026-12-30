@@ -205,6 +205,47 @@ object ProviderTls : Interceptor {
     private val searching = java.util.concurrent.locks.ReentrantLock()
     /** Der Nutzer lässt gerade selbst prüfen: Die Suche nebenbei macht Platz. */
     private val asking = java.util.concurrent.atomic.AtomicInteger()
+    /** Die Suche, die gerade läuft, ohne dass ein Zuschauer darauf wartet, und die Server, um die es ihr geht. */
+    @Volatile private var running: Running? = null
+    private class Running(val hosts: Set<String>) { @Volatile var viewer = false; @Volatile var finder: EncryptedVideo? = null }
+
+    /**
+     * Jemand schaut etwas von [host] an: Dann gehört die Verbindung ihm, und die Suche hört auf, noch bevor seine Anfrage hinausgeht. Bis 0.80.5
+     * lief „sucht einen verschlüsselten Weg …“ aus den Einstellungen dabei weiter. Erlaubt der Anbieter nur eine Verbindung, schickt er dann statt
+     * des Senders einen schwarzen Ersatzfilm (Foto und Kurzbericht 30.12.: drei Sender in 30 s).
+     */
+    private fun makeRoom(host: String) {
+        val name = host.lowercase()
+        watched[name] = now()
+        running?.takeIf { name in it.hosts }?.let { it.viewer = true; it.finder?.stop() }
+        val open = synchronized(asides) { asides.filter { it.first == name }.also(asides::removeAll) }
+        open.forEach { it.second.cancel() }
+    }
+
+    /** Anbieter → wann zuletzt jemand etwas von ihm anzuschauen begann. */
+    private val watched = ConcurrentHashMap<String, Long>()
+    /** Was gerade nebenbei läuft ([aside]). */
+    private val asides = ArrayDeque<Pair<String, okhttp3.Call>>()
+    private object Aside
+
+    /**
+     * Für alles, was die App nebenbei von einem Sender oder Film holt: Vorschau, Sender-Check, Messungen, Untertitel im Voraus. Schaut jemand etwas vom
+     * selben Anbieter an, wird es getrennt, noch bevor die Anfrage des Zuschauers hinausgeht, und so bald auch nicht wieder verbunden. Vorher endete
+     * es irgendwann danach von selbst, und so lange war die einzige erlaubte Verbindung belegt.
+     */
+    fun aside(http: OkHttpClient): OkHttpClient = http.newBuilder().apply {
+        interceptors().add(0) { chain -> chain.proceed(chain.request().newBuilder().tag(Aside::class.java, Aside).build()) }
+    }.build()
+
+    private fun giveWay(host: String, call: okhttp3.Call) {
+        val name = host.lowercase()
+        // Erst eintragen, dann nachsehen: Beginnt jemand genau jetzt, trennt entweder er oder sie hält selbst an.
+        synchronized(asides) {
+            asides += name to call
+            while (asides.size > MAX_ASIDES) asides.removeFirst()
+        }
+        if (watched[name]?.let { now() - it in 0 until ASIDE_PAUSE } == true) throw IOException("Die Verbindung gehört gerade dem Zuschauer")
+    }
 
     /** Wie die letzten Sender und Filme ankamen: Adresse → ganz verschlüsselt? Nur im Speicher ([arrival]). */
     private val arrivals = Recent<Boolean>()
@@ -262,6 +303,10 @@ object ProviderTls : Interceptor {
         for ((key, value) in runCatching { memory.all() }.getOrDefault(emptyMap())) {
             if (key.endsWith(" ${OpenStretch.KEY}")) {
                 OpenStretch.restore(key.substringBefore(' '), value)
+                continue
+            }
+            if (key == de.ayutv.player.dna.engine.SenderCheck.KEY) {
+                de.ayutv.player.dna.engine.SenderCheck.restore(value)
                 continue
             }
             val parts = value.split(' ')
@@ -352,21 +397,30 @@ object ProviderTls : Interceptor {
     /**
      * Wie [check], aber alles neu und gründlich: Was vorher herauskam, zählt nicht mehr, und gefragt wird mit Geduld und auch an seltenen Ports.
      * Kommen die Videos von einem Server ohne HTTPS, sucht die App an [channels] (Adressen von Sendern und Filmen, die laufen sollten, die
-     * wichtigsten zuerst) nach einem anderen Weg; [agent]: Kennung des Players.
+     * wichtigsten zuerst) nach einem anderen Weg; [agent]: Kennung des Players. [stopped]: Niemand wartet mehr darauf. Dann, oder sobald jemand
+     * etwas von diesem Anbieter anschaut, hört sie sofort auf, und es bleibt, wie es vorher war.
      */
-    fun recheck(url: String, streams: Collection<String> = emptyList(), channels: Collection<String> = emptyList(), agent: String? = null): Status {
+    fun recheck(
+        url: String, streams: Collection<String> = emptyList(), channels: Collection<String> = emptyList(), agent: String? = null, stopped: () -> Boolean = { false },
+    ): Status {
         asking.incrementAndGet()
         searching.lock()
+        val mine = Running(hosts(url, streams)).also { running = it }
         try {
-            return recheckNow(url, streams, channels, agent)
+            return recheckNow(url, streams, channels, agent) { mine.viewer || stopped() }
         } finally {
+            running = null
             searching.unlock()
             asking.decrementAndGet()
         }
     }
 
-    private fun recheckNow(url: String, streams: Collection<String>, channels: Collection<String>, agent: String?): Status {
+    private fun hosts(url: String, streams: Collection<String>): Set<String> = (listOf(url) + streams).mapNotNull { parse(it)?.host?.lowercase() }.toSet()
+
+    private fun recheckNow(url: String, streams: Collection<String>, channels: Collection<String>, agent: String?, stopped: () -> Boolean): Status {
         val servers = servers(url, streams)
+        val old = Verdicts()
+        val line = way
         // Von welchem Server die Videos zuletzt lesbar kamen, bleibt bekannt: Auch der wird neu gefragt.
         val ends = (listOf(url) + streams).mapNotNull(::parse).map { "${keyOf(it)} $MEDIA" }.distinct()
             .mapNotNull { use -> proven[use]?.takeIf { it.plainEnd != null }?.let { use to it } }.take(MAX_SERVERS)
@@ -376,15 +430,32 @@ object ProviderTls : Interceptor {
             memory?.put(use, proof.toString())
             proof.plainEnd?.let { nearTo(it, use.substringBefore(' ')) }
         }
-        for (key in (servers + ends.mapNotNull { it.second.plainEnd?.ifEmpty { null } }).distinct()) probe(key, again = true, thorough = true)
+        for (key in (servers + ends.mapNotNull { it.second.plainEnd?.ifEmpty { null } }).distinct()) if (!stopped()) probe(key, again = true, thorough = true)
         val before = ends.toMap()
-        val line = way
         for (use in uses(url, streams)) {
-            search(use, before[use], channels, agent)
+            if (stopped() || !search(use, before[use], channels, agent, stopped)) {
+                if (line == way) old.restore()
+                break
+            }
             // Kam dabei nichts heraus, bleibt es, wie es war.
             if (surveys[use.substringBefore(' ')] == null && line == way) before[use]?.let { prove(use, it) }
         }
         return status(url, streams)
+    }
+
+    /** Was bisher bekannt war: Bricht das neue Prüfen ab, gilt es weiter, soweit sich nichts Neues zeigte. */
+    private class Verdicts {
+        private val refused = HashMap(ProviderTls.refused)
+        private val proven = HashMap(ProviderTls.proven)
+        private val searched = HashMap(ProviderTls.searched)
+        private val surveys = HashMap(ProviderTls.surveys)
+
+        fun restore() {
+            for ((key, no) in refused) if (!found.containsKey(key) && !ProviderTls.proven.containsKey(key) && ProviderTls.refused.putIfAbsent(key, no) == null) memory?.put(key, no.toString())
+            for ((use, proof) in proven) if (!ProviderTls.refused.containsKey(use) && ProviderTls.proven.putIfAbsent(use, proof) == null) memory?.put(use, proof.toString())
+            for ((end, tried) in searched) if (ProviderTls.searched.putIfAbsent(end, tried) == null) memory?.put("$end $SEARCHED", tried.toString())
+            for ((key, survey) in surveys) if (ProviderTls.surveys.putIfAbsent(key, survey) == null) memory?.put("$key $SURVEY", survey.toString())
+        }
     }
 
     /** Server, von denen Videos dieses Anbieters ohne HTTPS kommen („name:port“), die häufigsten zuerst. Für [OpenStretch]. */
@@ -429,13 +500,17 @@ object ProviderTls : Interceptor {
     ): Boolean {
         // Die Suche nebenbei macht einem Zuschauer, der wartet, gleich Platz.
         if (!searching.tryLock(2, TimeUnit.SECONDS)) return false
+        // Wartet ein Zuschauer, sagt er selbst Bescheid, wenn er wegschaltet.
+        val mine = if (waiting) null else Running(hosts(url, streams))
+        running = mine
         try {
             for (use in uses(url, streams)) {
                 val proof = proven[use]?.takeIf { worth(it.plainEnd, waiting) } ?: continue
-                if (!search(use, proof, channels, agent) { stopped() || asking.get() > 0 }) return false
+                if (!search(use, proof, channels, agent) { mine?.viewer == true || stopped() || asking.get() > 0 }) return false
             }
             return true
         } finally {
+            running = null
             searching.unlock()
         }
     }
@@ -469,6 +544,7 @@ object ProviderTls : Interceptor {
             return true
         }
         val finder = EncryptedVideo(http, agent, pauseMs, ::encrypted)
+        running?.let { it.finder = finder; if (it.viewer) finder.stop() }
         val done = java.util.concurrent.atomic.AtomicBoolean()
         if (stopped != null) thread(isDaemon = true, name = "https-suche-halt") {
             while (!done.get()) if (runCatching(stopped).getOrDefault(true)) { finder.stop(); break } else Thread.sleep(100)
@@ -604,6 +680,8 @@ object ProviderTls : Interceptor {
         for (key in asHls) memory?.put("$key $HLS", null)
         found.clear(); hints.clear(); near.clear(); detours.clear(); asHls.clear(); notAsHls.clear(); arrivals.clear(); parents.clear(); ends.clear(); sentTo.clear()
         OpenStretch.forget()
+        memory?.put(de.ayutv.player.dna.engine.SenderCheck.KEY, null)
+        de.ayutv.player.dna.engine.SenderCheck.forget()
         unconfirmed.clear()
         dropVerdicts()
     }
@@ -775,6 +853,10 @@ object ProviderTls : Interceptor {
         }
     }
 
+    /** Geht zu [url] auch ohne HTTPS nichts lesbar aus dem Haus (VPN oder verschlüsselter erster Proxy)? Dann läuft mit „An“ alles weiter. */
+    fun carried(url: String): Boolean =
+        pathEncrypted() || AppProxy.current.let { it.encrypted && it.streams } && parse(url)?.let { AppProxy.proxies(it.host) } == true
+
     /** Fand die letzte Suche bei diesem Anbieter keinen einzigen ganz verschlüsselten Sender? Dann hilft auch keine andere Fassung von dort. */
     fun hopeless(url: String): Boolean = keyOf(url)?.let(surveys::get)?.let { it.encrypted == 0 && now() - it.at in 0 until 3 * DAY } == true
 
@@ -838,6 +920,7 @@ object ProviderTls : Interceptor {
                 acquit()
                 throw last ?: e
             }
+            if (kind == MEDIA && !asIs) if (request.tag(Aside::class.java) == null) makeRoom(request.url.host) else giveWay(request.url.host, chain.call())
             val response = try {
                 chain.proceed(request.newBuilder().url(url).tag(Attempt::class.java, attempt).build())
             } catch (e: IOException) {
@@ -1471,4 +1554,7 @@ object ProviderTls : Interceptor {
     private const val FIRST_WAIT_MS = 1_500L
     /** Von so vielen Servern einer M3U-Playlist wird gefragt, ob sie HTTPS können. */
     private const val MAX_SERVERS = 5
+    private const val MAX_ASIDES = 16
+    /** So lange nach dem Beginn einer Wiedergabe holt sich nichts nebenbei die Verbindung zurück. */
+    private const val ASIDE_PAUSE = 20_000L
 }
