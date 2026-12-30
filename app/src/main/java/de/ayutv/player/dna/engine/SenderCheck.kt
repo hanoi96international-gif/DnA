@@ -38,20 +38,29 @@ object SenderCheck {
         /** Der Anbieter sagt, die erlaubten Verbindungen sind belegt; seit wann. */
         var busy = false
         var busySince = 0L
+        /** Der Anbieter sagt ausdrücklich, es ist noch eine Verbindung frei. */
+        var free = false
         /** Sein Bild steht wirklich: Es wurde nach [ATTEMPTS] Verbindungen gezeigt. */
         var still = false
         /** Womit die letzte Verbindung begann, und ob der Anbieter sie gleich wieder beendete. */
         var start = 0L
         var endedAtOnce = false
+        /** Er selbst beginnt mit diesem Bild, obwohl es wie ein Ersatzfilm aussah: So kam es auch bei freiem Zugang immer wieder. Gilt nur für ihn. */
+        var own: Long? = null
     }
 
     private const val MAX_STATES = 60
     private val states = object : LinkedHashMap<String, State>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, State>) = size > MAX_STATES
     }
-    /** Erstes Bild der letzten Verbindungen → welcher Sender, wann. Ein Sender läuft weiter und beginnt nie zweimal gleich, ein Ersatzfilm immer. */
-    private val starts = object : LinkedHashMap<Long, Pair<String, Long>>() {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Pair<String, Long>>) = size > MAX_STATES
+    /** Womit Verbindungen begannen: seit wann, und bei welchen Sendern. */
+    private class Start(val at: Long) { val channels = HashSet<String>() }
+    /**
+     * Anbieter und erstes Bild → [Start]. Beginnen mehrere Sender gleich, ist es ein Ersatzfilm. Dass ein einzelner immer gleich beginnt, beweist nichts:
+     * Mancher Anbieter startet seine Dauerschleifen („24/7“) mit jeder Verbindung von vorn.
+     */
+    private val starts = object : LinkedHashMap<String, Start>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Start>) = size > MAX_STATES
     }
     /** Erste Bilder bekannter Ersatzfilme, damit auch bewegte gleich auffallen. Bleiben gespeichert. */
     private val films = LinkedHashSet<Long>()
@@ -123,6 +132,8 @@ object SenderCheck {
         var pictures = 0; private set
         /** Das ist MPEG-TS, die Spuren sind bekannt. */
         var known = false; private set
+        /** Beginnt wie dieser Ersatzfilm. */
+        var film: Long? = null; private set
         private var firstUs = 0L
         private var lastUs = 0L
         private var keyUs = Long.MIN_VALUE
@@ -164,7 +175,8 @@ object SenderCheck {
             if (sample.timeUs < firstUs - JUMP_US || sample.timeUs > lastUs + JUMP_US) return sender()
             lastUs = maxOf(lastUs, sample.timeUs)
             if (sample.keyframe) {
-                if (keyUs == Long.MIN_VALUE && knownFilm(source, print(sample.data))) {
+                if (keyUs == Long.MIN_VALUE) print(sample.data).takeIf { knownFilm(source, it) }?.let {
+                    film = it
                     verdict = "bekannter Film"
                     return
                 }
@@ -190,32 +202,51 @@ object SenderCheck {
         val all = synchronized(lock) {
             val state = state(source)
             val now = clock()
-            val before = starts.getOrPut(print) { source to now }
-            // Derselbe Anfang noch einmal, obwohl der Vorlauf eines Senders längst vorbei wäre (denselben gibt es oft unter zwei Adressen), oder eben erst
-            // und gleich wieder zu Ende: ein fertiger Film.
-            val proof = now - before.second > (if (before.first == source) SAME_START_MS else OTHER_START_MS) || state.endedAtOnce && state.start == print
+            val start = starts.getOrPut(startKey(source, print)) { Start(now) }
+            start.channels += source.substringAfter("://").substringBefore('?').substringAfter('/').removePrefix("live/").removeSuffix(".ts").removeSuffix(".m3u8")
+            // Mehrere Sender beginnen gleich, obwohl der Vorlauf eines Senders längst vorbei wäre (denselben gibt es oft unter zwei Adressen). Oder er
+            // begann eben erst so und war gleich wieder zu Ende: ein fertiger Film.
+            val proof = start.channels.size >= FILM_CHANNELS && now - start.at > START_MS || state.endedAtOnce && state.start == print
             state.start = print
             state.endedAtOnce = false
+            if (state.own == print) return false
             if (print in films) return true
             if (!proof) return false
             films += print
             while (films.size > MAX_FILMS) films.remove(films.first())
-            films.joinToString(" ") { it.toString(16) }
+            text()
         }
         ProviderTls.keep(KEY, all)
         return true
     }
 
+    private fun startKey(source: String, print: Long) = "${source.substringAfter("://").substringBefore('/')} $print"
+
+    private fun text() = films.joinToString(" ") { it.toString(16) }
+
     /** Doch zeigen? Nur, wenn es oft genug versucht wurde und niemand anders die Verbindung belegt. */
-    private fun accept(source: String, look: Look): Boolean = synchronized(lock) {
-        val state = state(source)
-        if (look.pictures == 0) return@synchronized true
-        if (clock() - state.lastAt > EPISODE_MS) { state.times = 0; state.busy = false }
-        if (state.busy || state.times + 1 < (if (state.still) ATTEMPTS_STILL else ATTEMPTS)) return@synchronized false
-        state.still = true
-        state.times = 0
-        DnaLog.i(TAG, "Anbieter schickt auch nach mehreren Verbindungen nur ein stehendes Bild, der Zugang ist frei: Es wird gezeigt")
-        true
+    private fun accept(source: String, look: Look): Boolean {
+        val film = look.film
+        val all = synchronized(lock) {
+            val state = state(source)
+            if (look.pictures == 0) return true
+            if (clock() - state.lastAt > EPISODE_MS) { state.times = 0; state.busy = false; state.free = false }
+            val enough = if (film != null && state.free) ATTEMPTS_FREE else if (film == null && state.still) ATTEMPTS_STILL else ATTEMPTS
+            if (state.busy || state.times + 1 < enough) return false
+            state.times = 0
+            if (film == null) {
+                state.still = true
+                DnaLog.i(TAG, "Anbieter schickt auch nach mehreren Verbindungen nur ein stehendes Bild, der Zugang ist frei: Es wird gezeigt")
+                return true
+            }
+            state.own = film
+            DnaLog.i(TAG, "Der Sender beginnt auch nach mehreren Verbindungen wie ein Ersatzfilm, der Zugang ist nicht belegt: Er wird gezeigt")
+            // Bei anderen bleibt der Verdacht, wenn mehrere so beginnen.
+            if ((starts[startKey(source, film)]?.channels?.size ?: 0) >= FILM_CHANNELS || !films.remove(film)) return true
+            text()
+        }
+        ProviderTls.keep(KEY, all)
+        return true
     }
 
     /** Der Sender läuft: Beim nächsten Mal beginnt das Zählen von vorn. */
@@ -224,6 +255,7 @@ object SenderCheck {
             if (it.times > 0) DnaLog.i(TAG, "Anbieter: nach ${it.times} ${if (it.times == 1) "Ersatzfilm" else "Ersatzfilmen"} kommt der Sender")
             it.times = 0
             it.busy = false
+            it.free = false
             it.still = false
         }
         Unit
@@ -252,6 +284,7 @@ object SenderCheck {
                 val state = state(source)
                 if (busy == true && !state.busy) state.busySince = clock()
                 state.busy = busy == true
+                state.free = busy == false
                 state.lastAt = clock()
             }
             if (busy != true) return if (was) 0 else wait
@@ -331,6 +364,8 @@ object SenderCheck {
     /** Mit so vielen Verbindungen versucht es die App, dann zeigt sie, was kommt; [ATTEMPTS_STILL]: War das bei diesem Sender schon so, geht es schneller. */
     internal const val ATTEMPTS = 5
     private const val ATTEMPTS_STILL = 2
+    /** Er bewegt sich, beginnt aber wie ein Ersatzfilm, und der Anbieter sagt, der Zugang ist frei: So oft genügt dann. */
+    private const val ATTEMPTS_FREE = 3
     private val WAIT_MS = longArrayOf(700, 1_200, 2_000, 3_000, 4_000)
     /** So lange nach dem letzten Ersatzfilm gehört der nächste noch dazu. */
     private const val EPISODE_MS = 20_000L
@@ -340,7 +375,8 @@ object SenderCheck {
     private const val BUSY_ASK_MS = 1_500L
     private const val BUSY_MS = 10_000L
     private const val MAX_FILMS = 20
-    /** So lange kann ein laufender Sender gleich beginnen: der Vorlauf des Anbieters, bei demselben in Teilen (HLS) seine ganze Liste. */
-    private const val OTHER_START_MS = 20_000L
-    private const val SAME_START_MS = 120_000L
+    /** So viele Sender eines Anbieters beginnen mit demselben Bild: Dann ist es keiner von ihnen. Zwei können derselbe unter zwei Adressen sein. */
+    private const val FILM_CHANNELS = 3
+    /** So lange kann ein laufender Sender gleich beginnen: der Vorlauf des Anbieters. */
+    private const val START_MS = 20_000L
 }

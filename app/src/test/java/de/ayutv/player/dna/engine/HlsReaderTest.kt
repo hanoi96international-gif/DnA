@@ -2,9 +2,11 @@ package de.ayutv.player.dna.engine
 
 import com.sun.net.httpserver.HttpServer
 import okhttp3.OkHttpClient
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentHashMap
@@ -17,6 +19,17 @@ import kotlin.math.abs
 
 /** HLS lesen: Ton in eigenen Listen (TS, fMP4, reines AAC), jeder Abschnitt genau einmal, Live mit nachrückender Liste. */
 class HlsReaderTest {
+    private val clock = SenderCheck.clock
+
+    /**
+     * Zwischen zwei Tests vergeht für [SenderCheck] eine Minute, wie auf einem langsamen Rechner: Dasselbe Bild von einem anderen Server ist trotzdem kein
+     * Ersatzfilm. Was er sich gemerkt hat, bleibt deshalb absichtlich stehen.
+     */
+    @Before fun later() { minutes++; val add = minutes * 60_000L; SenderCheck.clock = { clock() + add } }
+    @After fun clean() { SenderCheck.clock = clock }
+
+    private companion object { var minutes = 0 }
+
     private fun file(path: String) = javaClass.getResourceAsStream("/dna/hls/$path")?.readBytes()
 
     private class Collect : DnaReader.Sink {

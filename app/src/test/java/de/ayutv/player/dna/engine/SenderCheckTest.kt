@@ -124,23 +124,80 @@ class SenderCheckTest {
         assertFalse(SenderCheck.stands(url))
     }
 
-    /** Ein Ersatzfilm, in dem sich etwas bewegt: Er beginnt bei jedem Sender gleich, das tut kein Sender. Einmal erkannt, bleibt er bekannt. */
+    /** Ein Ersatzfilm, in dem sich etwas bewegt: Mit ihm beginnt jeder Sender. Einmal erkannt, bleibt er bekannt. */
     @Test
     fun aMovingFilmIsKnownFromItsFirstPicture() {
         var now = 1_000_000L
         SenderCheck.clock = { now }
         assertTrue(admits("http://a.test/live/n/p/1.ts", sender))
-        // Derselbe Sender steht oft zweimal in der Liste: Kurz danach beginnt er dort mit demselben Bild.
+        // Derselbe Sender steht oft mehrmals in der Liste: Kurz danach beginnt er dort mit demselben Bild.
         now += 5_000
         assertTrue(admits("http://a.test/live/n/p/2.ts", sender))
+        assertTrue(admits("http://a.test/live/n/p/3.ts", sender))
         now += 20_000
-        assertFalse(admits("http://a.test/live/n/p/2.ts", sender))
+        assertFalse(admits("http://a.test/live/n/p/4.ts", sender))
         assertFalse(admits("http://a.test/live/n/p/1.ts", sender))
         // Oder er endet gleich wieder und kommt noch einmal.
         SenderCheck.forget()
         assertTrue(admits("http://a.test/live/n/p/3.ts", sender))
         SenderCheck.ended("http://a.test/live/n/p/3.ts", lastedMs = 900)
         assertFalse(admits("http://a.test/live/n/p/3.ts", sender))
+    }
+
+    /** Mancher Anbieter startet seine Dauerschleifen mit jeder Verbindung von vorn: Sie beginnen immer gleich und sind trotzdem der Sender. */
+    @Test
+    fun aLoopThatAlwaysStartsTheSameIsNoFilm() {
+        var now = 1_000_000L
+        SenderCheck.clock = { now }
+        repeat(6) {
+            // Auch unter einer zweiten Adresse und als HLS.
+            for (name in listOf("1.ts", "1.m3u8", "2.ts", "2.m3u8")) assertTrue("$it $name", admits("http://a.test/live/n/p/$name", sender))
+            now += 10 * 60_000L
+        }
+    }
+
+    /** Dasselbe Bild bei verschiedenen Anbietern: Sie übernehmen Sender voneinander. (So fiel ein Test durch, sobald der Rechner langsam war.) */
+    @Test
+    fun theSamePictureFromOtherProvidersIsNoFilm() {
+        var now = 1_000_000L
+        SenderCheck.clock = { now }
+        for (host in listOf("a.test", "b.test", "c.test:8080", "d.test")) {
+            assertTrue(host, admits("http://$host/live/n/p/1.ts", sender))
+            now += 60_000
+        }
+    }
+
+    /** Hält die App einen Sender zu Unrecht für einen Ersatzfilm, merkt sie es an seinem freien Zugang, zeigt ihn und irrt sich darin nicht noch einmal. */
+    @Test
+    fun aWronglySuspectedSenderIsShown() {
+        var now = 1_000_000L
+        SenderCheck.clock = { now }
+        for (n in 1..3) { admits("http://a.test/live/n/p/$n.ts", sender); now += 30_000 }
+        Panel(sender, black).use { panel ->
+            // So wartet der Leser: nach jedem Ersatzfilm [SenderCheck.rejected], das den Anbieter fragt.
+            var tries = 0
+            while (!admits(panel.url, sender)) {
+                tries++
+                SenderCheck.rejected(panel.url, client(), null, pause = {})
+            }
+            assertEquals(2, tries)
+            assertFalse("sein Bild steht nicht", SenderCheck.stands(panel.url))
+            now += 10 * 60_000L
+            assertTrue(admits(panel.url, sender))
+            // Die anderen Sender schützt das weiter: Für sie bleibt es ein Ersatzfilm.
+            assertFalse(admits("http://a.test/live/n/p/9.ts", sender))
+        }
+        // Der Verdacht kam von ihm allein (gleich nach dem Start getrennt): Dann ist er ganz vom Tisch.
+        SenderCheck.forget()
+        val alone = "http://a.test/live/n/p/5.ts"
+        assertTrue(admits(alone, sender))
+        SenderCheck.ended(alone, lastedMs = 900)
+        assertEquals(listOf(false, false, false, false, true), List(SenderCheck.ATTEMPTS) { admits(alone, sender) })
+        assertTrue(admits("http://a.test/live/n/p/6.ts", sender))
+        // Verrät der Anbieter nichts, dauert es länger, aber gezeigt wird er auch.
+        SenderCheck.forget()
+        for (n in 1..3) { admits("http://a.test/live/n/p/$n.ts", sender); now += 30_000 }
+        assertEquals(listOf(false, false, false, false, true, true), List(SenderCheck.ATTEMPTS + 1) { admits("http://a.test/live/n/p/7.ts", sender) })
     }
 
     private fun recorded(panel: Panel, ms: Long): ByteArray {
