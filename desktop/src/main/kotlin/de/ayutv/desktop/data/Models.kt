@@ -107,10 +107,16 @@ data class ProxySettings(
     /** Auch OpenSubtitles und DeepL über den Proxy (bei „Alle Verbindungen“). */
     val subtitles: Boolean = true,
     /** „Nur verschlüsselt“ mit VPN: Proxys, die nur offen übertragen, trotzdem benutzen (sonst ruhen sie). */
-    val evenOpen: Boolean = false,
+    val evenOpen: Boolean = true,
     /** „Gilt für“ (ALL oder SELECTED), auch solange der Proxy aus ist; leer = wie [mode], sonst alle Verbindungen. */
     val scope: String = "",
 ) {
+    /** Mit den Zugängen, die „Proxy testen“ fand. */
+    fun secured(found: de.ayutv.data.net.ProxyCheck.Result): ProxySettings = copy(
+        type = if (found.securePort(1) != null) "HTTPS" else type, port = found.securePort(1) ?: port,
+        type2 = if (found.securePort(2) != null) "HTTPS" else type2, port2 = found.securePort(2) ?: port2,
+    )
+
     /** Nächste Wahl wie auf dem Fire TV: Aus → Nur Proxy 1 → Nur Proxy 2 → Proxy 1 + Proxy 2 → Aus. */
     fun nextChoice(): ProxySettings = when {
         mode == "OFF" -> copy(mode = scope.ifEmpty { "ALL" }, route = "FIRST")

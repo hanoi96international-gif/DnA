@@ -1302,13 +1302,28 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                 result?.summary() ?: ("Zeigt, mit welcher IP und aus welchem Land der Stick ${if (de.ayutv.data.net.AppProxy.hidesAddress) "" else "direkt und "}über ${settings.proxyConfig.label} " +
                                     "zu sehen ist." + if (settings.proxyRoute == de.ayutv.data.net.ProxyRoute.CHAIN) {
                                         " Bei Proxy 1 + Proxy 2: über Proxy 1 allein und über die ganze Kette (Proxy 2 allein nie – er soll deine IP nicht sehen)."
-                                    } else ""),
+                                    } else "") + (if (settings.proxyConfig.hops.any { it.type != de.ayutv.data.net.ProxyType.HTTPS }) " Sucht dabei auch, ob deine Proxys HTTPS können." else ""),
                             ) {
                                 if (running) return@SettingRow
                                 running = true
                                 scope.launch {
-                                    result = de.ayutv.data.net.ProxyCheck.run(container.http, settings.proxyConfig)
+                                    result = de.ayutv.data.net.ProxyCheck.run(container.http, settings.proxyConfig, askSecure = true)
                                     running = false
+                                }
+                            }
+                            result?.takeIf { it.canSecure && !running }?.let { found ->
+                                fun secured(s: AppSettings) = s.copy(
+                                    proxyType = if (found.securePort(1) != null) de.ayutv.data.net.ProxyType.HTTPS else s.proxyType, proxyPort = found.securePort(1) ?: s.proxyPort,
+                                    proxy2Type = if (found.securePort(2) != null) de.ayutv.data.net.ProxyType.HTTPS else s.proxy2Type, proxy2Port = found.securePort(2) ?: s.proxy2Port,
+                                )
+                                SettingRow("Proxys auf HTTPS umstellen", "Jetzt umstellen", de.ayutv.data.net.ProxyCheck.SECURE_TEXT) {
+                                    running = true
+                                    update(::secured)
+                                    scope.launch {
+                                        // Gleich noch einmal, jetzt auf dem neuen Weg.
+                                        result = de.ayutv.data.net.ProxyCheck.run(container.http, secured(settings).proxyConfig, askSecure = true)
+                                        running = false
+                                    }
                                 }
                             }
                         }

@@ -117,6 +117,35 @@ object ProxyChain {
         return listOfNotNull(ProxyType.SOCKS5.takeIf { socks.get() }, ProxyType.HTTPS.takeIf { tls }, ProxyType.HTTP.takeIf { http.get() && !tls })
     }
 
+    /** Wo Proxys HTTPS anbieten, wenn nicht auf dem eingetragenen Port. */
+    @Volatile internal var securePorts = listOf(443, 8443, 89, 3129)
+
+    /** Ergebnis der Suche nach HTTPS bei dem Proxy [proxy] („Proxy 2“): als Satz, und auf welchem Port es ging (null: nirgends). */
+    data class Door(val proxy: String, val text: String, val port: Int? = null)
+
+    /**
+     * Kann der letzte Proxy auch HTTPS? Gefragt wird der eingetragene Port und die üblichen, bis zu [target] und mit der eingetragenen Anmeldung. Die geht erst
+     * hinaus, wenn das Zertifikat auf seinen Namen gilt.
+     */
+    internal fun secureDoor(hops: List<ProxyHop>, target: String, timeoutMs: Int = 5_000): Door {
+        val hop = hops.last()
+        val name = who(hop, hops.size)
+        val ports = (listOf(hop.port) + securePorts).distinct()
+        val answers = ports.map { port ->
+            port to pool.submit(java.util.concurrent.Callable {
+                runCatching { open(hops.dropLast(1) + hop.copy(type = ProxyType.HTTPS, port = port), target, 443, timeoutMs, timeoutMs).close() }.exceptionOrNull()
+            })
+        }.map { (port, answer) -> port to answer.get() }
+        fun first(what: (Throwable?) -> Boolean) = answers.firstOrNull { what(it.second) }?.first
+        val here = { port: Int -> if (port == hop.port) "auf diesem Port" else "auf Port $port" }
+        first { it == null }?.let { return Door(name, "$name kann auch HTTPS (Port $it)", it) }
+        first { it is ChainException && it.hop == hops.size && it.reason == Reason.LOGIN }
+            ?.let { return Door(name, "$name spricht ${here(it)} HTTPS, nimmt dort aber deine Anmeldung nicht an") }
+        first { e -> generateSequence(e) { it.cause }.any { it is java.security.cert.CertificateException || it.message == OTHER_NAME } }
+            ?.let { return Door(name, "$name spricht ${here(it)} HTTPS, aber sein Zertifikat gilt nicht für „${hop.host.trim()}“: Trage den Namen ein, den dein Proxy-Anbieter nennt") }
+        return Door(name, "$name bietet kein HTTPS an (gesucht auf Port ${ports.joinToString(", ")})")
+    }
+
     /** Name eines Proxys in Meldungen: „Proxy 1“, „Proxy 2“ (bei „nur Proxy 2“ heißt das einzige Glied Proxy 2). */
     private fun who(hop: ProxyHop, index: Int): String = hop.name.ifEmpty { "Proxy $index" }
 
@@ -155,7 +184,7 @@ object ProxyChain {
         val tls = tlsFactory.createSocket(socket, host, hop.port, true) as javax.net.ssl.SSLSocket
         tls.soTimeout = socket.soTimeout
         tls.startHandshake()
-        if (!okhttp3.internal.tls.OkHostnameVerifier.verify(host, tls.session)) throw javax.net.ssl.SSLException("Zertifikat gilt für einen anderen Namen")
+        if (!okhttp3.internal.tls.OkHostnameVerifier.verify(host, tls.session)) throw javax.net.ssl.SSLException(OTHER_NAME)
         tls
     } catch (e: SocketTimeoutException) {
         throw ChainException(index, Reason.TIMEOUT, "${who(hop, index)} antwortet nicht auf HTTPS (Art oder Port prüfen)", e)
@@ -320,6 +349,7 @@ object ProxyChain {
 
     private val relays = ConcurrentHashMap<Int, Relay>()
     private val random = SecureRandom()
+    private const val OTHER_NAME = "Zertifikat gilt für einen anderen Namen"
     private val pool = Executors.newCachedThreadPool { r -> Thread(r, "ProxyChain").apply { isDaemon = true } }
 
     /** Anmeldung am eigenen Eingang für Javas SOCKS-Client (über [AppProxy.socksAuthenticator]). */

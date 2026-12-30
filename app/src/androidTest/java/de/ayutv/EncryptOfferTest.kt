@@ -76,7 +76,8 @@ class EncryptOfferTest {
         }
         app.container.settings.update {
             it.copy(proxyMode = ProxyMode.ALL, proxyRoute = ProxyRoute.CHAIN, proxyType = ProxyType.SOCKS5, proxyHost = "127.0.0.1", proxyPort = proxies.port,
-                proxyUser = "wer", proxyPassword = "geheim", proxy2Type = ProxyType.HTTP, proxy2Host = "127.0.0.1", proxy2Port = proxies.port)
+                proxyUser = "wer", proxyPassword = "geheim", proxy2Type = ProxyType.HTTP, proxy2Host = "127.0.0.1", proxy2Port = proxies.port,
+                proxyEvenOpen = false)
         }
         app.container.settings.update { it.withEncryption(OnlyEncrypted.THROUGHOUT) }
         assertTrue("Einstellung kommt nicht an", waitFor(10_000) { ProviderTls.onlyEncrypted && ProviderTls.throughout && AppProxy.resting })
@@ -88,7 +89,7 @@ class EncryptOfferTest {
     fun tearDown(): Unit = runBlocking {
         app.container.settings.update {
             it.copy(proxyMode = ProxyMode.OFF, proxyRoute = ProxyRoute.FIRST, proxyHost = "", proxyPort = 0, proxyUser = "", proxyPassword = "", proxy2Host = "",
-                proxy2Port = 0).withEncryption(OnlyEncrypted.OFF)
+                proxy2Port = 0, proxyEvenOpen = true).withEncryption(OnlyEncrypted.OFF)
         }
         ProviderTls.pathEncrypted = vpn
         AppProxy.gate = gate
@@ -108,6 +109,83 @@ class EncryptOfferTest {
     fun aBlockedFilmPlaysAfterOk() {
         val request = VodRequest("test:vod:gesperrt", HistoryKind.VOD, "Gesperrter Film", null, null, "${provider.url}/movie/test/test/1001.mkv")
         check(ActivityScenario.launch(PlayerActivity.vodIntent(app, request)))
+    }
+
+    /**
+     * Foto 30.12. mit 0.80.4: Die Proxys ruhen, und der Anbieter lässt die Adresse des VPN-Servers nicht zu (HTTP 511). Der Player sagt es, hört auf, es zu
+     * versuchen, und bietet die Proxys an. Nach OK läuft es über beide.
+     */
+    @Test
+    fun aChannelRefusedByTheProviderPlaysThroughTheProxies() {
+        val channel = runBlocking { app.container.content.zapList(null, false, merge = false) }.first { it.name == CHANNEL }
+        refused { ActivityScenario.launch(PlayerActivity.liveIntent(app, channel.key, null)) }
+    }
+
+    @Test
+    fun aFilmRefusedByTheProviderPlaysThroughTheProxies() {
+        val request = VodRequest("test:vod:abgelehnt", HistoryKind.VOD, "Abgelehnter Film", null, null, "${provider.url}/movie/test/test/1001.mkv")
+        refused { ActivityScenario.launch(PlayerActivity.vodIntent(app, request)) }
+    }
+
+    /**
+     * Mit 0.80.4 blieb es mit „An“ schwarz und lief nur mit „Aus“: Die Proxys ruhten von selbst. Wer sie eingestellt hat, dessen Sender laufen auch mit
+     * „An“ sofort über sie, ohne Meldung und ohne Taste.
+     */
+    @Test
+    fun onlyEncryptedPlaysThroughTheProxiesByItself() {
+        runBlocking { app.container.settings.update { it.copy(proxyEvenOpen = true).withEncryption(OnlyEncrypted.ON) } }
+        assertTrue("Einstellung kommt nicht an", waitFor(10_000) { ProviderTls.onlyEncrypted && !ProviderTls.throughout && !AppProxy.resting })
+        provider.refusesDirect = true
+        proxies.provider = provider
+        val channel = runBlocking { app.container.content.zapList(null, false, merge = false) }.first { it.name == CHANNEL }
+        ActivityScenario.launch<PlayerActivity>(PlayerActivity.liveIntent(app, channel.key, null)).use { scenario ->
+            fun <T> read(what: (PlayerActivity) -> T): T {
+                var value: T? = null
+                scenario.onActivity { value = what(it) }
+                @Suppress("UNCHECKED_CAST")
+                return value as T
+            }
+            fun state() = "Meldung=${read { it.message }} Angebot=${read { it.proxyOffer }} beim Anbieter=${provider.seen.toList()} Proxys=${proxies.asked}\n" +
+                DnaEngineCore.journal().takeLast(25).joinToString("\n")
+            assertTrue("Mit „An“ läuft nichts: ${state()}", waitFor(45_000) { read { (it.player as? DnaEnginePlayer)?.renderedFrames ?: 0 } > 10 })
+            assertEquals(state(), null, read { it.proxyOffer })
+            assertTrue(read { it.routeText() }, read { it.routeText() }.startsWith("über Proxy 1"))
+        }
+    }
+
+    private fun refused(launch: () -> ActivityScenario<PlayerActivity>) {
+        runBlocking { app.container.settings.update { it.withEncryption(OnlyEncrypted.ON) } }
+        assertTrue("Einstellung kommt nicht an", waitFor(10_000) { !ProviderTls.throughout && AppProxy.resting })
+        provider.refusesDirect = true
+        proxies.provider = provider
+        launch().use { scenario ->
+            fun <T> read(what: (PlayerActivity) -> T): T {
+                var value: T? = null
+                scenario.onActivity { value = what(it) }
+                @Suppress("UNCHECKED_CAST")
+                return value as T
+            }
+            fun state() = "Meldung=${read { it.message }} Angebot=${read { it.proxyOffer }} lädt=${read { it.buffering }} beim Anbieter=${provider.seen.toList()} Proxys=${proxies.asked}\n" +
+                DnaEngineCore.journal().takeLast(25).joinToString("\n")
+            val start = SystemClock.elapsedRealtime()
+            assertTrue("Der Player sagt nicht, was los ist: ${state()}", waitFor(30_000) { read { it.proxyOffer } != null })
+            Log.i(TAG, "Abgelehnt, Angebot nach ${SystemClock.elapsedRealtime() - start} ms: ${read { it.message }}")
+            assertEquals(state(), 511, read { it.proxyOffer })
+            // Vorher ging es im Zweisekundentakt weiter.
+            val before = provider.seen.size
+            Thread.sleep(6_000)
+            assertEquals(state(), 511, read { it.proxyOffer })
+            assertTrue("Versucht es weiter: ${state()}", provider.seen.size - before <= 1)
+            assertEquals("Ohne Zustimmung über die Proxys", 0, proxies.asked.get())
+            val pressed = SystemClock.elapsedRealtime()
+            inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            assertTrue("Nach OK läuft nichts: ${state()}", waitFor(45_000) { read { (it.player as? DnaEnginePlayer)?.renderedFrames ?: 0 } > 10 })
+            Log.i(TAG, "Über die Proxys: Bild ${SystemClock.elapsedRealtime() - pressed} ms nach OK, ${read { it.routeText() }}")
+            val now = runBlocking { app.container.settings.settings.first() }
+            assertTrue(now.proxyEvenOpen && now.encryption == OnlyEncrypted.ON)
+            assertEquals(state(), null, read { it.proxyOffer })
+            assertTrue(read { it.routeText() }, read { it.routeText() }.startsWith("über Proxy 1"))
+        }
     }
 
     /**
@@ -208,19 +286,56 @@ class EncryptOfferTest {
         return false
     }
 
-    /** Zwei Proxys, die nur offen übertragen. Hier zählt nur, ob überhaupt jemand kommt. */
+    /** Zwei Proxys, die nur offen übertragen (SOCKS5 und HTTP an derselben Adresse). Ohne [provider] legen sie gleich auf: Dann zählt nur, ob jemand kommt. */
     private class Proxies : AutoCloseable {
         private val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         val port get() = server.localPort
         val asked = AtomicInteger()
+        /** Dorthin führen sie, wohin auch immer jemand will. */
+        @Volatile var provider: Provider? = null
 
         init {
             thread(isDaemon = true) {
                 while (!server.isClosed) {
                     val client = runCatching { server.accept() }.getOrNull() ?: break
                     asked.incrementAndGet()
-                    runCatching { client.close() }
+                    val target = provider
+                    if (target == null) runCatching { client.close() } else thread(isDaemon = true) { client.use { runCatching { forward(it, target) } } }
                 }
+            }
+        }
+
+        private fun forward(client: Socket, target: Provider) {
+            val input = java.io.DataInputStream(client.getInputStream())
+            val output = client.getOutputStream()
+            val first = input.readUnsignedByte()
+            val far = if (first == 5) {
+                val login = ByteArray(input.readUnsignedByte()).also(input::readFully).contains(2.toByte())
+                output.write(byteArrayOf(5, if (login) 2 else 0))
+                if (login) {
+                    input.readUnsignedByte()
+                    repeat(2) { input.readFully(ByteArray(input.readUnsignedByte())) }
+                    output.write(byteArrayOf(1, 0))
+                }
+                input.readFully(ByteArray(3))
+                input.readFully(ByteArray(when (input.readUnsignedByte()) { 1 -> 4; 4 -> 16; else -> input.readUnsignedByte() }))
+                val port = input.readUnsignedShort()
+                val next = Socket("127.0.0.1", port)
+                if (port == target.port) target.throughProxies += next.localPort
+                output.write(byteArrayOf(5, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+                next
+            } else {
+                val head = StringBuilder().append(first.toChar())
+                while (!head.endsWith("\r\n\r\n")) head.append(input.readUnsignedByte().toChar())
+                check(head.startsWith("CONNECT ")) { head }
+                val next = Socket("127.0.0.1", target.port)
+                target.throughProxies += next.localPort
+                output.write("HTTP/1.1 200 OK\r\n\r\n".toByteArray())
+                next
+            }
+            far.use {
+                thread(isDaemon = true) { runCatching { input.copyTo(far.getOutputStream()) }; runCatching { far.close() } }
+                far.getInputStream().copyTo(output)
             }
         }
 
@@ -234,6 +349,9 @@ class EncryptOfferTest {
         val url get() = "http://$HOST:$port"
         /** Als Verzeichnis: Wo liegt diese Adresse (leer = der eigene Ausgang)? Ort und Land. */
         @Volatile var place: (String) -> Pair<String, String> = { "" to "DE" }
+        /** Nur wer über die Proxys kommt, bekommt Videos. */
+        @Volatile var refusesDirect = false
+        val throughProxies: MutableSet<Int> = java.util.concurrent.ConcurrentHashMap.newKeySet()
         /** Was lesbar bei ihm ankam. */
         val seen: MutableList<String> = Collections.synchronizedList(ArrayList())
 
@@ -273,6 +391,7 @@ class EncryptOfferTest {
             }
             seen += "$method $path"
             if (path == "/liste.m3u") return answer(client, "200 OK", "#EXTM3U\n#EXTINF:-1 group-title=\"Gesperrt\",$CHANNEL\n$url/hd50.ts\n", "audio/x-mpegurl")
+            if (refusesDirect && client.port !in throughProxies) return answer(client, "511 Network Authentication Required")
             Socket(TEST_SERVER, 8000).use { far ->
                 val rest = head.lineSequence().drop(1).filterNot { it.startsWith("Connection:", true) || it.isBlank() }
                 far.getOutputStream().write(("$method $path HTTP/1.1\r\n" + rest.joinToString("") { "$it\r\n" } + "Connection: close\r\n\r\n").toByteArray())

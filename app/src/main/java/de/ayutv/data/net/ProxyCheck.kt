@@ -1,10 +1,13 @@
 package de.ayutv.data.net
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.Proxy
@@ -36,6 +39,8 @@ object ProxyCheck {
         val atMs: Long = System.currentTimeMillis(),
         /** Direkt absichtlich nicht gefragt: Alles läuft über den Proxy, auch dieser Dienst soll die eigene Adresse nicht sehen. */
         val directHidden: Boolean = false,
+        /** Je Proxy, der nur offen spricht: Kann er auch HTTPS? Leer: nicht gefragt. */
+        val secure: List<ProxyChain.Door> = emptyList(),
     ) {
         /** Der eingestellte Weg. */
         val main: Way? get() = ways.lastOrNull()
@@ -50,7 +55,13 @@ object ProxyCheck {
         /** Zeitpunkt der Prüfung, z. B. „21.11. 12:52“ (der Proxy kann seinen Ausgang seitdem gewechselt haben). */
         fun timeLabel(): String = java.text.SimpleDateFormat("dd.MM. HH:mm", java.util.Locale.GERMANY).format(java.util.Date(atMs))
 
-        fun summary(): String = buildString {
+        fun summary(): String = (listOf(overview()) + secure.map { it.text }).joinToString("\n")
+
+        /** Port für HTTPS bei „Proxy 1“ bzw. „Proxy 2“, null: Dort bleibt alles, wie es ist. */
+        fun securePort(proxy: Int): Int? = secure.firstOrNull { it.proxy == "Proxy $proxy" }?.port
+        val canSecure: Boolean get() = secure.any { it.port != null }
+
+        private fun overview(): String = buildString {
             append("Direkt: ").append(direct?.label ?: if (directHidden) "nicht gefragt (alles läuft über den Proxy)" else "nicht ermittelt")
             problem?.let { append("\n").append(it) }
             ways.forEach { w -> append("\nÜber ${w.label}: ").append(w.seen?.label ?: "geht nicht – ${w.error ?: "keine Antwort"}") }
@@ -66,6 +77,9 @@ object ProxyCheck {
             }
         }
     }
+
+    /** Steht unter „Proxys auf HTTPS umstellen“. */
+    const val SECURE_TEXT = "Der Proxy verschlüsselt dann alles, was er vom Anbieter bekommt, sofort beim Empfang und bis zu dir. Art und Port werden eingetragen, danach prüft die App noch einmal."
 
     /** Letztes Ergebnis (für die Anzeige im Player, ohne jedes Mal neu zu fragen). */
     @Volatile var last: Result? = null
@@ -86,8 +100,8 @@ object ProxyCheck {
         return if (hops.size > 1) listOf(config.names.first() to hops.take(1), config.label to hops) else listOf(config.label to hops)
     }
 
-    /** [askDirect]: auch ohne Proxy fragen – dabei sieht der Dienst die eigene Adresse. Nie, solange alles über den Proxy läuft. */
-    suspend fun run(http: OkHttpClient, config: ProxyConfig, askDirect: Boolean = !AppProxy.hidesAddress): Result = withContext(Dispatchers.IO) {
+    /** [askSecure]: auch suchen, ob Proxys, die nur offen sprechen, HTTPS könnten. [askDirect]: auch ohne Proxy fragen – dabei sieht der Dienst die eigene Adresse. Nie, solange alles über den Proxy läuft. */
+    suspend fun run(http: OkHttpClient, config: ProxyConfig, askDirect: Boolean = !AppProxy.hidesAddress, askSecure: Boolean = false): Result = withContext(Dispatchers.IO) {
         fun quick() = http.newBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).callTimeout(25, TimeUnit.SECONDS)
         val direct = if (askDirect) runCatching { lookup(quick().proxy(Proxy.NO_PROXY).build()) }.getOrNull() else null
         // Auch bei ausgeschaltetem Proxy testbar (vor dem Einschalten), solange der Weg vollständig eingetragen ist.
@@ -97,7 +111,10 @@ object ProxyCheck {
                 runCatching { lookup(client) }.fold({ Way(label, key(hops), hops.size, it, null) }, { Way(label, key(hops), hops.size, null, withHint(why(it), hops)) })
             }
         }
-        Result(direct, ways, directHidden = !askDirect).also { last = it }
+        // Nur wenn der Weg steht: Sonst läge es an etwas anderem.
+        val open = if (askSecure && ways.last().seen != null) config.hops.indices.filter { config.hops[it].type != ProxyType.HTTPS } else emptyList()
+        val secure = open.map { async { ProxyChain.secureDoor(config.hops.take(it + 1), SERVICES.first().toHttpUrl().host) } }.awaitAll()
+        Result(direct, ways, directHidden = !askDirect, secure = secure).also { last = it }
     }
 
     /** [error] und dazu, falls die eingestellte Art nicht passt, welche der Proxy auf diesem Port versteht. */

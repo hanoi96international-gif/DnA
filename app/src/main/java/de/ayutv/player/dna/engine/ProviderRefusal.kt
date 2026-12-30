@@ -8,10 +8,14 @@ package de.ayutv.player.dna.engine
  */
 object ProviderRefusal {
     /** Ablehnungen, nach denen sich Warten lohnt (nicht 404/410: das gibt es nicht). */
-    private val CODES = setOf(401, 403, 407, 429, 456, 458, 460, 461, 509)
+    private val CODES = setOf(401, 403, 407, 429, 451, 456, 458, 460, 461, 509, 511)
+    /** Die gelten der Adresse, von der die Anfrage kommt (VPN, Proxy, Land), nicht einem belegten Zugang. */
+    private val BY_ADDRESS = setOf(451, 511)
     private val HTTP_CODE = Regex("""HTTP\D{0,20}?(\d{3})""")
 
     fun isRefusal(code: Int): Boolean = code in CODES
+
+    fun byAddress(code: Int): Boolean = code in BY_ADDRESS
 
     /** HTTP-Code der Ablehnung aus einer Fehlermeldung („HTTP 460“, OkHttp: „Received HTTP_PROXY_AUTH (407) …“); null, wenn keine. */
     fun codeOf(message: String?): Int? {
@@ -46,6 +50,7 @@ object ProviderRefusal {
     /** Für Protokoll und Anzeige. */
     fun describe(code: Int, waitMs: Long): String {
         val seconds = if (waitMs % 1000 == 0L) "${waitMs / 1000}" else "${waitMs / 1000},${waitMs % 1000 / 100}"
-        return "Anbieter lehnt ab (HTTP $code – Verbindungslimit, die vorige Verbindung ist wohl noch offen) – neuer Versuch in $seconds s"
+        val why = if (byAddress(code)) "er lässt die Adresse wohl nicht zu, von der du kommst (VPN, Proxy oder Land)" else "Verbindungslimit, die vorige Verbindung ist wohl noch offen"
+        return "Anbieter lehnt ab (HTTP $code – $why) – neuer Versuch in $seconds s"
     }
 }

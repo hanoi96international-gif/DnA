@@ -1621,10 +1621,44 @@ class PlayerActivity : ComponentActivity() {
         encryptOffer = null
     }
 
+    /**
+     * Der Anbieter lehnt den VPN-Server ab (HTTP-Code), und die Proxys ruhen: Der Player bietet an, sie zu benutzen. Bis 0.80.4 versuchte er es
+     * endlos weiter und schrieb nur „Stream hängt“ (Foto 30.12.).
+     */
+    var proxyOffer by mutableStateOf<Int?>(null); private set
+
+    fun dismissProxyOffer() {
+        proxyOffer = null
+    }
+
+    private fun vpnRefused(code: Int) {
+        presenceNote("Anbieter lehnt den VPN-Server ab (HTTP $code), die Proxys ruhen")
+        proxyOffer = code
+        fatalError = true
+        message = de.ayutv.player.dna.engine.VpnRefusal.reason(code) + if (isLive || isPhoneDevice) "" else "\nOK versucht es noch einmal"
+    }
+
+    /** Angebot angenommen: „Proxys ohne Verschlüsselung“ auf „Benutzen“ stellen. Mit „Durchgehend“ gälte das nicht, deshalb dann auch „An“. */
+    fun acceptProxyOffer() {
+        proxyOffer ?: return
+        proxyOffer = null
+        changeAndRestart(
+            "Proxys im Player auf „Benutzen“ gestellt",
+            "Läuft jetzt über ${de.ayutv.player.dna.engine.VpnRefusal.proxies("deinen Proxy", "deine Proxys")}. Zurückstellen: Einstellungen → Netz & Daten → Proxy",
+            waiting = { de.ayutv.data.net.AppProxy.resting },
+        ) { it.copy(proxyEvenOpen = true).let { s -> if (s.encryption == de.ayutv.data.net.OnlyEncrypted.THROUGHOUT) s.withEncryption(de.ayutv.data.net.OnlyEncrypted.ON) else s } }
+    }
+
     /** Angebot angenommen: „Nur verschlüsselt“ auf „An“ stellen, für alle Sender, und gleich abspielen. */
     fun acceptEncryptOffer() {
         val end = encryptOffer ?: return
         encryptOffer = null
+        changeAndRestart("„Nur verschlüsselt“ im Player auf „An“ gestellt", "„Nur verschlüsselt“ steht jetzt auf „An“: bis zum $end verschlüsselt",
+            waiting = { de.ayutv.data.net.ProviderTls.throughout }) { it.withEncryption(de.ayutv.data.net.OnlyEncrypted.ON) }
+    }
+
+    /** Einstellung ändern und den Sender oder Film gleich noch einmal starten. [waiting]: Bei der Verbindung ist sie noch nicht angekommen. */
+    private fun changeAndRestart(note: String, notice: String, waiting: () -> Boolean, change: (de.ayutv.data.AppSettings) -> de.ayutv.data.AppSettings) {
         searchingEncrypted = false
         val film = vod
         val channel = if (film == null) chosenChannel ?: playing else null
@@ -1635,19 +1669,19 @@ class PlayerActivity : ComponentActivity() {
         message = "Einen Moment …"
         val generation = streamGeneration
         lifecycleScope.launch {
-            container.settings.update { it.withEncryption(de.ayutv.data.net.OnlyEncrypted.ON) }
+            container.settings.update(change)
             // Die Einstellung kommt einen Augenblick später bei der Verbindung an.
-            kotlinx.coroutines.withTimeoutOrNull(3_000) { while (de.ayutv.data.net.ProviderTls.throughout) delay(30) }
+            kotlinx.coroutines.withTimeoutOrNull(3_000) { while (waiting()) delay(30) }
             if (generation != streamGeneration || isFinishing || hidden || castingRemote) return@launch
             message = null
             failedVariants.clear()
-            presenceNote("„Nur verschlüsselt“ im Player auf „An“ gestellt")
+            presenceNote(note)
             if (channel == null) restartStream()
             else {
                 switchingVariant = true
                 try { playChannel(channel) } finally { switchingVariant = false }
             }
-            showNotice("„Nur verschlüsselt“ steht jetzt auf „An“: bis zum $end verschlüsselt", 6_000)
+            showNotice(notice, 6_000)
         }
     }
 
@@ -2936,6 +2970,7 @@ class PlayerActivity : ComponentActivity() {
     private fun clearStreamInfo() {
         variantOffer = null
         encryptOffer = null
+        proxyOffer = null
         searchingEncrypted = false
         providerReplays.clear()
         // Hänger des vorigen Senders zählen nicht für diesen (Angebot einer anderen Fassung, Hinweise zu Trennungen).
@@ -7429,6 +7464,7 @@ class PlayerActivity : ComponentActivity() {
                 everReady = true
                 fatalError = false
                 encryptOffer = null
+                proxyOffer = null
                 if (isLive && !timeshifted) playing?.let { channel ->
                     failedChannels.works(channel.key, SystemClock.elapsedRealtime()).forEach { de.ayutv.data.parse.ChannelQuality.recordFailure(it) }
                 }
@@ -7572,7 +7608,11 @@ class PlayerActivity : ComponentActivity() {
             if (decoderStorm(error)) return
             val blocked = de.ayutv.data.net.ProviderTls.blocked(error.message)
             val blockedForGood = blocked != null && de.ayutv.data.net.ProviderTls.blockedForGood(blocked)
+            // Die Leser der Engine melden es erst, wenn es feststeht. Was sie sonst durchreichen (HLS), zählt ab dem zweiten Mal.
+            val refused = if (everReady) null else de.ayutv.player.dna.engine.VpnRefusal.code(error.message, originalUrl())
+                ?.takeIf { de.ayutv.player.dna.engine.VpnRefusal.certain(error.message, originalUrl(), if (retries >= 1) MAX_RETRIES else 1) }
             when {
+                refused != null -> vpnRefused(refused)
                 // Fehler während des HDMI-Moduswechsels: einfach weiterspielen, nichts umbauen.
                 displaySwitching() && displaySwitchErrors < 3 -> {
                     displaySwitchErrors++
@@ -7835,11 +7875,12 @@ class PlayerActivity : ComponentActivity() {
             }
             return true
         }
-        if (encryptOffer != null && variantOffer == null && dueReminder == null && overlay != Overlay.CHANNELS && overlay != Overlay.TRACKS &&
+        if ((encryptOffer != null || proxyOffer != null) && variantOffer == null && dueReminder == null && overlay != Overlay.CHANNELS && overlay != Overlay.TRACKS &&
             (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_BACK)
         ) {
             if (event.action == KeyEvent.ACTION_UP) {
-                if (code == KeyEvent.KEYCODE_BACK) dismissEncryptOffer() else acceptEncryptOffer()
+                if (encryptOffer != null) { if (code == KeyEvent.KEYCODE_BACK) dismissEncryptOffer() else acceptEncryptOffer() }
+                else if (code == KeyEvent.KEYCODE_BACK) dismissProxyOffer() else acceptProxyOffer()
             }
             return true
         }

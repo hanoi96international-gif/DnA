@@ -467,6 +467,38 @@ class ProxyChainTest {
     }
 
     /**
+     * Der Weg, den der Nutzer möchte: Alles über beide Proxys, und Proxy 2 verschlüsselt, was er vom Anbieter bekommt. Weder vor noch hinter Proxy 1
+     * ist dann etwas vom Sender lesbar, obwohl der Anbieter ihn ohne HTTPS schickt.
+     */
+    @Test
+    fun anEncryptingSecondProxyHidesEverythingFromTheFirst() {
+        val store = ProviderTlsTest.certificate("proxy2.example")
+        trust(store)
+        val target = Target().closeLater()
+        val p2 = FakeProxy(ProxyType.HTTPS, "anna", "geheim", mapOf("provider.example" to target.port), tls = ProviderTlsTest.serving(store)).closeLater()
+        val behind = Tap(p2.port).closeLater()
+        val p1 = FakeProxy(ProxyType.SOCKS5, null, null, mapOf("proxy2.example" to behind.port)).closeLater()
+        val before = Tap(p1.port).closeLater()
+        AppProxy.configure(
+            ProxyConfig(
+                ProxyMode.ALL, ProxyType.SOCKS5, "127.0.0.1", before.port,
+                route = ProxyRoute.CHAIN, second = ProxyHop(ProxyType.HTTPS, "proxy2.example", 443, "anna", "geheim"),
+            ),
+            emptySet(),
+        )
+        client().newCall(Request.Builder().url("http://provider.example/live/u/p/1.ts").build()).execute().use { assertEquals("stream", it.body.string()) }
+        assertEquals("Proxy 1 kennt nur Proxy 2", listOf("proxy2.example:443"), p1.targets)
+        assertEquals(listOf("provider.example:80"), p2.targets)
+        assertEquals(listOf("GET /live/u/p/1.ts HTTP/1.1"), target.requests)
+        for ((where, seen) in listOf("vor Proxy 1" to before.text(), "zwischen Proxy 1 und Proxy 2" to behind.text())) {
+            assertTrue("$where nichts mitgelesen", seen.length > 300)
+            for (secret in listOf("provider.example", "geheim", "CONNECT", "/live/", "stream", okhttp3.Credentials.basic("anna", "geheim").removePrefix("Basic "))) {
+                assertFalse("„$secret“ ist $where lesbar", secret in seen)
+            }
+        }
+    }
+
+    /**
      * Mit der Proxy-Art „HTTPS“ hieß es „der Anbieter kann kein HTTPS“, obwohl nur der Proxy nichts durchließ (Fotos vom 26.12.). Jede Art, auf die
      * ein Proxy nicht passen kann: Dem Anbieter wird nur zugeschrieben, was an ihm liegt.
      */
@@ -556,6 +588,42 @@ class ProxyChainTest {
         val wrong = ProxyConfig(ProxyMode.ALL, ProxyType.HTTP, "localhost", proxies[0].port, "anna", "geheim")
         val result = kotlinx.coroutines.runBlocking { ProxyCheck.run(client(), wrong, askDirect = false) }
         assertTrue("${result.error}", result.error!!.endsWith("Auf diesem Port versteht er SOCKS5: Stelle die Art darauf um"))
+    }
+
+    /** „Proxy testen“ sucht, ob ein offener Proxy auch HTTPS kann. Seine Anmeldung bekommt nur, wer sich als er ausweist. */
+    @Test
+    fun theCheckFindsTheEncryptedDoorOfAProxy() {
+        val store = ProviderTlsTest.certificate("localhost")
+        trust(store)
+        val site = Target().closeLater()
+        val names = mapOf("ziel.example" to site.port)
+        val open = FakeProxy(ProxyType.HTTP, "anna", "geheim", names).closeLater()
+        val secure = FakeProxy(ProxyType.HTTPS, "anna", "geheim", names, tls = ProviderTlsTest.serving(store)).closeLater()
+        val strict = FakeProxy(ProxyType.HTTPS, "bert", "anders", names, tls = ProviderTlsTest.serving(store)).closeLater()
+        val stranger = FakeProxy(ProxyType.HTTPS, "anna", "geheim", names, tls = ProviderTlsTest.selfSigned("localhost")).closeLater()
+        val first = FakeProxy(ProxyType.SOCKS5, null, null, emptyMap()).closeLater()
+        val before = ProxyChain.securePorts
+        AppProxy.configure(ProxyConfig(), emptySet())
+        fun door(vararg ports: Int, port: Int = open.port): ProxyChain.Door {
+            ProxyChain.securePorts = ports.toList()
+            val hop = ProxyHop(ProxyType.HTTP, "localhost", port, "anna", "geheim", "Proxy 2")
+            return ProxyChain.secureDoor(listOf(ProxyHop(ProxyType.SOCKS5, "localhost", first.port, name = "Proxy 1"), hop), "ziel.example", 1_500)
+        }
+        try {
+            assertEquals(ProxyChain.Door("Proxy 2", "Proxy 2 kann auch HTTPS (Port ${secure.port})", secure.port), door(stranger.port, strict.port, secure.port))
+            assertEquals(secure.port, door(port = secure.port).port)
+            assertEquals("Proxy 2 spricht auf Port ${strict.port} HTTPS, nimmt dort aber deine Anmeldung nicht an", door(stranger.port, strict.port).also { assertNull(it.port) }.text)
+            door(stranger.port).let { assertTrue(it.text, it.port == null && "sein Zertifikat gilt nicht für „localhost“" in it.text) }
+            assertEquals("Ein Fremder bekommt nichts", emptyList<String>(), stranger.targets)
+            val closed = java.net.ServerSocket(0).use { it.localPort }
+            assertEquals("Proxy 2 bietet kein HTTPS an (gesucht auf Port ${open.port}, $closed)", door(closed).text)
+            assertEquals("Ohne HTTPS nie eine Anmeldung oder ein Ziel", emptyList<String>(), open.targets)
+        } finally {
+            ProxyChain.securePorts = before
+        }
+        val result = ProxyCheck.Result(null, listOf(ProxyCheck.Way("Proxy 1", "x", 1, ProxyCheck.Seen("2.2.2.2", "Frankreich (FR)"), null)), secure = listOf(ProxyChain.Door("Proxy 1", "Proxy 1 bietet kein HTTPS an"), ProxyChain.Door("Proxy 2", "Proxy 2 kann auch HTTPS (Port 443)", 443)))
+        assertTrue(result.summary(), result.summary().endsWith("\nProxy 1 bietet kein HTTPS an\nProxy 2 kann auch HTTPS (Port 443)"))
+        assertTrue(result.canSecure && result.securePort(1) == null && result.securePort(2) == 443)
     }
 
     /** Wie beim Start der App, mit einem Gedächtnis, das man ansehen kann. */

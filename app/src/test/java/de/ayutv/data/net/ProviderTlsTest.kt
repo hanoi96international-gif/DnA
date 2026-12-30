@@ -1086,6 +1086,17 @@ class ProviderTlsTest {
         get(video(it.plain, number = 9))
         assertEquals("ganz verschlüsselt", ProviderTls.arrival(video(it.plain, number = 9)))
         assertEquals("bis zum VPN-Server verschlüsselt", ProviderTls.arrival(video(it.plain)))
+        // Bekommt der letzte Proxy alles mit TLS, reicht die Verschlüsselung bis dorthin, auch wenn einer davor offen spricht. Andersherum nicht.
+        val secure = ProxyConfig(ProxyMode.ALL, ProxyType.HTTPS, "eins.example", 443)
+        val open = secure.copy(type = ProxyType.SOCKS5, route = ProxyRoute.CHAIN, second = ProxyHop(ProxyType.HTTPS, "zwei.example", 443))
+        for ((config, label) in listOf(
+            secure to "bis zum Proxy verschlüsselt", open to "bis Proxy 2 verschlüsselt", open.copy(streams = false) to "bis zum VPN-Server verschlüsselt",
+            open.copy(type = ProxyType.HTTPS, second = ProxyHop(ProxyType.HTTP, "zwei.example", 80)) to "bis zum VPN-Server verschlüsselt",
+        )) {
+            AppProxy.configure(config, emptySet())
+            assertEquals("$config", label, ProviderTls.arrival(video(it.plain)))
+        }
+        AppProxy.configure(ProxyConfig(), emptySet())
         ProviderTls.pathEncrypted = { false }
         assertEquals("nicht verschlüsselt", ProviderTls.arrival(video(it.plain)))
         val hls = video(it.plain, number = 8).replace(".ts", ".m3u8")

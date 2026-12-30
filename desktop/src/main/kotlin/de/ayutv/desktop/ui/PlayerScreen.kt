@@ -22,6 +22,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import de.ayutv.data.net.ProviderTls
+import de.ayutv.player.dna.engine.VpnRefusal
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -324,8 +327,8 @@ fun PlayerScreen(app: AppState, playback: Playback) {
                     }
                     return@onKeyEvent true
                 }
-                if (button == RemoteButton.OK && app.encryptOffer != null && player.error != null) {
-                    if (first) app.acceptEncryptOffer()
+                if (button == RemoteButton.OK && (app.encryptOffer != null || app.proxyOffer != null) && player.error != null) {
+                    if (first) if (app.encryptOffer != null) app.acceptEncryptOffer() else app.acceptProxyOffer()
                     return@onKeyEvent true
                 }
                 if (live != null) {
@@ -436,7 +439,15 @@ fun PlayerScreen(app: AppState, playback: Playback) {
                         Label("Bis zum $offer verschlüsselt, danach lesbar – das kann nur der Anbieter ändern. „Nur verschlüsselt“ steht dann auf „An“.", Type.small, maxLines = 2)
                         Spacer(Modifier.height(6.dp))
                     }
-                    Label((if (live != null) "↑/↓ anderer Sender · " + (if (offer == null) "OK Senderliste" else "OK ansehen") else if (offer == null) "OK versucht es noch einmal" else "OK ansehen") + " · Zurück beendet", Type.small)
+                    val refused = app.proxyOffer.takeIf { offer == null }
+                    if (refused != null) {
+                        TextButton("Über ${VpnRefusal.proxies("deinen Proxy", "deine Proxys")} ansehen", app::acceptProxyOffer, primary = true)
+                        Spacer(Modifier.height(6.dp))
+                        Label(VpnRefusal.explain(ProviderTls.throughout), Type.small, Modifier.widthIn(max = 620.dp), maxLines = 5)
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    val asks = offer != null || refused != null
+                    Label((if (live != null) "↑/↓ anderer Sender · " + (if (asks) "OK ansehen" else "OK Senderliste") else if (asks) "OK ansehen" else "OK versucht es noch einmal") + " · Zurück beendet", Type.small)
                 }
             }
             player.buffering && !hasFrame -> Box(Modifier.align(Alignment.Center)) { Label("Lädt …", Type.heading) }

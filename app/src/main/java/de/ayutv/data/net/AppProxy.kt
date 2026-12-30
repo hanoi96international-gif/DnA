@@ -74,8 +74,11 @@ data class ProxyConfig(
     val subtitles: Boolean = true,
     /** Auch die Videos. Aus: Der Player verbindet sich selbst direkt; hier steht es nur, damit [ProviderTls] den Weg richtig beurteilt. */
     val streams: Boolean = true,
-    /** „Nur verschlüsselt“ mit VPN: auch einen Proxy benutzen, der nur offen spricht ([AppProxy.resting]). */
-    val evenOpen: Boolean = false,
+    /**
+     * „Nur verschlüsselt“ mit VPN: auch einen Proxy benutzen, der nur offen spricht ([AppProxy.resting]). Mit 0.80.3 und 0.80.4 war das aus, und wessen
+     * Anbieter die Adressen von VPNs ablehnt, der hatte mit „An“ kein Bild mehr.
+     */
+    val evenOpen: Boolean = true,
 ) {
     /** Proxy 1 (die Felder oben). */
     val first: ProxyHop get() = ProxyHop(type, host.trim(), port, user, password, "Proxy 1")
@@ -109,6 +112,9 @@ data class ProxyConfig(
 
     /** Die eigene Leitung bis zum ersten Proxy ist verschlüsselt. */
     val encrypted: Boolean get() = active && hops.first().type == ProxyType.HTTPS
+
+    /** Der letzte Proxy bekommt alles mit TLS: Nur sein Stück bis zum Server kann noch lesbar sein, auch wenn einer davor offen spricht. */
+    val exitEncrypted: Boolean get() = active && hops.last().type == ProxyType.HTTPS
 
     /** Mindestens ein Proxy des Wegs spricht nur offen (HTTP, SOCKS5). */
     val open: Boolean get() = active && hops.any { it.type != ProxyType.HTTPS }
@@ -155,9 +161,9 @@ data class ProxyConfig(
  */
 object AppProxy {
     /** Einstellung „Proxys ohne Verschlüsselung“ (Fire TV und Windows). */
-    const val REST_TEXT = "HTTP und SOCKS5 übertragen offen. „Ruhen“: Läuft dein VPN, geht alles ohne Umweg über den Proxy. Der VPN-Server holt Sender und Filme direkt " +
-        "beim Anbieter und verschlüsselt sie sofort; deine eigene Adresse sieht niemand. „Benutzen“: Alles läuft weiter über den Proxy, was der Anbieter offen " +
-        "schickt, ist dann auch zwischen Proxy und VPN lesbar. Nur nötig, wenn der Anbieter die Adresse deines VPN nicht zulässt. Mit „Durchgehend“ ruhen sie immer, mit der Art „HTTPS“ nie."
+    const val REST_TEXT = "HTTP und SOCKS5 übertragen offen. „Benutzen“: Alles läuft über den Proxy. Was der Anbieter offen schickt, ist dann auch zwischen Proxy und VPN lesbar. " +
+        "„Ruhen“: Läuft dein VPN, geht alles am Proxy vorbei. Der VPN-Server holt Sender und Filme direkt beim Anbieter und verschlüsselt sie sofort; deine eigene " +
+        "Adresse sieht niemand. Das geht nur, wenn der Anbieter die Adresse deines VPN zulässt. Mit „Durchgehend“ ruhen sie immer, mit der Art „HTTPS“ nie."
 
     @Volatile private var config: ProxyConfig? = null
     @Volatile private var hosts: Set<String> = emptySet()
@@ -190,6 +196,9 @@ object AppProxy {
     val restHint: String
         get() = if (!resting) "" else ". Lässt der Anbieter dein VPN nicht zu? Einstellungen → Netz & Daten → Proxy → „Proxys ohne Verschlüsselung“ auf „Benutzen“"
 
+    /** Ruht der Proxy, über den Videos von [host] sonst liefen? */
+    fun restsFor(host: String?): Boolean = resting && config?.let { it.active && it.streams && wanted(it, host) } == true
+
     /** Der Weg ist ein anderer als eben: Verbindungen von vorher nicht weiterverwenden. */
     @Volatile var onNewWay: () -> Unit = {}
 
@@ -201,6 +210,7 @@ object AppProxy {
             if (now == rested) return
             rested = now
         }
+        de.ayutv.player.dna.engine.VpnRefusal.forget()
         config?.let { ProviderTls.wayIs(wayOf(it)) }
         if (config != null) onNewWay()
     }
@@ -270,6 +280,7 @@ object AppProxy {
         hosts = playlistHosts.map { it.lowercase() }.toSet()
         if (changed) {
             learned.clear()
+            de.ayutv.player.dna.engine.VpnRefusal.forget()
             denials.clear()
             lastFailure = null
         }

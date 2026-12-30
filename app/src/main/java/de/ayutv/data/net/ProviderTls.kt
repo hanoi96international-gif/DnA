@@ -623,7 +623,9 @@ object ProviderTls : Interceptor {
 
     /** Wie die App gerade mit einem Anbieter spricht: [state], und was dazu zu wissen ist ([detail], leer = nichts). Ohne Namen und Adressen. */
     class Status(val state: State, val detail: String = "", internal val proxied: Boolean = false) {
-        val label: String get() = if (pathEncrypted() && !strict) throughVpn(state) else state.label
+        val label: String get() = if (pathEncrypted() && !strict) throughVpn(state).let { if (atExit) it.replace("VPN-Server", "letzten Proxy") else it } else state.label
+        /** Nur das Stück vom letzten Proxy zum Anbieter ist lesbar. */
+        internal val atExit: Boolean get() = proxied && AppProxy.current.exitEncrypted
         override fun toString() = label + if (detail.isEmpty()) "" else " – $detail"
     }
 
@@ -722,6 +724,8 @@ object ProviderTls : Interceptor {
         status.state !in setOf(State.LISTS_ONLY, State.VIDEOS_ONLY, State.PLAIN, State.NO_ANSWER, State.BLOCKED) -> ""
         strict -> "Das ist gesperrt, weil „Nur verschlüsselt“ auf „Durchgehend“ steht. Dass der Server HTTPS kann, liegt allein beim Anbieter." +
             if (pathEncrypted()) " Mit „An“ läuft es über dein VPN: bis zum VPN-Server verschlüsselt, danach lesbar." else ""
+        status.atExit && (AppProxy.current.streams || status.state != State.LISTS_ONLY) ->
+            "Bis zu deinem letzten Proxy ist der Weg verschlüsselt, nur von dort zum Anbieter ist das lesbar. Dieses Stück kann nur der Anbieter schließen."
         pathEncrypted() -> "Dein VPN verschlüsselt den Weg bis zum VPN-Server, danach ist das lesbar" + when {
             !status.proxied || !AppProxy.current.streams && status.state == State.LISTS_ONLY -> ""
             AppProxy.current.chained -> ", auch für deine beiden Proxys"
@@ -737,6 +741,8 @@ object ProviderTls : Interceptor {
         val address = url?.let(::parse) ?: return null
         return when {
             arrivals[address.toString()] ?: return null -> "ganz verschlüsselt"
+            AppProxy.current.let { it.exitEncrypted && it.streams } && AppProxy.proxies(address.host) ->
+                if (AppProxy.current.chained) "bis ${AppProxy.current.names.last()} verschlüsselt" else "bis zum Proxy verschlüsselt"
             pathEncrypted() -> "bis zum VPN-Server verschlüsselt"
             AppProxy.current.let { it.encrypted && it.streams } && AppProxy.proxies(address.host) -> "bis zum Proxy verschlüsselt"
             else -> "nicht verschlüsselt"

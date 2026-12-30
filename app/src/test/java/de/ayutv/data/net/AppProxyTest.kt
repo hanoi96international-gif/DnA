@@ -35,7 +35,7 @@ class AppProxyTest {
 
     /**
      * Kurzbericht 30.12.: „Nur verschlüsselt“ mit VPN, dazu SOCKS5 in Frankreich und HTTP in Österreich. Der Sender kam offen erst nach Österreich,
-     * offen nach Frankreich, offen zum VPN-Server. Jetzt holt ihn der VPN-Server selbst – aber nur, solange ohne ihn nichts hinausgeht.
+     * offen nach Frankreich, offen zum VPN-Server. Mit „Ruhen“ holt ihn der VPN-Server selbst – aber nur, solange ohne ihn nichts hinausgeht.
      */
     @Test
     fun openProxiesRestSoThatTheVpnEncryptsAtOnce() {
@@ -43,7 +43,7 @@ class AppProxyTest {
         var evicted = 0
         AppProxy.gate = vpn
         AppProxy.onNewWay = { evicted++ }
-        val chain = ProxyConfig(ProxyMode.ALL, ProxyType.SOCKS5, host = "fr.example", port = 1080, route = ProxyRoute.CHAIN, second = ProxyHop(ProxyType.HTTP, "at.example", 8080))
+        val chain = ProxyConfig(ProxyMode.ALL, ProxyType.SOCKS5, host = "fr.example", port = 1080, route = ProxyRoute.CHAIN, second = ProxyHop(ProxyType.HTTP, "at.example", 8080), evenOpen = false)
         fun way() = AppProxy.selector.select(URI("http://anbieter.example/live/a/b/1.ts")).single().type()
         AppProxy.configure(chain, emptySet())
         assertEquals("ohne „Nur verschlüsselt“ wie bisher", Proxy.Type.SOCKS, way())
@@ -84,10 +84,26 @@ class AppProxyTest {
         val tls = ProxyConfig(ProxyMode.ALL, ProxyType.HTTPS, host = "fr.example", port = 443)
         AppProxy.configure(tls, emptySet())
         assertTrue(AppProxy.proxies("anbieter.example") && tls.openSignIn == null)
-        AppProxy.configure(tls.copy(route = ProxyRoute.CHAIN, second = chain.second), emptySet())
+        AppProxy.configure(tls.copy(route = ProxyRoute.CHAIN, second = chain.second, evenOpen = false), emptySet())
         assertFalse(AppProxy.proxies("anbieter.example"))
         AppProxy.configure(ProxyConfig(), emptySet())
         assertFalse(AppProxy.resting)
+    }
+
+    /**
+     * Mit 0.80.4 hatte der Nutzer mit „An“ kein Bild, mit „Aus“ schon: Seine Proxys ruhten von selbst, und sein Anbieter lehnt das VPN ab. Eingestellte
+     * Proxys gelten deshalb auch mit „An“, solange er nicht selbst „Ruhen“ wählt.
+     */
+    @Test
+    fun onlyEncryptedKeepsUsingTheProxies() {
+        AppProxy.gate = Vpn()
+        AppProxy.configure(ProxyConfig(ProxyMode.ALL, ProxyType.SOCKS5, host = "fr.example", port = 1080, route = ProxyRoute.CHAIN, second = ProxyHop(ProxyType.HTTP, "at.example", 8080)), emptySet())
+        for (on in listOf(false, true)) {
+            ProviderTls.onlyEncrypted = on
+            assertFalse(AppProxy.resting)
+            assertTrue("„An“: $on", AppProxy.proxies("anbieter.example") && AppProxy.hidesAddress)
+            assertEquals(Proxy.Type.SOCKS, AppProxy.selector.select(URI("http://anbieter.example/live/a/b/1.ts")).single().type())
+        }
     }
 
     @Test

@@ -219,12 +219,14 @@ class HttpByteSource(
                 if (e is FinalHttpException) throw e
                 if (Thread.currentThread().isInterrupted || ++failures > CONNECT_RETRIES) throw e
                 if (refusal != null) refusals++ else refusals = 0
+                if (VpnRefusal.certain(e.message, url, refusals)) throw e
                 val waitMs = if (refusals > 0) ProviderRefusal.waitMs(refusals) else minOf(500L * failures, 2_000L)
                 DnaLog.w(TAG, (if (refusal != null) ProviderRefusal.describe(refusal, waitMs) else "Film: Start-Anfrage gescheitert (${e.message}) – neuer Versuch in $waitMs ms") +
                     " ($failures/$CONNECT_RETRIES)")
                 Thread.sleep(waitMs)
             }
         }
+        VpnRefusal.delivered(url)
         if (failures > 0) DnaLog.i(TAG, "Film: Verbindung steht nach $failures Fehlversuch(en)")
     }
 
