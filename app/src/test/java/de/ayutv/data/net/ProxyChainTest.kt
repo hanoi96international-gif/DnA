@@ -467,6 +467,38 @@ class ProxyChainTest {
     }
 
     /**
+     * Der Weg, den der Nutzer möchte: Alles über beide Proxys, und Proxy 2 verschlüsselt, was er vom Anbieter bekommt. Weder vor noch hinter Proxy 1
+     * ist dann etwas vom Sender lesbar, obwohl der Anbieter ihn ohne HTTPS schickt.
+     */
+    @Test
+    fun anEncryptingSecondProxyHidesEverythingFromTheFirst() {
+        val store = ProviderTlsTest.certificate("proxy2.example")
+        trust(store)
+        val target = Target().closeLater()
+        val p2 = FakeProxy(ProxyType.HTTPS, "anna", "geheim", mapOf("provider.example" to target.port), tls = ProviderTlsTest.serving(store)).closeLater()
+        val behind = Tap(p2.port).closeLater()
+        val p1 = FakeProxy(ProxyType.SOCKS5, null, null, mapOf("proxy2.example" to behind.port)).closeLater()
+        val before = Tap(p1.port).closeLater()
+        AppProxy.configure(
+            ProxyConfig(
+                ProxyMode.ALL, ProxyType.SOCKS5, "127.0.0.1", before.port,
+                route = ProxyRoute.CHAIN, second = ProxyHop(ProxyType.HTTPS, "proxy2.example", 443, "anna", "geheim"),
+            ),
+            emptySet(),
+        )
+        client().newCall(Request.Builder().url("http://provider.example/live/u/p/1.ts").build()).execute().use { assertEquals("stream", it.body.string()) }
+        assertEquals("Proxy 1 kennt nur Proxy 2", listOf("proxy2.example:443"), p1.targets)
+        assertEquals(listOf("provider.example:80"), p2.targets)
+        assertEquals(listOf("GET /live/u/p/1.ts HTTP/1.1"), target.requests)
+        for ((where, seen) in listOf("vor Proxy 1" to before.text(), "zwischen Proxy 1 und Proxy 2" to behind.text())) {
+            assertTrue("$where nichts mitgelesen", seen.length > 300)
+            for (secret in listOf("provider.example", "geheim", "CONNECT", "/live/", "stream", okhttp3.Credentials.basic("anna", "geheim").removePrefix("Basic "))) {
+                assertFalse("„$secret“ ist $where lesbar", secret in seen)
+            }
+        }
+    }
+
+    /**
      * Mit der Proxy-Art „HTTPS“ hieß es „der Anbieter kann kein HTTPS“, obwohl nur der Proxy nichts durchließ (Fotos vom 26.12.). Jede Art, auf die
      * ein Proxy nicht passen kann: Dem Anbieter wird nur zugeschrieben, was an ihm liegt.
      */
