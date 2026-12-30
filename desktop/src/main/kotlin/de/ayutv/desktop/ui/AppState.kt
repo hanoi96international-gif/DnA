@@ -594,6 +594,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     fun castTo(target: de.ayutv.desktop.remote.CastTarget) {
         castChoices = null
         val playback = playing ?: return
+        if (target is de.ayutv.desktop.remote.CastTarget.Dlna) ProviderTls.castStopped?.let { return toast(it) }
         // Wechsel auf einen anderen Fernseher: den bisherigen (DLNA) anhalten, ohne zurück auf den PC.
         castTarget?.takeIf { it != target }?.let { old ->
             if (old is de.ayutv.desktop.remote.CastTarget.Dlna) scope.launch { runCatching { de.ayutv.data.net.DlnaCast.stop(sync.http, old.renderer) } }

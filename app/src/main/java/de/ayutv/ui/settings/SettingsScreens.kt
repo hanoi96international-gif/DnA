@@ -969,11 +969,11 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                         "bis zum VPN-Server verschlüsselt, danach lesbar. Mehr geht bei so einem Anbieter nicht."
                                     de.ayutv.data.net.OnlyEncrypted.THROUGHOUT -> "Durchgehend: Auch hinter dem VPN geht nichts ohne HTTPS hinaus. Das sperrt nur, es verschlüsselt nicht mehr als „An“: Kann der Server " +
                                         "eines Senders oder Films kein HTTPS und findet die App keinen anderen Weg zu ihm, spielt er nicht."
-                                } + settings.proxyConfig.openSignIn?.takeIf { settings.onlyEncrypted && !de.ayutv.data.net.AppProxy.rests(settings.proxyConfig, true) }?.let { " $it" }.orEmpty(),
+                                } + settings.proxyConfig.openSignIn?.takeIf { settings.onlyEncrypted && !de.ayutv.data.net.AppProxy.rests(settings.proxyConfig, settings.encryption) }?.let { " $it" }.orEmpty(),
                             ) { update { it.withEncryption(it.encryption.next()) } }
                         }
                     }
-                    val proxyRests = de.ayutv.data.net.AppProxy.rests(settings.proxyConfig, settings.onlyEncrypted)
+                    val proxyRests = de.ayutv.data.net.AppProxy.rests(settings.proxyConfig, settings.encryption)
                     item(key = Sections.keyOf("proxy")) {
                         SettingRow(
                             if (openGroup == "proxy") "Proxy  ▾" else "Proxy  ›",

@@ -84,7 +84,7 @@ object ProxySpeedTest {
     /** [onPhase]: was gerade gemessen wird (für die Anzeige), z. B. „2/3: Proxy 1 …“. */
     suspend fun run(http: OkHttpClient, config: ProxyConfig, onPhase: (String) -> Unit = {}): Result = withContext(Dispatchers.IO) {
         fun base() = http.newBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS)
-        val plan = if (config.complete) ProxyCheck.plan(config) else emptyList()
+        val plan = if (config.complete && AppProxy.notTried(config) == null) ProxyCheck.plan(config) else emptyList()
         // Läuft alles über den Proxy, sieht auch der Messserver die eigene Adresse nicht.
         val direct = !AppProxy.hidesAddress
         val total = plan.size + if (direct) 1 else 0

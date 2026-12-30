@@ -132,7 +132,7 @@ private fun LazyListScope.tunnelGroup(c: SettingsContext) {
                 OnlyEncrypted.OFF -> "Aus: HTTPS, wo es geht, sonst wie bisher."
                 OnlyEncrypted.ON -> "An: Unverschlüsselt geht nichts mehr hinaus. Läuft ein VPN, spielt auch ein Anbieter ohne HTTPS weiter: bis zum VPN-Server verschlüsselt, danach lesbar. Mehr geht bei so einem Anbieter nicht."
                 OnlyEncrypted.THROUGHOUT -> "Durchgehend: Auch hinter dem VPN geht nichts ohne HTTPS hinaus. Das sperrt nur, es verschlüsselt nicht mehr als „An“: Kann der Server eines Senders oder Films kein HTTPS und findet die App keinen anderen Weg zu ihm, spielt er nicht."
-            } + user.proxy.config().openSignIn?.takeIf { user.onlyEncrypted && !AppProxy.rests(user.proxy.config(), true) }?.let { " $it" }.orEmpty(),
+            } + user.proxy.config().openSignIn?.takeIf { user.onlyEncrypted && !AppProxy.rests(user.proxy.config(), user.encryption) }?.let { " $it" }.orEmpty(),
         ) { v -> c.update { it.withEncryption(v) }; app.applyProxy() }
     }
 }
@@ -204,7 +204,7 @@ private fun LazyListScope.proxyGroup(c: SettingsContext) {
     val config = proxy.config()
     val on = config.mode != ProxyMode.OFF
     val route = config.route
-    val rests = AppProxy.rests(config, c.user.onlyEncrypted)
+    val rests = AppProxy.rests(config, c.user.encryption)
     fun set(change: (ProxySettings) -> ProxySettings) {
         c.state.proxyEdits++
         c.update { it.copy(proxy = change(it.proxy)) }

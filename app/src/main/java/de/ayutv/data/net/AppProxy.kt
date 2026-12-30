@@ -157,7 +157,7 @@ object AppProxy {
     /** Einstellung „Proxys ohne Verschlüsselung“ (Fire TV und Windows). */
     const val REST_TEXT = "HTTP und SOCKS5 übertragen offen. „Ruhen“: Läuft dein VPN, geht alles ohne Umweg über den Proxy. Der VPN-Server holt Sender und Filme direkt " +
         "beim Anbieter und verschlüsselt sie sofort; deine eigene Adresse sieht niemand. „Benutzen“: Alles läuft weiter über den Proxy, was der Anbieter offen " +
-        "schickt, ist dann auch zwischen Proxy und VPN lesbar. Nur nötig, wenn der Anbieter die Adresse deines VPN nicht zulässt. Mit der Art „HTTPS“ ruht nichts."
+        "schickt, ist dann auch zwischen Proxy und VPN lesbar. Nur nötig, wenn der Anbieter die Adresse deines VPN nicht zulässt. Mit „Durchgehend“ ruhen sie immer, mit der Art „HTTPS“ nie."
 
     @Volatile private var config: ProxyConfig? = null
     @Volatile private var hosts: Set<String> = emptySet()
@@ -170,10 +170,21 @@ object AppProxy {
      * 30.12.: Anbieter → Österreich → Frankreich → VPN). So holt es der VPN-Server selbst und verschlüsselt es sofort. Auch Anmeldung und Ziele
      * stehen dann nirgends mehr offen. Die eigene Adresse sieht weiter niemand: Dafür sorgt die Sperre des VPN ([Gate.required]).
      */
-    val resting: Boolean get() = config?.let { rests(it, ProviderTls.onlyEncrypted) } == true
+    val resting: Boolean get() = config?.let { rests(it, ProviderTls.level) } == true
 
-    /** Ruhten sie mit diesen Einstellungen? Für die Anzeige, denn dort gelten sie einen Augenblick früher. */
-    fun rests(c: ProxyConfig, onlyEncrypted: Boolean): Boolean = onlyEncrypted && c.open && !c.evenOpen && gate?.required == true
+    /** Ruhten sie mit diesen Einstellungen? Für die Anzeige, denn dort gelten sie einen Augenblick früher. Mit „Durchgehend“ hilft auch [ProxyConfig.evenOpen] nicht. */
+    fun rests(c: ProxyConfig, level: OnlyEncrypted): Boolean =
+        level != OnlyEncrypted.OFF && c.open && (!c.evenOpen || level == OnlyEncrypted.THROUGHOUT) && gate?.required == true
+
+    /** „Durchgehend“, aber ohne VPN blieben nur Proxys, die offen übertragen: Dann geht gar nichts hinaus. Der Grund, null: Es darf. */
+    private fun stoppedOpen(c: ProxyConfig, host: String?): String? =
+        if (!ProviderTls.strict || !c.open || gate?.required == true || !wanted(c, host)) null
+        else "${c.label} überträgt unverschlüsselt, und „Nur verschlüsselt“ steht auf „Durchgehend“. Schalte ein VPN ein oder nimm die Art „HTTPS“ (Einstellungen → Netz & Daten)"
+
+    /** Darf die App [c] ausprobieren (Proxy-Prüfung, Speedtest)? Auch dabei ginge die Anmeldung offen hinaus. Der Grund, null: Ja. */
+    internal fun notTried(c: ProxyConfig): String? =
+        if (c.hops.all { it.type == ProxyType.HTTPS } || ProviderTls.level == OnlyEncrypted.OFF || !ProviderTls.strict && (c.evenOpen || gate?.required != true)) null
+        else "${c.label} nicht geprüft: Seine Anmeldung ginge unverschlüsselt hinaus, und „Nur verschlüsselt“ ist an"
 
     /** Startet ein Sender oder Film nicht: Manche Anbieter lassen die Adressen von VPNs nicht zu. Bei wem die Proxys ruhen, der soll das wissen. */
     val restHint: String
@@ -489,6 +500,10 @@ object AppProxy {
                     fail(c.missing.orEmpty())
                     listOf(NOWHERE)
                 }
+                stoppedOpen(c, uri?.host) != null -> {
+                    fail(stoppedOpen(c, uri?.host).orEmpty())
+                    listOf(NOWHERE)
+                }
                 !proxies(uri?.host) -> listOf(Proxy.NO_PROXY)
                 viaRelay(c) -> listOf(chainRoute())
                 else -> listOf(c.toProxy())
@@ -551,6 +566,7 @@ object AppProxy {
     internal fun reach(host: String, port: Int, timeoutMs: Int, find: (String) -> List<java.net.InetAddress>): java.net.Socket {
         val c = config ?: throw IOException("Einstellungen noch nicht geladen")
         if (c.mode != ProxyMode.OFF && !c.complete && wanted(c, host)) throw IOException(c.missing.orEmpty())
+        stoppedOpen(c, host)?.let { throw IOException(it) }
         if (proxies(host)) return ProxyChain.open(c.hops, host, port, timeoutMs, timeoutMs)
         requireGate(host)
         val plain = host.trim('[', ']')

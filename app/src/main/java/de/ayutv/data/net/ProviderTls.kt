@@ -68,6 +68,10 @@ object ProviderTls : Interceptor {
     /** „Durchgehend“: Ein VPN oder ein Proxy der Art „HTTPS“ genügt nicht, denn hinter ihm wäre es lesbar. Gilt nur mit [onlyEncrypted]. */
     @Volatile var throughout = false
     internal val strict: Boolean get() = onlyEncrypted && throughout
+    val level: OnlyEncrypted get() = OnlyEncrypted.of(onlyEncrypted, throughout)
+    /** Fernseher ohne DnA-TV holen das Bild offen vom Handy oder PC. „Durchgehend“ lässt auch das nicht zu, null: Es darf. */
+    val castStopped: String?
+        get() = if (!strict) null else "Dieser Fernseher kann das Bild nur unverschlüsselt empfangen. „Nur verschlüsselt“ steht auf „Durchgehend“ $WHERE"
     /** So lange ohne Antwort, dass es beim Wegschalten nicht nur Ungeduld war. Für Tests kürzer. */
     @Volatile internal var silentMs = 4_000L
     /** Geht alles aus diesem Gerät durch ein VPN? Einen Proxy der Art „HTTPS“ beurteilt [plainAllowed] selbst, je Verbindung. */

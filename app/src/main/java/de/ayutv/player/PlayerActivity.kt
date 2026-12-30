@@ -5452,6 +5452,7 @@ class PlayerActivity : ComponentActivity() {
      * darf ihn der Fernseher nicht, sonst kennte er die Zugangsdaten und verbände sich an Proxy und VPN vorbei.
      */
     fun castTo(renderer: de.ayutv.data.net.DlnaCast.Renderer, switching: Boolean = false) {
+        de.ayutv.data.net.ProviderTls.castStopped?.let { return showNotice(it, 10_000) }
         // Film mit geladenen Untertiteln, noch nicht angepasst: erst hier fertig anpassen (der Film läuft so lange
         // normal auf dem Handy weiter, höchstens 30 s), dann übertragen – mit der richtigen Zeitlage. So muss beim
         // Übertragen nichts parallel mitlaufen, und der Anbieter sieht nur die eine Verbindung des Fernsehers.
@@ -6746,6 +6747,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun chooseChromecast() {
+        de.ayutv.data.net.ProviderTls.castStopped?.let { return showNotice(it, 10_000) }
         de.ayutv.player.cast.Cast.choose(
             this,
             onConnected = { name -> startCasting(name) },

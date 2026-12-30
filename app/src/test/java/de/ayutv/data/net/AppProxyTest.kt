@@ -64,6 +64,22 @@ class AppProxyTest {
         AppProxy.configure(chain.copy(evenOpen = true), emptySet())
         assertEquals(Proxy.Type.SOCKS, way())
         assertTrue(chain.openSignIn, chain.openSignIn!!.startsWith("Achtung: Proxy 1 (SOCKS5) und Proxy 2 (HTTP) bekommen "))
+        // Mit „Durchgehend“ gilt auch dieser Wunsch nicht. Und gibt es kein VPN, geht lieber gar nichts hinaus.
+        ProviderTls.throughout = true
+        assertEquals(Proxy.Type.DIRECT, way())
+        vpn.required = false
+        fun target() = (AppProxy.selector.select(URI("https://anbieter.example/")).single().address() as java.net.InetSocketAddress).port
+        assertEquals("ins Leere", 9, target())
+        assertTrue(AppProxy.recentFailure(), "überträgt unverschlüsselt" in AppProxy.recentFailure().orEmpty())
+        assertTrue(runCatching { AppProxy.reach("anbieter.example", 80, 500) { error("fragt nach dem Namen") } }.exceptionOrNull() is java.io.IOException)
+        assertEquals("das Heimnetz schon", Proxy.Type.DIRECT, AppProxy.selector.select(URI("http://192.168.178.20/")).single().type())
+        // Auch eine Prüfung schickt die Anmeldung nicht offen hinaus.
+        val tried = kotlinx.coroutines.runBlocking { ProxyCheck.run(OkHttpClient(), chain, askDirect = false) }
+        assertTrue("${tried.problem}", tried.ways.isEmpty() && "nicht geprüft" in tried.problem.orEmpty())
+        assertTrue(ProviderTls.castStopped != null)
+        ProviderTls.throughout = false
+        assertNull(ProviderTls.castStopped)
+        vpn.required = true
         // Verschlüsselte Proxys ruhen nicht, nur einer davon genügt aber nicht.
         val tls = ProxyConfig(ProxyMode.ALL, ProxyType.HTTPS, host = "fr.example", port = 443)
         AppProxy.configure(tls, emptySet())
