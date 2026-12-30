@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
@@ -51,13 +52,14 @@ class PlayerCloseTest {
     fun tearDown() = runBlocking {
         PlayerActivity.handoverForTest = false
         app.container.playlists.delete(playlist)
+        app.container.db.history().clear()
     }
 
-    private fun waitFor(ms: Long, check: () -> Boolean): Boolean {
+    private fun waitFor(ms: Long, every: Long = 50, check: () -> Boolean): Boolean {
         val end = System.currentTimeMillis() + ms
         while (System.currentTimeMillis() < end) {
             if (check()) return true
-            Thread.sleep(50)
+            Thread.sleep(every)
         }
         return check()
     }
@@ -100,6 +102,64 @@ class PlayerCloseTest {
             }
         }
     }
+
+    /**
+     * Der eigene Decoder (FFmpeg) zeichnet in einem eigenen Thread. Verlässt man einen Film, während gerade sein erstes Bild kommt, darf
+     * er nach dem Verschwinden der Bildfläche nichts mehr zeichnen: Am 30.12. war genau das die letzte Meldung („swapBuffers: EGL_BAD_SURFACE“)
+     * vor einem Neustart des ganzen Emulators. Jede Runde wird etwas später verlassen, vom Anlegen des Decoders bis in den laufenden Film.
+     */
+    @Test
+    fun ownDecoderLetsGoOfThePicture() {
+        val before = lostPictures()
+        val late = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var menus: MainActivity
+            scenario.onActivity { menus = it }
+            assertTrue("Menüs kommen nicht nach vorn", waitFor(60_000) { onMain { front === menus && menus.hasWindowFocus() } })
+            for (round in 0 until ROUNDS) {
+                PlayerActivity.handoverForTest = round % 2 == 1
+                onMain { front!!.startActivity(PlayerActivity.vodIntent(app, VodRequest("test:vod:eigen$round", HistoryKind.VOD, "Eigener Decoder $round", null, null, FILM))) }
+                assertTrue("Der eigene Decoder startet nicht (Runde $round)", waitFor(60_000, 5) { drawer() != null })
+                Thread.sleep(round * STEP_MS)
+                val player = onMain { front as PlayerActivity }
+                val surface = onMain { player.window.decorView.picture() }
+                assertTrue("Keine Bildfläche (Runde $round)", surface != null)
+                var destroyed = false
+                onMain {
+                    // Nach dem Player angemeldet, also nach ihm an der Reihe: Ist er fertig, darf niemand mehr zeichnen.
+                    surface!!.holder.addCallback(object : SurfaceHolder.Callback {
+                        override fun surfaceCreated(h: SurfaceHolder) = Unit
+                        override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+                        override fun surfaceDestroyed(h: SurfaceHolder) {
+                            destroyed = true
+                            val at = drawer()?.stackTrace.orEmpty().map { "${it.className.substringAfterLast('.')}.${it.methodName}" }
+                            if (at.any { it.startsWith("GlYuvRenderer.") || it.endsWith("SoftVideo.show") }) late += "Runde $round: ${at.take(8).joinToString(" < ")}"
+                        }
+                    })
+                    player.finish()
+                }
+                val stall = Stall()
+                val back = waitFor(20_000) { front === menus && onMain { menus.hasWindowFocus() } }
+                val closed = waitFor(15_000) { player.isDestroyed }
+                val longest = stall.end()
+                Log.i(TAG, "Eigener Decoder, Runde $round: verlassen nach ${round * STEP_MS} ms, zurück=$back, Bildfläche weg=${onMain { destroyed }}, App stand höchstens $longest ms")
+                assertTrue("Menüs kommen nach dem Player nicht wieder (Runde $round)", back)
+                assertTrue("Player schließt nicht (Runde $round)", closed)
+                assertTrue("Prüfung greift nicht: Bildfläche blieb da (Runde $round)", waitFor(5_000) { onMain { destroyed } })
+                assertTrue("App stand $longest ms (Runde $round)", longest < BLOCKED_MS)
+            }
+        }
+        Thread.sleep(500)
+        val lost = lostPictures() - before
+        assertTrue("Zeichnet noch, obwohl die Bildfläche weg ist: ${late.joinToString(" | ")}", late.isEmpty())
+        assertTrue("$lost Bilder in eine verschwundene Bildfläche gezeichnet", lost <= 0)
+    }
+
+    private fun drawer(): Thread? = Thread.getAllStackTraces().keys.firstOrNull { it.name == "dna-soft-present" }
+
+    /** So oft hat die Grafik in dieser App schon ein Bild ohne Bildfläche abgelehnt. */
+    private fun lostPictures(): Int = Runtime.getRuntime().exec(arrayOf("logcat", "-d", "-v", "brief", "*:E")).inputStream.bufferedReader()
+        .useLines { lines -> lines.count { "EGL_BAD_SURFACE" in it } }
 
     private fun View.picture(): SurfaceView? = when (this) {
         is SurfaceView -> this
@@ -172,6 +232,11 @@ class PlayerCloseTest {
         const val TAG = "AyuSchluss"
         const val PICTURES = 8
         const val SLOW_MS = 8_000L
+
+        /** AVI mit XviD: Das dekodiert die App immer selbst. */
+        const val FILM = "http://10.0.2.2:8000/movie/test/test/3001.avi"
+        const val ROUNDS = 14
+        const val STEP_MS = 40L
 
         /** Der Zeichen-Faden wartet 4 s auf ein freies Bild, bevor er aufgibt. */
         const val BLOCKED_MS = 3_000L

@@ -66,12 +66,13 @@ adb logcat -d -v time > ci-keys/logcat_ruhe.txt 2>&1 || true
 grep -E "AyuStart|AyuRuhe|AyuSeiten|Seitenwechsel: Player schließt" ci-keys/logcat_ruhe.txt | cut -c1-300
 grep -q "^OK (" ci-keys/ruhe.txt || { echo "::error::Startseite, Listen, Ruhebildschirm, Textfelder oder Einstellungen verhalten sich falsch"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/ruhe.txt | tail -40; status=1; }
 adb shell am force-stop de.ayutv
-# Zurück aus dem Player, während sich an seinem Fenster noch etwas ändert: Die App darf dabei nicht stehen bleiben (PlayerCloseTest).
+# Zurück aus dem Player, während sich an seinem Fenster noch etwas ändert: Die App darf dabei nicht stehen bleiben, und der eigene Decoder
+# darf nicht in eine Bildfläche zeichnen, die es nicht mehr gibt (PlayerCloseTest).
 adb logcat -c
-timeout 300 adb shell am instrument -w -e class de.ayutv.PlayerCloseTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/schluss.txt
+timeout 600 adb shell am instrument -w -e class de.ayutv.PlayerCloseTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/schluss.txt
 adb logcat -d -v time > ci-keys/logcat_schluss.txt 2>&1 || true
-grep -E "AyuSchluss|dequeueBuffer failed" ci-keys/logcat_schluss.txt | cut -c1-500
-grep -q "^OK (" ci-keys/schluss.txt || { echo "::error::App steht beim Schließen des Players"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/schluss.txt | tail -40; status=1; }
+grep -E "AyuSchluss|dequeueBuffer failed|EGL_BAD_SURFACE|no connected producer|Decoder gab die Bildfläche|Bildfläche nach" ci-keys/logcat_schluss.txt | cut -c1-500
+grep -q "^OK (" ci-keys/schluss.txt || { echo "::error::App steht beim Schließen des Players oder zeichnet danach weiter"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/schluss.txt | tail -40; status=1; }
 adb shell am force-stop de.ayutv
 fi
 # Bildausgabe mitschreiben: Steht sie, steht der Grund in dieser Aufzeichnung. Beim Suchen liest ihn der Test auch gleich ab
