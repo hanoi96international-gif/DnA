@@ -82,10 +82,10 @@ class VpnRefusalTest {
     @Test
     fun theOfferSaysWhatChanges() {
         assertEquals("Dein Anbieter lehnt deinen VPN-Server ab (HTTP 511)", VpnRefusal.reason(511))
-        assertTrue(VpnRefusal.explain(false), "verschlüsselt über deine Proxys. Das Video holt der VPN-Server selbst" in VpnRefusal.explain(false) && "„An“" !in VpnRefusal.explain(false))
+        assertTrue(VpnRefusal.explain(false), "über deine Proxys zum VPN-Server" in VpnRefusal.explain(false) && "„An“" !in VpnRefusal.explain(false))
         assertTrue(VpnRefusal.explain(true), "steht danach auf „An“" in VpnRefusal.explain(true))
         AppProxy.configure(chain.copy(route = ProxyRoute.FIRST), emptySet())
-        assertTrue(VpnRefusal.explain(false), "verschlüsselt über deinen Proxy. " in VpnRefusal.explain(false))
+        assertTrue(VpnRefusal.explain(false), "über deinen Proxy zum" in VpnRefusal.explain(false))
     }
 
     /** Die Aufzeichnung verbindet sonst selbst immer weiter, und der Player erfährt nichts davon. */

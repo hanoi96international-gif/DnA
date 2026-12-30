@@ -49,8 +49,8 @@ object VpnRefusal {
 
     /** Was sich mit dem Angebot ändert ([throughout]: „Nur verschlüsselt“ steht auf „Durchgehend“). */
     fun explain(throughout: Boolean): String =
-        "Der Abruf läuft dann verschlüsselt über ${proxies("deinen Proxy", "deine Proxys")}. Das Video holt der VPN-Server selbst, wenn der Anbieter ihn dort zulässt. " +
-            "Sonst kommt es auch über ${proxies("den Proxy", "die Proxys")} und ist bis zum VPN-Server lesbar. Gilt für alle Sender" +
+        "Der Sender geht dann vom Anbieter über ${proxies("deinen Proxy", "deine Proxys")} zum VPN-Server und ist auf diesem Stück lesbar, wenn der Anbieter ihn " +
+            "nicht verschlüsselt schickt. Von dort bis zu dir ist alles verschlüsselt. Gilt für alle Sender" +
             (if (throughout) ", und „Nur verschlüsselt“ steht danach auf „An“" else "") + ". Oder probiere in deiner VPN-App einen anderen Standort."
 
     fun proxies(one: String, both: String): String = if (AppProxy.current.chained) both else one

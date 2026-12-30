@@ -667,7 +667,7 @@ private fun routeOf(url: String?): String {
     val host = de.ayutv.data.net.AppProxy.hostOf(url)
     val tunnels = de.ayutv.data.net.AppProxy.chainTunnels()?.takeIf { de.ayutv.data.net.AppProxy.proxies(host) }
         ?.let { " · Kette: $it ${if (it == 1) "Verbindung" else "Verbindungen"} offen" }.orEmpty()
-    return de.ayutv.data.net.ProxyCheck.routeText(host, url) + tunnels
+    return de.ayutv.data.net.ProxyCheck.routeText(host) + tunnels
 }
 
 /** Wie das Video ankommt: „ · ganz verschlüsselt“, „ · bis zum VPN-Server verschlüsselt“ …; leer, solange es nicht bekannt ist. */

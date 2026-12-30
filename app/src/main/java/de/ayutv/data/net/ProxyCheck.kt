@@ -143,11 +143,10 @@ object ProxyCheck {
      * Weg einer Verbindung zu [host] (Stream-Info, Protokoll): „direkt“ – mit Grund, wenn der Proxy an, aber unvollständig
      * eingetragen ist – oder „über Proxy 1 (…) → Proxy 2 (…) → Anbieter · geprüft 21.11. 12:52“.
      */
-    fun routeText(host: String?, url: String? = null): String {
+    fun routeText(host: String?): String {
         val config = AppProxy.current
         if (AppProxy.resting) return "VPN-Server → Anbieter (${config.label} ${if (config.chained) "ruhen" else "ruht"}: „Nur verschlüsselt“)"
         if (!AppProxy.proxies(host)) return "direkt" + (config.missing?.takeIf { config.mode != ProxyMode.OFF }?.let { " ($it)" } ?: "")
-        if (ProviderTls.fetchedByVpn(url)) return "Abruf über ${path(config)}, Video: VPN-Server → Anbieter" + (checkedAt(config)?.let { " · geprüft $it" } ?: "")
         return "über ${path(config)} → Anbieter" + (checkedAt(config)?.let { " · geprüft $it" } ?: "")
     }
 
