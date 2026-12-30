@@ -323,8 +323,8 @@ object OpenSubtitlesParsing {
     )
 
     private fun titleWords(text: String): Set<String> =
-        java.text.Normalizer.normalize(text.lowercase(), java.text.Normalizer.Form.NFKD).replace(Regex("""\p{M}+"""), "")
-            .replace("ß", "ss").split(Regex("""[^a-z0-9]+""")).filter { it.length >= 2 && it !in TITLE_STOPWORDS }.toSet()
+        java.text.Normalizer.normalize(text.lowercase(), java.text.Normalizer.Form.NFKD).replace(ACCENTS, "")
+            .replace("ß", "ss").split(NOT_WORDS).filter { it.length >= 2 && it !in TITLE_STOPWORDS }.toSet()
 
     /** Gehört die Folge [c] sicher zur Serie [names] (wenn OpenSubtitles die Serie nennt)? Ohne Angabe: ja. */
     fun belongsToSeries(c: SubtitleCandidate, names: Collection<String>): Boolean {
@@ -341,8 +341,8 @@ object OpenSubtitlesParsing {
     }
 
     private fun normalize(name: String): String =
-        java.text.Normalizer.normalize(name.lowercase(), java.text.Normalizer.Form.NFKD).replace(Regex("""\p{M}+"""), "")
-            .replace("ß", "ss").replace("&", "and").replace(Regex("""[^a-z0-9]"""), "")
+        java.text.Normalizer.normalize(name.lowercase(), java.text.Normalizer.Form.NFKD).replace(ACCENTS, "")
+            .replace("ß", "ss").replace("&", "and").replace(NOT_WORD, "")
 
     /**
      * Suchbegriffe für eine Serie, wie der Anbieter sie nennt: der Name selbst, dann ohne Studio-Vorsatz und Artikel
@@ -359,8 +359,8 @@ object OpenSubtitlesParsing {
         bare = bare.replace(ARTICLE, "").trim()
         variants += bare
         // Weitere Varianten: ohne Jahreszahl-Reste, mit/ohne Bindestrich
-        variants += base.replace(Regex("""\s*[-–]\s*"""), " ").trim()
-        variants += bare.replace(Regex("""\s*[-–]\s*"""), " ").trim()
+        variants += base.replace(DASHES, " ").trim()
+        variants += bare.replace(DASHES, " ").trim()
         // Häufige deutsche Serien-Namen-Varianten
         if (base.contains(" - ")) variants += base.substringBefore(" - ").trim()
         return variants.filter { it.length >= 3 }.distinctBy { it.lowercase() }
@@ -473,13 +473,23 @@ object OpenSubtitlesParsing {
             title = stripped
         }
         title = title
-            .replace(Regex("""\[[^\]]*\]|\([^)]*\)"""), " ")
+            .replace(BRACKETS, " ")
             // Mehr IPTV-typischen Müll entfernen
-            .replace(Regex("""\b(4K|UHD|FHD|HD|SD|HEVC|H\.?26[45]|x26[45]|1080p|2160p|720p|HDR(?:10)?|DV|MULTI|DUAL|LIVE|SAT|MOBIL|FHD|SD|WEB-DL|WEBRip|BluRay|BDRip)\b""", RegexOption.IGNORE_CASE), " ")
-            .replace(Regex("""\b(DE|EN|FR|ES|IT|NL|PL|TR|RU|AR|PT)\b\s*[-|:]\s*""", RegexOption.IGNORE_CASE), " ")
+            .replace(QUALITY_WORDS, " ")
+            .replace(LANGUAGE_WORDS, " ")
         if (year != null && title.trimStart(' ', '-', '|', ':', '–', '.', '_').startsWith(year.toString()) && YEAR.findAll(raw).count() == 1) year = null
         if (year != null) title = title.replace(year.toString(), " ")
-        title = title.replace(Regex("""[._]"""), " ").replace(Regex("""\s+"""), " ").trim(' ', '-', '|', ':', '–')
+        title = title.replace(DOTS, " ").replace(SPACES, " ").trim(' ', '-', '|', ':', '–')
         return title to year
     }
 }
+
+private val ACCENTS = Regex("""\p{M}+""")
+private val NOT_WORDS = Regex("""[^a-z0-9]+""")
+private val NOT_WORD = Regex("""[^a-z0-9]""")
+private val DASHES = Regex("""\s*[-–]\s*""")
+private val BRACKETS = Regex("""\[[^\]]*\]|\([^)]*\)""")
+private val QUALITY_WORDS = Regex("""\b(4K|UHD|FHD|HD|SD|HEVC|H\.?26[45]|x26[45]|1080p|2160p|720p|HDR(?:10)?|DV|MULTI|DUAL|LIVE|SAT|MOBIL|FHD|SD|WEB-DL|WEBRip|BluRay|BDRip)\b""", RegexOption.IGNORE_CASE)
+private val LANGUAGE_WORDS = Regex("""\b(DE|EN|FR|ES|IT|NL|PL|TR|RU|AR|PT)\b\s*[-|:]\s*""", RegexOption.IGNORE_CASE)
+private val DOTS = Regex("""[._]""")
+private val SPACES = Regex("""\s+""")

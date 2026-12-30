@@ -323,6 +323,9 @@ class SenderCheckTest {
             watched.close()
             if (first.isFailure) { Thread.sleep(700); open(http).use { SenderCheck.admit(panel.url, it.body.byteStream()) } }
             assertEquals("die Vorschau kommt nicht gleich wieder", IOException::class.java, runCatching { open(aside) }.exceptionOrNull()?.javaClass)
+            // Zurück in der Liste läuft sie sofort wieder.
+            ProviderTls.viewerLeft()
+            open(aside).close()
         }
     }
 

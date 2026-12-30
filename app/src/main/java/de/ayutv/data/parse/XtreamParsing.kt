@@ -193,7 +193,7 @@ object XtreamParsing {
             cast = text("cast", "actors"),
             director = text("director"),
             genre = text("genre"),
-            year = text("releasedate", "release_date", "year")?.let { Regex("""(19|20)\d\d""").find(it)?.value?.toInt() },
+            year = text("releasedate", "release_date", "year")?.let { YEAR.find(it)?.value?.toInt() },
             durationMinutes = minutes,
             rating = text("rating", "rating_5based")?.let(::formatRating),
             trailer = text(Hid.s("PQE0WSE0cgW3eyUHLUgm"), "trailer")?.let(::trailerId),
@@ -204,7 +204,7 @@ object XtreamParsing {
 
     /** „01:52:03“, „1:52“ oder „112 min“ in Minuten; „45:30“ sind Minuten und Sekunden (45 Stunden dauert nichts). */
     fun parseMinutes(raw: String): Int? {
-        val parts = raw.trim().split(':').map { it.trim().toIntOrNull() ?: return Regex("""\d+""").find(raw)?.value?.toIntOrNull() }
+        val parts = raw.trim().split(':').map { it.trim().toIntOrNull() ?: return DIGITS.find(raw)?.value?.toIntOrNull() }
         return when (parts.size) {
             3 -> parts[0] * 60 + parts[1]
             2 -> if (parts[0] >= 10) parts[0] else parts[0] * 60 + parts[1]
@@ -222,8 +222,8 @@ object XtreamParsing {
     /** Streaming-App aus einer Kennung oder Adresse (watch?v=, youtu.be/, embed/). */
     fun trailerId(raw: String): String? {
         val s = raw.trim()
-        if (Regex("""^[A-Za-z0-9_-]{11}$""").matches(s)) return s
-        return Regex("""(?:v=|youtu\.be/|embed/|shorts/)([A-Za-z0-9_-]{11})""").find(s)?.groupValues?.get(1)
+        if (YOUTUBE_ID.matches(s)) return s
+        return YOUTUBE_LINK.find(s)?.groupValues?.get(1)
     }
 
     private inline fun objects(input: InputStream, crossinline block: (JsonObject) -> Unit) {
@@ -247,3 +247,8 @@ object XtreamParsing {
     private fun JsonObject.long(key: String): Long? = str(key)?.toDoubleOrNull()?.toLong()
     private fun JsonObject.int(key: String): Int? = long(key)?.toInt()
 }
+
+private val YEAR = Regex("""(19|20)\d\d""")
+private val DIGITS = Regex("""\d+""")
+private val YOUTUBE_ID = Regex("""^[A-Za-z0-9_-]{11}$""")
+private val YOUTUBE_LINK = Regex("""(?:v=|youtu\.be/|embed/|shorts/)([A-Za-z0-9_-]{11})""")

@@ -190,7 +190,7 @@ class EmbeddedPrep(private val context: Context, private val container: AppConta
 
     private fun safeName(key: String): String {
         moved
-        return SealedStore.files.hiddenName(key.replace(Regex("[^A-Za-z0-9_-]"), "_").takeLast(120))
+        return SealedStore.files.hiddenName(key.replace(NOT_FILE_NAME, "_").takeLast(120))
     }
 
     /** Zeilen älterer Versionen (lesbar, mit der Adresse des Films im Namen) einmal umziehen. */
@@ -207,3 +207,5 @@ class EmbeddedPrep(private val context: Context, private val container: AppConta
         private const val BATCH = 2
     }
 }
+
+private val NOT_FILE_NAME = Regex("[^A-Za-z0-9_-]")

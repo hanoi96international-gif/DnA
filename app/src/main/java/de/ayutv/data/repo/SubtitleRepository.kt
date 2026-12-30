@@ -764,7 +764,7 @@ class SubtitleRepository(
         fun text(vararg names: String) = names.firstNotNullOfOrNull { name ->
             (info[name] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() && it != "0" }
         }
-        val year = text("releaseDate", "releasedate", "release_date", "year")?.let { Regex("""(19|20)\d\d""").find(it)?.value?.toInt() }
+        val year = text("releaseDate", "releasedate", "release_date", "year")?.let { YEAR.find(it)?.value?.toInt() }
         val result = SeriesInfo(text("tmdb", "tmdb_id")?.takeIf { it.all(Char::isDigit) }, text("o_name", "original_name"), year)
         Log.i(TAG, "Serie beim Anbieter: $result")
         seriesInfoCache[cacheKey] = result
@@ -790,7 +790,7 @@ class SubtitleRepository(
             (info[name] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() && it != "0" }
         }
         val tmdb = text("tmdb_id", "tmdb")?.takeIf { it.all(Char::isDigit) }
-        val year = text("releasedate", "release_date", "year")?.let { Regex("""(19|20)\d\d""").find(it)?.value?.toInt() }
+        val year = text("releasedate", "release_date", "year")?.let { YEAR.find(it)?.value?.toInt() }
         return MovieInfo(tmdb, text("o_name", "original_name", "name"), year).also { Log.i(TAG, "Film beim Anbieter: $it") }
     }
 
@@ -1022,7 +1022,7 @@ class SubtitleRepository(
     /** Name im Ordner: ohne Rückschluss auf Film oder Anbieter (siehe [de.ayutv.data.security.SealedFiles.hiddenName]). */
     private fun safeName(key: String): String {
         moved
-        return SealedStore.files.hiddenName(key.replace(Regex("[^A-Za-z0-9_-]"), "_").takeLast(120))
+        return SealedStore.files.hiddenName(key.replace(NOT_FILE_NAME, "_").takeLast(120))
     }
 
     /** Untertitel älterer Versionen (lesbar, mit der Adresse des Films im Namen) einmal umziehen, ehe jemand danach sucht. */
@@ -1060,3 +1060,6 @@ class SubtitleRepository(
         val JSON = "application/json".toMediaType()
     }
 }
+
+private val YEAR = Regex("""(19|20)\d\d""")
+private val NOT_FILE_NAME = Regex("[^A-Za-z0-9_-]")

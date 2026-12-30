@@ -389,8 +389,15 @@ object UiPerformance {
             if (t.className != "android.os.BinderProxy") short(t)
             else stack.firstOrNull { it.className.endsWith("\$Stub\$Proxy") }?.let { "Binder ${short(it)}" } ?: short(t)
         }
-        return (own?.let(::short) ?: "?") + (where?.let { " in $it" } ?: "")
+        // Nichts von DnA-TV im Stapel: Dann sagt der Baustein, der das System fragte, woher es kommt (Kurzbericht 30.12.: „@ ? in
+        // MemoryIntArray.nativeGet“, 471 ms beim Start, und niemand wusste, wer da eine Einstellung des Systems las).
+        val part = if (own == null) stack.firstOrNull { e -> SYSTEM_CODE.none(e.className::startsWith) } else null
+        return ((own ?: part)?.let(::short) ?: "?") + (where?.takeIf { part == null || it != short(part) }?.let { " in $it" } ?: "")
     }
+
+    /** Android, Java und der Verteiler der Aufgaben: Sie stehen in jedem Stapel und sagen nichts. */
+    private val SYSTEM_CODE = listOf("android.", "com.android.", "java.", "javax.", "dalvik.", "libcore.", "sun.", "jdk.", "kotlin.", "kotlinx.coroutines.",
+        "de.ayutv.ui.UiPerformance", "androidx.compose.ui.platform.AndroidUiDispatcher")
 
     private fun watchMainThread() {
         if (mainWatched) return

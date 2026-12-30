@@ -222,6 +222,9 @@ object ProviderTls : Interceptor {
         open.forEach { it.second.cancel() }
     }
 
+    /** Der Zuschauer hat den Player verlassen: Die Vorschau und was sonst nebenbei läuft, darf gleich wieder an die Verbindung. */
+    fun viewerLeft() = watched.clear()
+
     /** Anbieter → wann zuletzt jemand etwas von ihm anzuschauen begann. */
     private val watched = ConcurrentHashMap<String, Long>()
     /** Was gerade nebenbei läuft ([aside]). */

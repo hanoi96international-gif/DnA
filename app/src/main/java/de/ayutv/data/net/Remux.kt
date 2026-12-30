@@ -107,9 +107,9 @@ object Remux {
             var cut = -1
             for (i in text.indices) if (text[i] == ',' && ++commas == 8) { cut = i; break }
             if (cut >= 0) text = text.substring(cut + 1)
-            text = text.replace(Regex("""\{[^}]*\}"""), "").replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ")
+            text = text.replace(ASS_COMMANDS, "").replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ")
         }
-        text = text.replace("\r\n", "\n").replace(Regex("""</?(?!(?:i|b|u)>)[a-zA-Z][^>]*>"""), "")
+        text = text.replace("\r\n", "\n").replace(OTHER_TAGS, "")
         return text.lines().joinToString("\n") { it.trim() }.trim()
     }
 
@@ -218,3 +218,6 @@ object Remux {
     @JvmStatic private external fun nNeedsTranscode(handle: Long, audio: Int): Boolean
     @JvmStatic private external fun nSegment(handle: Long, start: Double, end: Double, audio: Int, transcode: Int, cues: Boolean, sink: Sink): String?
 }
+
+private val ASS_COMMANDS = Regex("""\{[^}]*\}""")
+private val OTHER_TAGS = Regex("""</?(?!(?:i|b|u)>)[a-zA-Z][^>]*>""")

@@ -120,7 +120,7 @@ class OcrReader(private val recognizer: Recognizer, private val alphabet: List<S
             if (best != last && best != 0) append(if (best - 1 < alphabet.size) alphabet[best - 1] else " ")
             last = best
         }
-    }.replace(Regex(" {2,}"), " ")
+    }.replace(DOUBLE_SPACES, " ")
 
     companion object {
         const val HEIGHT = 48
@@ -161,3 +161,5 @@ object OcrFiles {
         }
     }
 }
+
+private val DOUBLE_SPACES = Regex(" {2,}")

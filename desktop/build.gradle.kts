@@ -191,7 +191,7 @@ sourceSets {
 
 dependencies {
     implementation(compose.desktop.currentOs)
-    implementation("com.squareup.okhttp3:okhttp:5.5.0")
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.11.0")
     // DNA Engine für Windows: eigene Leser (aus der Android-App) + FFmpeg-Decoder (Bild mit D3D11VA, Ton).

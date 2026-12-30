@@ -29,8 +29,8 @@ android {
         // Fire OS 6 entspricht API 25: alle Fire TV Sticks ab 2018. ONNX Runtime verlangt API 24.
         minSdk = 24
         targetSdk = 35
-        versionCode = 219
-        versionName = "0.80.5"
+        versionCode = 220
+        versionName = "0.81.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
             // Fire TV: ARM (32/64 Bit). x86_64 nur für den Emulator-Test in der CI.
@@ -143,7 +143,7 @@ dependencies {
     implementation(project(":db"))
 
     implementation("androidx.datastore:datastore-preferences:1.2.1")
-    implementation("com.squareup.okhttp3:okhttp:5.5.0")
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")
     // VPN-Tunnel nur für DnA-TV: die Umsetzung der WireGuard-Entwickler (Apache-Lizenz 2.0).
     implementation("com.wireguard.android:tunnel:1.0.20260102")
     // Untertitel-Übersetzung auf dem Gerät: kostenlos, ohne Konto, Sprachpakete werden einmalig geladen.

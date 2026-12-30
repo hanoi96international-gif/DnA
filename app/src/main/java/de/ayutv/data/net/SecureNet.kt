@@ -209,7 +209,7 @@ object SecureDns : Dns {
         return addresses to ttl
     }
 
-    private fun isIpv4(text: String) = Regex("""^\d{1,3}(\.\d{1,3}){3}$""").matches(text)
+    private fun isIpv4(text: String) = IPV4_TEXT.matches(text)
 
     /** Nur Zeichen einer Adresse: Sonst fragte [InetAddress.getByName] das Gerät. */
     private fun isIpv6(text: String) = text.count { it == ':' } >= 2 && text.all { it in "0123456789abcdefABCDEF:." }
@@ -340,3 +340,5 @@ object HttpsUpgrade : Interceptor {
 
     private const val WIKIMEDIA_AGENT = "DnA-TV/1.0 (IPTV-Player; https://github.com/hanoi96international-gif/DnA)"
 }
+
+private val IPV4_TEXT = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")

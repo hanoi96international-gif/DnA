@@ -54,7 +54,10 @@ class ProviderTlsTest {
                         runCatching {
                             c.use {
                                 val lines = c.getInputStream().bufferedReader(Charsets.ISO_8859_1)
-                                val (method, path) = lines.readLine().split(' ')
+                                val first = lines.readLine()
+                                // Ein TLS-Handschlag ist nichts Lesbares, auch wenn seine Zufallsbytes einmal ein Leerzeichen und eine Leerzeile enthalten.
+                                if (!first.endsWith(" HTTP/1.1")) return@use
+                                val (method, path) = first.split(' ')
                                 while (lines.readLine().isNotEmpty()) Unit
                                 if (method != "HEAD") seen += path else if (onHead()) return@use
                                 val (code, type, body) = answer(path)

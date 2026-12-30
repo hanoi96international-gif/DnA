@@ -8262,6 +8262,7 @@ class PlayerActivity : ComponentActivity() {
         // Vorlauf der Übersetzung beenden: Er ließ den Film sonst nach seinem Ende im Hintergrund weiterlaufen.
         endPreroll()
         de.ayutv.player.dna.engine.DnaLog.i(TAG, "Player nicht mehr sichtbar (verlassen, Startseite oder Gerät schläft)")
+        de.ayutv.data.net.ProviderTls.viewerLeft()
         heat.stop()
         val stopped: Any = this
         val stopContext = applicationContext

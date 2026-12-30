@@ -52,7 +52,7 @@ object SubtitleSentences {
 
     /** Die Texte einer Gruppe als ein Satz (für das Modell). */
     fun joined(cues: List<Cue>, group: IntRange): String =
-        group.joinToString(" ") { plain(cues[it].text) }.replace(Regex("""\.\.\.\s*\.\.\.|…\s*…"""), " ").replace(Regex("""\s+"""), " ").trim()
+        group.joinToString(" ") { plain(cues[it].text) }.replace(JOINED_DOTS, " ").replace(SPACES, " ").trim()
 
     /**
      * Verteilt [translation] auf so viele Teile, wie [sourceLengths] Einträge hat, im Verhältnis der Längen der
@@ -61,7 +61,7 @@ object SubtitleSentences {
      */
     fun split(translation: String, sourceLengths: List<Int>): List<String> {
         val parts = sourceLengths.size
-        val text = translation.replace(Regex("""\s+"""), " ").trim()
+        val text = translation.replace(SPACES, " ").trim()
         if (parts <= 1) return listOf(text)
         val words = text.split(' ').filter { it.isNotEmpty() }
         if (words.size < parts) return List(parts) { text }
@@ -117,3 +117,6 @@ object SubtitleSentences {
         return text.substring(0, best) + "\n" + text.substring(best + 1)
     }
 }
+
+private val JOINED_DOTS = Regex("""\.\.\.\s*\.\.\.|…\s*…""")
+private val SPACES = Regex("""\s+""")
