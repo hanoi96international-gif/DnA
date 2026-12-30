@@ -750,6 +750,24 @@ class DnaEnginePlayer(
             .setSelectionFlags((if (t.isDefault) C.SELECTION_FLAG_DEFAULT else 0) or (if (t.forced) C.SELECTION_FLAG_FORCED else 0))
             .build()
 
+        /**
+         * Lädt und richtet ein, was der erste Player braucht (Klassen von Media3 und der Engine samt ihren festen Tabellen). Neben dem Hauptthread
+         * aufrufen: Es entsteht kein Player, und es geht nichts ins Netz.
+         */
+        fun warmUp() {
+            State.Builder()
+                .setAvailableCommands(COMMANDS)
+                .setTrackSelectionParameters(TrackSelectionParameters.DEFAULT)
+                .setPlaylist(listOf(MediaItemData.Builder("vorbereiten").setMediaItem(MediaItem.EMPTY).setTracks(Tracks.EMPTY).build()))
+                .setPlaybackState(Player.STATE_BUFFERING)
+                .setVideoSize(VideoSize.UNKNOWN)
+                .setCurrentCues(CueGroup.EMPTY_TIME_ZERO)
+                .build()
+            val loader = DnaEnginePlayer::class.java.classLoader
+            for (c in listOf(DnaEnginePlayer::class.java, DnaEngineCore::class.java, DnaReader::class.java, LiveTimeshift::class.java, TsDemuxer::class.java,
+                SenderCheck::class.java, NetworkPrefetch::class.java)) Class.forName(c.name, true, loader)
+        }
+
         /** Stumme Vorschau (Senderliste, kleines Bild): kleiner Vorrat, höchstens 720p bei HLS. */
         fun preview(http: OkHttpClient, userAgent: () -> String?): DnaEnginePlayer =
             DnaEnginePlayer(

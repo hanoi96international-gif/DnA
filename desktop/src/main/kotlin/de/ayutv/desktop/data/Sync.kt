@@ -2,6 +2,7 @@ package de.ayutv.desktop.data
 
 import de.ayutv.data.net.unpacked
 import de.ayutv.data.net.upTo
+import de.ayutv.data.net.withinMemory
 import de.ayutv.data.parse.EpgMatcher
 import de.ayutv.data.parse.GuideChoice
 import de.ayutv.data.parse.GuidePlausibility
@@ -106,8 +107,8 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
         val channels = ArrayList<Channel>()
         val movies = ArrayList<Movie>()
         var position = 0
-        val header = open(playlist.url).use { input ->
-            M3uParser.parse(input.unpacked().bufferedReader()) { entry ->
+        val header = reading(playlist.url) { input ->
+            M3uParser.parse(input.bufferedReader()) { entry ->
                 position++
                 if (entry.isVod) {
                     movies += Movie("${playlist.id}:v:${entry.url}", playlist.id, entry.name, entry.groupTitle.ifEmpty { "Filme" }, entry.logo, url = entry.url)
@@ -334,9 +335,7 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
         url: String, channels: List<Channel>, from: Long, until: Long, guide: MutableMap<String, MutableList<Programme>>, nameFirst: Boolean = false,
     ): Map<String, Link> {
         val links = HashMap<String, Link>()
-        val stream = open(url)
-        stream.use { raw ->
-            val input = raw.unpacked()
+        reading(url) { input ->
             val parser = XmltvParser(org.kxml2.io.KXmlParser())
             // Die Sender stehen im XMLTV vor den Sendungen: Bei der ersten Sendung einmal zuordnen.
             var byGuideId: Map<String, List<String>>? = null
@@ -376,6 +375,8 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
         return links
     }
 
+    private inline fun <T> reading(url: String, block: (InputStream) -> T): T = withinMemory { open(url).use { block(it.unpacked()) } }
+
     private fun open(url: String): InputStream {
         val response = http.newCall(Request.Builder().url(url).header("User-Agent", userAgent).build()).execute()
         if (!response.isSuccessful) {
@@ -410,7 +411,7 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
         fun episode(id: String, extension: String) = "$base/series/${enc(user)}/${enc(pass)}/$id.$extension"
         fun guide() = "$base/xmltv.php?username=${enc(user)}&password=${enc(pass)}"
 
-        fun <T> get(url: String, read: (InputStream) -> T): T = open(url).use { read(it.unpacked()) }
+        fun <T> get(url: String, read: (InputStream) -> T): T = reading(url, read)
 
         private fun enc(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
     }

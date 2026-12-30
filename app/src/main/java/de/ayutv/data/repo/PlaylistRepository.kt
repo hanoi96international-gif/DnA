@@ -3,6 +3,7 @@ package de.ayutv.data.repo
 import de.ayutv.data.net.AnswerLimit
 import de.ayutv.data.net.unpacked
 import de.ayutv.data.net.upTo
+import de.ayutv.data.net.withinMemory
 import de.ayutv.data.security.readSealedLines
 import de.ayutv.data.security.readSealed
 import de.ayutv.data.security.writeSealed
@@ -412,8 +413,8 @@ class PlaylistRepository(
             var position = 0
             fun read(onChannel: (ChannelEntity) -> Unit, onFilm: (VodEntity) -> Unit) {
                 position = 0
-                openFile(source).bufferedReader().use { reader ->
-                    val header = M3uParser.parse(reader) { entry ->
+                reading(source) { input ->
+                    val header = M3uParser.parse(input.bufferedReader()) { entry ->
                         position++
                         if (entry.isVod) onFilm(
                             VodEntity(
@@ -486,7 +487,7 @@ class PlaylistRepository(
             val links = KeptLinks(playlist.id, periodic)
             val channels = Taking(playlist, "Sender", channelShelf) { onChannel ->
                 var position = 0
-                openFile(liveFile).use { input -> XtreamParsing.liveStreams(input) { live ->
+                reading(liveFile) { input -> XtreamParsing.liveStreams(input) { live ->
                     position++
                     onChannel(
                         links.keep(ChannelEntity(
@@ -677,7 +678,7 @@ class PlaylistRepository(
         } else if (vodFile != null) try {
             forget(memory, "vod")
             val films = Taking(playlist, "Filme", vodShelf) { onFilm ->
-                openFile(vodFile).use { input -> XtreamParsing.vodStreams(input) { item ->
+                reading(vodFile) { input -> XtreamParsing.vodStreams(input) { item ->
                     onFilm(
                         VodEntity(
                             key = "${playlist.id}:v:${item.streamId}",
@@ -706,7 +707,7 @@ class PlaylistRepository(
         } else if (seriesFile != null) try {
             forget(memory, "series")
             val series = Taking(playlist, "Serien", seriesShelf) { onSeries ->
-                openFile(seriesFile).use { input -> XtreamParsing.series(input) { item ->
+                reading(seriesFile) { input -> XtreamParsing.series(input) { item ->
                     onSeries(
                         SeriesEntity(
                             key = "${playlist.id}:s:${item.seriesId}",
@@ -1373,7 +1374,7 @@ class PlaylistRepository(
         val batch = ArrayList<ProgrammeEntity>(BATCH)
         var count = 0
         var seen = 0
-        openFile(source).use { input ->
+        reading(source) { input ->
             parser.parse(
                 input,
                 wanted = { id, start, stop ->
@@ -1544,6 +1545,8 @@ class PlaylistRepository(
 
     /** Öffnet eine Datei und entpackt sie, wenn sie gepackt ist. */
     private fun openFile(file: File): InputStream = rawFile(file).unpacked()
+
+    private inline fun <T> reading(file: File, block: (InputStream) -> T): T = withinMemory { openFile(file).use(block) }
 
     companion object {
         /** Filme und Serien: höchstens so viele Minuten je Datei (die Sender stehen dann längst bereit). */

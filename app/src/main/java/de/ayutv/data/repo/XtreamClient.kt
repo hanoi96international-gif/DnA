@@ -2,6 +2,7 @@ package de.ayutv.data.repo
 
 import de.ayutv.data.net.AnswerLimit
 import de.ayutv.data.net.upTo
+import de.ayutv.data.net.withinMemory
 import de.ayutv.data.LiveFormat
 import de.ayutv.data.db.PlaylistEntity
 import de.ayutv.data.parse.XtreamAccount
@@ -58,7 +59,7 @@ class XtreamClient(
     private fun <T> get(url: String, max: Long = AnswerLimit.TEXT, read: (InputStream) -> T): T {
         http.newCall(Request.Builder().url(url).build()).execute().use { response ->
             if (!response.isSuccessful) throw IOException("Server antwortet mit HTTP ${response.code}")
-            return response.body.byteStream().upTo(max).use(read)
+            return withinMemory { response.body.byteStream().upTo(max).use(read) }
         }
     }
 

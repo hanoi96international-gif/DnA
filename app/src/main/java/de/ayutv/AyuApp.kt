@@ -64,6 +64,7 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
         if (process.endsWith(":mt")) return DispatcherNudge.start { 2_000 }
         // Der Neustart-Prozess auch nicht: Er beendet nur die App und öffnet sie wieder.
         if (process.endsWith(":restart")) return
+        de.ayutv.ui.MotionScale.install(this)
         if (!de.ayutv.data.security.Vault.ready()) return waitForKey()
         AppTime.follow(this)
         DispatcherNudge.start { if (visible || openPlayers > 0) 2_000 else 10_000 }
@@ -111,6 +112,11 @@ class AyuApp : Application(), SingletonImageLoader.Factory {
                 }
                 kotlinx.coroutines.delay(10 * 60_000L)
             }
+        }
+        // Player vorbereiten, solange ihn noch niemand braucht: Beim ersten Sender kostete das den Hauptthread zusammen 158 ms (Kurzbericht 30.12.).
+        container.scope.launch(kotlinx.coroutines.Dispatchers.Default) {
+            de.ayutv.data.UserFirst.awaitQuiet(1_000, atMostMs = 15_000L)
+            runCatching { de.ayutv.player.dna.engine.DnaEnginePlayer.warmUp() }.onFailure { Log.w("DnaEnginePlayer", "Vorbereiten: $it") }
         }
         // Einstellung „Flüssige Bedienung“ (weniger Bewegung) laufend übernehmen.
         container.scope.launch { container.settings.settings.collect { de.ayutv.ui.UiPerformance.setSmooth(it.smoothUi) } }

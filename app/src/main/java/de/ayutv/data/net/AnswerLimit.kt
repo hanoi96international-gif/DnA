@@ -68,3 +68,13 @@ fun InputStream.unpacked(max: Long = AnswerLimit.UNPACKED): InputStream {
     buffered.reset()
     return if (packed) BufferedInputStream(GZIPInputStream(buffered, 64 * 1024).upTo(max), 64 * 1024) else buffered
 }
+
+/**
+ * Für das Lesen fremder Listen: Passt etwas daraus nicht in den Arbeitsspeicher (ein einziger Text von 200 MB zum Beispiel), ist nur diese Liste
+ * unlesbar. Sonst beendete das die ganze App, auch mitten in einem Film, denn für Java ist es kein gewöhnlicher Fehler.
+ */
+inline fun <T> withinMemory(block: () -> T): T = try {
+    block()
+} catch (e: OutOfMemoryError) {
+    throw IOException("Antwort passt nicht in den Arbeitsspeicher – verworfen", e)
+}

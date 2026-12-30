@@ -75,4 +75,12 @@ class AnswerLimitTest {
         assertTrue("${bomb.size}", bomb.size < 30_000)
         assertThrows(AnswerLimit.TooLarge::class.java) { bomb.inputStream().unpacked(1_000_000).copyTo(java.io.OutputStream.nullOutputStream()) }
     }
+
+    /** Ein einziger riesiger Text in einer Liste: Die Liste ist unlesbar, die App läuft weiter. */
+    @Test
+    fun whatDoesNotFitInMemoryIsAnOrdinaryError() {
+        val e = assertThrows(java.io.IOException::class.java) { withinMemory { IntArray(Int.MAX_VALUE).size } }
+        assertTrue("${e.cause}", e.cause is OutOfMemoryError)
+        assertEquals(7, withinMemory { 7 })
+    }
 }
