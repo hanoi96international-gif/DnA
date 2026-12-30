@@ -847,10 +847,11 @@ object ProviderTls : Interceptor {
             return true
         }
         // Der VPN-Server fragte den Videoserver selbst, und es kam nichts: Jetzt zeigt sich, ob es daran lag.
-        var beside: String? = null
+        val beside = ArrayList<String>()
         fun besideFailed(attempt: Attempt): Boolean {
-            val key = attempt.beside?.takeIf { beside == null } ?: return false
-            beside = key
+            // Zweimal: Beim zweiten Versuch leitet der Anbieter womöglich zu einem anderen weiter, der bis eben ging.
+            val key = attempt.beside?.takeIf { beside.size < 2 } ?: return false
+            beside += key
             // Diese Anfrage hält die Verbindung noch. Offen gelassen, liefe der zweite Versuch wieder über sie statt über die Proxys.
             runCatching { attempt.besideSocket?.close() }
             BesideWay.refuse(key)
@@ -858,7 +859,7 @@ object ProviderTls : Interceptor {
         }
         repeat(MAX_TRIES) {
             val attempt = Attempt(path, mayDetour = around == null && !asIs)
-            attempt.mayBeside = beside == null && !asIs
+            attempt.mayBeside = beside.isEmpty() && !asIs
             val start = now()
             val url = secure(request.url, attempt)
             if (!url.isHttps) try {
@@ -911,13 +912,13 @@ object ProviderTls : Interceptor {
             blame(attempt.skipped, Finding(Why.SILENT, "es kam nichts, bis umgeschaltet wurde"), quick = false)
             val fresh = attempt.suspects.filterNot(proven::containsKey)
             val good = usable(response, kind)
-            if (!good && attempt.beside != null) {
+            if (!good && besideFailed(attempt)) {
                 response.close()
-                if (besideFailed(attempt)) return@repeat
+                return@repeat
             }
             if (good) attempt.beside?.let(BesideWay::worked)
             // Über die Proxys geht es auch nicht: Es liegt am Sender oder am Zugang.
-            else beside?.let(BesideWay::acquit)
+            else beside.forEach(BesideWay::acquit)
             if (!good) inVain() else {
                 around?.let { miss(it, path) }
                 attempt.around?.let { end ->

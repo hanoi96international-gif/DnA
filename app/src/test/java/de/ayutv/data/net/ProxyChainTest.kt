@@ -649,8 +649,13 @@ class ProxyChainTest {
                     // Bleibt offen: Eine zweite Anfrage darf nicht über die alte Verbindung am neuen Weg vorbei.
                     thread(isDaemon = true) {
                         runCatching {
+                            val input = java.io.PushbackInputStream(c.getInputStream())
+                            val start = input.read()
+                            // HTTPS kann er nicht: auflegen. Kommt gar nichts, sah die App nur nach, ob sie ihn erreicht.
+                            if (start < 0 || start == 0x16) return@runCatching c.close()
+                            input.unread(start)
                             while (true) {
-                                val head = readHead(c.getInputStream()).ifEmpty { break }
+                                val head = readHead(input).ifEmpty { break }
                                 requests += head.lineSequence().first()
                                 c.getOutputStream().write(answer(head.lineSequence().first()).toByteArray())
                             }
@@ -677,7 +682,11 @@ class ProxyChainTest {
         val fromVpn = Answers { direct }.closeLater()
         val fromProxy = Answers { proxied }.closeLater()
         var video = "video.example"
-        val main = Answers { answer("302 Found", "", "Location: http://$video:${fromVpn.port}/live/token/${it.substringAfterLast("/b/").substringBefore(' ')}") }.closeLater()
+        var turns = false
+        val main = Answers {
+            if (turns) video = if (video == "video.example") "video2.example" else "video.example"
+            answer("302 Found", "", "Location: http://$video:${fromVpn.port}/live/token/${it.substringAfterLast("/b/").substringBefore(' ')}")
+        }.closeLater()
         val names = mapOf("anbieter.example" to main.port, "video.example" to fromProxy.port, "video2.example" to fromProxy.port, "video3.example" to fromProxy.port)
         val p2 = FakeProxy(ProxyType.HTTP, null, null, names).closeLater()
         val p1 = FakeProxy(ProxyType.SOCKS5, null, null, mapOf("proxy2.example" to p2.port)).closeLater()
@@ -713,8 +722,10 @@ class ProxyChainTest {
 
             fresh()
             assertEquals(200 to "direkt", get(1))
-            assertEquals("Die Proxys sehen nur den Abruf", setOf("anbieter.example:80"), p2.targets.toSet())
-            assertEquals(emptyList<String>(), fromProxy.requests)
+            assertTrue("Der Abruf geht über die Proxys: ${p2.targets}", "anbieter.example:80" in p2.targets)
+            // Nicht die Ziele zählen: Die Suche nach HTTPS verbindet sich nebenbei auch über die Proxys mit dem Videoserver, sendet aber nichts Lesbares.
+            assertEquals("Vom Video bekommen die Proxys nichts zu sehen", emptyList<String>(), fromProxy.requests)
+            assertEquals(listOf("GET /live/token/1.ts HTTP/1.1"), fromVpn.requests)
             assertEquals("bis zum VPN-Server verschlüsselt", ProviderTls.arrival(url(1)))
             assertEquals("Abruf über Proxy 1 (SOCKS5) → Proxy 2 (HTTP), Video: VPN-Server → Anbieter", ProxyCheck.routeText("anbieter.example", url(1)))
 
@@ -731,6 +742,18 @@ class ProxyChainTest {
             video = "video3.example"
             assertEquals(200 to "proxy", get(5))
             assertEquals(2, fromVpn.requests.size)
+            video = "video.example"
+
+            // Zwei Videoserver, beide gingen bis eben. Jetzt lehnen beide ab, und der Anbieter verteilt jede Anfrage auf den anderen: Es läuft trotzdem.
+            fresh()
+            direct = answer("200 OK", "direkt")
+            assertEquals(200 to "direkt", get(11))
+            video = "video2.example"
+            assertEquals(200 to "direkt", get(12))
+            direct = answer("511 Network Authentication Required")
+            turns = true
+            assertEquals(200 to "proxy", get(13))
+            turns = false
             video = "video.example"
 
             // Den Sender gibt es gerade nicht: Das liegt nicht am VPN-Server, der nächste kommt wieder von ihm.
