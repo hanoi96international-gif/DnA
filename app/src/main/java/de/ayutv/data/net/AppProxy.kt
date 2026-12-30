@@ -74,6 +74,8 @@ data class ProxyConfig(
     val subtitles: Boolean = true,
     /** Auch die Videos. Aus: Der Player verbindet sich selbst direkt; hier steht es nur, damit [ProviderTls] den Weg richtig beurteilt. */
     val streams: Boolean = true,
+    /** „Nur verschlüsselt“ mit VPN: auch einen Proxy benutzen, der nur offen spricht ([AppProxy.resting]). */
+    val evenOpen: Boolean = false,
 ) {
     /** Proxy 1 (die Felder oben). */
     val first: ProxyHop get() = ProxyHop(type, host.trim(), port, user, password, "Proxy 1")
@@ -108,6 +110,19 @@ data class ProxyConfig(
     /** Die eigene Leitung bis zum ersten Proxy ist verschlüsselt. */
     val encrypted: Boolean get() = active && hops.first().type == ProxyType.HTTPS
 
+    /** Mindestens ein Proxy des Wegs spricht nur offen (HTTP, SOCKS5). */
+    val open: Boolean get() = active && hops.any { it.type != ProxyType.HTTPS }
+
+    /**
+     * Gehört zu „Nur verschlüsselt“: Ein Proxy der Art HTTP oder SOCKS5 bekommt Anmeldung und Ziel offen, auch wenn der Inhalt über HTTPS läuft.
+     * null: Das trifft auf keinen zu.
+     */
+    val openSignIn: String?
+        get() = names.zip(hops).filter { it.second.type != ProxyType.HTTPS }.takeIf { active && it.isNotEmpty() }?.let { open ->
+            "Achtung: " + open.joinToString(" und ") { "${it.first} (${it.second.type.label})" } + (if (open.size > 1) " bekommen" else " bekommt") +
+                " deine Anmeldung und das Ziel jeder Verbindung lesbar. Ohne Ausnahme verschlüsselt ist es nur ohne Proxy oder mit der Art „HTTPS“."
+        }
+
     /** Der eine Proxy (nur Proxy 1 oder nur Proxy 2), null bei der Kette. */
     val single: ProxyHop? get() = hops.singleOrNull()
 
@@ -139,8 +154,47 @@ data class ProxyConfig(
  * scheitert, und [lastFailure] sagt dem Player, warum. Dasselbe gilt für jedes Glied der Kette.
  */
 object AppProxy {
+    /** Einstellung „Proxys ohne Verschlüsselung“ (Fire TV und Windows). */
+    const val REST_TEXT = "HTTP und SOCKS5 übertragen offen. „Ruhen“: Läuft dein VPN, geht alles ohne Umweg über den Proxy. Der VPN-Server holt Sender und Filme direkt " +
+        "beim Anbieter und verschlüsselt sie sofort; deine eigene Adresse sieht niemand. „Benutzen“: Alles läuft weiter über den Proxy, was der Anbieter offen " +
+        "schickt, ist dann auch zwischen Proxy und VPN lesbar. Nur nötig, wenn der Anbieter die Adresse deines VPN nicht zulässt. Mit der Art „HTTPS“ ruht nichts."
+
     @Volatile private var config: ProxyConfig? = null
     @Volatile private var hosts: Set<String> = emptySet()
+    /** Ruhten die Proxys, als zuletzt jemand fragte ([sameWay])? */
+    @Volatile private var rested = false
+
+    /**
+     * Die Proxys ruhen: „Nur verschlüsselt“ ist an, ohne VPN geht nichts hinaus, und mindestens einer spricht nur offen (HTTP, SOCKS5). Was der
+     * Anbieter ohne HTTPS schickt, bekäme sonst zuerst der Proxy, und der gäbe es offen an den nächsten und an den VPN-Server weiter (Kurzbericht
+     * 30.12.: Anbieter → Österreich → Frankreich → VPN). So holt es der VPN-Server selbst und verschlüsselt es sofort. Auch Anmeldung und Ziele
+     * stehen dann nirgends mehr offen. Die eigene Adresse sieht weiter niemand: Dafür sorgt die Sperre des VPN ([Gate.required]).
+     */
+    val resting: Boolean get() = config?.let { rests(it, ProviderTls.onlyEncrypted) } == true
+
+    /** Ruhten sie mit diesen Einstellungen? Für die Anzeige, denn dort gelten sie einen Augenblick früher. */
+    fun rests(c: ProxyConfig, onlyEncrypted: Boolean): Boolean = onlyEncrypted && c.open && !c.evenOpen && gate?.required == true
+
+    /** Startet ein Sender oder Film nicht: Manche Anbieter lassen die Adressen von VPNs nicht zu. Bei wem die Proxys ruhen, der soll das wissen. */
+    val restHint: String
+        get() = if (!resting) "" else ". Lässt der Anbieter dein VPN nicht zu? Einstellungen → Netz & Daten → Proxy → „Proxys ohne Verschlüsselung“ auf „Benutzen“"
+
+    /** Der Weg ist ein anderer als eben: Verbindungen von vorher nicht weiterverwenden. */
+    @Volatile var onNewWay: () -> Unit = {}
+
+    /** Ändert das VPN oder „Nur verschlüsselt“ etwas daran, ob die Proxys ruhen? Vor jeder Anfrage gefragt. */
+    internal fun sameWay() {
+        val now = resting
+        if (now == rested) return
+        synchronized(this) {
+            if (now == rested) return
+            rested = now
+        }
+        config?.let { ProviderTls.wayIs(wayOf(it)) }
+        if (config != null) onNewWay()
+    }
+
+    private fun wayOf(c: ProxyConfig) = if (rested) "vpn" else c.fingerprint
     private val learned: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val loaded = CountDownLatch(1)
     /** Eingang der Kette (nur solange die Kette in Betrieb ist). */
@@ -197,7 +251,7 @@ object AppProxy {
     val configured: Boolean get() = config != null
 
     /** Alles läuft über den Proxy: Dann fragt auch kein Test einen fremden Dienst mit der eigenen Adresse. */
-    val hidesAddress: Boolean get() = config?.let { it.active && it.mode == ProxyMode.ALL } == true
+    val hidesAddress: Boolean get() = config?.let { it.active && it.mode == ProxyMode.ALL } == true && !resting
 
     /** Neue Einstellungen; [playlistHosts] = Server der gewählten Playlists (nur bei [ProxyMode.SELECTED]). */
     fun configure(next: ProxyConfig, playlistHosts: Set<String>) {
@@ -210,7 +264,8 @@ object AppProxy {
         }
         for (hop in listOf(next.first, next.secondHop)) de.ayutv.data.Redaction.name(hop.host, hop.name)
         config = next
-        ProviderTls.wayIs(next.fingerprint)
+        rested = resting
+        ProviderTls.wayIs(wayOf(next))
         // Kette aus: Eingang schließen (laufende Verbindungen laufen über ihn zu Ende).
         if (!viaRelay(next)) synchronized(this) {
             relay?.close()
@@ -396,7 +451,7 @@ object AppProxy {
     /** Läuft eine Verbindung zu [host] über den Proxy? */
     fun proxies(host: String?): Boolean {
         val c = config ?: return false
-        return c.active && wanted(c, host)
+        return c.active && !resting && wanted(c, host)
     }
 
     /** Soll [host] nach den Einstellungen über den Proxy (auch wenn dort noch eine Angabe fehlt)? */
@@ -421,6 +476,7 @@ object AppProxy {
             // (auch bei einem Fehler, siehe AppContainer), auf einem beschäftigten Stick aber nicht unbedingt in 5 Sekunden.
             if (config == null) runCatching { loaded.await(30, TimeUnit.SECONDS) }
             val c = config
+            sameWay()
             // Ihr Name kann ab jetzt in jeder Fehlermeldung stehen: im Protokoll heißt der Server „Server 1“ usw.
             de.ayutv.data.Redaction.saw(uri?.host)
             return when {
@@ -536,6 +592,7 @@ object AppProxy {
     val interceptor = Interceptor { chain ->
         var request = chain.request()
         val c = config
+        sameWay()
         // Bei aktivem Proxy: identifizierenden User-Agent durch einen generischen ersetzen
         // (OpenSubtitles verlangt die Kennung der App und lehnt Anfragen ohne sie ab; sie ist bei allen gleich).
         if (c != null && c.active && proxies(request.url.host) && !isSubtitleService(request.url.host)) {

@@ -30,6 +30,7 @@ import de.ayutv.desktop.data.SubtitleTranslation
 import de.ayutv.desktop.data.Sync
 import de.ayutv.desktop.data.TimingMark
 import de.ayutv.desktop.data.VpnSwitch
+import de.ayutv.desktop.data.withEncryption
 import de.ayutv.desktop.input.RemoteInput
 import de.ayutv.desktop.player.BufferProfile
 import de.ayutv.desktop.player.SubtitleFiles
@@ -485,6 +486,19 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     var previousChannel by mutableStateOf<Channel?>(null); private set
     /** Was der Player gerade versucht (Neu verbinden, Ausweichen); null = nichts. */
     var playerStatus by mutableStateOf<String?>(null); private set
+    /** „Durchgehend“ sperrt den Sender oder Film, mit „An“ liefe er – verschlüsselt bis hierhin („VPN-Server“ oder „Proxy“). Wie auf dem Fire TV. */
+    var encryptOffer by mutableStateOf<String?>(null); private set
+
+    /** Angebot angenommen: „Nur verschlüsselt“ auf „An“ stellen und gleich abspielen. */
+    fun acceptEncryptOffer() {
+        val end = encryptOffer ?: return
+        encryptOffer = null
+        store.updateUser { it.withEncryption(de.ayutv.data.net.OnlyEncrypted.ON) }
+        applyProxy()
+        triedVariants.clear()
+        restartPlayback()
+        toast("„Nur verschlüsselt“ steht jetzt auf „An“: bis zum $end verschlüsselt")
+    }
     /** Fassungen, die für den laufenden Sender schon versucht wurden. */
     private var triedVariants = mutableSetOf<String>()
     /** Sender und Filme, für die seit dem Start schon ein Zuschauer auf einen verschlüsselten Weg wartete. */
@@ -828,6 +842,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
 
     private fun start(playback: Playback, atMs: Long? = null) {
         playerKey = keyOf(playback)
+        encryptOffer = null
         when (playback) {
             is Playback.Live -> {
                 store.rememberWatched(playback.channel.key)
@@ -898,7 +913,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                     start(playback, atMs = (playback as? Playback.Vod)?.let { player.positionMs })
                     continue
                 }
-                val next = live?.let { l -> store.alternatives(l.channel).firstOrNull { it.key !in triedVariants } }
+                // Kommt von diesem Anbieter ohnehin nichts ganz verschlüsselt, hilft auch keine andere Fassung.
+                val next = live?.takeIf { blocked == null || !ProviderTls.hopeless(it.channel.url) }?.let { l -> store.alternatives(l.channel).firstOrNull { it.key !in triedVariants } }
                 if (blocked == null) live?.let { de.ayutv.data.parse.ChannelQuality.recordFailure(it.channel.key) }
                 if (live != null && next != null) {
                     de.ayutv.desktop.Log.info("Ausweichen: ${live.channel.name} → ${next.name}")
@@ -927,7 +943,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                     }
                 }
                 playerStatus = null
-                if (player.error == null) player.stopWithError("Der Stream liefert kein Bild. Später noch einmal versuchen oder einen anderen Sender wählen.")
+                if (blocked != null) encryptOffer = url?.let(ProviderTls::wouldPlayOn)
+                if (player.error == null) player.stopWithError("Der Stream liefert kein Bild. Später noch einmal versuchen oder einen anderen Sender wählen." + if (blocked == null) de.ayutv.data.net.AppProxy.restHint else "")
                 break
             }
         }

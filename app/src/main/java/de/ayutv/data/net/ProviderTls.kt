@@ -67,7 +67,7 @@ object ProviderTls : Interceptor {
         }
     /** „Durchgehend“: Ein VPN oder ein Proxy der Art „HTTPS“ genügt nicht, denn hinter ihm wäre es lesbar. Gilt nur mit [onlyEncrypted]. */
     @Volatile var throughout = false
-    private val strict: Boolean get() = onlyEncrypted && throughout
+    internal val strict: Boolean get() = onlyEncrypted && throughout
     /** So lange ohne Antwort, dass es beim Wegschalten nicht nur Ungeduld war. Für Tests kürzer. */
     @Volatile internal var silentMs = 4_000L
     /** Geht alles aus diesem Gerät durch ein VPN? Einen Proxy der Art „HTTPS“ beurteilt [plainAllowed] selbst, je Verbindung. */
@@ -383,22 +383,29 @@ object ProviderTls : Interceptor {
         ends[path]?.let { found.containsKey(it) || detours.containsKey(it) && elsewhere[it]?.contains(path) != true }
     } == true
 
-    /** Kommen Videos vom Server [end] lesbar, und ist offen, ob es auch anders ginge? */
-    private fun worth(end: String?): Boolean = !end.isNullOrEmpty() && !found.containsKey(end) && !detours.containsKey(end) && searched[end]?.settled != true
+    /**
+     * Kommen Videos vom Server [end] lesbar, und ist offen, ob es auch anders ginge? [waiting]: Ein Zuschauer steht vor dem gesperrten Sender –
+     * lief bei der letzten Suche gerade nichts, zählt das für ihn nicht als Antwort.
+     */
+    private fun worth(end: String?, waiting: Boolean = false): Boolean = !end.isNullOrEmpty() && !found.containsKey(end) && !detours.containsKey(end) &&
+        searched[end]?.let { it.settled && !(waiting && it.found == Found.NOTHING_PLAYED) } != true
 
     /** Lohnt es sich, für die Sender von [url] nach einem ganz verschlüsselten Weg zu suchen? */
-    fun worthSearching(url: String, streams: Collection<String> = emptyList()): Boolean = uses(url, streams).any { worth(proven[it]?.plainEnd) }
+    fun worthSearching(url: String, streams: Collection<String> = emptyList(), waiting: Boolean = false): Boolean =
+        uses(url, streams).any { worth(proven[it]?.plainEnd, waiting) }
 
     /**
      * Nebenbei nach einem ganz verschlüsselten Weg suchen, wo es sich lohnt. Anders als bei [recheck] bleibt sonst alles, wie es ist. [stopped]: Der
      * Nutzer braucht die Verbindung, sofort aufhören; dann ist die Frage noch offen. Zurück kommt, ob die Suche zu Ende lief.
      */
-    fun searchQuietly(url: String, streams: Collection<String>, channels: Collection<String>, agent: String?, stopped: () -> Boolean): Boolean {
+    fun searchQuietly(
+        url: String, streams: Collection<String>, channels: Collection<String>, agent: String?, stopped: () -> Boolean, waiting: Boolean = false,
+    ): Boolean {
         // Die Suche nebenbei macht einem Zuschauer, der wartet, gleich Platz.
         if (!searching.tryLock(2, TimeUnit.SECONDS)) return false
         try {
             for (use in uses(url, streams)) {
-                val proof = proven[use]?.takeIf { worth(it.plainEnd) } ?: continue
+                val proof = proven[use]?.takeIf { worth(it.plainEnd, waiting) } ?: continue
                 if (!search(use, proof, channels, agent) { stopped() || asking.get() > 0 }) return false
             }
             return true
@@ -686,7 +693,8 @@ object ProviderTls : Interceptor {
     /** Was ein [Status] für den Nutzer heißt, solange etwas unverschlüsselt ist; leer, wenn nichts zu sagen ist. */
     fun meaning(status: Status): String = when {
         status.state !in setOf(State.LISTS_ONLY, State.VIDEOS_ONLY, State.PLAIN, State.NO_ANSWER, State.BLOCKED) -> ""
-        strict -> "Das ist gesperrt, weil „Nur verschlüsselt“ auf „Durchgehend“ steht."
+        strict -> "Das ist gesperrt, weil „Nur verschlüsselt“ auf „Durchgehend“ steht. Dass der Server HTTPS kann, liegt allein beim Anbieter." +
+            if (pathEncrypted()) " Mit „An“ läuft es über dein VPN: bis zum VPN-Server verschlüsselt, danach lesbar." else ""
         pathEncrypted() -> "Dein VPN verschlüsselt den Weg bis zum VPN-Server, danach ist das lesbar" + when {
             !status.proxied || !AppProxy.current.streams && status.state == State.LISTS_ONLY -> ""
             AppProxy.current.chained -> ", auch für deine beiden Proxys"
@@ -720,6 +728,22 @@ object ProviderTls : Interceptor {
 
     /** Und bleibt das so, wenn man es gleich noch einmal versucht? */
     fun blockedForGood(reason: String): Boolean = CANNOT.any { it in reason }
+
+    /**
+     * „Durchgehend“ sperrt [url], mit „An“ käme es: verschlüsselt bis wohin? null: Es liegt nicht daran. So lässt sich dem Zuschauer gleich sagen,
+     * was hilft – bis 0.80.2 stand er nur vor einem Sender, der nicht spielt.
+     */
+    fun wouldPlayOn(url: String): String? {
+        val address = parse(url)?.takeIf { strict } ?: return null
+        return when {
+            pathEncrypted() -> "VPN-Server"
+            AppProxy.current.let { it.encrypted && it.streams } && AppProxy.proxies(address.host) -> "Proxy"
+            else -> null
+        }
+    }
+
+    /** Fand die letzte Suche bei diesem Anbieter keinen einzigen ganz verschlüsselten Sender? Dann hilft auch keine andere Fassung von dort. */
+    fun hopeless(url: String): Boolean = keyOf(url)?.let(surveys::get)?.let { it.encrypted == 0 && now() - it.at in 0 until 3 * DAY } == true
 
     // ------------------------------------------------------------------ Anfragen
 
@@ -789,8 +813,12 @@ object ProviderTls : Interceptor {
                     acquit()
                     // Weggeschaltet, während HTTPS schwieg: Geschieht das mehrmals nacheinander, vergleicht die nächste Anfrage. Sonst liefe hier
                     // womöglich nie ein Sender an, denn bis zum Ende wartet niemand.
-                    if (now() - start > silentMs && !AppProxy.gateClosed)
+                    // Schwieg der Umweg über den Hauptserver, liegt es an dem: Auf dem Weg davor hat er ja geantwortet. Bis 0.80.2 galt der ganze
+                    // Hauptserver als stumm, und seine Adressen mit Benutzername und Passwort gingen danach lesbar hinaus, obwohl er HTTPS kann
+                    // (Kurzbericht 30.12.: „Videos … es kam nichts, bis umgeschaltet wurde“).
+                    if (now() - start > silentMs && !AppProxy.gateClosed) attempt.around?.let { miss(it, path) } ?: run {
                         doubted += attempt.suspects.filter { failures.merge(it, 1, Int::plus)!! >= if (proven.containsKey(it)) MAX_FAILURES else 2 }
+                    }
                     throw e
                 }
                 if (attempt.ledBack) attempt.around?.let { miss(it, path) }

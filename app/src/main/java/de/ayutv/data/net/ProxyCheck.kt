@@ -128,6 +128,7 @@ object ProxyCheck {
      */
     fun routeText(host: String?): String {
         val config = AppProxy.current
+        if (AppProxy.resting) return "VPN-Server → Anbieter (${config.label} ${if (config.chained) "ruhen" else "ruht"}: „Nur verschlüsselt“)"
         if (!AppProxy.proxies(host)) return "direkt" + (config.missing?.takeIf { config.mode != ProxyMode.OFF }?.let { " ($it)" } ?: "")
         return "über ${path(config)} → Anbieter" + (checkedAt(config)?.let { " · geprüft $it" } ?: "")
     }

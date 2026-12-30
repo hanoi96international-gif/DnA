@@ -84,6 +84,7 @@ object Network {
         ProviderTls.onlyEncrypted = store.user.value.onlyEncrypted
         // Vor [AppProxy.configure]: Bis dahin wartet jede Verbindung.
         VpnSwitch.configure(store.user.value.vpnGuard, File(store.dir, "vpn.txt"))
+        AppProxy.onNewWay = { http.connectionPool.evictAll() }
         AppProxy.configure(config, hosts)
         hide(store, config)
         // Offene Verbindungen nicht weiterverwenden: Sie liefen über den bisherigen Weg.
@@ -120,4 +121,5 @@ fun ProxySettings.config() = ProxyConfig(
         password = password2,
     ),
     subtitles = subtitles,
+    evenOpen = evenOpen,
 )

@@ -216,6 +216,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
         })
         val buffer = ByteArray(64 * 1024)
         var first = true
+        var received = false
         // Anbieter beendet kurz nach dem Verbinden: Wartezeit wächst (sonst Neuverbinden im Sekundentakt, siehe LiveTimeshift).
         var quickCloses = 0
         var connectedAt = 0L
@@ -256,6 +257,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                         sink.awaitRoom(gen, if (live) config.liveBufferUs else config.vodBufferUs)
                         val n = input.read(buffer)
                         if (n < 0) break
+                        received = true
                         demuxer.feed(buffer, 0, n)
                     }
                 }
@@ -271,7 +273,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 refusalCode = ProviderRefusal.codeOf(e.message) ?: 0
                 if (refusalCode != 0) refusals++ else refusals = 0
                 DnaLog.i(TAG, "Netz: ${e.message}")
-                if (attempt >= MAX_ATTEMPTS) {
+                if (attempt >= MAX_ATTEMPTS || !received && StreamStop.known(e.message, target)) {
                     sink.onError("Stream nicht erreichbar (${e.message})", fatal = true)
                     return
                 }

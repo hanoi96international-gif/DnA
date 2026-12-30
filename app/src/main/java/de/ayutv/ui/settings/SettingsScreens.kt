@@ -965,18 +965,19 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                 settings.encryption.label,
                                 when (settings.encryption) {
                                     de.ayutv.data.net.OnlyEncrypted.OFF -> "Aus: HTTPS, wo es geht, sonst wie bisher."
-                                    de.ayutv.data.net.OnlyEncrypted.ON -> "An: Unverschlüsselt geht nichts mehr hinaus. Läuft ein VPN, spielt auch ein Anbieter ohne HTTPS weiter, " +
-                                        "denn bis zum VPN-Server ist dann alles verschlüsselt."
-                                    de.ayutv.data.net.OnlyEncrypted.THROUGHOUT -> "Durchgehend: Auch hinter dem VPN geht nichts ohne HTTPS hinaus. Kann der Server eines Senders oder Films es nicht, sucht die App einen " +
-                                        "anderen Weg zu ihm. Gibt es keinen, spielt er nicht."
-                                },
+                                    de.ayutv.data.net.OnlyEncrypted.ON -> "An: Unverschlüsselt geht nichts mehr hinaus. Läuft ein VPN, spielt auch ein Anbieter ohne HTTPS weiter: " +
+                                        "bis zum VPN-Server verschlüsselt, danach lesbar. Mehr geht bei so einem Anbieter nicht."
+                                    de.ayutv.data.net.OnlyEncrypted.THROUGHOUT -> "Durchgehend: Auch hinter dem VPN geht nichts ohne HTTPS hinaus. Das sperrt nur, es verschlüsselt nicht mehr als „An“: Kann der Server " +
+                                        "eines Senders oder Films kein HTTPS und findet die App keinen anderen Weg zu ihm, spielt er nicht."
+                                } + settings.proxyConfig.openSignIn?.takeIf { settings.onlyEncrypted && !de.ayutv.data.net.AppProxy.rests(settings.proxyConfig, true) }?.let { " $it" }.orEmpty(),
                             ) { update { it.withEncryption(it.encryption.next()) } }
                         }
                     }
+                    val proxyRests = de.ayutv.data.net.AppProxy.rests(settings.proxyConfig, settings.onlyEncrypted)
                     item(key = Sections.keyOf("proxy")) {
                         SettingRow(
                             if (openGroup == "proxy") "Proxy  ▾" else "Proxy  ›",
-                            settings.proxyChoiceLabel,
+                            settings.proxyChoiceLabel + if (proxyRests) " (ruht)" else "",
                             "Eigene IP nur für DnA-TV, z. B. aus einem anderen Land: aus, nur Proxy 1, nur Proxy 2 oder beide hintereinander " +
                                 "(doppelter Schutz) – mit Art, Adresse, Anmeldung und ob Videos darüber laufen.",
                         ) { sections.toggle("proxy") }
@@ -991,8 +992,9 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                         item {
                             SettingRow(
                                 "Proxy",
-                                settings.proxyChoiceLabel,
+                                settings.proxyChoiceLabel + if (proxyRests) " (ruht)" else "",
                                 when {
+                                    proxyRests -> "Ruht, solange „Nur verschlüsselt“ an ist: DnA-TV → VPN-Server → Anbieter, ohne Umweg über den Proxy (siehe „Proxys ohne Verschlüsselung“)."
                                     !proxyOn -> "Alles läuft direkt. OK wechselt: Nur Proxy 1 → Nur Proxy 2 → Proxy 1 + Proxy 2 → Aus."
                                     route == de.ayutv.data.net.ProxyRoute.CHAIN ->
                                         "Doppelter Schutz: DnA-TV → Proxy 1 → Proxy 2 → Anbieter. Der Anbieter sieht nur die IP von Proxy 2, " +
@@ -1003,6 +1005,13 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                 } + " Nur DnA-TV läuft über den Proxy, andere Apps und die Handy-Fernbedienung nicht. Fällt ein Proxy aus, " +
                                     "spielt die App nicht heimlich ohne ihn weiter, sondern meldet es.",
                             ) { updateProxy { it.nextProxyChoice() } }
+                        }
+                        if (proxyOn && settings.onlyEncrypted && settings.proxyConfig.open) item {
+                            SettingRow(
+                                "Proxys ohne Verschlüsselung",
+                                if (settings.proxyEvenOpen) "Benutzen" else "Ruhen",
+                                de.ayutv.data.net.AppProxy.REST_TEXT,
+                            ) { updateProxy { it.copy(proxyEvenOpen = !it.proxyEvenOpen) } }
                         }
                         if (proxyOn) item {
                             SettingRow(
@@ -1122,9 +1131,9 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                     item {
                         SettingRow(
                             "Verschlüsselte Namensauflösung",
-                            onOff(settings.secureDns),
+                            if (settings.onlyEncrypted) "An („Nur verschlüsselt“)" else onOff(settings.secureDns),
                             "DNS über HTTPS: Welche Server DnA-TV anspricht (Anbieter, Untertitel, TV-Guide), sieht der Internetanbieter " +
-                                "nicht mehr. Ist der Dienst nicht erreichbar, gilt automatisch die normale Namensauflösung. Abgleich, " +
+                                "nicht mehr. Ist der Dienst nicht erreichbar, gilt die normale Namensauflösung, mit „Nur verschlüsselt“ nie. Abgleich, " +
                                 "Fehlerbericht und Fernbedienung zwischen Handy-App, Windows und Fire TV sind immer verschlüsselt.",
                         ) { update { it.copy(secureDns = !it.secureDns) } }
                     }

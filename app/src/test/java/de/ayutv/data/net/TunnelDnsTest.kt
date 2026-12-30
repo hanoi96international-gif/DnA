@@ -25,9 +25,14 @@ class TunnelDnsTest {
         override val problem = "VPN ist aus"
     }
 
+    private val usual = SecureDns.resolvers
+
     @After fun tidy() {
         AppProxy.gate = null
         SecureDns.enabled = true
+        SecureDns.resolvers = usual
+        ProviderTls.onlyEncrypted = false
+        ProviderTls.throughout = false
         TunnelDns.port = 53
     }
 
@@ -87,6 +92,15 @@ class TunnelDnsTest {
             AppProxy.gate = Gate(up = false)
             assertEquals("VPN ist aus", runCatching { SecureDns.lookup("anders.anbieter.example") }.exceptionOrNull()?.message)
             assertEquals("ohne VPN fragt niemand", 2, asked.size)
+            // „Durchgehend“: Auch durch das VPN geht keine lesbare Frage. Mit „An“ schon, dort ist sie bis zum VPN-Server verschlüsselt.
+            AppProxy.gate = Gate(up = true)
+            SecureDns.resolvers = emptyList()
+            ProviderTls.onlyEncrypted = true
+            ProviderTls.throughout = true
+            assertTrue(runCatching { SecureDns.lookup("streng.anbieter.example") }.exceptionOrNull() is UnknownHostException)
+            assertEquals("lesbar hinter dem VPN: $asked", 2, asked.size)
+            ProviderTls.throughout = false
+            assertEquals("203.0.113.50", SecureDns.lookup("streng.anbieter.example").single().hostAddress)
         }
     }
 }

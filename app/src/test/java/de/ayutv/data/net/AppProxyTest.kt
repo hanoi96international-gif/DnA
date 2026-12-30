@@ -17,7 +17,62 @@ import kotlin.concurrent.thread
 
 class AppProxyTest {
     @After
-    fun reset() = AppProxy.configure(ProxyConfig(), emptySet())
+    fun reset() {
+        AppProxy.gate = null
+        ProviderTls.onlyEncrypted = false
+        ProviderTls.throughout = false
+        AppProxy.onNewWay = {}
+        AppProxy.configure(ProxyConfig(), emptySet())
+    }
+
+    private class Vpn(override var required: Boolean = true) : AppProxy.Gate {
+        override fun isUp() = true
+        override fun awaitUp(timeoutMs: Long) = true
+        override fun covers(local: java.net.InetAddress?) = true
+        override fun source(target: java.net.InetAddress) = null
+        override val problem = "VPN ist aus"
+    }
+
+    /**
+     * Kurzbericht 30.12.: „Nur verschlüsselt“ mit VPN, dazu SOCKS5 in Frankreich und HTTP in Österreich. Der Sender kam offen erst nach Österreich,
+     * offen nach Frankreich, offen zum VPN-Server. Jetzt holt ihn der VPN-Server selbst – aber nur, solange ohne ihn nichts hinausgeht.
+     */
+    @Test
+    fun openProxiesRestSoThatTheVpnEncryptsAtOnce() {
+        val vpn = Vpn()
+        var evicted = 0
+        AppProxy.gate = vpn
+        AppProxy.onNewWay = { evicted++ }
+        val chain = ProxyConfig(ProxyMode.ALL, ProxyType.SOCKS5, host = "fr.example", port = 1080, route = ProxyRoute.CHAIN, second = ProxyHop(ProxyType.HTTP, "at.example", 8080))
+        fun way() = AppProxy.selector.select(URI("http://anbieter.example/live/a/b/1.ts")).single().type()
+        AppProxy.configure(chain, emptySet())
+        assertEquals("ohne „Nur verschlüsselt“ wie bisher", Proxy.Type.SOCKS, way())
+        ProviderTls.onlyEncrypted = true
+        assertEquals("durch das VPN direkt zum Anbieter", Proxy.Type.DIRECT, way())
+        assertEquals("alte Verbindungen gelten nicht mehr", 1, evicted)
+        assertTrue(AppProxy.resting && !AppProxy.proxies("anbieter.example") && !AppProxy.hidesAddress)
+        assertTrue(ProxyCheck.routeText("anbieter.example"), ProxyCheck.routeText("anbieter.example").startsWith("VPN-Server → Anbieter"))
+        // Ist das VPN keine Pflicht (mehr), ginge es mit der eigenen Adresse hinaus: Dann gelten die Proxys.
+        vpn.required = false
+        assertEquals(Proxy.Type.SOCKS, way())
+        AppProxy.gate = null
+        assertEquals(Proxy.Type.SOCKS, way())
+        AppProxy.gate = vpn
+        vpn.required = true
+        assertEquals(Proxy.Type.DIRECT, way())
+        // Auf Wunsch trotzdem über die Proxys. Dann steht dabei, was offen bleibt.
+        AppProxy.configure(chain.copy(evenOpen = true), emptySet())
+        assertEquals(Proxy.Type.SOCKS, way())
+        assertTrue(chain.openSignIn, chain.openSignIn!!.startsWith("Achtung: Proxy 1 (SOCKS5) und Proxy 2 (HTTP) bekommen "))
+        // Verschlüsselte Proxys ruhen nicht, nur einer davon genügt aber nicht.
+        val tls = ProxyConfig(ProxyMode.ALL, ProxyType.HTTPS, host = "fr.example", port = 443)
+        AppProxy.configure(tls, emptySet())
+        assertTrue(AppProxy.proxies("anbieter.example") && tls.openSignIn == null)
+        AppProxy.configure(tls.copy(route = ProxyRoute.CHAIN, second = chain.second), emptySet())
+        assertFalse(AppProxy.proxies("anbieter.example"))
+        AppProxy.configure(ProxyConfig(), emptySet())
+        assertFalse(AppProxy.resting)
+    }
 
     @Test
     fun hostOfUrls() {

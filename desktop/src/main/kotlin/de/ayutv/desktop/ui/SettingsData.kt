@@ -51,9 +51,9 @@ internal fun LazyListScope.dataPage(c: SettingsContext) {
     tunnelGroup(c)
     proxyGroup(c)
     switch(
-        "Verschlüsselte Namensauflösung", user.secureDns,
+        "Verschlüsselte Namensauflösung", user.secureDns || user.onlyEncrypted,
         "DNS über HTTPS: Welche Server DnA-TV anspricht (Anbieter, Untertitel, TV-Guide), sieht der Internetanbieter nicht mehr. Ist der Dienst nicht " +
-            "erreichbar, gilt automatisch die normale Namensauflösung. Abgleich und Fernbedienung zwischen Handy, Windows und Fire TV sind immer verschlüsselt.",
+            "erreichbar, gilt die normale Namensauflösung, mit „Nur verschlüsselt“ nie. Abgleich und Fernbedienung zwischen Handy, Windows und Fire TV sind immer verschlüsselt.",
     ) { c.update { it.copy(secureDns = !it.secureDns) }; app.applyProxy() }
     testsGroup(c)
     item { StorageRow(app) }
@@ -130,9 +130,9 @@ private fun LazyListScope.tunnelGroup(c: SettingsContext) {
             c, "Nur verschlüsselt", OnlyEncrypted.entries, user.encryption, { it.label },
             when (user.encryption) {
                 OnlyEncrypted.OFF -> "Aus: HTTPS, wo es geht, sonst wie bisher."
-                OnlyEncrypted.ON -> "An: Unverschlüsselt geht nichts mehr hinaus. Läuft ein VPN, spielt auch ein Anbieter ohne HTTPS weiter, denn bis zum VPN-Server ist dann alles verschlüsselt."
-                OnlyEncrypted.THROUGHOUT -> "Durchgehend: Auch hinter dem VPN geht nichts ohne HTTPS hinaus. Kann der Server eines Senders oder Films es nicht, sucht die App einen anderen Weg zu ihm. Gibt es keinen, spielt er nicht."
-            },
+                OnlyEncrypted.ON -> "An: Unverschlüsselt geht nichts mehr hinaus. Läuft ein VPN, spielt auch ein Anbieter ohne HTTPS weiter: bis zum VPN-Server verschlüsselt, danach lesbar. Mehr geht bei so einem Anbieter nicht."
+                OnlyEncrypted.THROUGHOUT -> "Durchgehend: Auch hinter dem VPN geht nichts ohne HTTPS hinaus. Das sperrt nur, es verschlüsselt nicht mehr als „An“: Kann der Server eines Senders oder Films kein HTTPS und findet die App keinen anderen Weg zu ihm, spielt er nicht."
+            } + user.proxy.config().openSignIn?.takeIf { user.onlyEncrypted && !AppProxy.rests(user.proxy.config(), true) }?.let { " $it" }.orEmpty(),
         ) { v -> c.update { it.withEncryption(v) }; app.applyProxy() }
     }
 }
@@ -204,19 +204,21 @@ private fun LazyListScope.proxyGroup(c: SettingsContext) {
     val config = proxy.config()
     val on = config.mode != ProxyMode.OFF
     val route = config.route
+    val rests = AppProxy.rests(config, c.user.onlyEncrypted)
     fun set(change: (ProxySettings) -> ProxySettings) {
         c.state.proxyEdits++
         c.update { it.copy(proxy = change(it.proxy)) }
         c.app.applyProxy()
     }
     group(
-        c, "proxy", "Proxy", choiceLabel(proxy),
+        c, "proxy", "Proxy", choiceLabel(proxy) + if (rests) " (ruht)" else "",
         "Eigene IP nur für DnA-TV, z. B. aus einem anderen Land: aus, nur Proxy 1, nur Proxy 2 oder beide hintereinander (doppelter Schutz) – mit Art, " +
             "Adresse und Anmeldung.",
     ) {
         row(
-            "Proxy", choiceLabel(proxy),
+            "Proxy", choiceLabel(proxy) + if (rests) " (ruht)" else "",
             when {
+                rests -> "Ruht, solange „Nur verschlüsselt“ an ist: DnA-TV → VPN-Server → Anbieter, ohne Umweg über den Proxy (siehe „Proxys ohne Verschlüsselung“)."
                 !on -> "Alles läuft direkt. OK wechselt: Nur Proxy 1 → Nur Proxy 2 → Proxy 1 + Proxy 2 → Aus."
                 route == ProxyRoute.CHAIN ->
                     "Doppelter Schutz: DnA-TV → Proxy 1 → Proxy 2 → Anbieter. Der Anbieter sieht nur die IP von Proxy 2, Proxy 2 nur die von Proxy 1 – deine " +
@@ -226,6 +228,9 @@ private fun LazyListScope.proxyGroup(c: SettingsContext) {
             } + " Nur DnA-TV läuft über den Proxy, andere Programme und die Handy-Fernbedienung nicht. Fällt ein Proxy aus, spielt die App nicht heimlich " +
                 "ohne ihn weiter, sondern meldet es.",
         ) { set(ProxySettings::nextChoice) }
+        if (on && c.user.onlyEncrypted && config.open) row(
+            "Proxys ohne Verschlüsselung", if (proxy.evenOpen) "Benutzen" else "Ruhen", AppProxy.REST_TEXT,
+        ) { set { it.copy(evenOpen = !it.evenOpen) } }
         if (on) row(
             "Gilt für", config.mode.label,
             "Alle Verbindungen oder nur die ausgewählten Playlists (deren Server laufen über den Proxy, der Rest direkt).",

@@ -93,6 +93,25 @@ class LiveReconnectTest {
         assertEquals(video.map { it.timeUs }.toSet().size, video.size)
     }
 
+    /** „Nur verschlüsselt“ sperrt den Sender: Das erfährt der Player gleich, nicht erst nach acht Versuchen – so lange wartete er nie. */
+    @Test
+    fun aBlockedChannelIsNotTriedEightTimes() {
+        val reason = "Server (IP) kann kein HTTPS, und „Nur verschlüsselt“ steht auf „Durchgehend“ (Einstellungen → Netz & Daten)"
+        val tries = AtomicInteger()
+        val errors = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val sink = object : DnaReader.Sink by Collect(stopAfter = 1, AtomicInteger()) {
+            override fun onError(message: String, fatal: Boolean) { if (fatal) errors += message }
+        }
+        val reader = DnaReader(OkHttpClient.Builder().addInterceptor { tries.incrementAndGet(); throw java.io.IOException(reason) }.build(), DnaReader.Config(), sink)
+        reader.open("http://anbieter.example/live/a/b/1.ts", null, null, live = true)
+        reader.start(1, 0, true) { _, block -> block() }
+        val until = System.nanoTime() + 2_000_000_000
+        while (errors.isEmpty() && System.nanoTime() < until) Thread.sleep(20)
+        reader.stop()
+        assertEquals(reason, de.ayutv.data.net.ProviderTls.blocked(errors.firstOrNull()))
+        assertEquals(1, tries.get())
+    }
+
     /**
      * Anbieter mit nur einer erlaubten Verbindung: Eine zweite lehnt er mit HTTP 460 ab, auch noch [releaseMs] nachdem die
      * erste zu ist (Kurzbericht 12.12.: RTL – 28× „HTTP 460“ in unter einer Minute, der Sender kam nie).

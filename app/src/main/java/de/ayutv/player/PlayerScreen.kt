@@ -227,6 +227,32 @@ fun PlayerScreen(activity: PlayerActivity) {
             }
         }
 
+        // „Durchgehend“ sperrt den Sender oder Film, über das VPN liefe er: gleich anbieten (OK/Tippen stellt um, Zurück blendet aus).
+        if (activity.dueReminder == null && activity.variantOffer == null && !activity.inPip) activity.encryptOffer?.let { end ->
+            Column(
+                Modifier.align(Alignment.TopCenter).padding(top = 32.dp).width(620.dp)
+                    .background(Color.Black.copy(alpha = 0.9f), RoundedCornerShape(12.dp))
+                    .border(2.dp, AyuColors.Accent, RoundedCornerShape(12.dp))
+                    .clickable { activity.acceptEncryptOffer() }
+                    .padding(20.dp),
+            ) {
+                Text(if (activity.isLive) "Diesen Sender liefert dein Anbieter nicht verschlüsselt" else "Diesen Film liefert dein Anbieter nicht verschlüsselt",
+                    color = AyuColors.Accent, fontSize = 16.sp)
+                Text("Über ${if (end == "Proxy") "deinen Proxy" else "dein VPN"} ansehen: bis zum $end verschlüsselt", color = Color.White, fontSize = 20.sp,
+                    modifier = Modifier.padding(top = 6.dp))
+                Text(
+                    "Zwischen $end und Anbieter bleibt es lesbar, das kann nur der Anbieter ändern. „Nur verschlüsselt“ steht danach für alle Sender auf „An“.",
+                    color = AyuColors.TextSecondary, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp),
+                )
+                if (activity.searchingEncrypted) Text("Die App sucht nebenbei nach einem ganz verschlüsselten Weg …", color = AyuColors.TextSecondary, fontSize = 14.sp,
+                    modifier = Modifier.padding(top = 6.dp))
+                Text(
+                    if (isTouchDevice) "Tippen zum Ansehen" else "OK ansehen  ·  Zurück ausblenden",
+                    color = Color.White, fontSize = 15.sp, modifier = Modifier.padding(top = 10.dp),
+                )
+            }
+        }
+
         // Bild-in-Bild: nur das Bild, keine Leisten und Hinweise.
         if (!activity.inPip) {
 
@@ -250,10 +276,12 @@ fun PlayerScreen(activity: PlayerActivity) {
 
         // Nicht über einem angehaltenen Bild: Wer anhielt und dann spulte, sah „lädt …“ bis zum Weiterschauen, obwohl das Bild der
         // neuen Stelle längst stand – ebenso im Vorlauf der Übersetzung, der an derselben Stelle seinen eigenen Hinweis zeigt.
+        // Steht unten die hohe Senderleiste, rückt die Meldung darüber: In der Mitte lag sie halb dahinter (Foto 30.12.).
+        val notes = androidx.compose.ui.BiasAlignment(0f, if (activity.overlay == Overlay.INFO && activity.isLive) -0.5f else 0f)
         if (activity.buffering && activity.message == null && !activity.pausedPicture && activity.prerollProgress == null) {
             Text(
                 "DNA Player  ·  lädt …",
-                modifier = Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(8.dp)).padding(16.dp),
+                modifier = Modifier.align(notes).background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(8.dp)).padding(16.dp),
                 color = Color.White,
             )
         }
@@ -268,10 +296,11 @@ fun PlayerScreen(activity: PlayerActivity) {
             )
         }
 
-        activity.message?.let {
+        // Das Angebot, über das VPN zu schauen, sagt den Grund schon selbst.
+        activity.message?.takeIf { activity.encryptOffer == null }?.let {
             Text(
                 it,
-                modifier = Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(8.dp)).padding(20.dp),
+                modifier = Modifier.align(notes).background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(8.dp)).padding(20.dp),
                 color = Color.White,
                 style = MaterialTheme.typography.titleMedium,
             )

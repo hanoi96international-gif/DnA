@@ -102,6 +102,7 @@ class AppContainer(val context: Context) {
         val hosts = if (next.mode == ProxyMode.SELECTED) {
             withContext(Dispatchers.IO) { runCatching { proxyHosts(next.playlists) }.getOrDefault(emptySet()) }
         } else emptySet()
+        AppProxy.onNewWay = { http.connectionPool.evictAll() }
         AppProxy.configure(next, hosts)
         // Offene Verbindungen nicht weiterverwenden: Sie liefen über den bisherigen Weg.
         http.connectionPool.evictAll()
@@ -176,7 +177,7 @@ class AppContainer(val context: Context) {
             runCatching {
                 settings.settings.map { NetSettings(it.proxyConfig, it.tunnelOn, it.tunnelConfig, it.vpnGuard, it.encryption) }.distinctUntilChanged().collect { next ->
                     next.applyGates()
-                    if (!AppProxy.configured || next.proxy != AppProxy.current) applyProxy(next.proxy)
+                    if (!AppProxy.configured || next.proxy != AppProxy.current) applyProxy(next.proxy) else AppProxy.sameWay()
                 }
             }
                 .onFailure { de.ayutv.Log.w("AyuProxy", "Einstellungen", it) }

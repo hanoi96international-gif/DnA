@@ -23,7 +23,8 @@ import java.util.concurrent.TimeUnit
  *
  * Gefragt wird direkt über die IP-Adresse des Dienstes (kein Henne-Ei-Problem). Antwortet keiner (gesperrt, kein
  * Internet), gilt wie bisher die normale Namensauflösung – es geht nie schlechter als vorher (danach höchstens 5 Minuten lang
- * gleich normal, damit nicht jeder Name erneut wartet; im Hintergrund sieht die App nach, ob es wieder geht). Ist ein VPN
+ * gleich normal, damit nicht jeder Name erneut wartet; im Hintergrund sieht die App nach, ob es wieder geht). Mit „Nur verschlüsselt“
+ * fragt sie nie offen ([mustEncrypt]): Bis 0.80.2 verriet sie auch dann den Namen des Anbieters, sobald kein Dienst antwortete. Ist ein VPN
  * verlangt, geht auch sie nur hindurch ([TunnelDns]). Abgelaufene Einträge gelten sofort weiter und werden im
  * Hintergrund erneuert, damit Umschalten nie auf eine Abfrage wartet. Namen im Heimnetz ([AppProxy.isHomeName]) fragt
  * DnA-TV wie bisher beim Router. Ergebnisse werden so lange gemerkt, wie der Dienst es erlaubt (höchstens eine Stunde).
@@ -31,6 +32,14 @@ import java.util.concurrent.TimeUnit
 object SecureDns : Dns {
     /** Einstellung „Verschlüsselte Namensauflösung“ (Standard: an). */
     @Volatile var enabled = true
+    /** Fragt die App verschlüsselt? „Nur verschlüsselt“ gilt auch für Namen, selbst wenn [enabled] aus ist. */
+    val active: Boolean get() = enabled || ProviderTls.onlyEncrypted
+
+    /** Der Name des VPN-Servers zählt nicht: Seine Adresse steht ohnehin auf jedem Paket, und ohne sie gäbe es gar kein VPN. */
+    private fun mustEncrypt(hostname: String) = ProviderTls.onlyEncrypted && hostname != allowed
+
+    /** Das Gerät selbst (Router, Internetanbieter), lesbar. Für Tests austauschbar. */
+    @Volatile internal var plain: Dns = Dns.SYSTEM
 
     private data class Entry(val addresses: List<InetAddress>, val until: Long)
     private val cache = ConcurrentHashMap<String, Entry>()
@@ -47,6 +56,7 @@ object SecureDns : Dns {
         "https://1.1.1.1/dns-query",
         "https://8.8.8.8/resolve",
         "https://1.0.0.1/dns-query",
+        "https://8.8.4.4/resolve",
     )
 
     private val client: OkHttpClient by lazy {
@@ -66,8 +76,8 @@ object SecureDns : Dns {
     /** Alles außer dem Namen des VPN-Servers: nur durch das VPN, wenn eines verlangt ist. */
     private val guarded: OkHttpClient by lazy { client.newBuilder().socketFactory(AppProxy.sockets).build() }
 
-    /** Bis wann die verschlüsselte Abfrage übersprungen wird, weil zuletzt kein Dienst antwortete. */
-    @Volatile private var downUntil = 0L
+    /** Seit wann kein Dienst antwortet (0: sie antworten). Dann wird die verschlüsselte Abfrage eine Weile übersprungen. */
+    @Volatile private var downSince = 0L
     /** Wann frühestens wieder nachgesehen wird, ob einer antwortet. */
     @Volatile private var checkAt = 0L
     private val refreshing = ConcurrentHashMap.newKeySet<String>()
@@ -78,7 +88,9 @@ object SecureDns : Dns {
     override fun lookup(hostname: String): List<InetAddress> {
         // Ohne den Tunnel erfährt niemand, wonach die App sucht (nur der VPN-Server selbst darf vorher gesucht werden).
         if (hostname != allowed && !isLocal(hostname)) AppProxy.requireGate(hostname)
-        if (isLocal(hostname) || !enabled && !inside(hostname)) return Dns.SYSTEM.lookup(hostname)
+        val only = mustEncrypt(hostname)
+        if (isLocal(hostname)) return Dns.SYSTEM.lookup(hostname)
+        if (!enabled && !only && !inside(hostname)) return plain.lookup(hostname)
         val now = System.currentTimeMillis()
         val cached = cache[hostname]
         if (cached != null && cached.until > now) return cached.addresses
@@ -88,7 +100,12 @@ object SecureDns : Dns {
             later(hostname) { resolve(hostname) }
             return cached.addresses
         }
-        return resolve(hostname) ?: Dns.SYSTEM.lookup(hostname)
+        resolve(hostname)?.let { return it }
+        // Inzwischen kann „Nur verschlüsselt“ angegangen sein.
+        if (!only && !mustEncrypt(hostname)) return plain.lookup(hostname)
+        // Eine alte Adresse stimmt meistens noch, und lesbar gefragt wird nie.
+        if (cached != null) return cached.addresses
+        throw java.net.UnknownHostException("$hostname: verschlüsselt keine Adresse gefunden, und offen fragt die App mit „Nur verschlüsselt“ nicht")
     }
 
     private fun later(hostname: String, ask: () -> Unit) {
@@ -100,8 +117,9 @@ object SecureDns : Dns {
 
     /** Abfragen und merken; null = das Gerät fragen (nie, wenn ein VPN verlangt ist). */
     private fun resolve(hostname: String): List<InetAddress>? {
-        if (enabled) encrypted(hostname)?.let { return it }
-        if (!inside(hostname)) return null
+        if (enabled || mustEncrypt(hostname)) encrypted(hostname)?.let { return it }
+        // „Durchgehend“: Auch hinter dem VPN wäre die Frage lesbar.
+        if (!inside(hostname) || ProviderTls.strict) return null
         // Bis hierher vergehen bis zu neun Sekunden, wenn gerade das VPN ausfällt.
         AppProxy.requireGate(hostname)
         val (addresses, ttl) = TunnelDns.lookup(hostname, AppProxy.gate?.nameServers.orEmpty())
@@ -113,13 +131,14 @@ object SecureDns : Dns {
     private fun encrypted(hostname: String): List<InetAddress>? {
         val now = System.currentTimeMillis()
         // Antwortete zuletzt keiner (gesperrt, Netz ohne Internet), nicht bei jedem Namen erneut warten.
-        if (now < downUntil) {
+        val only = mustEncrypt(hostname)
+        if (downSince != 0L && now - downSince in 0 until if (only) RETRY_MS else DOWN_MS) {
             // War nur das WLAN kurz weg, fragte die App sonst noch minutenlang lesbar.
             if (now >= checkAt) {
                 checkAt = now + checkMs
                 later(hostname) { ask(hostname) }
             }
-            lastPath = "normal (verschlüsselt nicht erreichbar)"
+            lastPath = if (only) NOT_ASKED else "normal (verschlüsselt nicht erreichbar)"
             return null
         }
         return ask(hostname)
@@ -127,12 +146,15 @@ object SecureDns : Dns {
 
     private fun ask(hostname: String): List<InetAddress>? {
         var reached = false
-        for (resolver in resolvers) {
-            val answer = runCatching { query(resolver, hostname, "A") }.getOrNull() ?: continue
+        val only = mustEncrypt(hostname)
+        // Nur eine IPv6-Adresse: Sonst sagte das erst die gewöhnliche Abfrage.
+        search@ for (type in if (only) listOf("A", "AAAA") else listOf("A")) for (resolver in resolvers) {
+            if (type != "A" && !reached) break@search
+            val answer = runCatching { query(resolver, hostname, type) }.getOrNull() ?: continue
             reached = true
-            downUntil = 0
+            downSince = 0
             // Den Namen gibt es nicht: Das wissen die anderen genauso.
-            if (answer === NO_SUCH_NAME) break
+            if (answer === NO_SUCH_NAME) break@search
             val (addresses, ttl) = answer
             if (addresses.isEmpty()) continue
             val resolved = addresses.map { InetAddress.getByAddress(hostname, InetAddress.getByName(it).address) }
@@ -140,17 +162,20 @@ object SecureDns : Dns {
             lastPath = "verschlüsselt (${resolver.substringAfter("://").substringBefore('/')})"
             return resolved
         }
-        // Kein Dienst erreichbar: 5 Minuten lang gleich normal fragen. Nur keine IPv4-Adresse: einfach normal.
+        // Kein Dienst erreichbar: 5 Minuten lang gleich normal fragen (mit „Nur verschlüsselt“: gleich wieder versuchen). Nur keine IPv4-Adresse:
+        // einfach normal.
         if (!reached) {
-            downUntil = System.currentTimeMillis() + DOWN_MS
+            downSince = System.currentTimeMillis()
             checkAt = System.currentTimeMillis() + checkMs
         }
-        lastPath = if (reached) "normal (keine IPv4-Adresse verschlüsselt)" else "normal (verschlüsselt nicht erreichbar)"
+        lastPath = if (only) NOT_ASKED else if (reached) "normal (keine IPv4-Adresse verschlüsselt)" else "normal (verschlüsselt nicht erreichbar)"
         return null
     }
 
     private const val STALE_MS = 6 * 60 * 60 * 1000L
     private const val DOWN_MS = 5 * 60 * 1000L
+    private const val RETRY_MS = 3_000L
+    private const val NOT_ASKED = "verschlüsselt keine Antwort, offen nicht gefragt"
     /** Für Tests austauschbar. */
     @Volatile internal var checkMs = 30_000L
 
@@ -158,7 +183,7 @@ object SecureDns : Dns {
         val url = "$resolver?name=${java.net.URLEncoder.encode(hostname, "UTF-8")}&type=$type"
         val request = Request.Builder().url(url).header("Accept", "application/dns-json").apply { if (hostname != allowed) tag(String::class.java, hostname) }.build()
         return (if (hostname == allowed) client else guarded).newCall(request).execute().use { response ->
-            if (!response.isSuccessful) null else parseAnswer(response.body.string())
+            if (!response.isSuccessful) null else parseAnswer(response.body.string(), type)
         }
     }
 
@@ -167,8 +192,8 @@ object SecureDns : Dns {
     /** Der Dienst hat geantwortet: Diesen Namen gibt es nicht. Früher galt er dann als „nicht erreichbar“, und alle Namen gingen fünf Minuten lang lesbar hinaus. */
     internal val NO_SUCH_NAME: Pair<List<String>, Int> = emptyList<String>() to 0
 
-    /** JSON-Antwort (Cloudflare/Google): IPv4-Adressen (Typ 1) und kürzeste Gültigkeit. null = keine Antwort dieses Dienstes. Öffentlich für Tests. */
-    fun parseAnswer(body: String): Pair<List<String>, Int>? {
+    /** JSON-Antwort (Cloudflare/Google): Adressen der Art [type] („A“: IPv4, „AAAA“: IPv6) und kürzeste Gültigkeit. null = keine Antwort dieses Dienstes. Öffentlich für Tests. */
+    fun parseAnswer(body: String, type: String = "A"): Pair<List<String>, Int>? {
         val root = runCatching { json.parseToJsonElement(body) as? JsonObject }.getOrNull() ?: return null
         when (runCatching { root["Status"]?.jsonPrimitive?.intOrNull }.getOrNull()) {
             0 -> Unit
@@ -178,13 +203,16 @@ object SecureDns : Dns {
             else -> return emptyList<String>() to 0
         }
         val answers = (root["Answer"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
-            .filter { it["type"]?.jsonPrimitive?.intOrNull == 1 }
-        val addresses = answers.mapNotNull { it["data"]?.jsonPrimitive?.contentOrNull?.takeIf(::isIpv4) }
+            .filter { it["type"]?.jsonPrimitive?.intOrNull == if (type == "A") 1 else 28 }
+        val addresses = answers.mapNotNull { it["data"]?.jsonPrimitive?.contentOrNull?.takeIf { ip -> if (type == "A") isIpv4(ip) else isIpv6(ip) } }
         val ttl = answers.mapNotNull { it["TTL"]?.jsonPrimitive?.intOrNull }.minOrNull() ?: 300
         return addresses to ttl
     }
 
     private fun isIpv4(text: String) = Regex("""^\d{1,3}(\.\d{1,3}){3}$""").matches(text)
+
+    /** Nur Zeichen einer Adresse: Sonst fragte [InetAddress.getByName] das Gerät. */
+    private fun isIpv6(text: String) = text.count { it == ':' } >= 2 && text.all { it in "0123456789abcdefABCDEF:." }
 
     /** Namen im Heimnetz und IP-Adressen: nicht nach außen fragen. Öffentlich für Tests. */
     fun isLocal(hostname: String): Boolean = ':' in hostname || isIpv4(hostname) || AppProxy.isHomeName(hostname)

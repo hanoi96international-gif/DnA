@@ -910,6 +910,57 @@ class ProviderTlsTest {
         assertFalse(ProviderTls.hasWay(video(it.plain, number = 2)))
     }
 
+    /**
+     * Kurzbericht 30.12., Durchgehend: Der Hauptserver kann HTTPS, schweigt aber auf die Frage, ob er das Video selbst schickt. Bis 0.80.2 galt danach er
+     * als stumm, und schon seine eigene Adresse – mit Benutzername und Passwort – ging lesbar hinaus.
+     */
+    @Test
+    fun aSilentDetourIsNotBlamedOnTheMainServer() {
+        val it = Panel { path -> if ("/marke/" in path) { Thread.sleep(1_500); null } else null }
+        ProviderTls.silentMs = 200
+        ProviderTls.onlyEncrypted = true
+        ProviderTls.throughout = true
+        fun watchAndLeave(number: Int): String {
+            val call = http.newCall(Request.Builder().url(video(it.plain, number = number)).build())
+            val leave = kotlin.concurrent.thread { Thread.sleep(700); call.cancel() }
+            return runCatching { call.execute().use { r -> r.body.string() } }.exceptionOrNull()?.message.orEmpty().also { leave.join() }
+        }
+        // Zweimal vor einem schwarzen Bild gestanden und weggeschaltet.
+        watchAndLeave(2)
+        watchAndLeave(3)
+        val plain = it.plain.seen.size
+        // Beim selben Sender gleich noch einmal: ohne den stummen Umweg, und sofort mit dem Grund.
+        val start = System.nanoTime()
+        val reason = runCatching { get(video(it.plain, number = 2)) }.exceptionOrNull()?.message.orEmpty()
+        assertTrue("${(System.nanoTime() - start) / 1_000_000} ms", System.nanoTime() - start < 1_000_000_000)
+        assertTrue(reason, ProviderTls.blocked(reason)?.let(ProviderTls::blockedForGood) == true)
+        assertEquals("über das VPN liefe es", "VPN-Server", ProviderTls.wouldPlayOn(video(it.plain, number = 2)))
+        // Zurück auf „An“: Es spielt, und zum Hauptserver geht weiter alles über HTTPS.
+        ProviderTls.throughout = false
+        assertEquals(null, ProviderTls.wouldPlayOn(video(it.plain, number = 2)))
+        repeat(4) { n -> assertEquals("GGG", get(video(it.plain, number = 2 + n)).second) }
+        assertEquals("Benutzername und Passwort lesbar: ${it.plain.seen}", plain, it.plain.seen.size)
+        assertEquals(ProviderTls.State.LISTS_ONLY, ProviderTls.state(list(it.plain)))
+        assertFalse("${ProviderTls.status(list(it.plain))}", "umgeschaltet" in ProviderTls.status(list(it.plain)).detail)
+    }
+
+    /** Lief bei der Suche nebenbei gerade kein Sender, sucht die App für einen Zuschauer, der davorsteht, trotzdem gleich noch einmal. */
+    @Test
+    fun aWaitingViewerIsWorthAnotherSearch() {
+        var off = false
+        val it = Panel { path -> if ("/marke/" in path) null else if (off && "/live/" in path) Triple(404, "text/plain", "") else null }
+        val channels = listOf(video(it.plain, number = 1))
+        off = true
+        assertTrue(ProviderTls.searchQuietly(list(it.plain), emptyList(), channels, "Test", { false }))
+        assertFalse(ProviderTls.worthSearching(list(it.plain)))
+        assertTrue(ProviderTls.worthSearching(list(it.plain), waiting = true))
+        assertFalse("noch nichts erwiesen", ProviderTls.hopeless(video(it.plain)))
+        off = false
+        assertTrue(ProviderTls.searchQuietly(list(it.plain), emptyList(), channels, "Test", { false }, waiting = true))
+        assertFalse("jetzt ist es beantwortet", ProviderTls.worthSearching(list(it.plain), waiting = true))
+        assertTrue("Ein anderer Sender von dort hilft auch nicht", ProviderTls.hopeless(video(it.plain)))
+    }
+
     /** Kam ein Video lesbar, sucht die App von selbst. Was dabei herauskam, gilt auch nach einem Neustart, aber nicht für immer: Anbieter stellen um. */
     @Test
     fun theAppSearchesByItselfAndAgainAfterAFewDays() {
@@ -1042,7 +1093,7 @@ class ProviderTlsTest {
         assertEquals("$status", ProviderTls.State.LISTS_ONLY, status.state)
         assertEquals(ProviderTls.State.LISTS_ONLY.label, status.label)
         assertTrue("$status", "Dort geht es nicht" in status.detail)
-        assertTrue(ProviderTls.meaning(status), "Durchgehend" in ProviderTls.meaning(status))
+        assertTrue(ProviderTls.meaning(status), "Durchgehend" in ProviderTls.meaning(status) && "Mit „An“ läuft es über dein VPN" in ProviderTls.meaning(status))
         // Kann der Server mit den Videos es doch, läuft alles.
         val endTls = Server(second, OTHER_IP, answer = panel)
         hintOnly(video(end, "verteiler.example"), endTls.port)

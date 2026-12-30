@@ -102,7 +102,7 @@ object Diagnostics {
         out.append("Gespeicherte Daten: ${de.ayutv.data.security.Vault.describe()}\n")
 
         section("Netz")
-        out.append("Namensauflösung: ${if (de.ayutv.data.net.SecureDns.enabled) "verschlüsselt (DNS über HTTPS)" else "normal"}, zuletzt ${de.ayutv.data.net.SecureDns.lastPath}\n")
+        out.append("Namensauflösung: ${if (de.ayutv.data.net.SecureDns.active) "verschlüsselt (DNS über HTTPS)" else "normal"}, zuletzt ${de.ayutv.data.net.SecureDns.lastPath}\n")
 
         out.append("VPN des Geräts: ${de.ayutv.data.net.DeviceVpn.describe()} (nur mit VPN senden: ${container.settings.current().vpnGuard.label})\n")
         out.append("VPN-Tunnel: ${de.ayutv.data.net.SecureTunnel.describe()}\n")
@@ -197,6 +197,7 @@ object Diagnostics {
                 ", Weg ${s.proxyRoute.label}" +
                 (if (s.proxyRoute != de.ayutv.data.net.ProxyRoute.FIRST) ", Proxy 2 ${s.proxy2Type}, Anmeldung ${s.proxy2User.isNotBlank()}" else "") +
                 (s.proxyConfig.missing?.let { ", unvollständig ($it)" } ?: "") +
+                (if (de.ayutv.data.net.AppProxy.resting) ", ruht wegen „Nur verschlüsselt“ mit VPN" else if (s.proxyEvenOpen) ", auch ohne Verschlüsselung" else "") +
                 // Mit Uhrzeit: Ein Fehler von vor Stunden las sich sonst wie ein gerade aktueller (Kurzbericht 12.12.).
                 (de.ayutv.data.net.AppProxy.lastFailure?.let { ", zuletzt ${SimpleDateFormat("dd.MM. HH:mm", Locale.GERMANY).format(Date(it.at))}: ${it.message}" } ?: "") + "\n")
         }

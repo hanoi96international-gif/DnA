@@ -136,7 +136,7 @@ class RemoteTranslator(private val context: Context) : Translator {
     private suspend fun call(what: Int, data: Bundle, timeoutMs: Long = COLD_TIMEOUT_MS): Bundle {
         val target = connect()
         // Modelle lädt der Übersetzer selbst: über denselben Proxy wie alles andere.
-        data.putBundle(PROXY, bundleOf(de.ayutv.data.net.AppProxy.current).apply { putBoolean(TUNNEL, de.ayutv.data.net.NetGate.required) })
+        data.putBundle(PROXY, bundleOf(de.ayutv.data.net.AppProxy.current).apply { putBoolean(TUNNEL, de.ayutv.data.net.NetGate.required); putBoolean(ENCRYPTED, de.ayutv.data.net.ProviderTls.onlyEncrypted) })
         val id = nextId.incrementAndGet()
         val answer = CompletableDeferred<Bundle>()
         pending[id] = answer
@@ -256,9 +256,11 @@ class RemoteTranslator(private val context: Context) : Translator {
     internal companion object {
         const val PROXY = "proxy"
         const val TUNNEL = "tunnel"
+        const val ENCRYPTED = "encrypted"
 
         fun bundleOf(c: ProxyConfig) = Bundle().apply {
             putStringArray("kind", arrayOf(c.mode.name, c.route.name))
+            putBoolean("open", c.evenOpen)
             for ((name, hop) in listOf("first" to c.first, "second" to c.secondHop)) {
                 putStringArray(name, arrayOf(hop.type.name, hop.host, hop.port.toString(), hop.user, hop.password))
             }
@@ -268,7 +270,8 @@ class RemoteTranslator(private val context: Context) : Translator {
             fun hop(name: String) = b.getStringArray(name)!!.let { (type, host, port, user, password) -> ProxyHop(ProxyType.valueOf(type), host, port.toInt(), user, password) }
             val (mode, route) = b.getStringArray("kind")!!
             val first = hop("first")
-            return ProxyConfig(ProxyMode.valueOf(mode), first.type, first.host, first.port, first.user, first.password, route = ProxyRoute.valueOf(route), second = hop("second"))
+            return ProxyConfig(ProxyMode.valueOf(mode), first.type, first.host, first.port, first.user, first.password, route = ProxyRoute.valueOf(route), second = hop("second"),
+                evenOpen = b.getBoolean("open"))
         }
 
         /** Wie oft der Übersetzer-Prozess beendet wurde (Speicher, Absturz) – der Player beendet dann einen Vorlauf. */

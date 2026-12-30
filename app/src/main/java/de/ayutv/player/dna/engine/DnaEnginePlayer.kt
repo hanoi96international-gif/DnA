@@ -335,6 +335,13 @@ class DnaEnginePlayer(
         }
     }
 
+    /** Der Zeitversatz bekommt vom Anbieter nichts ([StreamStop]). Die Engine merkt das nicht: Sie liest ihn, und dort wartet sie nur auf Daten. */
+    fun sourceStopped(reason: String) {
+        if (released || playbackState != Player.STATE_BUFFERING) return
+        DnaLog.w("DnaEnginePlayer", "Abbruch: $reason")
+        fail("Stream nicht erreichbar ($reason)")
+    }
+
     private fun fail(message: String) {
         // Fehlerart wie bei Media3, damit die App die passenden Ausweichwege nimmt (andere Fassung, neuer Versuch …).
         val http = Regex("HTTP (\\d{3})").find(message)?.groupValues?.get(1)?.toIntOrNull()

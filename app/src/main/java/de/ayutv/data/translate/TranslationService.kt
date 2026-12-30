@@ -86,6 +86,8 @@ class TranslationService : Service() {
         client = replyTo
         data.getBundle(RemoteTranslator.PROXY)?.let {
             tunnel.required = it.getBoolean(RemoteTranslator.TUNNEL)
+            // „Nur verschlüsselt“ gilt auch hier: nie offen nach einem Namen fragen.
+            de.ayutv.data.net.ProviderTls.onlyEncrypted = it.getBoolean(RemoteTranslator.ENCRYPTED)
             AppProxy.configure(RemoteTranslator.proxyOf(it), emptySet())
         }
         scope.launch {

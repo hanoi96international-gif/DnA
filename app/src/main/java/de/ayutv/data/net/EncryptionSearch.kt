@@ -69,7 +69,7 @@ class EncryptionSearch(private val source: Source, private val log: (String) -> 
      * abspielen lohnt sich.
      */
     suspend fun now(url: String, stopped: () -> Boolean): Boolean = withContext(Dispatchers.IO) {
-        if (!ProviderTls.worthSearching(url)) return@withContext false
+        if (!ProviderTls.worthSearching(url, waiting = true)) return@withContext false
         val host = AppProxy.hostOf(url)
         val provider = source.providers().firstOrNull { p -> AppProxy.hostOf(p.url) == host || p.streams.any { AppProxy.hostOf(it) == host } }
         // Nur der Server dieses Senders: Der Zuschauer wartet.
@@ -79,7 +79,7 @@ class EncryptionSearch(private val source: Source, private val log: (String) -> 
     /** false: unterbrochen. */
     private suspend fun search(provider: Provider, first: String?, stopped: () -> Boolean): Boolean {
         val samples = if (provider.id == NONE) Samples(emptyList(), null) else source.samples(provider.id)
-        val finished = ProviderTls.searchQuietly(provider.url, provider.streams, listOfNotNull(first) + samples.urls, samples.agent, stopped)
+        val finished = ProviderTls.searchQuietly(provider.url, provider.streams, listOfNotNull(first) + samples.urls, samples.agent, stopped, waiting = first != null)
         log("Suche nach verschlüsselten Videos " + if (finished) "fertig: ${ProviderTls.status(provider.url, provider.streams)}" else "unterbrochen")
         return finished
     }

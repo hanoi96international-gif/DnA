@@ -264,6 +264,8 @@ data class AppSettings(
     val proxySubtitles: Boolean = true,
     /** Welche Proxys: nur Proxy 1, nur Proxy 2 oder beide als Kette (DnA-TV → Proxy 1 → Proxy 2 → Anbieter). */
     val proxyRoute: ProxyRoute = ProxyRoute.FIRST,
+    /** „Nur verschlüsselt“ mit VPN: Proxys, die nur offen übertragen, trotzdem benutzen (sonst ruhen sie). */
+    val proxyEvenOpen: Boolean = false,
     /** „Gilt für“: alle Verbindungen oder nur ausgewählte Playlists (bleibt gemerkt, solange der Proxy aus ist). */
     val proxyScope: ProxyMode = ProxyMode.ALL,
     val proxy2Type: ProxyType = ProxyType.HTTP,
@@ -294,6 +296,7 @@ data class AppSettings(
             second = de.ayutv.data.net.ProxyHop(proxy2Type, proxy2Host.trim(), proxy2Port, proxy2User.trim(), proxy2Password),
             subtitles = proxySubtitles,
             streams = proxyStreams,
+            evenOpen = proxyEvenOpen,
         )
 
     /** Einstellung „Proxy“: „Aus“, „Nur Proxy 1“, „Nur Proxy 2“ oder „Proxy 1 + Proxy 2“. */
@@ -413,6 +416,7 @@ class SettingsStore(private val context: Context) {
         val proxyPlaylists = stringSetPreferencesKey("proxy_playlists")
         val proxyStreams = booleanPreferencesKey("proxy_streams")
         val proxySubtitles = booleanPreferencesKey("proxy_subtitles")
+        val proxyEvenOpen = booleanPreferencesKey("proxy_even_open")
         /** Nur noch zum Lesen älterer Stände (Kette ein/aus), ersetzt durch [proxyRoute]. */
         val proxyChain = booleanPreferencesKey("proxy_chain")
         val proxyRoute = stringPreferencesKey("proxy_route")
@@ -606,6 +610,7 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.proxyPlaylists] = next.proxyPlaylists
             prefs[Keys.proxyStreams] = next.proxyStreams
             prefs[Keys.proxySubtitles] = next.proxySubtitles
+            prefs[Keys.proxyEvenOpen] = next.proxyEvenOpen
             prefs[Keys.proxyRoute] = next.proxyRoute.name
             // Bei eingeschaltetem Proxy ist „Gilt für“ der Modus selbst (auch wenn er von woanders kam, z. B. Handy-Einrichtung).
             prefs[Keys.proxyScope] = (if (next.proxyMode != ProxyMode.OFF) next.proxyMode else next.proxyScope).name
@@ -697,6 +702,7 @@ class SettingsStore(private val context: Context) {
         proxyMode = enumOrDefault(this[Keys.proxyMode], ProxyMode.OFF),
         proxyStreams = this[Keys.proxyStreams] ?: true,
         proxySubtitles = this[Keys.proxySubtitles] ?: true,
+        proxyEvenOpen = this[Keys.proxyEvenOpen] ?: false,
         proxyType = enumOrDefault(this[Keys.proxyType], ProxyType.HTTP),
         proxyHost = this[Keys.proxyHost].orEmpty(),
         proxyPort = this[Keys.proxyPort] ?: 0,

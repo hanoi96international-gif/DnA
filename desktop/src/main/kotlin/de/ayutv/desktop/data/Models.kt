@@ -106,6 +106,8 @@ data class ProxySettings(
     val password2: String = "",
     /** Auch OpenSubtitles und DeepL über den Proxy (bei „Alle Verbindungen“). */
     val subtitles: Boolean = true,
+    /** „Nur verschlüsselt“ mit VPN: Proxys, die nur offen übertragen, trotzdem benutzen (sonst ruhen sie). */
+    val evenOpen: Boolean = false,
     /** „Gilt für“ (ALL oder SELECTED), auch solange der Proxy aus ist; leer = wie [mode], sonst alle Verbindungen. */
     val scope: String = "",
 ) {
