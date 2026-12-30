@@ -91,7 +91,7 @@ object ProxyCheck {
         fun quick() = http.newBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).callTimeout(25, TimeUnit.SECONDS)
         val direct = if (askDirect) runCatching { lookup(quick().proxy(Proxy.NO_PROXY).build()) }.getOrNull() else null
         // Auch bei ausgeschaltetem Proxy testbar (vor dem Einschalten), solange der Weg vollständig eingetragen ist.
-        config.missing?.let { return@withContext Result(direct, emptyList(), it, directHidden = !askDirect).also { r -> last = r } }
+        (config.missing ?: AppProxy.notTried(config))?.let { return@withContext Result(direct, emptyList(), it, directHidden = !askDirect).also { r -> last = r } }
         val ways = plan(config).map { (label, hops) ->
             withProxiedClient(quick(), hops) { client, why ->
                 runCatching { lookup(client) }.fold({ Way(label, key(hops), hops.size, it, null) }, { Way(label, key(hops), hops.size, null, withHint(why(it), hops)) })
@@ -128,6 +128,7 @@ object ProxyCheck {
      */
     fun routeText(host: String?): String {
         val config = AppProxy.current
+        if (AppProxy.resting) return "VPN-Server → Anbieter (${config.label} ${if (config.chained) "ruhen" else "ruht"}: „Nur verschlüsselt“)"
         if (!AppProxy.proxies(host)) return "direkt" + (config.missing?.takeIf { config.mode != ProxyMode.OFF }?.let { " ($it)" } ?: "")
         return "über ${path(config)} → Anbieter" + (checkedAt(config)?.let { " · geprüft $it" } ?: "")
     }

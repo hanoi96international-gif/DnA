@@ -319,6 +319,8 @@ class DnaEngineCore(
     @Volatile private var audioDecoderWaitMs = 0L
     /** Abtastrate der PCM-Tonausgabe (0 = keine). */
     @Volatile private var audioOutRate = 0
+    /** So weit (µs) ist der Ton seiner Zeit im Strom gerade voraus (−: hinterher), siehe [AudioDrift.meanUs]. */
+    @Volatile private var audioOffUs = 0L
     private val heldLock = Any()
     private var heldTotalMs = 0L
     private var heldSinceMs = 0L
@@ -980,77 +982,61 @@ class DnaEngineCore(
     /**
      * Wie mpv „display-resample“ und Kodi „Wiedergabe mit Anzeige synchronisieren“: Uhr (Ton) und Display laufen nie
      * exakt gleich schnell; alle paar Minuten muss dann ein Bild doppelt gezeigt oder ausgelassen werden (Hüpfer). Hier
-     * wird gemessen, wo die Bilder relativ zum Bildwechsel liegen, und der Ton um höchstens [MAX_RESAMPLE] schneller oder
+     * wird gemessen, wo die Bilder relativ zum Bildwechsel liegen, und der Ton um höchstens [SoundPace.MAX_RATE] schneller oder
      * langsamer abgespielt (Abtastrate der Tonausgabe), sodass jedes Bild dauerhaft mittig auf einem Bildwechsel liegt.
-     * Nur mit dekodiertem Ton (nicht beim Durchreichen) und normalem Tempo. Läuft auf dem Video-Thread.
+     * Nur mit dekodiertem Ton (nicht beim Durchreichen) und normalem Tempo, und nur, solange die Uhr dabei wirklich mitläuft
+     * (siehe [SoundPace]). Läuft auf dem Video-Thread.
      */
     private inner class DisplaySync {
-        private var sumSin = 0.0
-        private var sumCos = 0.0
-        private var count = 0
-        private var lastUpdateMs = 0L
-        private var integral = 0.0
-        private var applied = 0.0
+        private val pace = SoundPace()
         private var appliedTrack: AudioTrack? = null
-        /** Tonausgabe, die eine geänderte Abtastrate abgelehnt hat. */
+        /** Tonausgabe, die eine geänderte Abtastrate abgelehnt hat oder sie nur scheinbar annimmt. */
         private var refusedTrack: AudioTrack? = null
         /** Wie stark der Ton gerade angeglichen ist (%, + = schneller). */
-        val appliedPercent: Double get() = applied * 100
+        val appliedPercent: Double get() = pace.rate * 100
 
-        fun onFrame(targetNs: Long) {
+        /** Das Bild mit der Zeit [ptsUs] ist laut Uhr um [wantedNs] dran und soll um [targetNs] gezeigt werden. */
+        fun onFrame(ptsUs: Long, wantedNs: Long, targetNs: Long) {
             val track = currentAudioTrack
             // Nur Stereo-PCM: Mehrkanal geht auf manchen Geräten (Fire TV, HDMI) über einen direkten Weg, der eine
             // geänderte Abtastrate nicht verträgt – dort blieb der Ton (DD+ dekodiert) stumm.
+            // Läuft die Uhr ohne den Ton, änderte ein anderes Tempo nur den Ton: Er liefe dem Bild davon.
             if (!config.displaySync || passthrough || speed * catchUp != 1f || paused || buffering || track == null ||
-                track.channelCount > 2 || track === refusedTrack
+                track.channelCount > 2 || track === refusedTrack || !clock.followsAudio || paceIgnored >= PACE_IGNORED_MAX
             ) {
                 reset(track)
                 return
             }
-            val phase = VsyncSampler.phase(targetNs) ?: return
-            // Kreisförmig mitteln: Lagen knapp vor und knapp nach einem halben Bildwechsel heben sich sonst auf.
-            sumSin += kotlin.math.sin(2 * Math.PI * phase)
-            sumCos += kotlin.math.cos(2 * Math.PI * phase)
-            count++
-            val now = SystemClock.elapsedRealtime()
-            if (now - lastUpdateMs < 1_000 || count < 10) return
-            lastUpdateMs = now
-            val error = kotlin.math.atan2(sumSin, sumCos) / (2 * Math.PI) // −0,5 … 0,5 Bildwechsel
-            sumSin = 0.0
-            sumCos = 0.0
-            count = 0
-            val periodS = VsyncSampler.periodNs / 1e9
-            if (periodS <= 0) return
-            // Bilder liegen nach dem Bildwechsel (error > 0): Uhr etwas schneller, damit sie früher fällig werden.
-            val proportional = error * periodS / 10.0
-            integral = (integral + error * periodS / 120.0).coerceIn(-MAX_RESAMPLE, MAX_RESAMPLE)
-            val wanted = (proportional + integral).coerceIn(-MAX_RESAMPLE, MAX_RESAMPLE)
-            if (track !== appliedTrack || kotlin.math.abs(wanted - applied) > 0.00002) {
-                val base = track.sampleRate
-                // Android meldet Ablehnung nur über den Rückgabewert: dann für diese Tonausgabe nicht mehr versuchen.
-                val result = if (base > 0) runCatching { track.setPlaybackRate((base * (1 + wanted)).roundToIntSafe()) }.getOrDefault(-1) else -1
-                if (result == AudioTrack.SUCCESS) {
-                    applied = wanted
-                    appliedTrack = track
-                } else {
-                    refusedTrack = track
-                    runCatching { track.setPlaybackRate(base) }
-                    DnaLog.w(TAG, "Ton an Bildwechsel angleichen: Tonausgabe lehnt ab ($result) – aus")
-                }
+            if (track !== appliedTrack) {
+                pace.reset()
+                appliedTrack = track
             }
+            pace.frame(VsyncSampler.phase(targetNs) ?: return, ptsUs - wantedNs / 1000)
+            val wanted = pace.next(SystemClock.elapsedRealtime(), VsyncSampler.periodNs / 1e9) ?: return
+            val base = track.sampleRate
+            // Android meldet Ablehnung nur über den Rückgabewert: dann für diese Tonausgabe nicht mehr versuchen.
+            val result = if (base > 0) runCatching { track.setPlaybackRate(kotlin.math.round(base * (1 + wanted)).toInt()) }.getOrDefault(-1) else -1
+            if (result != AudioTrack.SUCCESS) {
+                refuse(track)
+                DnaLog.w(TAG, "Ton an Bildwechsel angleichen: Tonausgabe lehnt ab ($result) – aus")
+            } else if (pace.ignored) {
+                refuse(track)
+                paceIgnored++
+                DnaLog.w(TAG, "Ton an Bildwechsel angleichen: Tonausgabe nimmt das Tempo an, ihre Uhr läuft aber nicht mit – aus, der Ton bleibt im normalen Tempo")
+            } else pace.applied(wanted)
+        }
+
+        private fun refuse(track: AudioTrack) {
+            refusedTrack = track
+            runCatching { track.setPlaybackRate(track.sampleRate) }
+            pace.reset()
         }
 
         private fun reset(track: AudioTrack?) {
-            if (applied != 0.0 && track != null && track === appliedTrack) runCatching { track.setPlaybackRate(track.sampleRate) }
-            applied = 0.0
-            integral = 0.0
+            if (pace.rate != 0.0 && track != null && track === appliedTrack) runCatching { track.setPlaybackRate(track.sampleRate) }
+            pace.reset()
             appliedTrack = null
-            sumSin = 0.0
-            sumCos = 0.0
-            count = 0
         }
-
-        private fun Double.roundToIntSafe(): Int = kotlin.math.round(this).toInt()
     }
 
     private val displaySync = DisplaySync()
@@ -2379,7 +2365,7 @@ class DnaEngineCore(
                 anchorPtsUs = ptsUs
                 anchorNs = wantedNs
             }
-            displaySync.onFrame(target)
+            displaySync.onFrame(ptsUs, wantedNs, target)
             return if (snap) VsyncSampler.adjust(target) else target
         }
         private var lateSumUs = 0L
@@ -3274,6 +3260,10 @@ class DnaEngineCore(
                         if (seconds > 0) ", gezeichnet ${perSecond(count, seconds)}/s, längstes $slowest ms" else ""
                     } ?: "") +
                     (if (period > 0) ", Display ${"%.1f".format(java.util.Locale.GERMANY, 1e9 / period)} Hz" else "") +
+                    // Passt der Ton zu seiner Zeit im Strom (siehe AudioDrift), und wie viel davon hat die Tonausgabe noch vor sich? Wächst
+                    // das Zweite stetig, spielt sie schneller, als sie meldet.
+                    (if (currentAudioTrack != null && !passthrough) ", Ton ${"%+d".format(audioOffUs / 1000)} ms" +
+                        (clock.audio?.unplayedUs()?.let { ", ${it / 1000} ms in der Tonausgabe" }.orEmpty()) else "") +
                     // Ton an die Bildwechsel angeglichen (DisplaySync): Steht das dauerhaft an der Grenze (±0,30 %), laufen
                     // Uhr und Display weiter auseinander, als der Ausgleich schafft.
                     (if (kotlin.math.abs(resample) >= 0.005) ", Ton an Bildwechsel ${"%+.2f".format(java.util.Locale.GERMANY, resample)} %" else "") +
@@ -3425,6 +3415,10 @@ class DnaEngineCore(
         var worksNoted = false
         /** Fehlt im Strom Ton (siehe [AudioDrift])? */
         val drift = AudioDrift()
+        val stretcher = PcmStretch()
+        /** Wird gerade gestreckt bzw. ausgelassen? (Einmal je Mal ins Protokoll.) */
+        var stretching = false
+        var skipping = false
         /** Liefert der Ton-Decoder des Geräts genug (siehe [AudioDecoderWatch])? */
         val decoderWatch = AudioDecoderWatch()
         fun releaseAll(park: Boolean = false) {
@@ -3693,11 +3687,18 @@ class DnaEngineCore(
             if (!alive(gen)) return
             ensurePlaying(t)
             pathOutputs++
+            var pcm = data
             if (measured) {
                 // Fehlt Ton im Strom oder kommt er doppelt, wieder zu seiner Zeit spielen – sonst liefen Bild und Ton ab hier auseinander.
                 val offUs = drift.check(ptsUs, SystemClock.elapsedRealtime())
                 val frameBytes = 2 * t.channelCount.coerceAtLeast(1)
-                if (offUs < 0) return
+                audioOffUs = drift.meanUs
+                if (offUs < 0) {
+                    if (!skipping) DnaLog.i(TAG, "Ton: ${-offUs / 1000} ms doppelt im Strom – ausgelassen")
+                    skipping = true
+                    return
+                }
+                skipping = false
                 if (offUs > 0) {
                     DnaLog.i(TAG, "Ton: ${offUs / 1000} ms fehlen im Strom – mit Stille gefüllt")
                     var left = offUs * rate / 1_000_000L
@@ -3708,9 +3709,15 @@ class DnaEngineCore(
                         left -= n
                     }
                 }
-                drift.wrote(data.remaining() / frameBytes)
+                val factor = drift.stretch()
+                if (factor != 1.0) {
+                    if (!stretching) DnaLog.i(TAG, "Ton ist dem Bild ${kotlin.math.abs(drift.meanUs) / 1000} ms ${if (drift.meanUs > 0) "voraus" else "hinterher"} – wird unhörbar angeglichen")
+                    pcm = stretcher.apply(data, t.channelCount.coerceAtLeast(1), factor)
+                } else if (stretching) stretcher.reset()
+                stretching = factor != 1.0
+                drift.wrote(pcm.remaining() / frameBytes)
             }
-            push(t, data, ptsUs)
+            push(t, pcm, ptsUs)
             // Spielt die Tonausgabe überhaupt? (Durchreichen an ein Gerät, das das Format doch nicht kann: Daten gehen
             // hinein, aber die Wiedergabe steht.)
             val since = playingSinceMs
@@ -4249,6 +4256,13 @@ class DnaEngineCore(
             val frames = written()
             val unplayedUs = if (frames >= 0) firstPtsUs + frames * 1_000_000L / rate - atUs else null
             return AudioClockCheck.believable(ratio, unplayedUs, runCatching { track.bufferSizeInFrames }.getOrDefault(0) * 1_000_000L / rate)
+        }
+
+        /** Geschriebener Ton, der laut Uhr noch nicht zu hören war (µs); null = unbekannt. */
+        fun unplayedUs(): Long? {
+            val frames = written()
+            val now = if (frames >= 0) nowUs(speed0) else null
+            return now?.let { firstPtsUs + frames * 1_000_000L / rate - it }
         }
 
         private val stamp = AudioTimestamp()
@@ -4837,8 +4851,10 @@ class DnaEngineCore(
         private const val MAX_STALL_LEVEL = 6
         /** Nach so langer Zeit ohne Hänger eine Stufe zurück. */
         private const val STALL_DECAY_MS = 10 * 60_000L
-        /** Ton an die Bildwechsel angleichen: höchstens so viel schneller/langsamer (0,3 %). */
-        private const val MAX_RESAMPLE = 0.003
+        /** So oft nahm eine Tonausgabe in dieser App-Sitzung ein anderes Tempo nur scheinbar an (siehe [SoundPace.ignored]). */
+        @Volatile private var paceIgnored = 0
+        /** Ab so vielen Malen gar nicht mehr versuchen: Das Gerät kann es nicht. */
+        private const val PACE_IGNORED_MAX = 2
 
         /** Hänger je Sender (Adresse), für die ganze App-Sitzung. */
         private val stallMemory = object : LinkedHashMap<String, Int>(64, 0.75f, true) {

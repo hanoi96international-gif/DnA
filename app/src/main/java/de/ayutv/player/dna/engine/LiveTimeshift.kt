@@ -47,6 +47,11 @@ class LiveTimeshift(
     private val clock: () -> Long = SystemClock::elapsedRealtime,
     /** Freier Platz auf dem Speicher des Geräts. */
     private val freeBytes: () -> Long = { dir.usableSpace },
+    /**
+     * Noch bevor etwas ankam, steht fest, dass es so nichts wird ([StreamStop]), mit dem Grund. Was nun, entscheidet der Player. Bis dahin
+     * versucht es die Aufzeichnung nur noch selten: Er braucht die Verbindung vielleicht für die Suche nach einem anderen Weg.
+     */
+    private val onStopped: (reason: String) -> Unit = {},
 ) : Closeable {
     // Bis zur Antwort gilt eine feste Zeit. Danach erkennt [watch] hängende Verbindungen – eine feste Zeit genügt dafür nicht
     // (siehe [LiveSilence]) –, und [READ_MS] ist nur noch das letzte Netz darunter.
@@ -241,7 +246,10 @@ class LiveTimeshift(
             // erst nach 1–2 s frei (bis dahin HTTP 509/403) – lange Pausen kosten hier nur Vorrat.
             // Lehnt der Anbieter ab (Verbindungslimit, HTTP 460/407/509 …), länger warten: Die vorige Verbindung muss bei ihm
             // erst zugehen – jeder Versuch davor hält das Limit nur weiter belegt.
+            val stop = written == 0L && failures > 0 && refusals == 0 && StreamStop.known(lastError, source)
+            if (stop && !closed) runCatching { onStopped(lastError.orEmpty()) }
             val waitMs = when {
+                stop -> STOPPED_MS
                 refusals > 0 -> ProviderRefusal.waitMs(refusals)
                 shortOnes > 0 -> maxOf(ProviderRefusal.waitAfterShortMs(shortOnes, reserve()), minOf(300L * failures, 2_000L))
                 else -> minOf(300L * failures, 2_000L)
@@ -370,6 +378,7 @@ class LiveTimeshift(
         /** So lange darf die Antwort des Anbieters auf sich warten lassen. */
         private const val ANSWER_MS = 6_000L
         private const val WATCH_POLL_MS = 500L
+        private const val STOPPED_MS = 10_000L
         /** Letztes Netz, falls der Abbruch durch [watch] nicht greift. */
         private const val READ_MS = 20_000
         /** Pausen ab dieser Länge kommen einmal ins Protokoll: Früher hätte die App hier getrennt. */

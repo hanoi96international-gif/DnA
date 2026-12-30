@@ -442,7 +442,7 @@ class PlayerActivity : ComponentActivity() {
         watchMirroring()
         // Proxy an: einmal nachsehen, mit welcher IP und welchem Land die Streams laufen (für die Stream-Info) – je Proxy,
         // bei der Kette also Proxy 1 und Proxy 1 → Proxy 2. Neu, sobald andere Proxys eingestellt sind.
-        if (de.ayutv.data.net.AppProxy.current.active && de.ayutv.data.net.ProxyCheck.stale(de.ayutv.data.net.AppProxy.current)) {
+        if (de.ayutv.data.net.AppProxy.current.active && !de.ayutv.data.net.AppProxy.resting && de.ayutv.data.net.ProxyCheck.stale(de.ayutv.data.net.AppProxy.current)) {
             lifecycleScope.launch { runCatching { de.ayutv.data.net.ProxyCheck.run(container.http, de.ayutv.data.net.AppProxy.current, askDirect = false) } }
         }
         frameRateMatcher = FrameRateMatcher(this)
@@ -696,15 +696,22 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun openDnaTimeshift(uri: String, client: okhttp3.OkHttpClient, startDelayMs: Long = 0): de.ayutv.player.dna.engine.LiveTimeshift? {
+        // Bekommt die Aufzeichnung nichts, sagt sie es dem Player: Der liest nur sie und zeigte sonst für immer „lädt …“.
+        var own: de.ayutv.player.dna.engine.LiveTimeshift? = null
+        fun stopped(reason: String) = handler.post {
+            if (own != null && dnaTimeshift === own && !timeshifted) dna?.sourceStopped(reason)
+        }
         val shift = runCatching {
             val dir = File(cacheDir, "timeshift").apply { mkdirs() }
             val capacity = de.ayutv.player.dna.engine.LiveTimeshift.capacityFor(dir)
             if (capacity > 0) {
                 de.ayutv.player.dna.engine.LiveTimeshift(
                     uri, client, headers?.userAgent ?: settings.userAgent, dir, capacity, settings.timeshiftMinutes * 60_000L, startDelayMs,
+                    onStopped = ::stopped,
                 )
             } else null
         }.onFailure { Log.w(TAG, "Zeitversatz der DNA Engine nicht gestartet", it) }.getOrNull() ?: return null
+        own = shift
         shift.onDrop = { reason -> handler.post { liveDrops.add(reason) } }
         shift.reserveMs = { dna?.reserveMs ?: 0L }
         return shift
@@ -1592,7 +1599,56 @@ class PlayerActivity : ComponentActivity() {
      * Gibt es keine, sucht die App einen verschlüsselten Weg. Bis 0.80.0 versuchte sie es immer wieder und schrieb „Keine Verbindung zum Server“.
      */
     private fun onlyEncryptedStops(reason: String) {
-        if (!tryNextVariant(reason, countFailure = false) { searchEncrypted(reason) }) searchEncrypted(reason)
+        val url = blockedUrl()
+        // Gleich sagen, was hilft. Gesucht wird trotzdem weiter: Findet sich ein ganz verschlüsselter Weg, läuft der Sender von selbst.
+        encryptOffer = url?.let(de.ayutv.data.net.ProviderTls::wouldPlayOn)
+        val hopeless = url != null && de.ayutv.data.net.ProviderTls.hopeless(url)
+        if (hopeless || !tryNextVariant(reason, countFailure = false) { searchEncrypted(reason) }) searchEncrypted(reason)
+    }
+
+    /** Der Sender (den der Zuschauer gewählt hat, nicht eine Ausweich-Fassung) oder Film, um den es bei „Nur verschlüsselt“ geht. */
+    private fun blockedUrl(): String? = vod?.url ?: (chosenChannel ?: playing)?.url
+
+    /**
+     * „Durchgehend“ sperrt den Sender oder Film, mit „An“ liefe er – verschlüsselt bis hierhin („VPN-Server“ oder „Proxy“). Der Player bietet
+     * das an: Bis 0.80.2 blieb das Bild schwarz, und wer nicht in die Einstellungen fand, sah nichts mehr (Rückmeldung 30.12.).
+     */
+    var encryptOffer by mutableStateOf<String?>(null); private set
+    /** Die Suche nach einem ganz verschlüsselten Weg läuft gerade. */
+    var searchingEncrypted by mutableStateOf(false); private set
+
+    fun dismissEncryptOffer() {
+        encryptOffer = null
+    }
+
+    /** Angebot angenommen: „Nur verschlüsselt“ auf „An“ stellen, für alle Sender, und gleich abspielen. */
+    fun acceptEncryptOffer() {
+        val end = encryptOffer ?: return
+        encryptOffer = null
+        searchingEncrypted = false
+        val film = vod
+        val channel = if (film == null) chosenChannel ?: playing else null
+        // Eine Suche, die noch läuft, betrifft das nicht mehr.
+        streamGeneration++
+        fatalError = false
+        retries = 0
+        message = "Einen Moment …"
+        val generation = streamGeneration
+        lifecycleScope.launch {
+            container.settings.update { it.withEncryption(de.ayutv.data.net.OnlyEncrypted.ON) }
+            // Die Einstellung kommt einen Augenblick später bei der Verbindung an.
+            kotlinx.coroutines.withTimeoutOrNull(3_000) { while (de.ayutv.data.net.ProviderTls.throughout) delay(30) }
+            if (generation != streamGeneration || isFinishing || hidden || castingRemote) return@launch
+            message = null
+            failedVariants.clear()
+            presenceNote("„Nur verschlüsselt“ im Player auf „An“ gestellt")
+            if (channel == null) restartStream()
+            else {
+                switchingVariant = true
+                try { playChannel(channel) } finally { switchingVariant = false }
+            }
+            showNotice("„Nur verschlüsselt“ steht jetzt auf „An“: bis zum $end verschlüsselt", 6_000)
+        }
     }
 
     private fun searchEncrypted(reason: String) {
@@ -1607,8 +1663,9 @@ class PlayerActivity : ComponentActivity() {
         }
         if (url in searchedEncrypted) return giveUp()
         message = "$reason\nSuche einen verschlüsselten Weg …"
+        searchingEncrypted = true
         lifecycleScope.launch {
-            val way = container.encryption.now(url, ::gone)
+            val way = try { container.encryption.now(url, ::gone) } finally { if (generation == streamGeneration) searchingEncrypted = false }
             if (generation != streamGeneration || isFinishing) return@launch
             message = null
             // Nicht mehr zu sehen oder auf einem Fernseher: Beim Zurückkommen fängt er neu an.
@@ -2878,6 +2935,8 @@ class PlayerActivity : ComponentActivity() {
 
     private fun clearStreamInfo() {
         variantOffer = null
+        encryptOffer = null
+        searchingEncrypted = false
         providerReplays.clear()
         // Hänger des vorigen Senders zählen nicht für diesen (Angebot einer anderen Fassung, Hinweise zu Trennungen).
         liveStalls.clear()
@@ -5393,6 +5452,7 @@ class PlayerActivity : ComponentActivity() {
      * darf ihn der Fernseher nicht, sonst kennte er die Zugangsdaten und verbände sich an Proxy und VPN vorbei.
      */
     fun castTo(renderer: de.ayutv.data.net.DlnaCast.Renderer, switching: Boolean = false) {
+        de.ayutv.data.net.ProviderTls.castStopped?.let { return showNotice(it, 10_000) }
         // Film mit geladenen Untertiteln, noch nicht angepasst: erst hier fertig anpassen (der Film läuft so lange
         // normal auf dem Handy weiter, höchstens 30 s), dann übertragen – mit der richtigen Zeitlage. So muss beim
         // Übertragen nichts parallel mitlaufen, und der Anbieter sieht nur die eine Verbindung des Fernsehers.
@@ -6687,6 +6747,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun chooseChromecast() {
+        de.ayutv.data.net.ProviderTls.castStopped?.let { return showNotice(it, 10_000) }
         de.ayutv.player.cast.Cast.choose(
             this,
             onConnected = { name -> startCasting(name) },
@@ -7367,6 +7428,7 @@ class PlayerActivity : ComponentActivity() {
                 if (message != notice) message = null
                 everReady = true
                 fatalError = false
+                encryptOffer = null
                 if (isLive && !timeshifted) playing?.let { channel ->
                     failedChannels.works(channel.key, SystemClock.elapsedRealtime()).forEach { de.ayutv.data.parse.ChannelQuality.recordFailure(it) }
                 }
@@ -7541,8 +7603,8 @@ class PlayerActivity : ComponentActivity() {
                         showNotice(text, 6_000)
                     }
                 }
-                // Einmal neu verbinden: Vielleicht schickt der Anbieter dann zu einem Server, der HTTPS kann.
-                blocked != null && blockedForGood && retries >= 1 -> onlyEncryptedStops(blocked)
+                // Einmal neu verbinden: Vielleicht schickt der Anbieter dann zu einem Server, der HTTPS kann. Der Zeitversatz hat das schon getan.
+                blocked != null && blockedForGood && (retries >= 1 || isLive && dnaTimeshift != null) -> onlyEncryptedStops(blocked)
                 // Viele Playlists liefern HLS ohne .m3u8-Endung. Dann einmal explizit als HLS versuchen,
                 // aber nur vor dem ersten Bild: Später ist ein Lesefehler kaputte Daten, kein falsches Format.
                 !triedHls && !everReady && error.isContainerError() -> {
@@ -7589,7 +7651,7 @@ class PlayerActivity : ComponentActivity() {
                 // woran es liegt, statt dreimal bis zu 25 s zu warten.
                 !isLive && FilmError.isFinal(error.message, retries) -> {
                     fatalError = true
-                    message = FilmError.text(error.message, streamViaProxy())
+                    message = FilmError.text(error.message, streamViaProxy()) + if ("403" in error.message.orEmpty()) de.ayutv.data.net.AppProxy.restHint else ""
                 }
                 retries < MAX_RETRIES -> {
                     retries++
@@ -7615,7 +7677,8 @@ class PlayerActivity : ComponentActivity() {
                         else "Sender liefert gerade nichts" +
                             (if (streamViaProxy()) " (Anbieter oder Proxy-Weg)" else " (Anbieter)")
                         else -> "Stream nicht verfügbar (${error.errorCodeName})"
-                    }.let { base -> de.ayutv.data.net.AppProxy.recentFailure()?.let { if ("Einstellungen" in it) it else "$it (Einstellungen → Netz & Daten → Proxy)" } ?: base }
+                    }.let { base -> de.ayutv.data.net.AppProxy.recentFailure()?.let { if ("Einstellungen" in it) it else "$it (Einstellungen → Netz & Daten → Proxy)" } ?: base } +
+                        if (blocked == null && !everReady) de.ayutv.data.net.AppProxy.restHint else ""
                     if (!tryNextVariant(reason) { retrySlowly(reason, error.errorCode) }) retrySlowly(reason, error.errorCode)
                 }
             }
@@ -7769,6 +7832,14 @@ class PlayerActivity : ComponentActivity() {
         ) {
             if (event.action == KeyEvent.ACTION_UP) {
                 if (code == KeyEvent.KEYCODE_BACK) dismissVariantOffer() else acceptVariantOffer()
+            }
+            return true
+        }
+        if (encryptOffer != null && variantOffer == null && dueReminder == null && overlay != Overlay.CHANNELS && overlay != Overlay.TRACKS &&
+            (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_BACK)
+        ) {
+            if (event.action == KeyEvent.ACTION_UP) {
+                if (code == KeyEvent.KEYCODE_BACK) dismissEncryptOffer() else acceptEncryptOffer()
             }
             return true
         }

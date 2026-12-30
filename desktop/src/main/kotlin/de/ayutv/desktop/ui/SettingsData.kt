@@ -1,6 +1,7 @@
 package de.ayutv.desktop.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.ayutv.data.net.AppProxy
 import de.ayutv.data.net.OnlyEncrypted
+import de.ayutv.data.net.OpenStretch
 import de.ayutv.data.net.ProviderTls
 import de.ayutv.data.net.ProxyCheck
 import de.ayutv.data.net.ProxyMode
@@ -51,9 +53,9 @@ internal fun LazyListScope.dataPage(c: SettingsContext) {
     tunnelGroup(c)
     proxyGroup(c)
     switch(
-        "Verschlüsselte Namensauflösung", user.secureDns,
+        "Verschlüsselte Namensauflösung", user.secureDns || user.onlyEncrypted,
         "DNS über HTTPS: Welche Server DnA-TV anspricht (Anbieter, Untertitel, TV-Guide), sieht der Internetanbieter nicht mehr. Ist der Dienst nicht " +
-            "erreichbar, gilt automatisch die normale Namensauflösung. Abgleich und Fernbedienung zwischen Handy, Windows und Fire TV sind immer verschlüsselt.",
+            "erreichbar, gilt die normale Namensauflösung, mit „Nur verschlüsselt“ nie. Abgleich und Fernbedienung zwischen Handy, Windows und Fire TV sind immer verschlüsselt.",
     ) { c.update { it.copy(secureDns = !it.secureDns) }; app.applyProxy() }
     testsGroup(c)
     item { StorageRow(app) }
@@ -125,14 +127,14 @@ private fun LazyListScope.tunnelGroup(c: SettingsContext) {
                 else "Unter Windows übernimmt das die kostenlose WireGuard-App: Sie nimmt dieselbe Datei (.conf) wie der VPN-Tunnel auf dem Fire TV. DnA-TV erkennt sie von selbst.",
             ) {}
         }
-        items(c.playlists, key = { "tls-${it.id}" }) { ProviderRow(app, it) }
+        items(c.playlists, key = { "tls-${it.id}" }) { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { ProviderRow(app, it) } }
         choice(
             c, "Nur verschlüsselt", OnlyEncrypted.entries, user.encryption, { it.label },
             when (user.encryption) {
                 OnlyEncrypted.OFF -> "Aus: HTTPS, wo es geht, sonst wie bisher."
-                OnlyEncrypted.ON -> "An: Unverschlüsselt geht nichts mehr hinaus. Läuft ein VPN, spielt auch ein Anbieter ohne HTTPS weiter, denn bis zum VPN-Server ist dann alles verschlüsselt."
-                OnlyEncrypted.THROUGHOUT -> "Durchgehend: Auch hinter dem VPN geht nichts ohne HTTPS hinaus. Kann der Server eines Senders oder Films es nicht, sucht die App einen anderen Weg zu ihm. Gibt es keinen, spielt er nicht."
-            },
+                OnlyEncrypted.ON -> "An: Unverschlüsselt geht nichts mehr hinaus. Läuft ein VPN, spielt auch ein Anbieter ohne HTTPS weiter: bis zum VPN-Server verschlüsselt, danach lesbar. Wie kurz dieses Stück wird, bestimmt der Standort deines VPNs (siehe „Offenes Stück“)."
+                OnlyEncrypted.THROUGHOUT -> "Durchgehend: Auch hinter dem VPN geht nichts ohne HTTPS hinaus. Das sperrt nur, es verschlüsselt nicht mehr als „An“: Kann der Server eines Senders oder Films kein HTTPS und findet die App keinen anderen Weg zu ihm, spielt er nicht."
+            } + user.proxy.config().openSignIn?.takeIf { user.onlyEncrypted && !AppProxy.rests(user.proxy.config(), user.encryption) }?.let { " $it" }.orEmpty(),
         ) { v -> c.update { it.withEncryption(v) }; app.applyProxy() }
     }
 }
@@ -192,6 +194,38 @@ private fun ProviderRow(app: AppState, playlist: Playlist) {
     ) {
         if (!checking) app.scope.launch { recheck() }
     }
+    if (shown != null && !checking) StretchRow(app, playlist, shown)
+}
+
+/**
+ * Das Stück vom Videoserver bis zum VPN-Server, solange dort etwas lesbar ist ([OpenStretch]). Gemessen wird gleich beim Hinsehen und immer, wenn das
+ * Fenster wieder nach vorn kommt: Dann hat der Nutzer vielleicht gerade in der VPN-App einen anderen Standort gewählt.
+ */
+@Composable
+private fun StretchRow(app: AppState, playlist: Playlist, status: ProviderTls.Status) {
+    val front = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    var row by remember(playlist.url) { mutableStateOf<Pair<String, String>?>(null) }
+    var measuring by remember { mutableStateOf(false) }
+    suspend fun look(again: Boolean) = withContext(Dispatchers.IO) {
+        val url = playlist.url
+        val streams = app.encryptionSource.streams(playlist.id)
+        fun show(problem: String? = null) {
+            row = if (!OpenStretch.matters(url, streams)) null
+            else (if (problem != null) "nicht gemessen" else OpenStretch.value(url)) to listOfNotNull(problem, OpenStretch.explain(url, streams)).joinToString(" ")
+        }
+        show()
+        if (!(if (again) OpenStretch.matters(url, streams) else OpenStretch.due(url, streams))) return@withContext
+        measuring = true
+        try {
+            show(OpenStretch.measure(Network.http, url, streams, again))
+        } finally {
+            measuring = false
+        }
+    }
+    LaunchedEffect(playlist.url, status, front) { if (front) look(again = false) }
+    row?.let { (value, text) ->
+        SettingRow("Offenes Stück zu ${playlist.name}", if (measuring) "misst …" else value, text) { if (!measuring) app.scope.launch { look(again = true) } }
+    }
 }
 
 // ---------------------------------------------------------------- Proxy
@@ -204,19 +238,21 @@ private fun LazyListScope.proxyGroup(c: SettingsContext) {
     val config = proxy.config()
     val on = config.mode != ProxyMode.OFF
     val route = config.route
+    val rests = AppProxy.rests(config, c.user.encryption)
     fun set(change: (ProxySettings) -> ProxySettings) {
         c.state.proxyEdits++
         c.update { it.copy(proxy = change(it.proxy)) }
         c.app.applyProxy()
     }
     group(
-        c, "proxy", "Proxy", choiceLabel(proxy),
+        c, "proxy", "Proxy", choiceLabel(proxy) + if (rests) " (ruht)" else "",
         "Eigene IP nur für DnA-TV, z. B. aus einem anderen Land: aus, nur Proxy 1, nur Proxy 2 oder beide hintereinander (doppelter Schutz) – mit Art, " +
             "Adresse und Anmeldung.",
     ) {
         row(
-            "Proxy", choiceLabel(proxy),
+            "Proxy", choiceLabel(proxy) + if (rests) " (ruht)" else "",
             when {
+                rests -> "Ruht, solange „Nur verschlüsselt“ an ist: DnA-TV → VPN-Server → Anbieter, ohne Umweg über den Proxy (siehe „Proxys ohne Verschlüsselung“)."
                 !on -> "Alles läuft direkt. OK wechselt: Nur Proxy 1 → Nur Proxy 2 → Proxy 1 + Proxy 2 → Aus."
                 route == ProxyRoute.CHAIN ->
                     "Doppelter Schutz: DnA-TV → Proxy 1 → Proxy 2 → Anbieter. Der Anbieter sieht nur die IP von Proxy 2, Proxy 2 nur die von Proxy 1 – deine " +
@@ -226,6 +262,9 @@ private fun LazyListScope.proxyGroup(c: SettingsContext) {
             } + " Nur DnA-TV läuft über den Proxy, andere Programme und die Handy-Fernbedienung nicht. Fällt ein Proxy aus, spielt die App nicht heimlich " +
                 "ohne ihn weiter, sondern meldet es.",
         ) { set(ProxySettings::nextChoice) }
+        if (on && c.user.onlyEncrypted && config.open) row(
+            "Proxys ohne Verschlüsselung", if (proxy.evenOpen) "Benutzen" else "Ruhen", AppProxy.REST_TEXT,
+        ) { set { it.copy(evenOpen = !it.evenOpen) } }
         if (on) row(
             "Gilt für", config.mode.label,
             "Alle Verbindungen oder nur die ausgewählten Playlists (deren Server laufen über den Proxy, der Rest direkt).",

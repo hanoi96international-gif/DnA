@@ -91,6 +91,26 @@ class LiveTimeshiftTest {
         }
     }
 
+    /**
+     * „Nur verschlüsselt“ sperrt den Sender. Bis 0.80.2 versuchte es die Aufzeichnung für immer weiter und sagte dem Player nichts davon: Dort stand
+     * „lädt …“, dann „Stream hängt“, nie der Grund, und nach einem anderen Weg suchte auch niemand.
+     */
+    @Test
+    fun aBlockedChannelIsReportedInsteadOfTriedForever() {
+        val reason = "Server (IP) kann kein HTTPS, und „Nur verschlüsselt“ steht auf „Durchgehend“ (Einstellungen → Netz & Daten)"
+        val tries = java.util.concurrent.atomic.AtomicInteger()
+        val http = OkHttpClient.Builder().addInterceptor { tries.incrementAndGet(); throw java.io.IOException(reason) }.build()
+        val dir = Files.createTempDirectory("shift").toFile()
+        val stopped = CopyOnWriteArrayList<String>()
+        LiveTimeshift(
+            "http://anbieter.example/live/a/b/1.ts", http, null, dir, capacity = 16L * 1024 * 1024, maxBackMs = 60_000,
+            pollMs = 50, clock = { System.nanoTime() / 1_000_000 }, onStopped = { stopped += it },
+        ).use { Thread.sleep(700) }
+        dir.deleteRecursively()
+        assertEquals(reason, stopped.firstOrNull())
+        assertTrue("Versuche: $tries", tries.get() == 1)
+    }
+
     /** Kurzbericht 24.12.: Der Anbieter schickt nur einen kurzen Ersatzfilm und legt auf. Nicht alle 1–2 s wiederkommen. */
     @Test
     fun endedConnectionsAreNotRetriedEverySecond() {

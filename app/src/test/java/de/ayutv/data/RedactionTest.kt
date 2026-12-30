@@ -22,7 +22,8 @@ class RedactionTest {
         assertTrue(Redaction.apply("Ziel fremd.beispielserver.zz antwortet nicht").matches(Regex("""Ziel Server \d+ antwortet nicht""")))
         for (ip in listOf("2001:db8:85a3::8a2e:370:7334", "2001:db8:0:0:1:0:0:1", "2a02::1")) assertEquals("über IP hinaus", Redaction.apply("über $ip hinaus"))
         assertEquals("WLAN Kennung", Redaction.apply("WLAN a4:2b:b0:c1:d2:e3"))
-        assertEquals("Heimnetz und Gerät", Redaction.apply("192.168.178.40:8096 und 127.0.0.1"))
+        // Nicht 127.0.0.1: So heißen in anderen Tests die Proxys, und die Namen gelten für den ganzen Prozess.
+        assertEquals("Heimnetz und Gerät", Redaction.apply("192.168.178.40:8096 und 127.0.0.77"))
         assertEquals("socks5://Proxy 1/…", Redaction.apply("socks5://name:wort@203.0.113.77:1080"))
         assertEquals("Archiv /timeshift/…", Redaction.apply("Archiv /timeshift/wer/geheim/30/2026-10-29:07-36/102.ts"))
     }

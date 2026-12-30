@@ -17,6 +17,10 @@ class SecureNetTest {
     @After fun tidy() {
         SecureDns.resolvers = usual
         SecureDns.checkMs = usualCheck
+        SecureDns.plain = okhttp3.Dns.SYSTEM
+        SecureDns.enabled = true
+        SecureDns.allowed = null
+        ProviderTls.onlyEncrypted = false
     }
 
     /** Namensdienst über HTTP; [answer]: gesuchter Name → Antwort. */
@@ -59,6 +63,44 @@ class SecureNetTest {
             assertEquals("203.0.113.60", SecureDns.lookup("lebt.anbieter.example").single().hostAddress)
             assertTrue(SecureDns.lastPath, SecureDns.lastPath.startsWith("verschlüsselt"))
         }
+    }
+
+    /** „Nur verschlüsselt“: Schweigt der verschlüsselte Dienst, erfährt der Router trotzdem nie, welchen Anbieter die App sucht (bis 0.80.2 schon). */
+    @Test
+    fun onlyEncryptedNeverAsksForANameInTheOpen() {
+        val open = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        SecureDns.plain = okhttp3.Dns { name -> open += name; listOf(InetAddress.getByAddress(name, byteArrayOf(203.toByte(), 0, 113, 9))) }
+        val closed = ServerSocket(0).use { it.localPort }
+        SecureDns.resolvers = listOf("http://127.0.0.1:$closed/dns-query")
+        ProviderTls.onlyEncrypted = true
+        // Auch wenn die Einstellung „Verschlüsselte Namensauflösung“ aus ist.
+        for (on in listOf(true, false)) {
+            SecureDns.enabled = on
+            repeat(2) { n ->
+                val problem = runCatching { SecureDns.lookup("still$n$on.anbieter.example") }.exceptionOrNull()
+                assertTrue("$problem", problem is java.net.UnknownHostException && "offen fragt die App" in problem.message.orEmpty())
+            }
+        }
+        assertTrue("offen gefragt: $open", open.isEmpty())
+        // Der VPN-Server darf gefunden werden, sonst gäbe es gar kein VPN.
+        SecureDns.allowed = "vpn.example"
+        assertEquals("203.0.113.9", SecureDns.lookup("vpn.example").single().hostAddress)
+        assertEquals(listOf("vpn.example"), open.toList())
+        // Der Dienst ist wieder da: nach wenigen Sekunden, nicht erst nach fünf Minuten. Einen Namen nur mit IPv6 kennt er auch.
+        Resolver { if (it.startsWith("sechs")) """{"Status":0,"Answer":[{"type":28,"TTL":300,"data":"2001:db8::7"}]}""" else found(it, "203.0.113.62") }.use { server ->
+            SecureDns.resolvers = listOf(server.url)
+            val until = System.currentTimeMillis() + 10_000
+            val back = generateSequence { runCatching { SecureDns.lookup("wieder.anbieter.example") }.getOrNull() ?: emptyList<InetAddress>().also { Thread.sleep(200) } }
+                .first { it.isNotEmpty() || System.currentTimeMillis() > until }
+            assertEquals(listOf("203.0.113.62"), back.map { it.hostAddress })
+            assertEquals(InetAddress.getByName("2001:db8::7"), SecureDns.lookup("sechs.anbieter.example").single().let { InetAddress.getByAddress(it.address) })
+            assertEquals(1, open.size)
+        }
+        // Ohne „Nur verschlüsselt“ bleibt es, wie es war.
+        ProviderTls.onlyEncrypted = false
+        SecureDns.enabled = false
+        assertEquals("203.0.113.9", SecureDns.lookup("offen.anbieter.example").single().hostAddress)
+        assertEquals(2, open.size)
     }
 
     /** Kurz kein Netz: Sobald der Dienst wieder antwortet, geht es verschlüsselt weiter, nicht erst nach fünf Minuten. */

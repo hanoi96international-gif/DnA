@@ -224,7 +224,7 @@ fun PlayerScreen(app: AppState, playback: Playback) {
     // (bei der Kette Proxy 1 und Proxy 1 → Proxy 2). Neu, sobald andere Proxys eingestellt sind.
     LaunchedEffect(tech) {
         val config = de.ayutv.data.net.AppProxy.current
-        if (tech && config.active && de.ayutv.data.net.ProxyCheck.stale(config)) {
+        if (tech && config.active && !de.ayutv.data.net.AppProxy.resting && de.ayutv.data.net.ProxyCheck.stale(config)) {
             runCatching { de.ayutv.data.net.ProxyCheck.run(de.ayutv.desktop.data.Network.http, config, askDirect = false) }
         }
     }
@@ -322,6 +322,10 @@ fun PlayerScreen(app: AppState, playback: Playback) {
                         Key.I -> { if (layer == Layer.INFO) tech = !tech; show() }
                         else -> return@onKeyEvent false
                     }
+                    return@onKeyEvent true
+                }
+                if (button == RemoteButton.OK && app.encryptOffer != null && player.error != null) {
+                    if (first) app.acceptEncryptOffer()
                     return@onKeyEvent true
                 }
                 if (live != null) {
@@ -425,7 +429,14 @@ fun PlayerScreen(app: AppState, playback: Playback) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Label(problem, Type.heading, maxLines = 3)
                     Spacer(Modifier.height(6.dp))
-                    Label(if (live != null) "↑/↓ anderer Sender · OK Senderliste · Zurück beendet" else "OK versucht es noch einmal · Zurück beendet", Type.small)
+                    val offer = app.encryptOffer
+                    if (offer != null) {
+                        TextButton("Über ${if (offer == "Proxy") "deinen Proxy" else "dein VPN"} ansehen", app::acceptEncryptOffer, primary = true)
+                        Spacer(Modifier.height(6.dp))
+                        Label("Bis zum $offer verschlüsselt, danach lesbar – das kann nur der Anbieter ändern. „Nur verschlüsselt“ steht dann auf „An“.", Type.small, maxLines = 2)
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    Label((if (live != null) "↑/↓ anderer Sender · " + (if (offer == null) "OK Senderliste" else "OK ansehen") else if (offer == null) "OK versucht es noch einmal" else "OK ansehen") + " · Zurück beendet", Type.small)
                 }
             }
             player.buffering && !hasFrame -> Box(Modifier.align(Alignment.Center)) { Label("Lädt …", Type.heading) }
