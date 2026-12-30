@@ -334,12 +334,33 @@ private fun LazyListScope.testsGroup(c: SettingsContext) {
         test(c, "Zugänge prüfen", "Testet den OpenSubtitles-Zugang sofort.", "Prüfe …") { app.checkOpenSubtitles() }
         if (c.user.deeplKey.isNotBlank()) test(c, "DeepL prüfen", "Prüft den Schlüssel und zeigt, wie viel vom Monatskontingent schon verbraucht ist.", "prüft …") { app.checkDeepL() }
         test(c, "Übersetzer testen", "Übersetzt einen Satz auf diesem PC und misst die Zeit.", "Läuft … (beim ersten Mal wird das Modell geladen, ca. 110 MB)") { app.testTranslator() }
-        test(
-            c, "Proxy testen",
-            "Zeigt, mit welcher IP und aus welchem Land der PC ${if (AppProxy.hidesAddress) "" else "direkt und "}über ${config.label} zu sehen ist." +
-                if (config.route == ProxyRoute.CHAIN) " Bei Proxy 1 + Proxy 2: über Proxy 1 allein und über die ganze Kette (Proxy 2 allein nie – er soll deine IP nicht sehen)." else "",
-            "prüft …",
-        ) { ProxyCheck.run(Network.http, config).summary() }
+        item {
+            var running by remember { mutableStateOf(false) }
+            var result by remember { mutableStateOf<ProxyCheck.Result?>(null) }
+            fun check(proxy: de.ayutv.desktop.data.ProxySettings) {
+                running = true
+                app.scope.launch {
+                    result = runCatching { ProxyCheck.run(Network.http, proxy.config(), askSecure = true) }.getOrNull()
+                    running = false
+                }
+            }
+            SettingRow(
+                "Proxy testen", if (running) "prüft …" else if (result == null) "Jetzt prüfen" else if (result?.ok == true) "✓" else "✗",
+                result?.takeIf { !running }?.summary()
+                    ?: ("Zeigt, mit welcher IP und aus welchem Land der PC ${if (AppProxy.hidesAddress) "" else "direkt und "}über ${config.label} zu sehen ist." +
+                        (if (config.route == ProxyRoute.CHAIN) " Bei Proxy 1 + Proxy 2: über Proxy 1 allein und über die ganze Kette (Proxy 2 allein nie – er soll deine IP nicht sehen)." else "") +
+                        (if (config.hops.any { it.type != ProxyType.HTTPS }) " Sucht dabei auch, ob deine Proxys HTTPS können." else "")),
+            ) { if (!running) check(c.user.proxy) }
+            result?.takeIf { it.canSecure && !running }?.let { found ->
+                SettingRow("Proxys auf HTTPS umstellen", "Jetzt umstellen", ProxyCheck.SECURE_TEXT) {
+                    val next = c.user.proxy.secured(found)
+                    app.store.updateUser { it.copy(proxy = it.proxy.secured(found)) }
+                    app.applyProxy()
+                    // Gleich noch einmal, jetzt auf dem neuen Weg.
+                    check(next)
+                }
+            }
+        }
         if (config.complete) {
             val ways = (if (AppProxy.hidesAddress) emptyList() else listOf("direkt")) + ProxyCheck.plan(config).map { "über ${it.first}" }
             item {

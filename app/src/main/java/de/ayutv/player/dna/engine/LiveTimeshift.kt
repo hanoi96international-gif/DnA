@@ -198,6 +198,7 @@ class LiveTimeshift(
                         }
                         if (n == 0) continue
                         refusals = 0
+                        if (connectionBytes == 0L) VpnRefusal.delivered(source)
                         if (droppedAt != 0L) {
                             reconnects++
                             DnaLog.i(TAG, "Anbieter: wieder Daten nach ${clock() - droppedAt} ms ($reconnects. Neuverbindung, ${failures} Fehlversuche)")
@@ -246,7 +247,7 @@ class LiveTimeshift(
             // erst nach 1–2 s frei (bis dahin HTTP 509/403) – lange Pausen kosten hier nur Vorrat.
             // Lehnt der Anbieter ab (Verbindungslimit, HTTP 460/407/509 …), länger warten: Die vorige Verbindung muss bei ihm
             // erst zugehen – jeder Versuch davor hält das Limit nur weiter belegt.
-            val stop = written == 0L && failures > 0 && refusals == 0 && StreamStop.known(lastError, source)
+            val stop = written == 0L && failures > 0 && (if (refusals == 0) StreamStop.known(lastError, source) else VpnRefusal.certain(lastError, source, refusals))
             if (stop && !closed) runCatching { onStopped(lastError.orEmpty()) }
             val waitMs = when {
                 stop -> STOPPED_MS
@@ -254,7 +255,7 @@ class LiveTimeshift(
                 shortOnes > 0 -> maxOf(ProviderRefusal.waitAfterShortMs(shortOnes, reserve()), minOf(300L * failures, 2_000L))
                 else -> minOf(300L * failures, 2_000L)
             }
-            if (refusals > 0) DnaLog.w(TAG, ProviderRefusal.describe(refusalCode, waitMs) + " ($refusals. Ablehnung in Folge)")
+            if (refusals > 0 && !stop) DnaLog.w(TAG, ProviderRefusal.describe(refusalCode, waitMs) + " ($refusals. Ablehnung in Folge)")
             if (!closed) Thread.sleep(waitMs)
         }
     }

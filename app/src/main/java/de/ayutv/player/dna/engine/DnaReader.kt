@@ -257,6 +257,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                         sink.awaitRoom(gen, if (live) config.liveBufferUs else config.vodBufferUs)
                         val n = input.read(buffer)
                         if (n < 0) break
+                        if (!received) VpnRefusal.delivered(target)
                         received = true
                         demuxer.feed(buffer, 0, n)
                     }
@@ -273,7 +274,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 refusalCode = ProviderRefusal.codeOf(e.message) ?: 0
                 if (refusalCode != 0) refusals++ else refusals = 0
                 DnaLog.i(TAG, "Netz: ${e.message}")
-                if (attempt >= MAX_ATTEMPTS || !received && StreamStop.known(e.message, target)) {
+                if (attempt >= MAX_ATTEMPTS || !received && (StreamStop.known(e.message, target) || VpnRefusal.certain(e.message, target, refusals))) {
                     sink.onError("Stream nicht erreichbar (${e.message})", fatal = true)
                     return
                 }

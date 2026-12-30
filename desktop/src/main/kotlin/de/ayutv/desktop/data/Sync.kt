@@ -379,7 +379,8 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
         val response = http.newCall(Request.Builder().url(url).header("User-Agent", userAgent).build()).execute()
         if (!response.isSuccessful) {
             response.close()
-            throw IOException("Server antwortet mit HTTP ${response.code}")
+            throw IOException("Server antwortet mit HTTP ${response.code}" +
+                if (de.ayutv.player.dna.engine.VpnRefusal.code("HTTP ${response.code}", url) != null) de.ayutv.data.net.AppProxy.restHint else "")
         }
         return response.body.byteStream()
     }

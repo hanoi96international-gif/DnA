@@ -57,6 +57,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import de.ayutv.player.dna.engine.VpnRefusal
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -227,30 +228,25 @@ fun PlayerScreen(activity: PlayerActivity) {
             }
         }
 
-        // „Durchgehend“ sperrt den Sender oder Film, über das VPN liefe er: gleich anbieten (OK/Tippen stellt um, Zurück blendet aus).
-        if (activity.dueReminder == null && activity.variantOffer == null && !activity.inPip) activity.encryptOffer?.let { end ->
-            Column(
-                Modifier.align(Alignment.TopCenter).padding(top = 32.dp).width(620.dp)
-                    .background(Color.Black.copy(alpha = 0.9f), RoundedCornerShape(12.dp))
-                    .border(2.dp, AyuColors.Accent, RoundedCornerShape(12.dp))
-                    .clickable { activity.acceptEncryptOffer() }
-                    .padding(20.dp),
-            ) {
-                Text(if (activity.isLive) "Diesen Sender liefert dein Anbieter nicht verschlüsselt" else "Diesen Film liefert dein Anbieter nicht verschlüsselt",
-                    color = AyuColors.Accent, fontSize = 16.sp)
-                Text("Über ${if (end == "Proxy") "deinen Proxy" else "dein VPN"} ansehen: bis zum $end verschlüsselt", color = Color.White, fontSize = 20.sp,
-                    modifier = Modifier.padding(top = 6.dp))
-                Text(
-                    "Zwischen $end und Anbieter bleibt es lesbar, das kann nur der Anbieter ändern. „Nur verschlüsselt“ steht danach für alle Sender auf „An“.",
-                    color = AyuColors.TextSecondary, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp),
-                )
-                if (activity.searchingEncrypted) Text("Die App sucht nebenbei nach einem ganz verschlüsselten Weg …", color = AyuColors.TextSecondary, fontSize = 14.sp,
-                    modifier = Modifier.padding(top = 6.dp))
-                Text(
-                    if (isTouchDevice) "Tippen zum Ansehen" else "OK ansehen  ·  Zurück ausblenden",
-                    color = Color.White, fontSize = 15.sp, modifier = Modifier.padding(top = 10.dp),
-                )
-            }
+        // Der Sender oder Film läuft so nicht, anders schon: gleich anbieten (OK/Tippen stellt um, Zurück blendet aus).
+        if (activity.dueReminder == null && activity.variantOffer == null && !activity.inPip) {
+            val end = activity.encryptOffer
+            val refused = activity.proxyOffer
+            // „Durchgehend“ sperrt ihn, über das VPN liefe er.
+            if (end != null) Offer(
+                if (activity.isLive) "Diesen Sender liefert dein Anbieter nicht verschlüsselt" else "Diesen Film liefert dein Anbieter nicht verschlüsselt",
+                "Über ${if (end == "Proxy") "deinen Proxy" else "dein VPN"} ansehen: bis zum $end verschlüsselt",
+                "Zwischen $end und Anbieter bleibt es lesbar, das kann nur der Anbieter ändern. „Nur verschlüsselt“ steht danach für alle Sender auf „An“.",
+                "Die App sucht nebenbei nach einem ganz verschlüsselten Weg …".takeIf { activity.searchingEncrypted },
+                Modifier.align(Alignment.TopCenter), activity::acceptEncryptOffer,
+            )
+            // Der Anbieter lässt die Adresse des VPN-Servers nicht zu, und die Proxys ruhen.
+            else if (refused != null) Offer(
+                VpnRefusal.reason(refused),
+                "Über ${VpnRefusal.proxies("deinen Proxy", "deine Proxys")} ansehen",
+                VpnRefusal.explain(de.ayutv.data.net.ProviderTls.throughout), null,
+                Modifier.align(Alignment.TopCenter), activity::acceptProxyOffer,
+            )
         }
 
         // Bild-in-Bild: nur das Bild, keine Leisten und Hinweise.
@@ -296,8 +292,8 @@ fun PlayerScreen(activity: PlayerActivity) {
             )
         }
 
-        // Das Angebot, über das VPN zu schauen, sagt den Grund schon selbst.
-        activity.message?.takeIf { activity.encryptOffer == null }?.let {
+        // Die Angebote oben sagen den Grund schon selbst.
+        activity.message?.takeIf { activity.encryptOffer == null && activity.proxyOffer == null }?.let {
             Text(
                 it,
                 modifier = Modifier.align(notes).background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(8.dp)).padding(20.dp),
@@ -1383,6 +1379,27 @@ private fun androidx.compose.foundation.lazy.LazyListScope.audioItems(activity: 
     }
     if (audio.isNotEmpty() && audio.none { it.supported }) {
         item { MenuHint("Keine dieser Tonspuren kann das Gerät wiedergeben. Abhilfe: AV-Receiver/Soundbar per HDMI oder einen anderen Stream wählen.") }
+    }
+}
+
+/** Hinweis oben im Bild, warum etwas nicht läuft, und was OK daran ändert. */
+@Composable
+private fun Offer(why: String, what: String, details: String, meanwhile: String?, modifier: Modifier, accept: () -> Unit) {
+    Column(
+        modifier.padding(top = 32.dp).width(620.dp)
+            .background(Color.Black.copy(alpha = 0.9f), RoundedCornerShape(12.dp))
+            .border(2.dp, AyuColors.Accent, RoundedCornerShape(12.dp))
+            .clickable(onClick = accept)
+            .padding(20.dp),
+    ) {
+        Text(why, color = AyuColors.Accent, fontSize = 16.sp)
+        Text(what, color = Color.White, fontSize = 20.sp, modifier = Modifier.padding(top = 6.dp))
+        Text(details, color = AyuColors.TextSecondary, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
+        if (meanwhile != null) Text(meanwhile, color = AyuColors.TextSecondary, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
+        Text(
+            if (isTouchDevice) "Tippen zum Ansehen" else "OK ansehen  ·  Zurück ausblenden",
+            color = Color.White, fontSize = 15.sp, modifier = Modifier.padding(top = 10.dp),
+        )
     }
 }
 

@@ -110,6 +110,9 @@ data class ProxyConfig(
     /** Die eigene Leitung bis zum ersten Proxy ist verschlüsselt. */
     val encrypted: Boolean get() = active && hops.first().type == ProxyType.HTTPS
 
+    /** Der letzte Proxy bekommt alles mit TLS: Nur sein Stück bis zum Server kann noch lesbar sein, auch wenn einer davor offen spricht. */
+    val exitEncrypted: Boolean get() = active && hops.last().type == ProxyType.HTTPS
+
     /** Mindestens ein Proxy des Wegs spricht nur offen (HTTP, SOCKS5). */
     val open: Boolean get() = active && hops.any { it.type != ProxyType.HTTPS }
 
@@ -190,6 +193,9 @@ object AppProxy {
     val restHint: String
         get() = if (!resting) "" else ". Lässt der Anbieter dein VPN nicht zu? Einstellungen → Netz & Daten → Proxy → „Proxys ohne Verschlüsselung“ auf „Benutzen“"
 
+    /** Ruht der Proxy, über den Videos von [host] sonst liefen? */
+    fun restsFor(host: String?): Boolean = resting && config?.let { it.active && it.streams && wanted(it, host) } == true
+
     /** Der Weg ist ein anderer als eben: Verbindungen von vorher nicht weiterverwenden. */
     @Volatile var onNewWay: () -> Unit = {}
 
@@ -201,6 +207,7 @@ object AppProxy {
             if (now == rested) return
             rested = now
         }
+        de.ayutv.player.dna.engine.VpnRefusal.forget()
         config?.let { ProviderTls.wayIs(wayOf(it)) }
         if (config != null) onNewWay()
     }
@@ -270,6 +277,7 @@ object AppProxy {
         hosts = playlistHosts.map { it.lowercase() }.toSet()
         if (changed) {
             learned.clear()
+            de.ayutv.player.dna.engine.VpnRefusal.forget()
             denials.clear()
             lastFailure = null
         }

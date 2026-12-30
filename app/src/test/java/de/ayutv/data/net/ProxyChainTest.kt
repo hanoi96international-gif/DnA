@@ -558,6 +558,42 @@ class ProxyChainTest {
         assertTrue("${result.error}", result.error!!.endsWith("Auf diesem Port versteht er SOCKS5: Stelle die Art darauf um"))
     }
 
+    /** „Proxy testen“ sucht, ob ein offener Proxy auch HTTPS kann. Seine Anmeldung bekommt nur, wer sich als er ausweist. */
+    @Test
+    fun theCheckFindsTheEncryptedDoorOfAProxy() {
+        val store = ProviderTlsTest.certificate("localhost")
+        trust(store)
+        val site = Target().closeLater()
+        val names = mapOf("ziel.example" to site.port)
+        val open = FakeProxy(ProxyType.HTTP, "anna", "geheim", names).closeLater()
+        val secure = FakeProxy(ProxyType.HTTPS, "anna", "geheim", names, tls = ProviderTlsTest.serving(store)).closeLater()
+        val strict = FakeProxy(ProxyType.HTTPS, "bert", "anders", names, tls = ProviderTlsTest.serving(store)).closeLater()
+        val stranger = FakeProxy(ProxyType.HTTPS, "anna", "geheim", names, tls = ProviderTlsTest.selfSigned("localhost")).closeLater()
+        val first = FakeProxy(ProxyType.SOCKS5, null, null, emptyMap()).closeLater()
+        val before = ProxyChain.securePorts
+        AppProxy.configure(ProxyConfig(), emptySet())
+        fun door(vararg ports: Int, port: Int = open.port): ProxyChain.Door {
+            ProxyChain.securePorts = ports.toList()
+            val hop = ProxyHop(ProxyType.HTTP, "localhost", port, "anna", "geheim", "Proxy 2")
+            return ProxyChain.secureDoor(listOf(ProxyHop(ProxyType.SOCKS5, "localhost", first.port, name = "Proxy 1"), hop), "ziel.example", 1_500)
+        }
+        try {
+            assertEquals(ProxyChain.Door("Proxy 2", "Proxy 2 kann auch HTTPS (Port ${secure.port})", secure.port), door(stranger.port, strict.port, secure.port))
+            assertEquals(secure.port, door(port = secure.port).port)
+            assertEquals("Proxy 2 spricht auf Port ${strict.port} HTTPS, nimmt dort aber deine Anmeldung nicht an", door(stranger.port, strict.port).also { assertNull(it.port) }.text)
+            door(stranger.port).let { assertTrue(it.text, it.port == null && "sein Zertifikat gilt nicht für „localhost“" in it.text) }
+            assertEquals("Ein Fremder bekommt nichts", emptyList<String>(), stranger.targets)
+            val closed = java.net.ServerSocket(0).use { it.localPort }
+            assertEquals("Proxy 2 bietet kein HTTPS an (gesucht auf Port ${open.port}, $closed)", door(closed).text)
+            assertEquals("Ohne HTTPS nie eine Anmeldung oder ein Ziel", emptyList<String>(), open.targets)
+        } finally {
+            ProxyChain.securePorts = before
+        }
+        val result = ProxyCheck.Result(null, listOf(ProxyCheck.Way("Proxy 1", "x", 1, ProxyCheck.Seen("2.2.2.2", "Frankreich (FR)"), null)), secure = listOf(ProxyChain.Door("Proxy 1", "Proxy 1 bietet kein HTTPS an"), ProxyChain.Door("Proxy 2", "Proxy 2 kann auch HTTPS (Port 443)", 443)))
+        assertTrue(result.summary(), result.summary().endsWith("\nProxy 1 bietet kein HTTPS an\nProxy 2 kann auch HTTPS (Port 443)"))
+        assertTrue(result.canSecure && result.securePort(1) == null && result.securePort(2) == 443)
+    }
+
     /** Wie beim Start der App, mit einem Gedächtnis, das man ansehen kann. */
     private fun learning(memory: MutableMap<String, String> = java.util.concurrent.ConcurrentHashMap()): MutableMap<String, String> {
         ProviderTls.start(with(ProviderTls) { client().newBuilder().withProviderTls().build() }, object : ProviderTls.Memory {

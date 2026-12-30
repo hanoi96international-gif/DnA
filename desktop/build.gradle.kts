@@ -141,6 +141,7 @@ sourceSets {
             // Von DnaReader benutzt (Ablehnungen des Anbieters, Wartezeit).
             "de/ayutv/player/dna/engine/ProviderRefusal.kt",
             "de/ayutv/player/dna/engine/StreamStop.kt",
+            "de/ayutv/player/dna/engine/VpnRefusal.kt",
             "de/ayutv/player/dna/engine/NetworkPrefetch.kt",
             "de/ayutv/player/dna/engine/NetRate.kt",
             "de/ayutv/player/dna/engine/DnaProbe.kt",

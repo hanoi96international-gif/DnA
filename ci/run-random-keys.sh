@@ -43,9 +43,9 @@ grep -E "AyuPause" ci-keys/logcat_pause.txt | grep -v " Pause: " | cut -c1-400
 grep -q "^OK (" ci-keys/pause.txt || { echo "::error::Die Stelle wandert in der Pause"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/pause.txt | tail -40; grep -E "AyuPause|DnaEngine" ci-keys/logcat_pause.txt | cut -c1-420 | tail -120; status=1; }
 adb shell am force-stop de.ayutv
 # „Durchgehend“ sperrt den Sender: Der Player bietet den Weg über das VPN an, nach OK läuft er. Und die Einstellungen vergleichen die Standorte
-# des VPNs (EncryptOfferTest); wo der Videoserver steht, sagen öffentliche Verzeichnisse (PlaceDirectoryTest, nur fürs Protokoll).
+# des VPNs. Lehnt der Anbieter den VPN-Server ab, bietet der Player die Proxys an (alles EncryptOfferTest). Wo der Videoserver steht, sagen öffentliche Verzeichnisse (PlaceDirectoryTest, nur fürs Protokoll).
 adb logcat -c
-timeout 400 adb shell am instrument -w -e class de.ayutv.EncryptOfferTest,de.ayutv.PlaceDirectoryTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/angebot.txt
+timeout 600 adb shell am instrument -w -e class de.ayutv.EncryptOfferTest,de.ayutv.PlaceDirectoryTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/angebot.txt
 adb logcat -d -v time > ci-keys/logcat_angebot.txt 2>&1 || true
 grep -E "AyuAngebot" ci-keys/logcat_angebot.txt | cut -c1-900
 grep -q "^OK (" ci-keys/angebot.txt || { echo "::error::Gesperrter Sender: Der Player hilft nicht weiter"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/angebot.txt | tail -60; status=1; }

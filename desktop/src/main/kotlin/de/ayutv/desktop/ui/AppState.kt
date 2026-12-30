@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import de.ayutv.data.Languages
 import de.ayutv.data.net.AppProxy
 import de.ayutv.data.net.ProviderTls
+import de.ayutv.player.dna.engine.VpnRefusal
 import de.ayutv.data.parse.XtreamEpisode
 import de.ayutv.data.repo.Translator
 import de.ayutv.data.translate.DeepLTranslator
@@ -499,6 +500,23 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         restartPlayback()
         toast("„Nur verschlüsselt“ steht jetzt auf „An“: bis zum $end verschlüsselt")
     }
+
+    /** Der Anbieter lehnt den VPN-Server ab (HTTP-Code), und die Proxys ruhen: Der Player bietet an, sie zu benutzen. Wie auf dem Fire TV. */
+    var proxyOffer by mutableStateOf<Int?>(null); private set
+
+    /** Angebot angenommen: „Proxys ohne Verschlüsselung“ auf „Benutzen“ stellen. Mit „Durchgehend“ gälte das nicht, deshalb dann auch „An“. */
+    fun acceptProxyOffer() {
+        proxyOffer ?: return
+        proxyOffer = null
+        store.updateUser {
+            it.copy(proxy = it.proxy.copy(evenOpen = true)).let { u -> if (ProviderTls.throughout) u.withEncryption(de.ayutv.data.net.OnlyEncrypted.ON) else u }
+        }
+        applyProxy()
+        triedVariants.clear()
+        restartPlayback()
+        toast("Läuft jetzt über ${VpnRefusal.proxies("deinen Proxy", "deine Proxys")}. Zurückstellen: Einstellungen → Netz & Daten → Proxy")
+    }
+
     /** Fassungen, die für den laufenden Sender schon versucht wurden. */
     private var triedVariants = mutableSetOf<String>()
     /** Sender und Filme, für die seit dem Start schon ein Zuschauer auf einen verschlüsselten Weg wartete. */
@@ -844,6 +862,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     private fun start(playback: Playback, atMs: Long? = null) {
         playerKey = keyOf(playback)
         encryptOffer = null
+        proxyOffer = null
         when (playback) {
             is Playback.Live -> {
                 store.rememberWatched(playback.channel.key)
@@ -893,6 +912,15 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                 }
                 de.ayutv.desktop.Log.warn("Watchdog: ${playback.title}: ${player.error ?: "Bild steht"} (Versuch ${attempts + 1})")
                 val live = playback as? Playback.Live
+                // Der Anbieter lässt die Adresse des VPN-Servers nicht zu: Neu verbinden ändert daran nichts, die Proxys schon.
+                val source = if (playback is Playback.Vod) playback.url else live?.let { sync.liveUrl(it.channel) }
+                val refused = if (player.hasFrame) null else VpnRefusal.code(player.error, source)
+                if (refused != null && VpnRefusal.certain(player.error, source, if (attempts >= 1) MAX_RETRIES else 1)) {
+                    playerStatus = null
+                    player.stopWithError(VpnRefusal.reason(refused))
+                    proxyOffer = refused
+                    break
+                }
                 // „Nur verschlüsselt“ sperrt ihn, und dabei bleibt es: Einmal neu verbinden genügt, vielleicht schickt der Anbieter dann zu einem
                 // Server, der HTTPS kann.
                 val blocked = ProviderTls.blocked(player.error)?.takeIf(ProviderTls::blockedForGood)

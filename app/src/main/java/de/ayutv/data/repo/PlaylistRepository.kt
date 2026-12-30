@@ -1438,7 +1438,7 @@ class PlaylistRepository(
     private fun <T> ArrayList<T>.drain(): List<T> = toList().also { clear() }
 
     /** Der Server antwortet, gibt die Datei aber nicht her. */
-    private class Refused(val code: Int, url: String) : IOException("HTTP $code beim Laden von ${url.substringBefore('?')}") {
+    private class Refused(val code: Int, url: String) : IOException("HTTP $code beim Laden von ${url.substringBefore('?')}" + (if (de.ayutv.player.dna.engine.VpnRefusal.code("HTTP $code", url) != null) de.ayutv.data.net.AppProxy.restHint else "")) {
         val gone get() = code == 404 || code == 410
     }
 
