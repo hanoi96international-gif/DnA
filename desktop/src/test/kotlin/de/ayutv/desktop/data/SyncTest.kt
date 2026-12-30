@@ -213,6 +213,35 @@ class SyncTest {
         }
     }
 
+    /** Viele Anbieter packen Playlist und TV-Guide mit gzip, ohne dass es am Namen zu sehen ist. Der Fire TV las sie schon immer, Windows bis 0.80.5 nicht. */
+    @Test
+    fun packedListsAreReadWhateverTheirNameIs() = runBlocking {
+        val fmt = java.text.SimpleDateFormat("yyyyMMddHHmmss Z", java.util.Locale.ROOT)
+        val now = System.currentTimeMillis()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        fun page(path: String, body: String) = server.createContext(path) { exchange ->
+            val bytes = java.io.ByteArrayOutputStream().also { out -> java.util.zip.GZIPOutputStream(out).use { it.write(body.toByteArray()) } }.toByteArray()
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        page("/get.php", "#EXTM3U\n#EXTINF:-1 tvg-id=\"eins\",Eins\nhttp://127.0.0.1/1.ts\n")
+        page("/guide.php", """<tv><channel id="eins"><display-name>Eins</display-name></channel><programme channel="eins" """ +
+            """start="${fmt.format(now + 3_600_000L)}" stop="${fmt.format(now + 7_200_000L)}"><title>Gepackt</title></programme></tv>""")
+        server.start()
+        try {
+            val store = Store(Files.createTempDirectory("dna").toFile())
+            store.updateUser { it.copy(publicEpg = false) }
+            val base = "http://127.0.0.1:${server.address.port}"
+            store.savePlaylist(Playlist(1, "M", PlaylistType.M3U, "$base/get.php?type=m3u", epgUrl = "$base/guide.php?token=a"))
+            val sync = Sync(store, okhttp3.OkHttpClient())
+            sync.syncPlaylist(1)
+            sync.syncGuide()
+            assertEquals(mapOf("Eins" to listOf("Gepackt")), store.channels().associate { c -> c.name to store.programmes(c).map { it.title } })
+        } finally {
+            server.stop(0)
+        }
+    }
+
     /** Falsche Kennung in der ersten Quelle, „Sendepause“ und fremde Sportart in der nächsten: dieselben Regeln wie auf dem Fire TV. */
     @Test
     fun aLaterSourceOnlyReplacesWhatItKnowsBetter() {

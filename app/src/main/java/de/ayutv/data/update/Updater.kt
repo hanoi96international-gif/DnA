@@ -1,5 +1,6 @@
 package de.ayutv.data.update
 
+import de.ayutv.data.net.upTo
 import de.ayutv.data.net.textUpTo
 import android.content.Context
 import android.content.Intent
@@ -118,7 +119,7 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
             http.newCall(Request.Builder().url(release.apkUrl).build()).execute().use { response ->
                 if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
                 val total = response.body.contentLength().takeIf { it > 0 } ?: release.sizeBytes
-                response.body.byteStream().use { input ->
+                response.body.byteStream().upTo().use { input ->
                     target.outputStream().use { out ->
                         val buffer = ByteArray(64 * 1024)
                         var done = 0L

@@ -1,5 +1,6 @@
 package de.ayutv.desktop.update
 
+import de.ayutv.data.net.upTo
 import de.ayutv.data.net.textUpTo
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -86,7 +87,7 @@ class Updater(private val http: OkHttpClient, val currentVersion: String = insta
                 http.newCall(Request.Builder().url(release.url).build()).execute().use { response ->
                     if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
                     val total = response.body.contentLength().takeIf { it > 0 } ?: release.sizeBytes
-                    response.body.byteStream().use { input ->
+                    response.body.byteStream().upTo().use { input ->
                         target.outputStream().use { out ->
                             val buffer = ByteArray(64 * 1024)
                             var done = 0L

@@ -1,5 +1,7 @@
 package de.ayutv.desktop.data
 
+import de.ayutv.data.net.unpacked
+import de.ayutv.data.net.upTo
 import de.ayutv.data.parse.EpgMatcher
 import de.ayutv.data.parse.GuideChoice
 import de.ayutv.data.parse.GuidePlausibility
@@ -23,7 +25,6 @@ import okhttp3.Request
 import java.io.IOException
 import java.io.InputStream
 import java.net.URLEncoder
-import java.util.zip.GZIPInputStream
 
 /**
  * Playlists laden (M3U und Xtream) und den TV-Guide (XMLTV) einlesen. Dieselben Leser wie in der Fire-TV-App,
@@ -106,7 +107,7 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
         val movies = ArrayList<Movie>()
         var position = 0
         val header = open(playlist.url).use { input ->
-            M3uParser.parse(input.bufferedReader()) { entry ->
+            M3uParser.parse(input.unpacked().bufferedReader()) { entry ->
                 position++
                 if (entry.isVod) {
                     movies += Movie("${playlist.id}:v:${entry.url}", playlist.id, entry.name, entry.groupTitle.ifEmpty { "Filme" }, entry.logo, url = entry.url)
@@ -335,7 +336,7 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
         val links = HashMap<String, Link>()
         val stream = open(url)
         stream.use { raw ->
-            val input = if (url.endsWith(".gz")) GZIPInputStream(raw) else raw
+            val input = raw.unpacked()
             val parser = XmltvParser(org.kxml2.io.KXmlParser())
             // Die Sender stehen im XMLTV vor den Sendungen: Bei der ersten Sendung einmal zuordnen.
             var byGuideId: Map<String, List<String>>? = null
@@ -382,7 +383,7 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
             throw IOException("Server antwortet mit HTTP ${response.code}" +
                 if (de.ayutv.player.dna.engine.VpnRefusal.code("HTTP ${response.code}", url) != null) de.ayutv.data.net.AppProxy.restHint else "")
         }
-        return response.body.byteStream()
+        return response.body.byteStream().upTo()
     }
 
     /** Xtream-Zugang: Adressen wie in der Fire-TV-App. */
@@ -409,7 +410,7 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
         fun episode(id: String, extension: String) = "$base/series/${enc(user)}/${enc(pass)}/$id.$extension"
         fun guide() = "$base/xmltv.php?username=${enc(user)}&password=${enc(pass)}"
 
-        fun <T> get(url: String, read: (InputStream) -> T): T = open(url).use(read)
+        fun <T> get(url: String, read: (InputStream) -> T): T = open(url).use { read(it.unpacked()) }
 
         private fun enc(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
     }

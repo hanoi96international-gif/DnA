@@ -108,7 +108,7 @@ object ProxySpeedTest {
             runCatching {
                 client.newCall(Request.Builder().url(PING_URL).build()).execute().use { r ->
                     if (!r.isSuccessful) error("HTTP ${r.code}")
-                    r.body.bytes()
+                    r.body.bytesUpTo()
                 }
                 times += now() - started
             }.onFailure { if (failure == null) failure = explain(it) }

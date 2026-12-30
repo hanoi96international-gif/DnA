@@ -79,14 +79,56 @@ object M3uParser {
         return i
     }
 
+    /**
+     * Zeilen wie [BufferedReader.readLine], aber nie länger als [max]: Was darüber hinausgeht, fällt weg. Eine Datei ganz ohne Zeilenende (kaputter
+     * Server, Fehlerseite) käme sonst als Ganzes in den Arbeitsspeicher.
+     */
+    internal class Lines(private val reader: java.io.Reader, private val max: Int = 1_000_000) {
+        private val buffer = CharArray(16 * 1024)
+        private var at = 0
+        private var end = 0
+        private var afterReturn = false
+
+        fun next(): String? {
+            var long: StringBuilder? = null
+            var any = false
+            while (true) {
+                if (at == end) {
+                    end = reader.read(buffer).coerceAtLeast(0)
+                    at = 0
+                    if (end == 0) return if (any) long?.toString().orEmpty() else null
+                }
+                // „\r\n“ ist ein Zeilenende, nicht zwei.
+                if (afterReturn) {
+                    afterReturn = false
+                    if (buffer[at] == '\n') { at++; continue }
+                }
+                any = true
+                var i = at
+                while (i < end && buffer[i] != '\n' && buffer[i] != '\r') i++
+                val from = at
+                val room = max - (long?.length ?: 0)
+                if (i == end) {
+                    long = (long ?: StringBuilder()).append(buffer, from, minOf(i - from, room))
+                    at = end
+                    continue
+                }
+                afterReturn = buffer[i] == '\r'
+                at = i + 1
+                return if (long == null) String(buffer, from, minOf(i - from, room)) else long.append(buffer, from, minOf(i - from, room)).toString()
+            }
+        }
+    }
+
     fun parse(reader: BufferedReader, onEntry: (M3uEntry) -> Unit): M3uHeader {
+        val lines = Lines(reader)
         val epgUrls = mutableListOf<String>()
         var pendingInfo: String? = null
         var pendingGroup: String? = null
         var pendingUserAgent: String? = null
 
         while (true) {
-            val raw = reader.readLine() ?: break
+            val raw = lines.next() ?: break
             val line = raw.trim().removePrefix("\uFEFF")
             if (line.isEmpty()) continue
 

@@ -48,4 +48,31 @@ class AnswerLimitTest {
         assertEquals(0L, endless.sent)
         assertTrue(endless.closed)
     }
+
+    private fun packed(bytes: ByteArray) = java.io.ByteArrayOutputStream().also { out -> java.util.zip.GZIPOutputStream(out).use { it.write(bytes) } }.toByteArray()
+
+    /** Playlist, TV-Guide, Updates: Sie laufen Stück für Stück durch, aber nicht endlos. */
+    @Test
+    fun aStreamEndsAtItsLimit() {
+        val data = ByteArray(100_000) { it.toByte() }
+        assertArrayEquals(data, data.inputStream().upTo(100_000).readBytes())
+        assertThrows(AnswerLimit.TooLarge::class.java) { data.inputStream().upTo(99_999).readBytes() }
+        assertThrows(AnswerLimit.TooLarge::class.java) { data.inputStream().upTo(10).run { repeat(11) { read() } } }
+        val endless = Endless()
+        assertThrows(AnswerLimit.TooLarge::class.java) { body(endless, -1).byteStream().upTo(1_000_000).copyTo(java.io.OutputStream.nullOutputStream()) }
+        assertTrue("${endless.sent}", endless.sent < 1_100_000)
+    }
+
+    /** Ob gepackt, zeigt der Inhalt. Wenige KB, die beim Entpacken riesig werden, füllen das Gerät nicht. */
+    @Test
+    fun packedFilesAreUnpackedWithinALimit() {
+        val text = "<tv>".repeat(5_000).toByteArray()
+        assertArrayEquals(text, packed(text).inputStream().unpacked().readBytes())
+        assertArrayEquals(text, text.inputStream().unpacked().readBytes())
+        assertArrayEquals(ByteArray(0), ByteArray(0).inputStream().unpacked().readBytes())
+        assertArrayEquals(byteArrayOf(0x1f), byteArrayOf(0x1f).inputStream().unpacked().readBytes())
+        val bomb = packed(ByteArray(20_000_000))
+        assertTrue("${bomb.size}", bomb.size < 30_000)
+        assertThrows(AnswerLimit.TooLarge::class.java) { bomb.inputStream().unpacked(1_000_000).copyTo(java.io.OutputStream.nullOutputStream()) }
+    }
 }

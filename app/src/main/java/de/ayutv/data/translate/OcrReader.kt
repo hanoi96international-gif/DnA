@@ -1,5 +1,6 @@
 package de.ayutv.data.translate
 
+import de.ayutv.data.net.upTo
 import de.ayutv.data.translate.kern.Session
 import de.ayutv.data.translate.kern.Tensor
 import okhttp3.OkHttpClient
@@ -151,7 +152,7 @@ object OcrFiles {
             val part = File(dir, "$name.part")
             http.newCall(Request.Builder().url("$BASE/$name").build()).execute().use { response ->
                 if (!response.isSuccessful) throw IOException("Texterkennung nicht erreichbar (HTTP ${response.code})")
-                response.body.byteStream().use { input -> part.outputStream().use { input.copyTo(it, 256 * 1024) } }
+                response.body.byteStream().upTo(size).use { input -> part.outputStream().use { input.copyTo(it, 256 * 1024) } }
             }
             if (part.length() != size) {
                 part.delete()

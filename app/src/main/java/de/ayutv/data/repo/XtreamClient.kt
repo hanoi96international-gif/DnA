@@ -1,5 +1,7 @@
 package de.ayutv.data.repo
 
+import de.ayutv.data.net.AnswerLimit
+import de.ayutv.data.net.upTo
 import de.ayutv.data.LiveFormat
 import de.ayutv.data.db.PlaylistEntity
 import de.ayutv.data.parse.XtreamAccount
@@ -24,19 +26,19 @@ class XtreamClient(
 ) {
     val base: String = normalizeServer(server)
 
-    fun account(): XtreamAccount? = get(apiUrl(null), XtreamParsing::account)?.also { de.ayutv.data.net.ProviderTls.hint(base, it.httpsPort) }
-    fun liveCategories(): Map<String, String> = get(apiUrl("get_live_categories"), XtreamParsing::categories)
-    fun vodCategories(): Map<String, String> = get(apiUrl("get_vod_categories"), XtreamParsing::categories)
-    fun seriesCategories(): Map<String, String> = get(apiUrl("get_series_categories"), XtreamParsing::categories)
+    fun account(): XtreamAccount? = get(apiUrl(null), read = XtreamParsing::account)?.also { de.ayutv.data.net.ProviderTls.hint(base, it.httpsPort) }
+    fun liveCategories(): Map<String, String> = get(apiUrl("get_live_categories"), read = XtreamParsing::categories)
+    fun vodCategories(): Map<String, String> = get(apiUrl("get_vod_categories"), read = XtreamParsing::categories)
+    fun seriesCategories(): Map<String, String> = get(apiUrl("get_series_categories"), read = XtreamParsing::categories)
 
-    fun liveStreams(onItem: (XtreamLive) -> Unit) = get(apiUrl("get_live_streams")) { XtreamParsing.liveStreams(it, onItem) }
-    fun vodStreams(onItem: (XtreamVod) -> Unit) = get(apiUrl("get_vod_streams")) { XtreamParsing.vodStreams(it, onItem) }
-    fun series(onItem: (XtreamSeries) -> Unit) = get(apiUrl("get_series")) { XtreamParsing.series(it, onItem) }
+    fun liveStreams(onItem: (XtreamLive) -> Unit) = get(apiUrl("get_live_streams"), AnswerLimit.FILE) { XtreamParsing.liveStreams(it, onItem) }
+    fun vodStreams(onItem: (XtreamVod) -> Unit) = get(apiUrl("get_vod_streams"), AnswerLimit.FILE) { XtreamParsing.vodStreams(it, onItem) }
+    fun series(onItem: (XtreamSeries) -> Unit) = get(apiUrl("get_series"), AnswerLimit.FILE) { XtreamParsing.series(it, onItem) }
 
     fun episodes(seriesId: String): List<XtreamEpisode> =
-        get(apiUrl("get_series_info", "series_id" to seriesId), XtreamParsing::episodes)
+        get(apiUrl("get_series_info", "series_id" to seriesId), read = XtreamParsing::episodes)
 
-    fun movieInfo(vodId: String): XtreamMovieInfo? = get(apiUrl("get_vod_info", "vod_id" to vodId), XtreamParsing::movieInfo)
+    fun movieInfo(vodId: String): XtreamMovieInfo? = get(apiUrl("get_vod_info", "vod_id" to vodId), read = XtreamParsing::movieInfo)
 
     val epgUrl: String get() = "$base/xmltv.php?username=${enc(username)}&password=${enc(password)}"
 
@@ -53,10 +55,10 @@ class XtreamClient(
         return builder.build().toString()
     }
 
-    private fun <T> get(url: String, read: (InputStream) -> T): T {
+    private fun <T> get(url: String, max: Long = AnswerLimit.TEXT, read: (InputStream) -> T): T {
         http.newCall(Request.Builder().url(url).build()).execute().use { response ->
             if (!response.isSuccessful) throw IOException("Server antwortet mit HTTP ${response.code}")
-            return response.body.byteStream().use(read)
+            return response.body.byteStream().upTo(max).use(read)
         }
     }
 

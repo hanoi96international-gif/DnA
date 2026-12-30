@@ -1,5 +1,8 @@
 package de.ayutv.data.repo
 
+import de.ayutv.data.net.AnswerLimit
+import de.ayutv.data.net.unpacked
+import de.ayutv.data.net.upTo
 import de.ayutv.data.security.readSealedLines
 import de.ayutv.data.security.readSealed
 import de.ayutv.data.security.writeSealed
@@ -39,14 +42,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.io.BufferedInputStream
 import java.io.IOException
 import java.io.InputStream
 import de.ayutv.data.parse.XtreamParsing
 import java.util.concurrent.TimeUnit
 import java.io.File
 import java.util.concurrent.Executors
-import java.util.zip.GZIPInputStream
 
 sealed interface SyncState {
     data object Idle : SyncState
@@ -1437,6 +1438,8 @@ class PlaylistRepository(
 
     private fun <T> ArrayList<T>.drain(): List<T> = toList().also { clear() }
 
+    private class NoRoom : IOException("Speicher des Geräts fast voll – Laden abgebrochen")
+
     /** Der Server antwortet, gibt die Datei aber nicht her. */
     private class Refused(val code: Int, url: String) : IOException("HTTP $code beim Laden von ${url.substringBefore('?')}" + (if (de.ayutv.player.dna.engine.VpnRefusal.code("HTTP $code", url) != null) de.ayutv.data.net.AppProxy.restHint else "")) {
         val gone get() = code == 404 || code == 410
@@ -1466,7 +1469,7 @@ class PlaylistRepository(
                 call.execute().use { response ->
                     if (!response.isSuccessful) throw Refused(response.code, url)
                     target.outputStream().use { out ->
-                        val input = response.body.byteStream()
+                        val input = response.body.byteStream().upTo()
                         val buffer = ByteArray(64 * 1024)
                         var total = 0L
                         var shown = 0L
@@ -1482,6 +1485,7 @@ class PlaylistRepository(
                             if (total - checked >= DOWNLOAD_STEP) {
                                 checked = total
                                 stopIfCancelled()
+                                if (importDir.usableSpace < AnswerLimit.KEEP_FREE) throw NoRoom()
                                 if (patience > 0 && !firstChannels) patience -= UserFirst.giveWay(minOf(patience, DOWNLOAD_PAUSE_MS)) { stopIfCancelled() }
                             }
                             // Fortschritt zeigen: Große Listen brauchen Minuten, so sieht man, dass es weitergeht.
@@ -1496,7 +1500,10 @@ class PlaylistRepository(
             } catch (e: IOException) {
                 if (importJob?.isActive == false || attempt == attempts - 1) target.delete()
                 stopIfCancelled()
-                if (attempt == attempts - 1 || !insist && e is Refused && e.code in 400..499) throw e
+                // Beim nächsten Versuch wäre sie genauso groß.
+                val hopeless = e is AnswerLimit.TooLarge || e is NoRoom
+                if (hopeless) target.delete()
+                if (hopeless || attempt == attempts - 1 || !insist && e is Refused && e.code in 400..499) throw e
                 Thread.sleep(wait)
                 wait *= 3
             }
@@ -1535,15 +1542,8 @@ class PlaylistRepository(
     /** Inhalt einer Datei, wie er vom Server kam. */
     private fun rawFile(file: File): InputStream = file.inputStream().let { sealed[file.path]?.open(it) ?: it }
 
-    /** Öffnet eine Datei und entpackt gzip automatisch anhand der Magic Bytes. */
-    private fun openFile(file: File): InputStream {
-        val buffered = BufferedInputStream(rawFile(file), 64 * 1024)
-        buffered.mark(2)
-        val b1 = buffered.read()
-        val b2 = buffered.read()
-        buffered.reset()
-        return if (b1 == 0x1f && b2 == 0x8b) BufferedInputStream(GZIPInputStream(buffered, 64 * 1024), 64 * 1024) else buffered
-    }
+    /** Öffnet eine Datei und entpackt sie, wenn sie gepackt ist. */
+    private fun openFile(file: File): InputStream = rawFile(file).unpacked()
 
     companion object {
         /** Filme und Serien: höchstens so viele Minuten je Datei (die Sender stehen dann längst bereit). */

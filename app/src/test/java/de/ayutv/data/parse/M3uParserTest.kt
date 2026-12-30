@@ -108,4 +108,26 @@ class M3uParserTest {
             assertEquals(text, old(text), new(text))
         }
     }
+
+    /** Zeilen genau wie bei Java, auch über die Grenzen des Puffers hinweg. */
+    @Test
+    fun `Zeilen wie mit readLine`() {
+        val random = java.util.Random(3)
+        val parts = listOf("\n", "\r", "\r\n", "\n\r", "a", "äöü", "x".repeat(700), "y".repeat(16 * 1024), "z".repeat(16 * 1024 - 1), "")
+        repeat(3_000) {
+            val text = (0 until random.nextInt(12)).joinToString("") { parts[random.nextInt(parts.size)] }
+            val lines = M3uParser.Lines(text.reader())
+            assertEquals(text.reader().readLines(), generateSequence { lines.next() }.toList())
+        }
+    }
+
+    /** Eine Datei ohne ein einziges Zeilenende kommt nicht als Ganzes in den Arbeitsspeicher, und danach geht es normal weiter. */
+    @Test
+    fun `endlose Zeile`() {
+        val lines = M3uParser.Lines(("a".repeat(50_000) + "\r\nzwei\n" + "b".repeat(40_000)).reader(), max = 20_000)
+        assertEquals("a".repeat(20_000), lines.next())
+        assertEquals("zwei", lines.next())
+        assertEquals("b".repeat(20_000), lines.next())
+        assertEquals(null, lines.next())
+    }
 }

@@ -1,5 +1,6 @@
 package de.ayutv.data.translate
 
+import de.ayutv.data.net.upTo
 import de.ayutv.data.Languages
 import de.ayutv.data.parse.Hid
 import okhttp3.OkHttpClient
@@ -116,7 +117,7 @@ object MtModels {
             if (append) progress(have)
             // Erwartete Gesamtgröße, um abgebrochene oder verstümmelte Downloads zu erkennen.
             val expected = response.body.contentLength().takeIf { it > 0 }?.let { if (append) it + have else it }
-            response.body.byteStream().use { input ->
+            response.body.byteStream().upTo().use { input ->
                 java.io.FileOutputStream(part, append).use { output ->
                     val buffer = ByteArray(256 * 1024)
                     while (true) {
