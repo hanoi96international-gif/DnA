@@ -1,19 +1,20 @@
 package de.ayutv
 
 import android.provider.Settings
-import android.view.ViewGroup
+import androidx.activity.compose.setContent
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.MotionDurationScale
-import androidx.compose.ui.platform.ComposeView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import de.ayutv.ui.MotionScale
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertSame
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.CoroutineContext
 
 /** Das Tempo der Animationen kommt von der App und nicht mitten in der ersten Animation vom System ([MotionScale]). Es bleibt trotzdem das des Geräts. */
 @RunWith(AndroidJUnit4::class)
@@ -35,14 +36,13 @@ class MotionScaleTest {
         waitFor(before)
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-                var used: MotionDurationScale? = null
-                scenario.onActivity { activity ->
-                    val view = ComposeView(activity).apply { setContent { used = rememberCoroutineScope().coroutineContext[MotionDurationScale] } }
-                    activity.addContentView(view, ViewGroup.LayoutParams(1, 1))
-                }
+                // Im echten Fenster der App: Aus diesem Kontext holt sich jede Animation ihr Tempo.
+                val seen = AtomicReference<CoroutineContext>()
+                scenario.onActivity { activity -> activity.setContent { seen.set(rememberCoroutineScope().coroutineContext) } }
                 val end = System.currentTimeMillis() + 10_000
-                while (used == null && System.currentTimeMillis() < end) Thread.sleep(50)
-                assertSame(MotionScale, used)
+                while (seen.get() == null && System.currentTimeMillis() < end) Thread.sleep(50)
+                assertNotNull("Fenster ist nicht da", seen.get())
+                assertTrue("Compose fragt das System selbst: ${seen.get()}", seen.get().fold(false) { found, element -> found || element === MotionScale })
                 set(0.5f)
                 waitFor(0.5f)
                 set(2f)
