@@ -119,18 +119,12 @@ class EncryptOfferTest {
         val connect = OpenStretch.connect
         val directory = OpenStretch.directory
         var exit = "Frankfurt"
-        // Nur fürs Protokoll, denn ein fremder Dienst darf einmal klemmen: Antworten die echten Verzeichnisse noch so, wie die App es erwartet?
-        for (address in directory.map { it + "8.8.8.8" } + OpenStretch.trace) runCatching {
-            app.container.http.newCall(okhttp3.Request.Builder().url(address).build()).execute().use { it.body.string() }
-        }.let { answer ->
-            val place = answer.getOrNull()?.let { OpenStretch.parse(it) ?: OpenStretch.parseTrace(it) }
-            Log.i(TAG, "Verzeichnis $address: ${place?.label} / ${place?.operator} ${answer.exceptionOrNull() ?: ""}")
-        }
-        Log.i(TAG, "Echte Verbindung: ${listOf("1.1.1.1", "8.8.8.8").map { connect(it, 443, app.container.http) }} ms")
         // Die Entfernung selbst lässt sich im Emulator nicht nachstellen.
         OpenStretch.connect = { host, _, _ -> if (host != HOST) 20.0 else if (exit == "Frankfurt") 29.0 else 21.0 }
         OpenStretch.directory = listOf("http://127.0.0.1:${provider.port}/wo/")
         provider.place = { ip -> if (ip.isEmpty()) exit to (if (exit == "Frankfurt") "DE" else "NL") else "Amsterdam" to "NL" }
+        // Der Messwert steht hinter der Erklärung.
+        fun row() = inst.focusedText(most = 2_000)
         fun until(key: Int, wanted: String, most: Int) {
             repeat(most) {
                 if (wanted in inst.focusedText()) return
@@ -157,16 +151,16 @@ class EncryptOfferTest {
                     "Offenes Stück" in inst.focusedText() || run { inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN); Thread.sleep(500); "Offenes Stück" in inst.focusedText() } ||
                         run { inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP); Thread.sleep(500); false }
                 })
-                assertTrue(inst.focusedText(), waitFor(30_000) { "9 ms · nicht weit" in inst.focusedText() })
-                Log.i(TAG, "Zeile: ${inst.focusedText()}")
-                assertTrue(inst.focusedText(), "in Amsterdam, Niederlande" in inst.focusedText() && "VPN-Standort in oder nahe Amsterdam" in inst.focusedText())
+                assertTrue(row(), waitFor(30_000) { "9 ms · nicht weit" in row() })
+                Log.i(TAG, "Zeile: ${row()}")
+                assertTrue(row(), "in Amsterdam, Niederlande" in row() && "VPN-Standort in oder nahe Amsterdam" in row())
                 scenario.moveToState(androidx.lifecycle.Lifecycle.State.STARTED)
                 exit = "Amsterdam"
                 Thread.sleep(11_000)
                 scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
-                assertTrue(inst.focusedText(), waitFor(30_000) { "1 ms · ganz nah" in inst.focusedText() })
-                Log.i(TAG, "Nach dem Wechsel: ${inst.focusedText()}")
-                assertTrue(inst.focusedText(), "Gemessen: Amsterdam 1 ms · Frankfurt am Main 9 ms." in inst.focusedText())
+                assertTrue(row(), waitFor(30_000) { "1 ms · ganz nah" in row() })
+                Log.i(TAG, "Nach dem Wechsel: ${row()}")
+                assertTrue(row(), "Gemessen: Amsterdam 1 ms · Frankfurt am Main 9 ms." in row())
             }
             assertTrue("Lesbar gesendet: ${provider.seen}", provider.seen.isEmpty())
             assertEquals("Die offenen Proxys bekamen etwas zu sehen", 0, proxies.asked.get())

@@ -4,8 +4,8 @@ import android.app.Instrumentation
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 
-/** Beschriftung dessen, was gerade ausgewählt ist (Fokus der Fernbedienung), leer = nichts. */
-internal fun Instrumentation.focusedText(): String {
+/** Beschriftung dessen, was gerade ausgewählt ist (Fokus der Fernbedienung), leer = nichts. Lange Texte enden nach [most] Zeichen. */
+internal fun Instrumentation.focusedText(most: Int = 80): String {
     fun texts(node: AccessibilityNodeInfo?, into: LinkedHashSet<String>) {
         node ?: return
         node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { into += it }
@@ -27,5 +27,5 @@ internal fun Instrumentation.focusedText(): String {
     uiAutomation.serviceInfo = uiAutomation.serviceInfo
     val root = uiAutomation.rootInActiveWindow ?: return ""
     val node = focused(root) ?: return ""
-    return LinkedHashSet<String>().also { texts(node, it) }.joinToString(" ").take(80)
+    return LinkedHashSet<String>().also { texts(node, it) }.joinToString(" ").take(most)
 }
