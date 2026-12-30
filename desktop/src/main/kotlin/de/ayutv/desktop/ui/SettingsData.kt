@@ -1,6 +1,7 @@
 package de.ayutv.desktop.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import de.ayutv.data.net.AppProxy
 import de.ayutv.data.net.OnlyEncrypted
+import de.ayutv.data.net.OpenStretch
 import de.ayutv.data.net.ProviderTls
 import de.ayutv.data.net.ProxyCheck
 import de.ayutv.data.net.ProxyMode
@@ -125,12 +127,12 @@ private fun LazyListScope.tunnelGroup(c: SettingsContext) {
                 else "Unter Windows übernimmt das die kostenlose WireGuard-App: Sie nimmt dieselbe Datei (.conf) wie der VPN-Tunnel auf dem Fire TV. DnA-TV erkennt sie von selbst.",
             ) {}
         }
-        items(c.playlists, key = { "tls-${it.id}" }) { ProviderRow(app, it) }
+        items(c.playlists, key = { "tls-${it.id}" }) { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { ProviderRow(app, it) } }
         choice(
             c, "Nur verschlüsselt", OnlyEncrypted.entries, user.encryption, { it.label },
             when (user.encryption) {
                 OnlyEncrypted.OFF -> "Aus: HTTPS, wo es geht, sonst wie bisher."
-                OnlyEncrypted.ON -> "An: Unverschlüsselt geht nichts mehr hinaus. Läuft ein VPN, spielt auch ein Anbieter ohne HTTPS weiter: bis zum VPN-Server verschlüsselt, danach lesbar. Mehr geht bei so einem Anbieter nicht."
+                OnlyEncrypted.ON -> "An: Unverschlüsselt geht nichts mehr hinaus. Läuft ein VPN, spielt auch ein Anbieter ohne HTTPS weiter: bis zum VPN-Server verschlüsselt, danach lesbar. Wie kurz dieses Stück wird, bestimmt der Standort deines VPNs (siehe „Offenes Stück“)."
                 OnlyEncrypted.THROUGHOUT -> "Durchgehend: Auch hinter dem VPN geht nichts ohne HTTPS hinaus. Das sperrt nur, es verschlüsselt nicht mehr als „An“: Kann der Server eines Senders oder Films kein HTTPS und findet die App keinen anderen Weg zu ihm, spielt er nicht."
             } + user.proxy.config().openSignIn?.takeIf { user.onlyEncrypted && !AppProxy.rests(user.proxy.config(), user.encryption) }?.let { " $it" }.orEmpty(),
         ) { v -> c.update { it.withEncryption(v) }; app.applyProxy() }
@@ -191,6 +193,38 @@ private fun ProviderRow(app: AppState, playlist: Playlist) {
         ProviderTls.explain(shown.takeIf { !checking }),
     ) {
         if (!checking) app.scope.launch { recheck() }
+    }
+    if (shown != null && !checking) StretchRow(app, playlist, shown)
+}
+
+/**
+ * Das Stück vom Videoserver bis zum VPN-Server, solange dort etwas lesbar ist ([OpenStretch]). Gemessen wird gleich beim Hinsehen und immer, wenn das
+ * Fenster wieder nach vorn kommt: Dann hat der Nutzer vielleicht gerade in der VPN-App einen anderen Standort gewählt.
+ */
+@Composable
+private fun StretchRow(app: AppState, playlist: Playlist, status: ProviderTls.Status) {
+    val front = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    var row by remember(playlist.url) { mutableStateOf<Pair<String, String>?>(null) }
+    var measuring by remember { mutableStateOf(false) }
+    suspend fun look(again: Boolean) = withContext(Dispatchers.IO) {
+        val url = playlist.url
+        val streams = app.encryptionSource.streams(playlist.id)
+        fun show(problem: String? = null) {
+            row = if (!OpenStretch.matters(url, streams)) null
+            else (if (problem != null) "nicht gemessen" else OpenStretch.value(url)) to listOfNotNull(problem, OpenStretch.explain(url, streams)).joinToString(" ")
+        }
+        show()
+        if (!(if (again) OpenStretch.matters(url, streams) else OpenStretch.due(url, streams))) return@withContext
+        measuring = true
+        try {
+            show(OpenStretch.measure(Network.http, url, streams, again))
+        } finally {
+            measuring = false
+        }
+    }
+    LaunchedEffect(playlist.url, status, front) { if (front) look(again = false) }
+    row?.let { (value, text) ->
+        SettingRow("Offenes Stück zu ${playlist.name}", if (measuring) "misst …" else value, text) { if (!measuring) app.scope.launch { look(again = true) } }
     }
 }
 

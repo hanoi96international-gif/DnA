@@ -53,6 +53,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.ayutv.ui.components.Button
 import androidx.tv.material3.ButtonDefaults
@@ -72,6 +73,7 @@ import de.ayutv.data.TranslationProvider
 import de.ayutv.data.SubtitleSize
 import de.ayutv.data.db.PlaylistEntity
 import de.ayutv.data.db.PlaylistType
+import de.ayutv.data.net.OpenStretch
 import de.ayutv.data.net.ProviderTls
 import de.ayutv.ui.LocalContainer
 import de.ayutv.data.repo.PlaylistRepository
@@ -958,7 +960,9 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                             ) { update { it.copy(vpnGuard = it.vpnGuard.cycle()) } }
                         }
                         item { TunnelRow(settings, touch) { change -> update(change) } }
-                        items(playlists, key = { "tls-${it.id}" }) { ProviderRow(it.id, it.name, it.url, container) }
+                        items(playlists, key = { "tls-${it.id}" }) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { ProviderRow(it.id, it.name, it.url, container) }
+                        }
                         item {
                             SettingRow(
                                 "Nur verschlüsselt",
@@ -966,7 +970,7 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                                 when (settings.encryption) {
                                     de.ayutv.data.net.OnlyEncrypted.OFF -> "Aus: HTTPS, wo es geht, sonst wie bisher."
                                     de.ayutv.data.net.OnlyEncrypted.ON -> "An: Unverschlüsselt geht nichts mehr hinaus. Läuft ein VPN, spielt auch ein Anbieter ohne HTTPS weiter: " +
-                                        "bis zum VPN-Server verschlüsselt, danach lesbar. Mehr geht bei so einem Anbieter nicht."
+                                        "bis zum VPN-Server verschlüsselt, danach lesbar. Wie kurz dieses Stück wird, bestimmt der Standort deines VPNs (siehe „Offenes Stück“)."
                                     de.ayutv.data.net.OnlyEncrypted.THROUGHOUT -> "Durchgehend: Auch hinter dem VPN geht nichts ohne HTTPS hinaus. Das sperrt nur, es verschlüsselt nicht mehr als „An“: Kann der Server " +
                                         "eines Senders oder Films kein HTTPS und findet die App keinen anderen Weg zu ihm, spielt er nicht."
                                 } + settings.proxyConfig.openSignIn?.takeIf { settings.onlyEncrypted && !de.ayutv.data.net.AppProxy.rests(settings.proxyConfig, settings.encryption) }?.let { " $it" }.orEmpty(),
@@ -1864,6 +1868,38 @@ private fun ProviderRow(id: Long, name: String, url: String, container: AppConta
         if (checking) (if (search) "sucht einen verschlüsselten Weg …" else "prüft …") else shown?.label.orEmpty(),
         ProviderTls.explain(shown.takeIf { !checking }),
     ) { if (!checking) scope.launch { recheck() } }
+    if (shown != null && !checking) StretchRow(id, name, url, shown, container)
+}
+
+/**
+ * Das Stück vom Videoserver bis zum VPN-Server, solange dort etwas lesbar ist ([OpenStretch]). Gemessen wird gleich beim Hinsehen und immer, wenn der
+ * Nutzer hierher zurückkommt: Dann hat er vielleicht gerade in der VPN-App einen anderen Standort gewählt.
+ */
+@Composable
+private fun StretchRow(id: Long, name: String, url: String, status: ProviderTls.Status, container: AppContainer) {
+    val scope = rememberCoroutineScope()
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    var row by remember(url) { mutableStateOf<Pair<String, String>?>(null) }
+    var measuring by remember { mutableStateOf(false) }
+    suspend fun look(again: Boolean) = withContext(Dispatchers.IO) {
+        val streams = container.db.channels().originsOf(id) + container.db.vod().originsOf(id)
+        fun show(problem: String? = null) {
+            row = if (!OpenStretch.matters(url, streams)) null
+            else (if (problem != null) "nicht gemessen" else OpenStretch.value(url)) to listOfNotNull(problem, OpenStretch.explain(url, streams)).joinToString(" ")
+        }
+        show()
+        if (!(if (again) OpenStretch.matters(url, streams) else OpenStretch.due(url, streams))) return@withContext
+        measuring = true
+        try {
+            show(OpenStretch.measure(container.http, url, streams, again))
+        } finally {
+            measuring = false
+        }
+    }
+    LaunchedEffect(url, status) { lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) { look(again = false) } }
+    row?.let { (value, text) ->
+        SettingRow("Offenes Stück zu $name", if (measuring) "misst …" else value, text) { if (!measuring) scope.launch { look(again = true) } }
+    }
 }
 
 /**

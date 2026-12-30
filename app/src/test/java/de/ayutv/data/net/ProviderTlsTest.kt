@@ -879,7 +879,7 @@ class ProviderTlsTest {
         val text = ProviderTls.explain(status)
         assertTrue(text, "Auch über den Hauptserver und als HLS kommen sie nicht verschlüsselt" in text && "Passwort stehen dabei nicht offen da" in text)
         assertTrue(text, Regex("""Geprüft am \d\d\.\d\d\.: 3 Sender und Filme von einem Server, keiner kommt ganz verschlüsselt\.""") in text)
-        assertTrue(text, "443/8443 und " in text && text.endsWith("Den Rest kann nur der Anbieter ändern. OK prüft neu."))
+        assertTrue(text, "443/8443 und " in text && text.endsWith("Ganz schließen kann das nur der Anbieter, kürzer wird es mit einem VPN-Standort in seiner Nähe. OK prüft neu."))
         assertFalse(ProviderTls.worthSearching(list(hidden.plain)))
         val open = Panel(tokenized = false) { null }
         assertTrue(ProviderTls.explain(open.search()), "mit Benutzername und Passwort in der Adresse" in ProviderTls.explain(open.search()))

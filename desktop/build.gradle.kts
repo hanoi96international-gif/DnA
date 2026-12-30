@@ -97,6 +97,7 @@ sourceSets {
             "de/ayutv/data/net/ProviderTls.kt",
             "de/ayutv/data/net/EncryptedVideo.kt",
             "de/ayutv/data/net/EncryptionSearch.kt",
+            "de/ayutv/data/net/OpenStretch.kt",
             "de/ayutv/data/net/HomeNetwork.kt",
             "de/ayutv/data/net/DlnaCast.kt",
             "de/ayutv/data/net/DlnaRelay.kt",

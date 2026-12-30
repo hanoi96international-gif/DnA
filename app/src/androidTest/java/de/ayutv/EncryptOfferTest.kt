@@ -12,6 +12,7 @@ import de.ayutv.data.db.PlaylistEntity
 import de.ayutv.data.db.PlaylistType
 import de.ayutv.data.net.AppProxy
 import de.ayutv.data.net.OnlyEncrypted
+import de.ayutv.data.net.OpenStretch
 import de.ayutv.data.net.ProviderTls
 import de.ayutv.data.net.ProxyMode
 import de.ayutv.data.net.ProxyRoute
@@ -109,6 +110,73 @@ class EncryptOfferTest {
         check(ActivityScenario.launch(PlayerActivity.vodIntent(app, request)))
     }
 
+    /**
+     * Das Stück, das dann noch lesbar ist, steht in den Einstellungen, mit dem Ort des Videoservers. Wechselt der Nutzer in seiner VPN-App den Standort und
+     * kommt zurück, misst die Zeile von selbst neu und nennt den kürzesten.
+     */
+    @Test
+    fun theSettingsCompareTheLocationsOfTheVpn() {
+        val connect = OpenStretch.connect
+        val directory = OpenStretch.directory
+        var exit = "Frankfurt"
+        // Nur fürs Protokoll, denn ein fremder Dienst darf einmal klemmen: Antworten die echten Verzeichnisse noch so, wie die App es erwartet?
+        for (address in directory.map { it + "8.8.8.8" } + OpenStretch.trace) runCatching {
+            app.container.http.newCall(okhttp3.Request.Builder().url(address).build()).execute().use { it.body.string() }
+        }.let { answer ->
+            val place = answer.getOrNull()?.let { OpenStretch.parse(it) ?: OpenStretch.parseTrace(it) }
+            Log.i(TAG, "Verzeichnis $address: ${place?.label} / ${place?.operator} ${answer.exceptionOrNull() ?: ""}")
+        }
+        Log.i(TAG, "Echte Verbindung: ${listOf("1.1.1.1", "8.8.8.8").map { connect(it, 443, app.container.http) }} ms")
+        // Die Entfernung selbst lässt sich im Emulator nicht nachstellen.
+        OpenStretch.connect = { host, _, _ -> if (host != HOST) 20.0 else if (exit == "Frankfurt") 29.0 else 21.0 }
+        OpenStretch.directory = listOf("http://127.0.0.1:${provider.port}/wo/")
+        provider.place = { ip -> if (ip.isEmpty()) exit to (if (exit == "Frankfurt") "DE" else "NL") else "Amsterdam" to "NL" }
+        fun until(key: Int, wanted: String, most: Int) {
+            repeat(most) {
+                if (wanted in inst.focusedText()) return
+                inst.sendKeyDownUpSync(key)
+                Thread.sleep(400)
+            }
+            assertTrue("„$wanted“ nicht erreicht, gewählt ist „${inst.focusedText()}“", waitFor(5_000) { wanted in inst.focusedText() })
+        }
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                assertTrue("Seitenleiste ohne Auswahl", waitFor(60_000) { inst.focusedText() == "Start" })
+                Thread.sleep(2_000)
+                until(KeyEvent.KEYCODE_DPAD_DOWN, "Einstellungen", 14)
+                inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+                assertTrue("OK auf Einstellungen", waitFor(20_000) { "Playlists" in inst.focusedText() })
+                until(KeyEvent.KEYCODE_DPAD_DOWN, "Netz & Daten", 8)
+                Thread.sleep(600)
+                inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+                until(KeyEvent.KEYCODE_DPAD_DOWN, "VPN-Tunnel & Verschlüsselung", 10)
+                inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+                until(KeyEvent.KEYCODE_DPAD_DOWN, "Verbindung zu Verschlüsselt", 8)
+                // Die Zeile darunter erscheint, sobald feststeht, dass der Anbieter kein HTTPS kann.
+                assertTrue("Zeile fehlt, gewählt ist „${inst.focusedText()}“", waitFor(60_000) {
+                    "Offenes Stück" in inst.focusedText() || run { inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN); Thread.sleep(500); "Offenes Stück" in inst.focusedText() } ||
+                        run { inst.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP); Thread.sleep(500); false }
+                })
+                assertTrue(inst.focusedText(), waitFor(30_000) { "9 ms · nicht weit" in inst.focusedText() })
+                Log.i(TAG, "Zeile: ${inst.focusedText()}")
+                assertTrue(inst.focusedText(), "in Amsterdam, Niederlande" in inst.focusedText() && "VPN-Standort in oder nahe Amsterdam" in inst.focusedText())
+                scenario.moveToState(androidx.lifecycle.Lifecycle.State.STARTED)
+                exit = "Amsterdam"
+                Thread.sleep(11_000)
+                scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+                assertTrue(inst.focusedText(), waitFor(30_000) { "1 ms · ganz nah" in inst.focusedText() })
+                Log.i(TAG, "Nach dem Wechsel: ${inst.focusedText()}")
+                assertTrue(inst.focusedText(), "Gemessen: Amsterdam 1 ms · Frankfurt am Main 9 ms." in inst.focusedText())
+            }
+            assertTrue("Lesbar gesendet: ${provider.seen}", provider.seen.isEmpty())
+            assertEquals("Die offenen Proxys bekamen etwas zu sehen", 0, proxies.asked.get())
+        } finally {
+            OpenStretch.connect = connect
+            OpenStretch.directory = directory
+            OpenStretch.forget()
+        }
+    }
+
     private fun check(launched: ActivityScenario<PlayerActivity>) = launched.use { scenario ->
         fun <T> read(what: (PlayerActivity) -> T): T {
             var value: T? = null
@@ -170,6 +238,8 @@ class EncryptOfferTest {
         private val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         val port get() = server.localPort
         val url get() = "http://$HOST:$port"
+        /** Als Verzeichnis: Wo liegt diese Adresse (leer = der eigene Ausgang)? Ort und Land. */
+        @Volatile var place: (String) -> Pair<String, String> = { "" to "DE" }
         /** Was lesbar bei ihm ankam. */
         val seen: MutableList<String> = Collections.synchronizedList(ArrayList())
 
@@ -202,6 +272,10 @@ class EncryptOfferTest {
             if (path.startsWith("/dns-query")) {
                 val known = "name=$HOST&" in path
                 return answer(client, "200 OK", if (known) """{"Status":0,"Answer":[{"type":1,"TTL":300,"data":"127.0.0.1"}]}""" else """{"Status":3}""", "application/dns-json")
+            }
+            if (path.startsWith("/wo/")) {
+                val (city, country) = place(path.removePrefix("/wo/"))
+                return answer(client, "200 OK", """{"success":true,"country_code":"$country","city":"$city","connection":{"org":"Rechenzentrum"}}""", "application/json")
             }
             seen += "$method $path"
             if (path == "/liste.m3u") return answer(client, "200 OK", "#EXTM3U\n#EXTINF:-1 group-title=\"Gesperrt\",$CHANNEL\n$url/hd50.ts\n", "audio/x-mpegurl")

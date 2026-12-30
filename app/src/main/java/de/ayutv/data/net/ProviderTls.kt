@@ -213,6 +213,9 @@ object ProviderTls : Interceptor {
     /** Sender (Pfad) → der Server ohne HTTPS, zu dem der Anbieter ihn zuletzt schickte. */
     private val ends = Recent<String>()
 
+    /** Server → die Server ohne HTTPS, zu denen er Videos schickt, und wie oft. Nur im Speicher ([openServers]). */
+    private val sentTo = ConcurrentHashMap<String, ConcurrentHashMap<String, Int>>()
+
     private class Recent<T> {
         private val values = object : LinkedHashMap<String, T>(16, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, T>?) = size > 100
@@ -257,6 +260,10 @@ object ProviderTls : Interceptor {
         client = http
         knownWay = null
         for ((key, value) in runCatching { memory.all() }.getOrDefault(emptyMap())) {
+            if (key.endsWith(" ${OpenStretch.KEY}")) {
+                OpenStretch.restore(key.substringBefore(' '), value)
+                continue
+            }
             val parts = value.split(' ')
             when (parts[0]) {
                 "tls" -> parts.getOrNull(1)?.toIntOrNull()?.let { found[key] = Tls(it, parts.getOrNull(2)) }
@@ -379,6 +386,21 @@ object ProviderTls : Interceptor {
         }
         return status(url, streams)
     }
+
+    /** Server, von denen Videos dieses Anbieters ohne HTTPS kommen („name:port“), die häufigsten zuerst. Für [OpenStretch]. */
+    internal fun openServers(url: String, streams: Collection<String>): List<String> = uses(url, streams).flatMap { use ->
+        val key = use.substringBefore(' ')
+        val seen = sentTo[key]?.entries?.sortedByDescending { it.value }?.map { it.key }.orEmpty() + listOfNotNull(proven[use]?.plainEnd?.ifEmpty { null })
+        // Er leitet nicht weiter, also kommen sie von ihm selbst.
+        seen.ifEmpty { listOf(key).filter { refused.containsKey(it) } }
+    }.distinct().filter(::stillOpen).take(MAX_SERVERS)
+
+    /** Kann der Server [end] kein HTTPS, und springt auch kein anderer für ihn ein? */
+    internal fun stillOpen(end: String): Boolean = !found.containsKey(end) && !detours.containsKey(end)
+
+    internal fun serverOf(url: String): String? = parse(url)?.let(::keyOf)
+
+    internal fun keep(key: String, value: String?) { memory?.put(key, value) }
 
     private fun uses(url: String, streams: Collection<String>) = (listOf(url) + streams).mapNotNull(::parse).map { "${keyOf(it)} $MEDIA" }.distinct().take(MAX_SERVERS)
 
@@ -580,7 +602,8 @@ object ProviderTls : Interceptor {
         for (key in hints.keys) memory?.put("$key $PORT", null)
         for (key in detours.keys) memory?.put("$key $AROUND", null)
         for (key in asHls) memory?.put("$key $HLS", null)
-        found.clear(); hints.clear(); near.clear(); detours.clear(); asHls.clear(); notAsHls.clear(); arrivals.clear(); parents.clear(); ends.clear()
+        found.clear(); hints.clear(); near.clear(); detours.clear(); asHls.clear(); notAsHls.clear(); arrivals.clear(); parents.clear(); ends.clear(); sentTo.clear()
+        OpenStretch.forget()
         unconfirmed.clear()
         dropVerdicts()
     }
@@ -703,7 +726,7 @@ object ProviderTls : Interceptor {
             !status.proxied || !AppProxy.current.streams && status.state == State.LISTS_ONLY -> ""
             AppProxy.current.chained -> ", auch für deine beiden Proxys"
             else -> ", auch für deinen Proxy"
-        } + ". Den Rest kann nur der Anbieter ändern."
+        } + ". Ganz schließen kann das nur der Anbieter, kürzer wird es mit einem VPN-Standort in seiner Nähe."
         AppProxy.current.encrypted -> "Bis zum Proxy ist der Weg verschlüsselt, danach ist das lesbar."
         onlyEncrypted -> "Das ist gesperrt, weil „Nur verschlüsselt“ an ist."
         else -> "Das ist auf dem ganzen Weg lesbar. Bis zu einem VPN-Server verschlüsselt es ein VPN oder der eigene Tunnel hier, den Rest kann nur der Anbieter ändern."
@@ -984,7 +1007,10 @@ object ProviderTls : Interceptor {
             (target.encodedPath != request.url.encodedPath || target.encodedQuery != request.url.encodedQuery)
         ) return@Interceptor around(attempt, here)
         if (attempt.around != null && !found.containsKey(key)) attempt.ledBack = true
-        if (kindOf(target) == MEDIA) ends[attempt.path] = key
+        if (kindOf(target) == MEDIA) {
+            ends[attempt.path] = key
+            sentTo.computeIfAbsent(attempt.used.lastOrNull()?.substringBefore(' ') ?: keyOf(request.url)) { ConcurrentHashMap() }.merge(key, 1, Int::plus)
+        }
         // Von dort kommt gleich nichts, weil es gesperrt ist. In den Einstellungen steht dann auch, warum.
         if (kindOf(target) == MEDIA && refused[key]?.active == true && !plainAllowed(target)) attempt.used.toList().forEach { prove(it, Proof(true, key)) }
         val secure = secure(target, attempt)
@@ -1371,7 +1397,7 @@ object ProviderTls : Interceptor {
     fun OkHttpClient.Builder.withProviderTls(): OkHttpClient.Builder =
         sslSocketFactory(Trust.factory, Trust).hostnameVerifier(Trust).addInterceptor(this@ProviderTls).addNetworkInterceptor(redirects)
 
-    private fun now() = clock()
+    internal fun now() = clock()
     private fun keyOf(url: HttpUrl) = "${url.host.lowercase()}:${url.port}"
     private fun parse(url: String): HttpUrl? = okhttp3.HttpUrl.Companion.run { url.trim().toHttpUrlOrNull() }?.takeIf { !AppProxy.isLocal(it.host) }
     /** null: im Heimnetz, oder die Adresse beginnt schon mit „https://“. */

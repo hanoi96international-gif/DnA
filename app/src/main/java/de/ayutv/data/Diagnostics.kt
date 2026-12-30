@@ -109,7 +109,7 @@ object Diagnostics {
         runCatching {
             for (p in container.db.playlists().all()) {
                 val streams = container.db.channels().originsOf(p.id) + container.db.vod().originsOf(p.id)
-                out.append("Verbindung zum Anbieter ${p.id}: ${de.ayutv.data.net.ProviderTls.status(p.url, streams)}\n")
+                out.append("Verbindung zum Anbieter ${p.id}: ${de.ayutv.data.net.ProviderTls.status(p.url, streams)}" + (de.ayutv.data.net.OpenStretch.report(p.url)?.let { ", $it" } ?: "") + "\n")
             }
         }
         de.ayutv.data.net.NetInfo.sample(context).let { out.append("Verbindung jetzt: ${it.label}" + (if (it.rssi < 0) ", Signal ${it.rssi} dBm" else "") + "\n") }
