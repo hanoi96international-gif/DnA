@@ -94,6 +94,7 @@ static void j_cue(void *opaque, int stream, double start, double end, const uint
 
 JNIEXPORT jlong JNICALL Java_de_ayutv_data_net_Remux_nOpen(JNIEnv *env, jclass cls, jobject source, jobjectArray errOut) {
     Ctx *c = calloc(1, sizeof(Ctx));
+    if (!c) return 0;
     (*env)->GetJavaVM(env, &c->vm);
     c->source = (*env)->NewGlobalRef(env, source);
     jclass sc = (*env)->GetObjectClass(env, source);

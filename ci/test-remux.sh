@@ -6,11 +6,12 @@
 set -euo pipefail
 WORK="$(realpath -m "${1:-remux-test}")"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-FFMPEG_BRANCH="${FFMPEG_BRANCH:-release/6.0}"
 # shellcheck source=remux-config.sh
 source "$ROOT/ci/remux-config.sh"
+# shellcheck source=sources.sh
+source "$ROOT/ci/sources.sh"
 mkdir -p "$WORK" && cd "$WORK"
-[ -d ffmpeg ] || git clone -q --depth 1 -b "$FFMPEG_BRANCH" https://github.com/FFmpeg/FFmpeg.git ffmpeg
+fetch_source ffmpeg "$FFMPEG_URL" "$FFMPEG_COMMIT"
 if [ ! -f host/lib/libavformat.a ]; then
   # Ohne Assembler (nasm fehlt auf den Runnern; für den Test zählt nur das Ergebnis, nicht das Tempo).
   mkdir -p build-host && cd build-host
@@ -139,4 +140,34 @@ video mpeg1 mpeg1video -c:v mpeg1video -bf 2 -g 25 -b:v 2M
 video mpeg2 mpeg2video -c:v mpeg2video -bf 2 -g 25 -b:v 2M
 video h263 h263 -c:v h263p -g 50 -b:v 900k
 video flv1 flv -c:v flv -g 50 -b:v 900k -vtag FLV1
+# Beschädigte Dateien (fuzz_test.c): Filme und Sender kommen von fremden Servern. Bild, Ton und Umverpacken bekommen jede Probe tausendfach
+# zerrissen; der Compiler bricht ab, sobald außerhalb des eigenen Speichers gelesen oder geschrieben wird, auch in FFmpeg.
+san=(-fsanitize=address,undefined -fno-sanitize-recover=bounds -fno-omit-frame-pointer -g -O1)
+if [ ! -f host-san/lib/libavformat.a ]; then
+  mkdir -p build-san && cd build-san
+  "$WORK/ffmpeg/configure" --prefix="$WORK/host-san" "${REMUX_FFMPEG_CONFIG[@]}" --disable-asm --disable-stripping \
+    --extra-cflags="${san[*]}" --extra-ldflags="-fsanitize=address,undefined" > configure.log 2>&1 || { tail -30 configure.log; exit 1; }
+  make -j"$(nproc)" > make.log 2>&1 || { tail -40 make.log; exit 1; }
+  make install > /dev/null
+  cd "$WORK"
+fi
+gcc "${san[@]}" -Wall -Werror -o fuzz_test "$ROOT/app/src/test/native/fuzz_test.c" "$ROOT"/app/src/main/cpp/remux/{dnaremux,dnaaudio,dnavideo}.c \
+  -I"$ROOT/app/src/main/cpp/remux" -Ihost-san/include -Lhost-san/lib -lavformat -lavcodec -lswscale -lswresample -lavutil -lm -lpthread
+mkdir -p fuzz
+piece() { [ -f "fuzz/$1" ] || ffmpeg -v error -y -i "media/$2" -map 0 -c copy -t 5 "fuzz/$1"; }
+piece dts.mkv hevc_dts.mkv; piece aac.mp4 h264_aac.mp4; piece eac3.mkv h264_eac3.mkv; piece thd.mkv hevc_b8_truehd.mkv
+piece flac.mkv h264_open_flac.mkv; piece mp2.ts h264_mp2.ts; piece xvid.avi xvid.avi; piece mpeg2.avi mpeg2.avi
+# Der Ton wechselt mitten im Sender von 5.1 auf Stereo.
+for ch in 6 2; do ffmpeg -v error -y -f lavfi -i testsrc2=s=320x180:r=25 -f lavfi -i sine=r=48000 -t 3 -c:v libx264 -g 25 -c:a ac3 -ac $ch "fuzz/teil$ch.ts"; done
+cat fuzz/teil6.ts fuzz/teil2.ts > fuzz/wechsel.ts && rm fuzz/teil6.ts fuzz/teil2.ts
+fuzz_one() { # 124: Die Zeit ist um, ohne Fund.
+  local code=0
+  ASAN_OPTIONS=allocator_may_return_null=1 timeout "$FUZZ_SECONDS" ./fuzz_test "fuzz/$1" 0 1000000 > "fuzz/$1.log" 2>&1 || code=$?
+  if [ "$code" != 0 ] && [ "$code" != 124 ]; then
+    echo "$1 beschädigt: FEHLER ($code)"; tr '\r' '\n' < "fuzz/$1.log" | grep -a -A25 "ERROR: \|runtime error" | head -40; return 1
+  fi
+  echo "$1 beschädigt: $(tr '\r' '\n' < "fuzz/$1.log" | grep -a "^Lauf" | tail -1), kein Fund"
+}
+export -f fuzz_one; export FUZZ_SECONDS="${FUZZ_SECONDS:-25}"
+find fuzz -type f ! -name '*.log' -printf '%f\n' | sort | xargs -P "$(nproc)" -I{} bash -c 'fuzz_one "$1"' _ {} || fail=1
 [ "$fail" = 0 ] && echo "Umverpacken: alles in Ordnung" || { echo "Umverpacken: FEHLER"; exit 1; }

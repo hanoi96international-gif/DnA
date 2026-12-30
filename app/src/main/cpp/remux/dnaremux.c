@@ -73,11 +73,14 @@ static void set_err(char *err, int errlen, const char *what, int code) {
 }
 
 DnaRemux *dna_open(DnaIo io, char *err, int errlen) {
+    // Auch wenn eine Datei etwas anderes behauptet: Kein einzelnes Stück Speicher ist größer (ein Bild in 8K mit 10 Bit braucht 100 MB).
+    av_max_alloc(256 * 1024 * 1024);
     DnaRemux *r = av_mallocz(sizeof(DnaRemux));
     if (!r) return NULL;
     r->io = io;
     uint8_t *buffer = av_malloc(IO_BUFFER);
-    r->avio = avio_alloc_context(buffer, IO_BUFFER, 0, r, io_read, NULL, io.seek ? io_seek : NULL);
+    r->avio = buffer ? avio_alloc_context(buffer, IO_BUFFER, 0, r, io_read, NULL, io.seek ? io_seek : NULL) : NULL;
+    if (!r->avio) av_free(buffer);
     r->fmt = avformat_alloc_context();
     if (!r->avio || !r->fmt) {
         set_err(err, errlen, "kein Speicher", 0);
@@ -134,8 +137,37 @@ void dna_close(DnaRemux *r) {
 
 double dna_duration(DnaRemux *r) { return r->duration; }
 
+/**
+ * Titel und Sprache einer Spur stehen in der Datei, die von irgendwoher kommt: nur gültiges UTF-8 durchlassen, denn mit kaputtem liest Java
+ * über das Ende hinaus oder beendet die App. Steuerzeichen (auch Zeilenumbrüche, je Spur gibt es eine Zeile) werden Leerzeichen. Zeichen mit
+ * vier Bytes (Emojis) fallen weg: Die schreibt Java anders. [word]: auch Leerzeichen ersetzen.
+ */
+static const char *plain_text(char *dst, size_t cap, const char *src, int word) {
+    size_t n = 0;
+    const uint8_t *s = (const uint8_t *)src;
+    while (*s && n + 4 < cap) {
+        int more = *s < 0x80 ? 0 : *s >= 0xC2 && *s < 0xE0 ? 1 : *s >= 0xE0 && *s < 0xF0 ? 2 : *s >= 0xF0 && *s < 0xF5 ? 3 : -1;
+        for (int i = 1; i <= more; i++) if ((s[i] & 0xC0) != 0x80) more = -1;
+        // Doppelt so lang geschriebene Zeichen und halbe Ersatzpaare gibt es in UTF-8 nicht.
+        if (more == 2 && ((s[0] == 0xE0 && s[1] < 0xA0) || (s[0] == 0xED && s[1] >= 0xA0))) more = -1;
+        if (more < 0) {
+            dst[n++] = '?';
+            s++;
+        } else if (more == 0) {
+            dst[n++] = *s < 0x20 || *s == 0x7F ? (word ? '_' : ' ') : word && *s == ' ' ? '_' : (char)*s;
+            s++;
+        } else {
+            if (more < 3) for (int i = 0; i <= more; i++) dst[n++] = (char)s[i];
+            s += more + 1;
+        }
+    }
+    dst[n] = 0;
+    return dst;
+}
+
 int dna_describe(DnaRemux *r, char *out, int cap) {
     int used = 0;
+    char title_text[256], lang_text[32];
     if (cap <= 0) return 0;
     out[0] = 0;
     for (unsigned i = 0; i < r->fmt->nb_streams; i++) {
@@ -149,12 +181,14 @@ int dna_describe(DnaRemux *r, char *out, int cap) {
             AVDictionaryEntry *lang = av_dict_get(st->metadata, "language", NULL, 0);
             AVDictionaryEntry *title = av_dict_get(st->metadata, "title", NULL, 0);
             n = snprintf(out + used, cap - used, "audio %u %s %d %s %s\n", i, codec, p->ch_layout.nb_channels,
-                         lang && lang->value[0] ? lang->value : "-", title ? title->value : "");
+                         lang && lang->value[0] ? plain_text(lang_text, sizeof(lang_text), lang->value, 1) : "-",
+                         title ? plain_text(title_text, sizeof(title_text), title->value, 0) : "");
         } else if (p->codec_type == AVMEDIA_TYPE_SUBTITLE) {
             AVDictionaryEntry *lang = av_dict_get(st->metadata, "language", NULL, 0);
             AVDictionaryEntry *title = av_dict_get(st->metadata, "title", NULL, 0);
-            n = snprintf(out + used, cap - used, "subtitle %u %s %s %d %s\n", i, codec, lang && lang->value[0] ? lang->value : "-",
-                         (st->disposition & AV_DISPOSITION_FORCED) ? 1 : 0, title ? title->value : "");
+            n = snprintf(out + used, cap - used, "subtitle %u %s %s %d %s\n", i, codec,
+                         lang && lang->value[0] ? plain_text(lang_text, sizeof(lang_text), lang->value, 1) : "-",
+                         (st->disposition & AV_DISPOSITION_FORCED) ? 1 : 0, title ? plain_text(title_text, sizeof(title_text), title->value, 0) : "");
         }
         if (n < 0 || n >= cap - used) break;
         used += n;
@@ -236,6 +270,10 @@ typedef struct Transcoder {
     int64_t stop_sample;   // Rahmen ab hier gehören zum nächsten Stück
     int aligned;           // FIFO beginnt am ersten Rahmen
     int64_t origin;        // Filmanfang in Abtastwerten
+    /** So kam der Ton zuletzt aus dem Decoder, dafür ist [swr] eingerichtet ([convert_from]). */
+    AVChannelLayout in_layout;
+    int in_format;
+    int in_rate;
 } Transcoder;
 
 /** Rasterpunkt (Beginn eines AC3-Rahmens) bei oder nach Sekunde sec. */
@@ -251,10 +289,36 @@ static void transcoder_free(Transcoder *t) {
     avcodec_free_context(&t->dec);
     avcodec_free_context(&t->enc);
     swr_free(&t->swr);
+    av_channel_layout_uninit(&t->in_layout);
     if (t->fifo) av_audio_fifo_free(t->fifo);
     t->fifo = NULL;
     av_frame_free(&t->frame);
     av_frame_free(&t->out);
+}
+
+/**
+ * Umwandlung für Ton, wie er gerade aus dem Decoder kommt. Der Kopf der Datei sagt vorher nur, wie er sein sollte: In einer beschädigten steht
+ * gar nichts, und im Fernsehen wechselt 5.1 zur Werbung auf Stereo. Bis 0.80.5 las die App dann Kanäle, die es nicht gab, und stürzte ab.
+ */
+static int convert_from(Transcoder *t, const AVFrame *f) {
+    int channels = f->ch_layout.nb_channels;
+    if (channels <= 0 || channels > 64 || f->sample_rate <= 0 || f->nb_samples <= 0 || f->format < 0 || f->format >= AV_SAMPLE_FMT_NB) return AVERROR_INVALIDDATA;
+    if (t->swr && t->in_format == f->format && t->in_rate == f->sample_rate && av_channel_layout_compare(&t->in_layout, &f->ch_layout) == 0) return 0;
+    swr_free(&t->swr);
+    av_channel_layout_uninit(&t->in_layout);
+    AVChannelLayout known = {0};
+    int ret = f->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC ? (av_channel_layout_default(&known, channels), 0) : av_channel_layout_copy(&known, &f->ch_layout);
+    if (ret >= 0) ret = swr_alloc_set_opts2(&t->swr, &t->enc->ch_layout, t->enc->sample_fmt, t->enc->sample_rate, &known, f->format, f->sample_rate, 0, NULL);
+    if (ret >= 0) ret = swr_init(t->swr);
+    av_channel_layout_uninit(&known);
+    if (ret >= 0) ret = av_channel_layout_copy(&t->in_layout, &f->ch_layout);
+    if (ret < 0) {
+        swr_free(&t->swr);
+        return ret;
+    }
+    t->in_format = f->format;
+    t->in_rate = f->sample_rate;
+    return 0;
 }
 
 static int transcoder_open(Transcoder *t, AVStream *in, char *err, int errlen) {
@@ -266,14 +330,17 @@ static int transcoder_open(Transcoder *t, AVStream *in, char *err, int errlen) {
         return -1;
     }
     t->dec = avcodec_alloc_context3(decoder);
-    avcodec_parameters_to_context(t->dec, in->codecpar);
+    if (!t->dec || avcodec_parameters_to_context(t->dec, in->codecpar) < 0) {
+        set_err(err, errlen, "Ton nicht dekodierbar", 0);
+        return -1;
+    }
     t->dec->pkt_timebase = in->time_base;
     int ret = avcodec_open2(t->dec, decoder, NULL);
     if (ret < 0) {
         set_err(err, errlen, "Ton nicht dekodierbar", ret);
         return ret;
     }
-    t->enc = avcodec_alloc_context3(encoder);
+    if (!(t->enc = avcodec_alloc_context3(encoder))) return AVERROR(ENOMEM);
     int channels = t->dec->ch_layout.nb_channels;
     if (channels >= 6) av_channel_layout_from_mask(&t->enc->ch_layout, AV_CH_LAYOUT_5POINT1);
     else av_channel_layout_from_mask(&t->enc->ch_layout, AV_CH_LAYOUT_STEREO);
@@ -287,16 +354,10 @@ static int transcoder_open(Transcoder *t, AVStream *in, char *err, int errlen) {
         set_err(err, errlen, "AC3-Kodierer startet nicht", ret);
         return ret;
     }
-    ret = swr_alloc_set_opts2(&t->swr, &t->enc->ch_layout, t->enc->sample_fmt, t->enc->sample_rate, &t->dec->ch_layout,
-                              t->dec->sample_fmt, t->dec->sample_rate, 0, NULL);
-    if (ret < 0 || swr_init(t->swr) < 0) {
-        set_err(err, errlen, "Ton-Umwandlung startet nicht", ret);
-        return -1;
-    }
     t->fifo = av_audio_fifo_alloc(t->enc->sample_fmt, t->enc->ch_layout.nb_channels, t->enc->frame_size * 4);
     t->frame = av_frame_alloc();
     t->out = av_frame_alloc();
-    return 0;
+    return t->fifo && t->frame && t->out ? 0 : AVERROR(ENOMEM);
 }
 
 // ------------------------------------------------------------------ Ausgabe (MPEG-TS)
@@ -466,6 +527,7 @@ static int drain_fifo(Transcoder *t, Output *o) {
         int ret = avcodec_send_frame(t->enc, t->out);
         if (ret < 0) return ret;
         AVPacket *pkt = av_packet_alloc();
+        if (!pkt) return AVERROR(ENOMEM);
         while ((ret = avcodec_receive_packet(t->enc, pkt)) >= 0) {
             ret = write_packet(o, pkt, o->audio, t->enc->time_base);
             av_packet_unref(pkt);
@@ -531,7 +593,12 @@ static int transcode_packet(Transcoder *t, Output *o, AVPacket *pkt) {
                 t->pos = at;
             }
         }
-        int max_out = swr_get_out_samples(t->swr, t->frame->nb_samples);
+        // Kaputter Rahmen: auslassen, der nächste geht wieder.
+        int max_out = convert_from(t, t->frame) < 0 ? 0 : swr_get_out_samples(t->swr, t->frame->nb_samples);
+        if (max_out <= 0) {
+            av_frame_unref(t->frame);
+            continue;
+        }
         uint8_t **buf = NULL;
         if (av_samples_alloc_array_and_samples(&buf, NULL, t->enc->ch_layout.nb_channels, max_out, t->enc->sample_fmt, 0) < 0) {
             av_frame_unref(t->frame);
@@ -558,6 +625,7 @@ static int transcoder_finish(Transcoder *t, Output *o, int film_end) {
     }
     ret = avcodec_send_frame(t->enc, NULL);
     AVPacket *pkt = av_packet_alloc();
+    if (!pkt) return AVERROR(ENOMEM);
     while (ret >= 0 && (ret = avcodec_receive_packet(t->enc, pkt)) >= 0) {
         ret = write_packet(o, pkt, o->audio, t->enc->time_base);
         av_packet_unref(pkt);
@@ -581,7 +649,8 @@ int dna_segment(DnaRemux *r, double start, double end, int audio, int transcode,
 int dna_segment_cues(DnaRemux *r, double start, double end, int audio, int transcode, DnaWrite write, DnaCue cue, void *opaque,
                      char *err, int errlen) {
     int a = pick_audio(r, audio);
-    if (transcode < 0) transcode = a >= 0 && dna_needs_transcode(r, a);
+    // Ohne Tonspur gibt es nichts umzurechnen, auch wenn der Aufrufer es verlangt (Film ohne Ton, oder die Spur ist nicht lesbar).
+    transcode = a >= 0 && (transcode < 0 ? dna_needs_transcode(r, a) : transcode);
     Output o = {.write = write, .opaque = opaque, .offset = (int64_t)(DNA_PTS_OFFSET * 90000), .last_dts = {AV_NOPTS_VALUE, AV_NOPTS_VALUE}, .r = r};
     // Folgt dieses Stück direkt auf das zuletzt erzeugte, laufen die Paketzähler weiter, sonst beginnen sie neu
     // (der Fernseher ist dann ohnehin gesprungen).
@@ -603,7 +672,13 @@ int dna_segment_cues(DnaRemux *r, double start, double end, int audio, int trans
         goto done;
     }
     uint8_t *obuf = av_malloc(OUT_BUFFER);
-    o.oc->pb = avio_alloc_context(obuf, OUT_BUFFER, 1, &o, NULL, out_write, NULL);
+    o.oc->pb = obuf ? avio_alloc_context(obuf, OUT_BUFFER, 1, &o, NULL, out_write, NULL) : NULL;
+    if (!o.oc->pb || !pkt || !pending || !late) {
+        if (!o.oc->pb) av_free(obuf);
+        set_err(err, errlen, "kein Speicher", 0);
+        ret = AVERROR(ENOMEM);
+        goto done;
+    }
     o.oc->flags |= AVFMT_FLAG_CUSTOM_IO;
     if (r->video >= 0) {
         AVStream *in = r->fmt->streams[r->video];
@@ -732,7 +807,7 @@ int dna_segment_cues(DnaRemux *r, double start, double end, int audio, int trans
         if (pkt->stream_index == r->video && holding) {
             int key = pkt->flags & AV_PKT_FLAG_KEY;
             if (!key && pkt->pts != AV_NOPTS_VALUE && pkt->pts < hold_key_pts && nhold < MAX_HOLD) {
-                hold[nhold++] = av_packet_clone(pkt);
+                if ((hold[nhold] = av_packet_clone(pkt))) nhold++;
                 av_packet_unref(pkt);
                 continue;
             }
@@ -792,7 +867,11 @@ int dna_segment_cues(DnaRemux *r, double start, double end, int audio, int trans
                 // Erstes Schlüsselbild: zurückhalten (siehe oben).
                 holding = 1;
                 hold_key_pts = pkt->pts;
-                hold[nhold++] = av_packet_clone(pkt);
+                if (!(hold[nhold++] = av_packet_clone(pkt))) {
+                    nhold = 0;
+                    ret = AVERROR(ENOMEM);
+                    break;
+                }
             } else if (!video_done) {
                 ret = write_video(&o, pkt, in->time_base);
                 if (ret < 0) break;
@@ -809,14 +888,14 @@ int dna_segment_cues(DnaRemux *r, double start, double end, int audio, int trans
                     break;
                 }
             } else if (!video_started) {
-                if (npending < MAX_PENDING && sec >= start - 2.0) pending[npending++] = av_packet_clone(pkt);
+                if (npending < MAX_PENDING && sec >= start - 2.0 && (pending[npending] = av_packet_clone(pkt))) npending++;
             } else if (sec < video_start - EPS) {
                 // vor dem Bildanfang: gehört zum vorigen Stück
             } else if (sec < end - EPS || (video_done && sec < cut - EPS)) {
                 ret = transcode ? transcode_packet(&t, &o, pkt) : write_packet(&o, pkt, o.audio, in->time_base);
                 if (ret < 0) break;
             } else if (!video_done) {
-                if (nlate < MAX_PENDING) late[nlate++] = av_packet_clone(pkt);
+                if (nlate < MAX_PENDING && (late[nlate] = av_packet_clone(pkt))) nlate++;
             } else {
                 av_packet_unref(pkt);
                 break;  // Ton erreicht das nächste Stück
@@ -856,9 +935,9 @@ int dna_segment_cues(DnaRemux *r, double start, double end, int audio, int trans
     }
 
 done:
-    for (int i = 0; i < npending; i++) av_packet_free(&pending[i]);
+    for (int i = 0; pending && i < npending; i++) av_packet_free(&pending[i]);
     av_free(pending);
-    for (int i = 0; i < nlate; i++) av_packet_free(&late[i]);
+    for (int i = 0; late && i < nlate; i++) av_packet_free(&late[i]);
     av_free(late);
     av_packet_free(&pkt);
     transcoder_free(&t);

@@ -6,6 +6,7 @@
  * Eingabe sind Pakete aus dem Container (MKV-Block, PES-Inhalt …); wo FFmpeg einen Parser hat, werden sie damit in
  * einzelne Rahmen zerlegt (ein PES-Paket enthält oft mehrere DTS-Rahmen).
  */
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -84,6 +85,8 @@ void dna_audio_close(DnaAudio *a) {
 }
 
 static int ensure(DnaAudio *a, int more) {
+    // Aus einem Paket kommen nie so viele Abtastwerte: Mehr heißt, die Datei ist kaputt.
+    if (more < 0 || more > 64 * 1024 * 1024 || a->out_len > 64 * 1024 * 1024) return -1;
     if (a->out_len + more <= a->out_cap) return 0;
     int cap = a->out_cap ? a->out_cap : 64 * 1024;
     while (cap < a->out_len + more) cap *= 2;
@@ -97,7 +100,7 @@ static int ensure(DnaAudio *a, int more) {
 /** Einen dekodierten Rahmen in PCM 16 Bit mit Android-Kanalbelegung umrechnen und anhängen. */
 static int convert(DnaAudio *a, AVFrame *f) {
     int in_channels = f->ch_layout.nb_channels;
-    if (in_channels <= 0 || f->sample_rate <= 0 || f->nb_samples <= 0) return 0;
+    if (in_channels <= 0 || in_channels > 64 || f->sample_rate <= 0 || f->nb_samples <= 0 || f->format < 0 || f->format >= AV_SAMPLE_FMT_NB) return 0;
     int out_ch = out_channels_for(in_channels);
     if (!a->swr || a->swr_rate != f->sample_rate || a->swr_format != f->format ||
         av_channel_layout_compare(&a->swr_in, &f->ch_layout) != 0 || a->out_channels != out_ch) {
@@ -149,7 +152,7 @@ static void decode_packet(DnaAudio *a, uint8_t *data, int size) {
 int dna_audio_decode(DnaAudio *a, const uint8_t *data, int len) {
     if (!a) return -1;
     a->out_len = 0;
-    if (!data || len <= 0) return 0;
+    if (!data || len <= 0 || len > INT_MAX - AV_INPUT_BUFFER_PADDING_SIZE) return 0;
     // FFmpeg liest bis zu AV_INPUT_BUFFER_PADDING_SIZE über das Ende hinaus: mit Polster kopieren. Auch für den Parser: Er
     // hängt den Rest eines Rahmens samt Polster an – große Java-Felder liegen auf 32-Bit-Geräten in einem eigenen
     // Speicherbereich, der direkt dahinter enden kann (Absturz).

@@ -44,6 +44,8 @@ DnaVideo *dna_video_open(const char *codec_name, const uint8_t *extra, int extra
         v->ctx->width = v->ctx->coded_width = width;
         v->ctx->height = v->ctx->coded_height = height;
     }
+    // Bis 8K. Eine Datei, die mehr behauptet, bekäme sonst den ganzen Speicher.
+    v->ctx->max_pixels = 8192LL * 4352;
     // Alle Kerne: Bild-Threads (mehrere Bilder gleichzeitig) und Scheiben-Threads.
     v->ctx->thread_count = threads;
     v->ctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;

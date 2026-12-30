@@ -16,8 +16,9 @@ on:
         type: boolean
         default: false
 
+# Nur lesen. Schreiben dürfen allein die Aufträge, die etwas ablegen (Release, Ergebnisse der Gerätetests).
 permissions:
-  contents: write
+  contents: read
   # Artefakte früherer Läufe lesen (Build aus dem PR auf main übernehmen).
   actions: read
 
@@ -34,7 +35,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
       - name: Versionsnummer muss steigen
@@ -60,16 +61,16 @@ jobs:
   ffmpeg:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Cache
         id: cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ffmpeg-aar
-          key: media3-ffmpeg-${{ hashFiles('ci/build-ffmpeg.sh') }}
+          key: media3-ffmpeg-${{ hashFiles('ci/build-ffmpeg.sh', 'ci/sources.sh') }}
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         if: steps.cache.outputs.cache-hit != 'true'
         with:
           distribution: temurin
@@ -79,7 +80,7 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: ci/build-ffmpeg.sh ffmpeg-aar /tmp/ffmpeg-build
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: ffmpeg-aar
           path: ffmpeg-aar/*.aar
@@ -90,14 +91,14 @@ jobs:
   remux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Cache
         id: cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: remux-libs
-          key: remux-${{ hashFiles('ci/build-remux.sh', 'ci/remux-config.sh', 'ci/test-remux.sh', 'app/src/main/cpp/remux/**', 'app/src/test/native/**') }}
+          key: remux-${{ hashFiles('ci/build-remux.sh', 'ci/remux-config.sh', 'ci/sources.sh', 'ci/test-remux.sh', 'app/src/main/cpp/remux/**', 'app/src/test/native/**') }}
 
       # Erst auf dem Rechner prüfen (Testfilme: HEVC/DTS, offene GOP, TrueHD, FLAC, MP4 mit zwei Tonspuren):
       # alle Bilder da, keine Dekodierfehler, jedes Stück für sich abspielbar, Ton ohne Lücken an den Stückgrenzen.
@@ -111,7 +112,7 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: ci/build-remux.sh remux-libs /tmp/remux-build
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: remux-libs
           path: remux-libs/
@@ -125,7 +126,7 @@ jobs:
     outputs:
       apks: ci-apks-${{ steps.tree.outputs.hash }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Quellstand
         id: tree
@@ -139,25 +140,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: ci/reuse-artifact.sh "ci-apks-${{ steps.tree.outputs.hash }}" app/build/outputs/apk
 
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         if: steps.reuse.outcome != 'success'
         with:
           name: ffmpeg-aar
           path: app/libs
 
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         if: steps.reuse.outcome != 'success'
         with:
           name: remux-libs
           path: app/src/main/jniLibs
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         if: steps.reuse.outcome != 'success'
         with:
           distribution: temurin
           java-version: 17
 
-      - uses: gradle/actions/setup-gradle@v5
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
         if: steps.reuse.outcome != 'success'
 
       # Nur eine Warnung im Lauf, falls ein Dienst seine Dateien umbenannt hat (TV-Guide, Übersetzer, Spielstände).
@@ -176,7 +177,7 @@ jobs:
         if: steps.reuse.outcome != 'success'
         run: python3 ci/check-apk.py app/build/outputs/apk/debug/app-debug.apk "$(ls -d "$ANDROID_HOME"/platforms/android-37*/android.jar | tail -1)"
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: ci-apks-${{ steps.tree.outputs.hash }}
           path: |
@@ -191,7 +192,7 @@ jobs:
     outputs:
       apk: release-apk-${{ steps.tree.outputs.hash }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Quellstand
         id: tree
@@ -205,25 +206,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: ci/reuse-artifact.sh "release-apk-${{ steps.tree.outputs.hash }}" app/build/outputs/apk/release
 
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         if: steps.reuse.outcome != 'success'
         with:
           name: ffmpeg-aar
           path: app/libs
 
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         if: steps.reuse.outcome != 'success'
         with:
           name: remux-libs
           path: app/src/main/jniLibs
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         if: steps.reuse.outcome != 'success'
         with:
           distribution: temurin
           java-version: 17
 
-      - uses: gradle/actions/setup-gradle@v5
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
         if: steps.reuse.outcome != 'success'
 
       - name: Release-APK bauen
@@ -249,7 +250,7 @@ jobs:
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: ci/sign-release.sh app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/app-phone.apk
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: release-apk-${{ steps.tree.outputs.hash }}
           path: app/build/outputs/apk/release/
@@ -261,7 +262,7 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk out/DnA-TV.apk
           if [ -f app/build/outputs/apk/release/app-phone.apk ]; then cp app/build/outputs/apk/release/app-phone.apk out/DnA-TV-Handy.apk; fi
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: DnA-TV-apk
           path: out/*.apk
@@ -269,17 +270,20 @@ jobs:
   # Jede neue Version (versionName) auf main erzeugt ein eigenes Release mit Tag v<versionName>.
   publish:
     needs: [build, release]
+    permissions:
+      contents: write
+      actions: read
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           name: ${{ needs.build.outputs.apks }}
           path: apk
 
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           name: ${{ needs.release.outputs.apk }}
           path: apk/release
@@ -305,7 +309,7 @@ jobs:
           fi
 
       - name: Release veröffentlichen
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: v${{ steps.version.outputs.name }}
           name: DnA-TV ${{ steps.version.outputs.name }}
@@ -330,31 +334,34 @@ jobs:
   # (Android 11 übersetzt ARM-Code) und Texterkennung/Übersetzung prüfen. Ergebnis im Branch arm-results.
   arm32:
     needs: build
+    permissions:
+      contents: write
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           name: ffmpeg-aar
           path: app/libs
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: 17
-      - uses: gradle/actions/setup-gradle@v5
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
       - name: KVM aktivieren
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: APKs aus dem Build übernehmen
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           name: ${{ needs.build.outputs.apks }}
           path: app/build/outputs/apk
       - name: Selbsttest mit 32-Bit-ARM
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 30
           # Google-APIs-Abbild: enthält die ARM-Übersetzung (native bridge) für 32-Bit-ARM-Apps.
@@ -379,22 +386,25 @@ jobs:
   # Ergebnisse landen im Branch ci-results (Screenshots, results.txt, gfxinfo, logcat).
   device:
     needs: [build, release]
+    permissions:
+      contents: write
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           name: ffmpeg-aar
           path: app/libs
 
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: 17
 
-      - uses: gradle/actions/setup-gradle@v5
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
 
       - name: KVM aktivieren
         run: |
@@ -409,13 +419,13 @@ jobs:
           nohup python3 ci/test_server.py ci-media > http.log 2>&1 &
 
       - name: APKs aus dem Build übernehmen
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           name: ${{ needs.build.outputs.apks }}
           path: app/build/outputs/apk
 
       - name: Release-APK aus dem Build übernehmen
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           name: ${{ needs.release.outputs.apk }}
           path: app/build/outputs/apk/release
@@ -443,7 +453,7 @@ jobs:
           fi
 
       - name: Rundgang im Emulator
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 30
           # AOSP ohne Google-Play-Dienste: verhält sich wie Fire OS (Amazon hat keine Google-Dienste).
@@ -474,7 +484,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 70
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: KVM aktivieren
         run: |
@@ -489,13 +499,13 @@ jobs:
           nohup python3 ci/test_server.py ci-media > http.log 2>&1 &
 
       - name: APKs aus dem Build übernehmen
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           name: ${{ needs.build.outputs.apks }}
           path: app/build/outputs/apk
 
       - name: Zufällige Tasten im Emulator
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 30
           target: default
@@ -508,7 +518,7 @@ jobs:
 
       - name: Ergebnisse hochladen
         if: always()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: keys-results
           path: ci-keys
@@ -520,9 +530,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: ci/tunnel-server/go.mod
           cache-dependency-path: ci/tunnel-server/go.sum
@@ -540,7 +550,7 @@ jobs:
           sleep 1; curl -fsS http://127.0.0.1:8090/client.conf > /dev/null
 
       - name: APKs aus dem Build übernehmen
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           name: ${{ needs.build.outputs.apks }}
           path: app/build/outputs/apk
@@ -552,7 +562,7 @@ jobs:
             curl -fsSL --retry 3 -o previous-debug.apk "$release/latest/download/DnA-TV-debug.apk" || rm -f previous-debug.apk
 
       - name: Sicherheit im Emulator
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 30
           target: default
@@ -566,7 +576,7 @@ jobs:
       # Dasselbe mit einem neueren Android.
       - name: Notschalter mit Android 14
         if: always()
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 34
           target: default
@@ -579,7 +589,7 @@ jobs:
 
       - name: Ergebnisse hochladen
         if: always()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: security-results
           path: ci-sicher
@@ -596,7 +606,7 @@ jobs:
       matrix:
         anfang: [100, 200, 300, 400, 500, 600]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: KVM aktivieren
         run: |
@@ -611,13 +621,13 @@ jobs:
           nohup python3 ci/test_server.py ci-media > http.log 2>&1 &
 
       - name: APKs aus dem Build übernehmen
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           name: ${{ needs.build.outputs.apks }}
           path: app/build/outputs/apk
 
       - name: Zufällige Tasten im Emulator
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 30
           target: default
@@ -630,7 +640,7 @@ jobs:
 
       - name: Ergebnisse hochladen
         if: failure()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: hangs-results-${{ matrix.anfang }}
           path: ci-keys
@@ -647,7 +657,7 @@ jobs:
       matrix:
         teil: [keys, tour]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: KVM aktivieren
         run: |
@@ -662,13 +672,13 @@ jobs:
           nohup python3 ci/test_server.py ci-media > http.log 2>&1 &
 
       - name: APKs aus dem Build übernehmen
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           name: ${{ needs.build.outputs.apks }}
           path: app/build/outputs/apk
 
       - name: Gebremster Emulator
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 30
           target: default
@@ -686,7 +696,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: KVM aktivieren
         run: |
@@ -701,13 +711,13 @@ jobs:
           nohup python3 ci/test_server.py ci-media > http.log 2>&1 &
 
       - name: APKs aus dem Build übernehmen
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           name: ${{ needs.build.outputs.apks }}
           path: app/build/outputs/apk
 
       - name: Handy-Test im Emulator
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 30
           target: default
@@ -720,7 +730,7 @@ jobs:
 
       - name: Ergebnisse hochladen
         if: always()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: phone-results
           path: ci-phone

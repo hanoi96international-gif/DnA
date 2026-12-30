@@ -23,8 +23,13 @@ import java.io.IOException
  * Daten im Datenordner bleiben.
  */
 class Updater(private val http: OkHttpClient, val currentVersion: String = installedVersion()) {
-    /** [sha256]: Prüfsumme des Installers, wie GitHub sie zur Datei meldet (Kleinbuchstaben-Hex), sonst null. */
-    data class Release(val version: String, val url: String, val sizeBytes: Long, val notes: String, val sha256: String? = null)
+    /**
+     * [sha256]: Prüfsumme des Installers, wie GitHub sie zur Datei meldet (Kleinbuchstaben-Hex), sonst null. [signatureUrl]: die Unterschrift
+     * dazu, siehe [UpdateSignature].
+     */
+    data class Release(
+        val version: String, val url: String, val sizeBytes: Long, val notes: String, val sha256: String? = null, val signatureUrl: String? = null,
+    )
 
     sealed interface State {
         data object Idle : State
@@ -103,6 +108,10 @@ class Updater(private val http: OkHttpClient, val currentVersion: String = insta
                     target.delete()
                     throw IOException("Prüfsumme des Installers stimmt nicht – Download verworfen")
                 }
+                if (!signed(release, target)) {
+                    target.delete()
+                    throw IOException("Der Installer trägt nicht die Unterschrift von DnA-TV – Download verworfen")
+                }
                 target
             }.onFailure {
                 Log.warn("Update-Download fehlgeschlagen", it)
@@ -113,6 +122,15 @@ class Updater(private val http: OkHttpClient, val currentVersion: String = insta
         runCatching { ProcessBuilder(file.absolutePath).start() }
             .onSuccess { onStarted() }
             .onFailure { state = State.Failed("Installer lässt sich nicht starten: ${it.message}") }
+    }
+
+    private fun signed(release: Release, file: File): Boolean {
+        val url = release.signatureUrl ?: return false
+        val signature = http.newCall(Request.Builder().url(url).build()).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+            response.body.textUpTo(16 * 1024L)
+        }
+        return UpdateSignature.valid(release.version, SETUP, UpdateSignature.sha256(file), signature)
     }
 
     companion object {
@@ -129,30 +147,21 @@ class Updater(private val http: OkHttpClient, val currentVersion: String = insta
         fun parseRelease(body: String, assetName: String = SETUP): Release? {
             val root = json.parseToJsonElement(body).jsonObject
             val tag = root["tag_name"]?.jsonPrimitive?.contentOrNull ?: return null
-            val asset = root["assets"]?.jsonArray?.map { it.jsonObject }
-                ?.firstOrNull { it["name"]?.jsonPrimitive?.contentOrNull == assetName } ?: return null
+            val assets = root["assets"]?.jsonArray?.map { it.jsonObject }.orEmpty()
+            fun named(name: String) = assets.firstOrNull { it["name"]?.jsonPrimitive?.contentOrNull == name }
+            val asset = named(assetName) ?: return null
             val url = asset["browser_download_url"]?.jsonPrimitive?.contentOrNull ?: return null
             val size = asset["size"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
             val notes = (root["body"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull.orEmpty()
             val digest = asset["digest"]?.jsonPrimitive?.contentOrNull
                 ?.takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:")?.lowercase()
                 ?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
-            return Release(tag.removePrefix("v"), url, size, notes, digest)
+            return Release(tag.removePrefix("v"), url, size, notes, digest, named("$assetName.sig")?.get("browser_download_url")?.jsonPrimitive?.contentOrNull)
         }
 
-        /** Hat [file] die Prüfsumme [sha256]? Ohne Angabe von GitHub (null) gilt die Datei als in Ordnung. */
+        /** Hat [file] die Prüfsumme [sha256]? Ohne Angabe von GitHub (null) zählt allein die Unterschrift. */
         fun intact(file: File, sha256: String?): Boolean {
-            if (sha256 == null) return true
-            val digest = java.security.MessageDigest.getInstance("SHA-256")
-            file.inputStream().use { input ->
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    val n = input.read(buffer)
-                    if (n < 0) break
-                    digest.update(buffer, 0, n)
-                }
-            }
-            return digest.digest().joinToString("") { "%02x".format(it) } == sha256
+            return sha256 == null || UpdateSignature.sha256(file) == sha256
         }
 
         /** "0.41.1" neuer als "0.41.0"? Zahlen je Stelle vergleichen, Zusätze („-beta“) ignorieren. */
