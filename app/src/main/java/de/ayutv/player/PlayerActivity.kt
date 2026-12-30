@@ -8096,6 +8096,7 @@ class PlayerActivity : ComponentActivity() {
             }
         }
         de.ayutv.data.PlaybackBeacon.start(this)
+        de.ayutv.data.net.ProviderTls.viewerCame(this)
         watchPresence()
         // Läuft es auf dem Fernseher, bleibt das Handy die Fernbedienung (kein Neustart hier).
         if (castingRemote) return
@@ -8262,7 +8263,7 @@ class PlayerActivity : ComponentActivity() {
         // Vorlauf der Übersetzung beenden: Er ließ den Film sonst nach seinem Ende im Hintergrund weiterlaufen.
         endPreroll()
         de.ayutv.player.dna.engine.DnaLog.i(TAG, "Player nicht mehr sichtbar (verlassen, Startseite oder Gerät schläft)")
-        de.ayutv.data.net.ProviderTls.viewerLeft()
+        de.ayutv.data.net.ProviderTls.viewerLeft(this)
         heat.stop()
         val stopped: Any = this
         val stopContext = applicationContext

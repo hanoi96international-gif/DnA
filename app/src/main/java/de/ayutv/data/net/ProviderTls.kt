@@ -222,8 +222,22 @@ object ProviderTls : Interceptor {
         open.forEach { it.second.cancel() }
     }
 
-    /** Der Zuschauer hat den Player verlassen: Die Vorschau und was sonst nebenbei läuft, darf gleich wieder an die Verbindung. */
-    fun viewerLeft() = watched.clear()
+    /** Der Player, in dem gerade jemand schaut. Unter Windows gibt es nur einen, dort bleibt das null. */
+    private var viewer: Any? = null
+
+    /** Der Player [who] ist zu sehen. */
+    fun viewerCame(who: Any) = synchronized(asides) { viewer = who }
+
+    /**
+     * Der Zuschauer hat den Player [who] verlassen: Die Vorschau und was sonst nebenbei läuft, darf gleich wieder an die Verbindung. Zur nächsten Folge
+     * öffnet Android den neuen Player, bevor der alte zu ist: Dann gehört sie schon dem neuen.
+     */
+    fun viewerLeft(who: Any? = null) = synchronized(asides) {
+        if (viewer === who) {
+            viewer = null
+            watched.clear()
+        }
+    }
 
     /** Anbieter → wann zuletzt jemand etwas von ihm anzuschauen begann. */
     private val watched = ConcurrentHashMap<String, Long>()

@@ -323,8 +323,13 @@ class SenderCheckTest {
             watched.close()
             if (first.isFailure) { Thread.sleep(700); open(http).use { SenderCheck.admit(panel.url, it.body.byteStream()) } }
             assertEquals("die Vorschau kommt nicht gleich wieder", IOException::class.java, runCatching { open(aside) }.exceptionOrNull()?.javaClass)
+            // Nächste Folge: Der alte Player schließt erst, wenn der neue schon offen ist. Die Verbindung gehört dem neuen.
+            ProviderTls.viewerCame("alt")
+            ProviderTls.viewerCame("neu")
+            ProviderTls.viewerLeft("alt")
+            assertEquals(IOException::class.java, runCatching { open(aside) }.exceptionOrNull()?.javaClass)
             // Zurück in der Liste läuft sie sofort wieder.
-            ProviderTls.viewerLeft()
+            ProviderTls.viewerLeft("neu")
             open(aside).close()
         }
     }
