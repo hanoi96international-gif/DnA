@@ -10,6 +10,7 @@ on:
       - "desktop/build.gradle.kts"
       - "app/src/main/java/de/ayutv/player/dna/engine/**"
       - ".github/workflows/windows-ton.yml"
+      - "ci/windows-tonkarte.ps1"
   pull_request:
     paths:
       - "desktop/src/main/kotlin/de/ayutv/desktop/player/**"
@@ -17,6 +18,7 @@ on:
       - "desktop/build.gradle.kts"
       - "app/src/main/java/de/ayutv/player/dna/engine/**"
       - ".github/workflows/windows-ton.yml"
+      - "ci/windows-tonkarte.ps1"
   workflow_dispatch:
 
 permissions:
@@ -34,23 +36,14 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+      - name: Virtuelle Tonkarte
+        shell: pwsh
+        run: ./ci/windows-tonkarte.ps1
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
-      - name: Virtuelle Tonkarte
-        shell: pwsh
-        run: |
-          Get-Service Audiosrv, AudioEndpointBuilder | Format-Table Name, Status, StartType
-          Get-CimInstance Win32_SoundDevice | Format-Table Name, Status
-          choco search vb-cable --all-versions --limit-output
-          choco install vb-cable -y --no-progress
-          Set-Service Audiosrv -StartupType Automatic
-          Start-Service AudioEndpointBuilder, Audiosrv
-          for ($i = 0; $i -lt 30 -and -not (Get-PnpDevice -Class AudioEndpoint -Status OK -ErrorAction SilentlyContinue); $i++) { Start-Sleep 1 }
-          Get-CimInstance Win32_SoundDevice | Format-Table Name, Status
-          Get-PnpDevice -Class AudioEndpoint -ErrorAction SilentlyContinue | Format-Table FriendlyName, Status, InstanceId
       - name: Bild und Ton am Ausgang messen
         shell: bash
         env:
