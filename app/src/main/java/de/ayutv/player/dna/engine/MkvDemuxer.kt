@@ -19,7 +19,36 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         val defaultDurationNs: Long,
         /** Bild aus AVI übernommen: Anzeigezeiten selbst ausrechnen. */
         val vfw: VfwFrames? = null,
-    )
+    ) {
+        val crumbs = if (track.codec == Codec.TRUEHD) Crumbs(track) else null
+    }
+
+    /**
+     * TrueHD kommt in 1200 winzigen Paketen je Sekunde. Jedes ging bis 0.80.5 einzeln durch den Vorrat: 1200-mal je Sekunde Sperre, zwei
+     * Blicke auf die Uhr und alle Fäden wecken, 48 000 Einträge für 40 s Film. Hier werden daraus Stücke von etwa 20 ms. Alle Decoder
+     * trennen sie wieder, denn jedes Paket nennt seine Länge selbst.
+     */
+    private class Crumbs(private val track: Track) {
+        private val data = java.io.ByteArrayOutputStream(16 * 1024)
+        private var fromUs = 0L
+        private var lastUs = 0L
+
+        fun add(packet: ByteArray, timeUs: Long, out: (Sample) -> Unit) {
+            // Voll, oder das Paket schließt nicht an (Lücke, Sprung zurück): Das Stück bis hierher ist fertig.
+            if (data.size() > 0 && (timeUs - fromUs !in 0 until CRUMBS_US || timeUs - lastUs > CRUMBS_GAP_US || data.size() + packet.size > CRUMBS_BYTES)) flush(out)
+            if (data.size() == 0) fromUs = timeUs
+            data.write(packet, 0, packet.size)
+            lastUs = timeUs
+        }
+
+        fun flush(out: (Sample) -> Unit) {
+            if (data.size() == 0) return
+            out(Sample(track, data.toByteArray(), fromUs, keyframe = true, durationUs = lastUs - fromUs + TRUEHD_PACKET_US))
+            data.reset()
+        }
+
+        fun reset() = data.reset()
+    }
 
     private class Cue(val timeUs: Long, val clusterPosition: Long, val track: Int, val durationUs: Long)
 
@@ -118,7 +147,10 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
             pending.removeFirstOrNull()?.let { return it }
             try {
                 readElements()?.let { return it }
-                tracks.values.forEach { t -> t.vfw?.flush { pending.addLast(it) } }
+                tracks.values.forEach { t ->
+                    t.vfw?.flush { pending.addLast(it) }
+                    t.crumbs?.flush { pending.addLast(it) }
+                }
                 return pending.removeFirstOrNull()
             } catch (e: Malformed) {
                 // Früher endete der Film an der ersten beschädigten Stelle; andere Player überspringen sie.
@@ -158,7 +190,10 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
 
     override fun seek(timeUs: Long): Long {
         pending.clear()
-        tracks.values.forEach { it.vfw?.reset() }
+        tracks.values.forEach {
+            it.vfw?.reset()
+            it.crumbs?.reset()
+        }
         if (cues.isNotEmpty()) {
             val cue = cues.lastOrNull { it.timeUs <= timeUs } ?: cues.first()
             reader.seek(segmentStart + cue.clusterPosition)
@@ -583,7 +618,9 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         var t = block.timeUs
         for (data in block.frames) {
             val vfw = block.state.vfw
+            val crumbs = block.state.crumbs
             if (vfw != null) vfw.add(data, t, keyframe) { pending.addLast(it) }
+            else if (crumbs != null) crumbs.add(data, t) { pending.addLast(it) }
             else pending.addLast(makeSample(track, data, t, keyframe || track.codec.kind == Kind.AUDIO, durationUs))
             t += block.frameUs
         }
@@ -723,6 +760,12 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         private const val UNKNOWN = Long.MAX_VALUE
         /** So weit vor dem Dateiende nach dem letzten Cluster suchen; große Cluster (4K) brauchen den zweiten Versuch. */
         private val TAIL_BYTES = longArrayOf(4L * 1024 * 1024, 24L * 1024 * 1024)
+        /** So viel Ton je Stück ([Crumbs]); eine größere Lücke zwischen zwei Paketen beendet es, und so groß wird es höchstens. */
+        private const val CRUMBS_US = 20_000L
+        private const val CRUMBS_GAP_US = 5_000L
+        private const val CRUMBS_BYTES = 64 * 1024
+        /** Ein TrueHD-Paket: 1/1200 s. */
+        private const val TRUEHD_PACKET_US = 833L
         private const val ID_VFW = "V_MS/VFW/FOURCC"
         private const val ID_EBML = 0x1A45DFA3
         private const val ID_SEGMENT = 0x18538067

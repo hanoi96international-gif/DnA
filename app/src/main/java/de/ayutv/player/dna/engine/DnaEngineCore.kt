@@ -3409,6 +3409,9 @@ class DnaEngineCore(
         var pathInputs = 0
         var pathOutputs = 0
         var playingSinceMs = 0L
+        /** Größe der PCM-Tonausgabe zum Start (0 = nicht verstellbar), und ob sie schon gewachsen ist. */
+        var startFrames = 0
+        var deep = false
         /** Vom vorigen Sender übernommene Tonausgabe (Durchreichen), siehe [ParkedOutput]. */
         var reusedTrack: AudioTrack? = null
         /** Schon einmal eine vom System geschlossene Tonausgabe fürs Durchreichen neu angelegt (nur einmal je Sender). */
@@ -3426,6 +3429,7 @@ class DnaEngineCore(
         /** Fehlt im Strom Ton (siehe [AudioDrift])? */
         val drift = AudioDrift()
         val stretcher = PcmStretch()
+        val downmix = Downmix()
         /** Wird gerade gestreckt bzw. ausgelassen? (Einmal je Mal ins Protokoll.) */
         var stretching = false
         var skipping = false
@@ -3457,6 +3461,19 @@ class DnaEngineCore(
             owned(gen) { currentAudioTrack = t }
             track = t
             playingSinceMs = 0L
+            startFrames = if (passthroughMode || tunnelActive) 0 else runCatching { t.bufferSizeInFrames }.getOrDefault(0)
+            deep = false
+        }
+        /** Läuft der Ton eine Weile, darf mehr davon fertig in der Tonausgabe liegen (siehe [OutputReserve]). */
+        fun deepenOutput(t: AudioTrack) {
+            if (deep || startFrames == 0 || playingSinceMs == 0L || SystemClock.elapsedRealtime() - playingSinceMs < OutputReserve.GROW_AFTER_MS) return
+            deep = true
+            setOutputFrames(t, runCatching { t.bufferCapacityInFrames }.getOrDefault(startFrames))
+        }
+        /** Geleert (Zeitsprung): Sie spielt erst wieder los, wenn sie voll ist – also klein von vorn. */
+        fun shrinkOutput(t: AudioTrack) {
+            if (deep) setOutputFrames(t, startFrames)
+            deep = false
         }
         /** Mehrkanalton, den die Tonausgabe nicht annimmt (5.1/7.1 auf manchen Handys): so viele Kanäle auf Stereo. */
         var downmixFrom = 0
@@ -3523,7 +3540,8 @@ class DnaEngineCore(
             if (paused || tunnelActive || !clock.started || videoStartUs == Long.MIN_VALUE || videoTrack == null || !videoEnabled || surface == null) return false
             val last = videoQueue.lastOrNull()?.timeUs ?: return false
             // Ab dem Ende des Tons gerechnet (noch im Vorrat bzw. in der Tonausgabe).
-            val from = maxOf(clock.nowUs(), audioQueue.lastOrNull()?.timeUs ?: Long.MIN_VALUE)
+            val written = if (clock.audio != null && lastSampleUs != Long.MIN_VALUE) lastSampleUs + lastSampleDurUs else Long.MIN_VALUE
+            val from = maxOf(clock.nowUs(), audioQueue.lastOrNull()?.timeUs ?: written)
             return AudioGap.missing(live, last - from, if (live) config.liveBufferUs else config.vodBufferUs,
                 if (buffering) now - bufferingSinceMs else 0L, full = queuedBytes > config.maxBufferBytes * 9 / 10)
         }
@@ -3578,7 +3596,7 @@ class DnaEngineCore(
                 setBuffering(true)
             }
         }
-        fun mix(pcm: ByteBuffer): ByteBuffer = if (downmixFrom > 2) downmixToStereo(pcm, downmixFrom) else pcm
+        fun mix(pcm: ByteBuffer): ByteBuffer = if (downmixFrom > 2) downmix.toStereo(pcm, downmixFrom) else pcm
         /**
          * Ton-Decoder des Geräts beobachten: Liefert er dauerhaft zu wenig Ton (Tonausgabe läuft leer, obwohl Ton im Vorrat
          * liegt und auf den Decoder gewartet wird), auf den eigenen Decoder wechseln. Die Uhr folgt dem Ton – das Bild lief
@@ -3661,7 +3679,13 @@ class DnaEngineCore(
                     if (stalledSinceMs == 0L) stalledSinceMs = now
                     else if (now - stalledSinceMs > stallLimitMs(t)) throw AudioPathFailed("Tonausgabe nimmt nichts an")
                 } else stalledSinceMs = 0L
-                Thread.sleep(5)
+                Thread.sleep(
+                    when {
+                        !running -> OutputReserve.HELD_PAUSE_MS
+                        passthroughMode -> OutputReserve.PASSTHROUGH_PAUSE_MS
+                        else -> OutputReserve.pauseMs(runCatching { t.bufferSizeInFrames }.getOrDefault(0), outRate, playSpeed)
+                    },
+                )
                 if (running) audioSinkFullMs += SystemClock.elapsedRealtime() - now
             }
         }
@@ -3727,6 +3751,7 @@ class DnaEngineCore(
                 stretching = factor != 1.0
                 drift.wrote(pcm.remaining() / frameBytes)
             }
+            deepenOutput(t)
             push(t, pcm, ptsUs)
             // Spielt die Tonausgabe überhaupt? (Durchreichen an ein Gerät, das das Format doch nicht kann: Daten gehen
             // hinein, aber die Wiedergabe steht.)
@@ -3842,7 +3867,7 @@ class DnaEngineCore(
                                     gone = true
                                     break
                                 }
-                            } else if (!buffering && now - emptySince >= UNDERRUN_GRACE_MS) {
+                            } else if (!buffering && OutputReserve.ranDry(now - emptySince, clock.audio?.leftMs())) {
                                 setBuffering(true)
                                 noteStall()
                             }
@@ -3885,6 +3910,8 @@ class DnaEngineCore(
                 // Tempo geändert: Braucht es eine andere Art Tonausgabe? Dann neu anlegen und an der laufenden Uhr einsteigen.
                 if (!live && format != null && if (speedNeedsStereo()) passthroughMode || (track?.channelCount ?: 0) > 2 else openedForSpeed) {
                     DnaLog.i(TAG, "Ton: neue Tonausgabe fürs Tempo ${"%.1f".format(java.util.Locale.GERMANY, playSpeed * 100)} %")
+                    // Was sie noch hat, zu Ende spielen: Sonst bliebe es so lange still.
+                    playOut()
                     releaseAll()
                     format = null
                     joinLate = clock.started
@@ -3946,13 +3973,19 @@ class DnaEngineCore(
                 // Nach einer Lücke, in der das Bild weiterlief, passt der Ton zur Uhr: kein Sprung.
                 if (live && lastSampleUs != Long.MIN_VALUE && kotlin.math.abs(sample.timeUs - (lastSampleUs + lastSampleDurUs)) > JUMP_US &&
                     !(joining && kotlin.math.abs(sample.timeUs - clock.nowUs()) <= JUMP_US)
-                ) owned(gen) { clock.reset() }
+                ) {
+                    // Was schon in der Tonausgabe liegt, gehört noch vor den Sprung: erst zu Ende spielen. Das Bild kam inzwischen vielleicht
+                    // selbst bei ihm an und hat die Uhr schon neu gestellt.
+                    playOut()
+                    if (!alive(gen)) break
+                    owned(gen) { if (epoch == clock.epoch) clock.reset() }
+                }
                 lastSampleUs = sample.timeUs
                 lastSampleDurUs = durUs
                 if (epoch != clock.epoch) {
                     epoch = clock.epoch
                     firstPtsUs = Long.MIN_VALUE
-                    track?.let { t -> runCatching { t.pause(); t.flush() } }
+                    track?.let { t -> runCatching { t.pause(); t.flush() }; shrinkOutput(t) }
                     playingSinceMs = 0L
                 }
                 try {
@@ -4193,53 +4226,31 @@ class DnaEngineCore(
 
     private fun canPlayAudio(codec: Codec): Boolean = playable(codec)
 
-    /**
-     * PCM 16 Bit, [channels] Kanäle in Android-Reihenfolge (vorn links, rechts, Mitte, Bass, hinten links, rechts, Seite
-     * links, rechts) auf Stereo: Mitte und Surround mit −3 dB dazu, Bass weg, so skaliert, dass nichts übersteuert.
-     */
-    private fun downmixToStereo(input: ByteBuffer, channels: Int): ByteBuffer {
-        val inp = input.duplicate().order(ByteOrder.LITTLE_ENDIAN)
-        val frames = inp.remaining() / (2 * channels)
-        val out = ByteBuffer.allocate(frames * 4).order(ByteOrder.LITTLE_ENDIAN)
-        // Gewichte je Eingangskanal für links/rechts.
-        val c = 0.7071f
-        val (left, right) = when (channels) {
-            3 -> floatArrayOf(1f, 0f, c) to floatArrayOf(0f, 1f, c)
-            4 -> floatArrayOf(1f, 0f, c, 0f) to floatArrayOf(0f, 1f, 0f, c)
-            5 -> floatArrayOf(1f, 0f, c, c, 0f) to floatArrayOf(0f, 1f, c, 0f, c)
-            6 -> floatArrayOf(1f, 0f, c, 0f, c, 0f) to floatArrayOf(0f, 1f, c, 0f, 0f, c)
-            8 -> floatArrayOf(1f, 0f, c, 0f, c, 0f, c, 0f) to floatArrayOf(0f, 1f, c, 0f, 0f, c, 0f, c)
-            else -> FloatArray(channels).also { it[0] = 1f } to FloatArray(channels).also { if (channels > 1) it[1] = 1f }
-        }
-        val norm = 1f / left.sum().coerceAtLeast(1f)
-        val base = inp.position()
-        for (f in 0 until frames) {
-            var l = 0f
-            var r = 0f
-            val at = base + f * channels * 2
-            for (ch in 0 until channels) {
-                val v = inp.getShort(at + ch * 2).toFloat()
-                l += v * left[ch]
-                r += v * right[ch]
-            }
-            out.putShort((l * norm).coerceIn(-32768f, 32767f).toInt().toShort())
-            out.putShort((r * norm).coerceIn(-32768f, 32767f).toInt().toShort())
-        }
-        out.flip()
-        return out
-    }
-
     private fun createPcmTrack(rate: Int, channels: Int): AudioTrack {
         ParkedOutput.discard()
         val mask = channelMask(channels)
-        val min = AudioTrack.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT).coerceAtLeast(4096)
-        return AudioTrack.Builder()
+        val frameBytes = 2 * channels
+        val min = AudioTrack.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT).coerceAtLeast(4096) / frameBytes
+        fun create(frames: Int) = AudioTrack.Builder()
             .setAudioAttributes(audioAttributes()).withSession()
             .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(mask).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-            .setBufferSizeInBytes(maxOf(min * 4, rate * channels * 2 / 4)) // ~250 ms
+            .setBufferSizeInBytes(frames * frameBytes)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
+        val start = OutputReserve.startFrames(rate, min)
+        if (tunnelActive) return create(start)
+        // Mit Platz für den großen Vorrat anlegen, aber klein beginnen (siehe [OutputReserve]). Geht das hier nicht, wie früher.
+        val roomy = runCatching { create(OutputReserve.deepFrames(rate, min)) }.getOrNull() ?: return create(start)
+        if (setOutputFrames(roomy, start) <= start * 3 / 2) return roomy
+        runCatching { roomy.release() }
+        return create(start)
     }
+
+    /** Wie viel Ton [t] auf einmal fasst (Proben); liefert, was wirklich gilt. */
+    private fun setOutputFrames(t: AudioTrack, frames: Int): Int = runCatching {
+        t.setBufferSizeInFrames(frames)
+        t.bufferSizeInFrames
+    }.getOrDefault(Int.MAX_VALUE)
 
     private fun createPassthroughTrack(codec: Codec, rate: Int, channels: Int): AudioTrack {
         val encoding = passthroughEncoding(codec) ?: throw IOException("kein Durchreichen für $codec")
@@ -4273,6 +4284,14 @@ class DnaEngineCore(
             val frames = written()
             val now = if (frames >= 0) nowUs(speed0) else null
             return now?.let { firstPtsUs + frames * 1_000_000L / rate - it }
+        }
+
+        /** Geschriebener Ton, den die Tonausgabe noch nicht geholt hat (ms); null = unbekannt. */
+        fun leftMs(): Long? {
+            val frames = written()
+            if (frames < 0 || rate <= 0) return null
+            val head = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrNull() ?: return null
+            return (frames - head).coerceAtLeast(0) * 1_000L / rate
         }
 
         private val stamp = AudioTimestamp()
@@ -4835,8 +4854,8 @@ class DnaEngineCore(
         /** Ton-Uhr: größere Abweichungen sofort übernehmen, kleinere über so viele Abfragen ausgleichen. */
         private const val SMOOTH_SNAP_US = 250_000L
         private const val SMOOTH_STEPS = 16
-        /** So lange darf der Ton-Vorrat leer sein, bevor gepuffert wird (die Tonausgabe hat ~250 ms Vorrat). */
-        private const val UNDERRUN_GRACE_MS = 200L
+        /** So lange darf der Vorrat leer sein, bevor gepuffert wird (Ton: siehe [OutputReserve.ranDry]). */
+        private const val UNDERRUN_GRACE_MS = OutputReserve.GRACE_MS
         /** So lange muss das Durchreichen laufen, damit frühere Hänger vergessen sind. */
         private const val PASSTHROUGH_WORKS_MS = 60_000L
         /** Durchreichen: Ab so viel fehlendem Ton neu ansetzen (dekodierter Ton: siehe [AudioDrift]). */

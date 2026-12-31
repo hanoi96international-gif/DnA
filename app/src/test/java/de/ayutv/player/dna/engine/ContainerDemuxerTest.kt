@@ -69,6 +69,39 @@ class ContainerDemuxerTest {
         assertEquals(50, webm.of(Kind.VIDEO).size)
     }
 
+    /** 1200 winzige TrueHD-Pakete je Sekunde werden zu etwa 50 Stücken – ohne dass ein Byte fehlt, auch nicht nach dem Spulen. */
+    @Test
+    fun trueHdArrivesInPiecesOfTwentyMilliseconds() {
+        val r = read("h264_truehd.mkv")
+        assertEquals(listOf(Codec.H264, Codec.TRUEHD), r.info.tracks.map { it.codec })
+        fun packets(data: ByteArray): Int {
+            var at = 0
+            var count = 0
+            // Jedes Paket nennt seine Länge selbst: 12 Bit, in Einheiten zu zwei Bytes.
+            while (at < data.size) {
+                at += (((data[at].toInt() and 0x0F) shl 8) or (data[at + 1].toInt() and 0xFF)) * 2
+                count++
+            }
+            assertEquals("Stück endet mitten im Paket", data.size, at)
+            return count
+        }
+        val sound = r.of(Kind.AUDIO)
+        assertEquals(2400, sound.sumOf { packets(it.data) })
+        assertTrue("${sound.size} Stücke", sound.size in 95..110)
+        assertEquals(0L, sound.first().timeUs)
+        // Lückenlos: Jedes Stück beginnt, wo das vorige endet (die Zeiten in der Datei sind auf 1 ms gerundet).
+        sound.zipWithNext { a, b -> assertTrue("${a.timeUs}+${a.durationUs} → ${b.timeUs}", b.timeUs - a.timeUs - a.durationUs in -1_000..1_000) }
+        assertEquals(50, r.of(Kind.VIDEO).size)
+
+        val d = open("h264_truehd.mkv")
+        d.init()
+        repeat(7) { d.read() }
+        d.seek(0)
+        val again = ArrayList<Sample>()
+        while (true) again += d.read() ?: break
+        assertEquals("Nach dem Spulen liegt noch Ton von vorher im Stück", sound.map { it.data.size }, again.filter { it.track.codec.kind == Kind.AUDIO }.map { it.data.size })
+    }
+
     @Test
     fun mp4ClassicFaststartFragmented() {
         for (name in listOf("h264_aac_tx3g.mp4", "faststart.mp4", "frag.mp4")) {

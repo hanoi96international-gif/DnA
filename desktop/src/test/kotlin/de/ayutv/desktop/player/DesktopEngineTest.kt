@@ -154,6 +154,16 @@ class DesktopEngineTest {
         assertTrue("Ende", waitFor(5_000) { out.ended })
     }
 
+    /** TrueHD kommt gebündelt aus dem MKV-Leser: Der Decoder muss die Pakete wieder trennen, kein Stück Ton darf fehlen. */
+    @Test
+    fun trueHdSoundIsComplete() {
+        engine.open(appMedia("h264_truehd.mkv"), null, live = false, startUs = 0)
+        assertTrue("Ende: ${out.error} ${out.infos}", waitFor(20_000) { out.ended })
+        assertNull(out.error)
+        assertEquals("FFmpeg truehd", engine.audioDecoderName)
+        assertTrue("Ton: ${out.pcmFrames.get()} von 96000", out.pcmFrames.get() in 95_900..96_000)
+    }
+
     @Test
     fun mkvTextSubtitlesAndSeek() {
         engine.open(appMedia("h264_aac_srt.mkv"), null, live = false, startUs = 0)
