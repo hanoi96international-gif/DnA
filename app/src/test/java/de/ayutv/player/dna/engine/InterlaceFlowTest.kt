@@ -124,31 +124,6 @@ class InterlaceFlowTest {
         assertEquals(listOf(f, s, w, f, s, f, s, f, w, f, s), parts)
     }
 
-    @Test
-    fun droppedPairCountsTwice() {
-        // 50 Halbbilder/s, eine Hälfte ohne Bezug; ausgelassen werden soll ein Fünftel aller Bilder.
-        val pacer = HurryPacer()
-        pacer.start()
-        pacer.update(0.95, 30_000, 600_000)
-        val share = pacer.share
-        var dropped = 0
-        var firstDropped = false
-        val total = 1_000
-        for (i in 0 until total) {
-            val due = pacer.next()
-            val nonRef = i / 2 % 2 == 1
-            if (i % 2 == 0) {
-                firstDropped = due && nonRef
-                if (firstDropped) {
-                    pacer.take(2)
-                    dropped++
-                }
-            } else if (firstDropped) dropped++
-        }
-        assertEquals(share, dropped.toDouble() / total, 0.02)
-        assertEquals("nur ganze Paare", 0, dropped % 2)
-    }
-
     // ---------------------------------------------------------------- Sprünge im Kreis
 
     @Test

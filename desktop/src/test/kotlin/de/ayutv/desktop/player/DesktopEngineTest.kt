@@ -211,7 +211,7 @@ class DesktopEngineTest {
     }
 
     /** Tonausgang, der wie ein echter spielt: 200 ms Puffer, Position nur, solange er läuft und etwas zu spielen hat. */
-    private class FakeLine(private val rate: Int) {
+    private class FakeLine(private val rate: Int, /** So grob (Samples) zählt er seine Stelle, wie die Tonausgänge von Windows. */ private val step: Int = 1) {
         private var written = 0L
         private var played = 0.0
         private var last = System.nanoTime()
@@ -240,7 +240,7 @@ class DesktopEngineTest {
             javaClass.classLoader, arrayOf(javax.sound.sampled.SourceDataLine::class.java),
         ) { _, method, args ->
             when (method.name) {
-                "getLongFramePosition" -> position()
+                "getLongFramePosition" -> position() / step * step
                 "isRunning" -> synchronized(this) { running }
                 "start" -> run(true)
                 "stop" -> run(false)
@@ -260,7 +260,8 @@ class DesktopEngineTest {
     }
 
     private val lines = CopyOnWriteArrayList<FakeLine>()
-    private val withSound = DesktopEngine(OkHttpClient(), out) { rate -> FakeLine(rate).also { lines += it }.line }
+    @Volatile private var lineStep = 1
+    private val withSound = DesktopEngine(OkHttpClient(), out) { rate -> FakeLine(rate, lineStep).also { lines += it }.line }
 
     @After
     fun releaseWithSound() = withSound.release()
@@ -306,6 +307,26 @@ class DesktopEngineTest {
         withSound.open(appMedia("late_audio.mp4"), null, live = false, startUs = 0)
         assertTrue("Ende fehlt", waitFor(15_000) { out.ended })
         assertTrue("verworfen ${withSound.droppedFrames} von ${out.frames.get()}", withSound.droppedFrames <= 3)
+    }
+
+    /**
+     * Zählt der Tonausgang seine Stelle nur in Schritten (Windows: 10 ms und mehr), dürfen die Bilder trotzdem nicht ruckeln. Bis 0.80.5
+     * richteten sie sich nach den Schritten: Jedes Bild kam um bis zu einen Schritt zu spät, mal mehr, mal weniger.
+     */
+    @Test
+    fun coarseSoundPositionDoesNotMakeThePictureStutter() {
+        lineStep = 48_000 * 22 / 1000
+        val shown = java.util.Collections.synchronizedList(ArrayList<Pair<Long, Long>>())
+        out.onPicture = { us -> shown += us to System.nanoTime() / 1000 }
+        withSound.open(resource("/selftest/audio_hole.mkv"), null, live = false, startUs = 0)
+        assertTrue("Bilder: ${shown.size}", waitFor(15_000) { out.ended })
+        // Die erste Sekunde (Anlauf) und die Lücke im Ton zählen nicht, nur das Stück danach.
+        val part = shown.toList().filter { it.first in 3_600_000..5_600_000 }
+        assertTrue("Bilder: ${part.size}", part.size >= 40)
+        val off = part.zipWithNext { a, b -> kotlin.math.abs((b.second - a.second) - (b.first - a.first)) }.sorted()
+        val typical = off[off.size * 3 / 4]
+        println("Abstand der Bilder: drei von vier höchstens $typical µs daneben, größte ${off.last()} µs")
+        assertTrue("Abstand der Bilder $typical µs daneben ($off)", typical < 5_000)
     }
 
     @Test

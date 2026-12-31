@@ -31,7 +31,18 @@ struct DnaAudio {
     uint8_t *out;
     int out_cap;
     int out_len;
+    /** Beginn der letzten Ausgabe und Ende des bisher dekodierten Tons (µs), AV_NOPTS_VALUE = unbekannt. */
+    int64_t out_time;
+    int64_t next_time;
 };
+
+/** Weiter auseinander als das (µs) liegen Rahmen nur, wenn die Zeit im Strom gesprungen ist (Live: neu verbunden). */
+#define JUMP_US 500000
+
+static int far_apart(int64_t a, int64_t b) {
+    if (a == AV_NOPTS_VALUE || b == AV_NOPTS_VALUE) return 0;
+    return a > b ? a - b > JUMP_US : b - a > JUMP_US;
+}
 
 /** So oft darf der Parser hintereinander weder etwas verbrauchen noch etwas liefern (kaputte Daten: keine Endlosschleife). */
 #define MAX_IDLE 4
@@ -69,6 +80,8 @@ DnaAudio *dna_audio_open(const char *codec_name, int sample_rate, int channels, 
         a->parser = av_parser_init(codec->id);
     a->swr_rate = -1;
     a->swr_format = -1;
+    a->out_time = AV_NOPTS_VALUE;
+    a->next_time = AV_NOPTS_VALUE;
     return a;
 fail:
     dna_audio_close(a);
@@ -139,7 +152,13 @@ static int convert(DnaAudio *a, AVFrame *f) {
     return 0;
 }
 
-static void decode_packet(DnaAudio *a, uint8_t *data, int size) {
+/** time_us: Beginn dieses Rahmens, AV_NOPTS_VALUE = schließt an den vorigen an. */
+static void decode_packet(DnaAudio *a, uint8_t *data, int size, int64_t time_us) {
+    if (time_us != AV_NOPTS_VALUE) {
+        // Der Rahmen davor stammt von vor einem Zeitsprung: Zusammen bekämen beide dieselbe Zeit.
+        if (far_apart(time_us, a->next_time)) a->out_len = 0;
+        a->next_time = time_us;
+    }
     a->pkt->data = data;
     a->pkt->size = size;
     if (avcodec_send_packet(a->ctx, a->pkt) < 0) {
@@ -147,14 +166,24 @@ static void decode_packet(DnaAudio *a, uint8_t *data, int size) {
         return;
     }
     while (avcodec_receive_frame(a->ctx, a->frame) == 0) {
+        int before = a->out_len;
         convert(a, a->frame);
+        if (before == 0 && a->out_len > 0) a->out_time = a->next_time;
+        if (a->next_time != AV_NOPTS_VALUE && a->frame->sample_rate > 0)
+            a->next_time += av_rescale(a->frame->nb_samples, 1000000, a->frame->sample_rate);
         av_frame_unref(a->frame);
     }
 }
 
-int dna_audio_decode(DnaAudio *a, const uint8_t *data, int len) {
+/*
+ * Der Parser gibt einen Rahmen in AC-3, E-AC-3 und DTS erst heraus, wenn er den Anfang des nächsten sieht: Mit einem Paket kommt der Ton
+ * des Pakets davor. Bis 0.80.5 trug er die Zeit des neuen Pakets, das Bild lief dem Ton dadurch fest um einen Rahmen voraus (32 ms bei
+ * Dolby). Deshalb geht die Zeit mit durch den Parser, und jede Ausgabe nennt ihre eigene (dna_audio_time).
+ */
+int dna_audio_decode(DnaAudio *a, const uint8_t *data, int len, int64_t time_us) {
     if (!a) return -1;
     a->out_len = 0;
+    a->out_time = time_us;
     if (!data || len <= 0 || len > INT_MAX - AV_INPUT_BUFFER_PADDING_SIZE) return 0;
     // FFmpeg liest bis zu AV_INPUT_BUFFER_PADDING_SIZE über das Ende hinaus: mit Polster kopieren. Auch für den Parser: Er
     // hängt den Rest eines Rahmens samt Polster an – große Java-Felder liegen auf 32-Bit-Geräten in einem eigenen
@@ -164,7 +193,7 @@ int dna_audio_decode(DnaAudio *a, const uint8_t *data, int len) {
     memcpy(copy, data, len);
     memset(copy + len, 0, AV_INPUT_BUFFER_PADDING_SIZE);
     if (!a->parser) {
-        decode_packet(a, copy, len);
+        decode_packet(a, copy, len, time_us);
         av_free(copy);
         return a->out_len;
     }
@@ -174,21 +203,27 @@ int dna_audio_decode(DnaAudio *a, const uint8_t *data, int len) {
     // Aufruf (TrueHD, wenn die Daten genau mit dem Rahmen beginnen). Bis 0.80.5 galt das als Ende, der Rest fiel weg: Einzelne Pakete
     // blieben ganz stumm, gesammelte verloren nach jedem Spulen den Anfang.
     int idle = 0;
+    int64_t packet_time = time_us;
     while (left > 0) {
         uint8_t *frame = NULL;
         int frame_size = 0;
-        int used = av_parser_parse2(a->parser, a->ctx, &frame, &frame_size, in, left, AV_NOPTS_VALUE, AV_NOPTS_VALUE, 0);
+        int used = av_parser_parse2(a->parser, a->ctx, &frame, &frame_size, in, left, time_us, AV_NOPTS_VALUE, 0);
         if (used < 0) break;
+        // Die Zeit gilt für den ersten Rahmen, der in diesem Paket beginnt.
+        time_us = AV_NOPTS_VALUE;
         in += used;
         left -= used;
-        if (frame_size > 0) decode_packet(a, frame, frame_size);
+        if (frame_size > 0) decode_packet(a, frame, frame_size, a->parser->pts);
         idle = used == 0 && frame_size == 0 ? idle + 1 : 0;
         if (idle > MAX_IDLE) break;
     }
     av_free(copy);
+    // Nur der zurückgehaltene Rahmen von vor dem Sprung: Seine Zeit gibt es nicht mehr.
+    if (far_apart(a->out_time, packet_time)) a->out_len = 0;
     return a->out_len;
 }
 
 const uint8_t *dna_audio_output(DnaAudio *a) { return a ? a->out : NULL; }
+int64_t dna_audio_time(DnaAudio *a) { return a ? a->out_time : AV_NOPTS_VALUE; }
 int dna_audio_rate(DnaAudio *a) { return a ? a->out_rate : 0; }
 int dna_audio_channels(DnaAudio *a) { return a ? a->out_channels : 0; }

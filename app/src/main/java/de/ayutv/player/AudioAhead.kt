@@ -290,7 +290,7 @@ class AudioAhead(val levels: SpeechActivity) {
     }
 
     private fun decodeNative(decoder: de.ayutv.player.dna.engine.NativeAudio.Decoder, sample: Sample) {
-        val heard = decoder.decode(sample.data, nativePcm)
+        val heard = decoder.decode(sample.data, sample.timeUs, nativePcm)
         val rate = decoder.sampleRate
         val channels = decoder.channels
         if (!heard || rate <= 0 || channels <= 0) {
@@ -300,9 +300,10 @@ class AudioAhead(val levels: SpeechActivity) {
         }
         silentSinceUs = Long.MIN_VALUE
         val frames = nativePcm.length / (2 * channels)
-        // Lücke oder Sprung (Spulen): an der Zeit des Pakets neu ansetzen.
-        if (nextOutUs == Long.MIN_VALUE || abs(sample.timeUs - nextOutUs) > JUMP_US) levels.restart(sample.timeUs / 1000, rate)
-        nextOutUs = sample.timeUs + frames * 1_000_000L / rate
+        // Lücke oder Sprung (Spulen): an der Zeit dieses Tons neu ansetzen.
+        val atUs = nativePcm.timeUs
+        if (nextOutUs == Long.MIN_VALUE || abs(atUs - nextOutUs) > JUMP_US) levels.restart(atUs / 1000, rate)
+        nextOutUs = atUs + frames * 1_000_000L / rate
         if (mono.size < frames) mono = FloatArray(frames)
         val data = java.nio.ByteBuffer.wrap(nativePcm.bytes).order(ByteOrder.LITTLE_ENDIAN)
         val center = channels == 3 || channels >= 6

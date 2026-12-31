@@ -8,7 +8,7 @@ internal object NativeAudio {
     val available: Boolean by lazy {
         runCatching {
             System.loadLibrary("dnaremux")
-            nativeVersion() >= 1
+            nativeVersion() >= 2
         }.getOrDefault(false)
     }
 
@@ -36,13 +36,15 @@ internal object NativeAudio {
 
     class Decoder internal constructor(private var handle: Long) {
         /**
-         * PCM 16 Bit verschachtelt, immer in dasselbe Feld ([Pcm.bytes]): So entsteht je Paket kein Speichermüll. false = (noch) nichts.
+         * Paket, das bei [timeUs] beginnt, als PCM 16 Bit verschachtelt, immer in dasselbe Feld ([Pcm.bytes]): So entsteht je Paket kein
+         * Speichermüll. false = (noch) nichts.
          */
         // Synchronisiert: Freigeben auf einem Thread, während ein anderer noch dekodiert, gab den Speicher frei, den
         // FFmpeg gerade benutzte (Absturz statt Fehler). So wartet release, und danach liefert decode nur noch false.
-        @Synchronized fun decode(data: ByteArray, into: Pcm): Boolean {
-            into.length = if (handle == 0L) 0 else nativeDecodeLength(handle, data, data.size)
+        @Synchronized fun decode(data: ByteArray, timeUs: Long, into: Pcm): Boolean {
+            into.length = if (handle == 0L) 0 else nativeDecodeLength(handle, data, data.size, timeUs)
             if (into.length <= 0) return false
+            into.timeUs = nativeTime(handle).takeIf { it != Long.MIN_VALUE } ?: timeUs
             if (into.bytes.size < into.length) into.bytes = ByteArray(into.length)
             nativeCopy(handle, into.bytes, into.length)
             return true
@@ -59,6 +61,8 @@ internal object NativeAudio {
     class Pcm {
         var bytes = ByteArray(0)
         var length = 0
+        /** Hier beginnt dieser Ton (µs). Nicht immer beim letzten Paket: Bei Dolby und DTS kommt mit jedem der Rahmen davor heraus. */
+        var timeUs = 0L
     }
 
     fun open(codec: Codec, sampleRate: Int, channels: Int, extra: ByteArray?, mpegLayer: Int = 3): Decoder? {
@@ -70,7 +74,8 @@ internal object NativeAudio {
 
     @JvmStatic private external fun nativeVersion(): Int
     @JvmStatic private external fun nativeOpen(codec: String, rate: Int, channels: Int, extra: ByteArray?): Long
-    @JvmStatic private external fun nativeDecodeLength(handle: Long, data: ByteArray, len: Int): Int
+    @JvmStatic private external fun nativeDecodeLength(handle: Long, data: ByteArray, len: Int, timeUs: Long): Int
+    @JvmStatic private external fun nativeTime(handle: Long): Long
     @JvmStatic private external fun nativeCopy(handle: Long, out: ByteArray, len: Int)
     @JvmStatic private external fun nativeRate(handle: Long): Int
     @JvmStatic private external fun nativeChannels(handle: Long): Int

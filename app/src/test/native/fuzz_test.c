@@ -108,7 +108,7 @@ static void decode(const uint8_t *d, int64_t size) {
                     if (dna_video_convert_half(dv, y, sizeof(y), u, w, sizeof(u), info) == -2) dna_video_convert(dv, y, 320 * 180, u, w, 160 * 90, info);
                     dna_video_drop(dv);
                 }
-            } else if (pkt->stream_index == a && da) dna_audio_decode(da, pkt->data, pkt->size);
+            } else if (pkt->stream_index == a && da) dna_audio_decode(da, pkt->data, pkt->size, pkt->pts);
             av_packet_unref(pkt);
         }
         av_packet_free(&pkt);

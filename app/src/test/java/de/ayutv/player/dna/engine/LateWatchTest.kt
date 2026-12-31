@@ -126,13 +126,37 @@ class LateWatchTest {
         assertFalse(w.brief(52 * frameNs))
     }
 
+    /** Das Bild liegt ständig 12–115 ms zurück: nie „zu spät“, bis 0.80.5 geschah deshalb nie etwas. */
     @Test
-    fun fallingBehindRightAfterCatchingUpIsARelapse() {
+    fun aPictureThatAlwaysHangsBackIsNoticed() {
         val w = watch()
-        assertFalse("noch nie aufgeholt", w.relapsed(0))
-        w.caughtUp(3_000_000_000L)
-        assertTrue(w.relapsed(4_300_000_000L))
-        assertFalse("nach langer ruhiger Zeit wieder ein Halt", w.relapsed(13_100_000_000L))
+        val random = java.util.Random(3)
+        var lateAt = -1
+        var lingersAt = -1
+        for (i in 0 until 1_500) {
+            val behind = 12_000L + random.nextInt(103_000)
+            if (w.update(-behind, i * frameNs) && lateAt < 0) lateAt = i
+            if (w.lingers(-behind, i * frameNs) && lingersAt < 0) lingersAt = i
+        }
+        assertEquals("die Regel für „zu spät“ merkt es nie", -1, lateAt)
+        assertTrue("nach gut 3 s: Bild $lingersAt", lingersAt in 150..225)
+    }
+
+    @Test
+    fun aPictureOnTimeNeverHangsBack() {
+        val w = watch()
+        val random = java.util.Random(4)
+        // Früh aus dem Decoder, ab und zu ein Bild deutlich zu spät.
+        for (i in 0 until 3_000) assertFalse(w.lingers(if (i % 50 == 0) -110_000L else 80_000L - random.nextInt(100_000), i * frameNs))
+    }
+
+    @Test
+    fun afterCatchingUpTheObservationStartsAnew() {
+        val w = watch()
+        var i = 0
+        while (!w.lingers(-90_000, i++ * frameNs)) check(i < 1_000)
+        w.lingerHandled()
+        for (k in 0 until 150) assertFalse(w.lingers(-90_000, (i + k) * frameNs))
     }
 
     @Test(expected = IllegalArgumentException::class)

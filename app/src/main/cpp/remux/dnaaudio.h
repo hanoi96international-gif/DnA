@@ -11,8 +11,10 @@ typedef struct DnaAudio DnaAudio;
 /** codec: FFmpeg-Decodername (dca, truehd, ac3, eac3, mp2, mp3, flac, opus, aac). extra: Decoder-Daten oder NULL. */
 DnaAudio *dna_audio_open(const char *codec, int sample_rate, int channels, const uint8_t *extra, int extra_len);
 
-/** Ein Paket dekodieren; Rückgabe: Bytes PCM in dna_audio_output (0 = noch nichts, < 0 = Fehler). */
-int dna_audio_decode(DnaAudio *a, const uint8_t *data, int len);
+/** Ein Paket dekodieren, das bei time_us beginnt; Rückgabe: Bytes PCM in dna_audio_output (0 = noch nichts, < 0 = Fehler). */
+int dna_audio_decode(DnaAudio *a, const uint8_t *data, int len, int64_t time_us);
+/** Zeit (µs), zu der die letzte Ausgabe beginnt: nicht immer die des letzten Pakets, der Parser hält einen Rahmen zurück. */
+int64_t dna_audio_time(DnaAudio *a);
 
 const uint8_t *dna_audio_output(DnaAudio *a);
 /** Tonformat der Ausgabe (nach dem ersten dekodierten Rahmen). */

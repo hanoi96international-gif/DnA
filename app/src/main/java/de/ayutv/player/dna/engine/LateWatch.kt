@@ -2,6 +2,7 @@ package de.ayutv.player.dna.engine
 
 /**
  * Kommt das Bild anhaltend zu spät? Davon hängt der kurze Ton-Halt zum Aufholen ab (siehe DnaEngineCore.startCatchUpHold).
+ * Einen zu langsamen Decoder fängt vorher schon [LeadKeeper] ab.
  *
  * Die Frist beginnt, sobald ein Bild mehr als [lateUs] hinter der Uhr liegt, und läuft nach [sustainedNs] ab. Von vorn
  * beginnt sie erst, wenn ein Bild wieder höchstens [onTimeUs] zu spät kommt – nicht schon, wenn eines knapp unter
@@ -16,8 +17,6 @@ internal class LateWatch(
     private val lateUs: Long,
     private val onTimeUs: Long,
     private val sustainedNs: Long,
-    /** Fällt das Bild so bald nach dem Aufholen wieder zurück, schafft der Decoder den Strom nicht (siehe [relapsed]). */
-    private val relapseNs: Long = 10_000_000_000L,
 ) {
     init {
         require(onTimeUs in 0..lateUs) { "onTimeUs muss zwischen 0 und lateUs liegen" }
@@ -25,7 +24,6 @@ internal class LateWatch(
 
     private var late = false
     private var sinceNs = 0L
-    private var caughtUpNs = Long.MIN_VALUE
 
     /**
      * Ein Bild liegt [earlyUs] vor (positiv) bzw. hinter (negativ) der Uhr, zur Zeit [nowNs] (System.nanoTime).
@@ -57,11 +55,33 @@ internal class LateWatch(
      */
     fun brief(nowNs: Long): Boolean = late && nowNs - sinceNs <= sustainedNs
 
-    /** Der Rückstand ist aufgeholt (durch einen Ton-Halt oder das Auslassen von Bildern). */
-    fun caughtUp(nowNs: Long) {
-        caughtUpNs = nowNs
+    private var meanBehindUs = 0.0
+    private var lingerSinceNs = Long.MIN_VALUE
+
+    /**
+     * Hängt das Bild ständig ein Stück zurück, ohne je „zu spät“ zu sein? Für jedes Bild fragen. true = seit [LINGER_NS] im Mittel mindestens
+     * [LINGER_US] hinter dem Ton.
+     *
+     * Bis 0.80.5 griff die Engine erst ab 120 ms ein. Blieb das Bild darunter, blieb es dabei: Lippen und Ton passten bis zum nächsten
+     * Umschalten nicht zusammen.
+     */
+    fun lingers(earlyUs: Long, nowNs: Long): Boolean {
+        meanBehindUs += ((-earlyUs).coerceAtLeast(0) - meanBehindUs) / LINGER_FRAMES
+        if (meanBehindUs < LINGER_US * 7 / 10) lingerSinceNs = Long.MIN_VALUE
+        else if (meanBehindUs >= LINGER_US && lingerSinceNs == Long.MIN_VALUE) lingerSinceNs = nowNs
+        return lingerSinceNs != Long.MIN_VALUE && nowNs - lingerSinceNs > LINGER_NS
     }
 
-    /** Eben erst aufgeholt und schon wieder zurück: Ein weiterer Ton-Halt hilft nicht, der Decoder schafft den Strom auf Dauer nicht. */
-    fun relapsed(nowNs: Long): Boolean = caughtUpNs != Long.MIN_VALUE && nowNs - caughtUpNs < relapseNs
+    /** Dagegen wurde gerade etwas getan (oder es geht nicht): von vorn beobachten. */
+    fun lingerHandled() {
+        meanBehindUs = 0.0
+        lingerSinceNs = Long.MIN_VALUE
+    }
+
+    companion object {
+        /** So weit im Mittel zurück gilt als „hängt zurück“. */
+        const val LINGER_US = 10_000L
+        const val LINGER_NS = 3_000_000_000L
+        private const val LINGER_FRAMES = 25
+    }
 }
