@@ -120,12 +120,14 @@ internal class WasapiLine private constructor(private val rate: Int, private val
     private val perSecond = LongByReference().also { clock.must("GetFrequency", 3, it) }.value.also { check(it > 0) }
     private val javaAhead = Wasapi.aheadOfJava()
 
+    /** Nur der Ton-Thread. */
+    private var lookedNs = System.nanoTime()
+
     // Alles Weitere nur unter dieser Sperre: Wer nach der Stelle fragt, während der Ausgang schließt, griffe sonst in freigegebenen Speicher.
     private val lock = Any()
     private var closed = false
     private var written = 0L
     private var last = 0L
-    private var lookedNs = System.nanoTime()
     private val padding = IntByReference()
     private val buffer = PointerByReference()
     private val at = LongByReference()
@@ -151,11 +153,26 @@ internal class WasapiLine private constructor(private val rate: Int, private val
 
     override fun write(data: ByteArray, offset: Int, length: Int): Int {
         var done = 0
+        var progress = System.nanoTime()
         while (done < length) {
+            // Kopfhörer eingesteckt, anderer Ausgang gewählt: Windows zieht einen laufenden Strom nicht mit um. Das Nachsehen dauert, also nicht
+            // unter der Sperre: Auf sie wartet auch, wer die Stelle für ein Bild braucht.
+            if (System.nanoTime() - lookedNs > LOOK_NS) {
+                val now = Wasapi.speaker()
+                now?.first?.release()
+                if (now?.second != device) gone = true
+                lookedNs = System.nanoTime()
+            }
             val n = synchronized(lock) { put(data, offset + done, length - done) }
             if (n < 0) return done
-            done += n
-            if (n == 0) Thread.sleep(5)
+            if (n > 0) {
+                done += n
+                progress = System.nanoTime()
+            } else {
+                // Ein Gerät, das stehen bleibt, ohne einen Fehler zu melden: Der Aufrufer entscheidet.
+                if (System.nanoTime() - progress > STUCK_NS) return done
+                Thread.sleep(5)
+            }
         }
         return done
     }
@@ -163,15 +180,7 @@ internal class WasapiLine private constructor(private val rate: Int, private val
     /** So viel, wie jetzt hineinpasst; −1 = er nimmt nichts mehr an. */
     private fun put(data: ByteArray, offset: Int, length: Int): Int {
         if (closed || gone) return -1
-        if (System.nanoTime() - lookedNs > LOOK_NS) {
-            lookedNs = System.nanoTime()
-            // Kopfhörer eingesteckt, anderer Ausgang gewählt: Windows zieht einen laufenden Strom nicht mit um.
-            val now = Wasapi.speaker()
-            now?.first?.release()
-            if (now?.second != device) gone = true
-        }
-        if (!gone && client.call(6, padding) < 0) gone = true
-        if (gone) return -1
+        if (client.call(6, padding) < 0) return -1.also { gone = true }
         val frames = minOf(bufferFrames - padding.value, length / FRAME)
         if (frames <= 0) return 0
         if (render.call(3, frames, buffer) < 0) return -1.also { gone = true }
@@ -215,6 +224,7 @@ internal class WasapiLine private constructor(private val rate: Int, private val
         /** Älter ist keine Meldung eines laufenden Geräts (in 100 ns). */
         private const val MAX_AGE = 500_000L
         private const val LOOK_NS = 1_000_000_000L
+        private const val STUCK_NS = 500_000_000L
         private const val AUTOCONVERTPCM = 0x80000000.toInt()
         private const val SRC_DEFAULT_QUALITY = 0x08000000
 

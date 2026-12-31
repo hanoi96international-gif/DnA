@@ -159,9 +159,10 @@ class PlaylistRepository(
     /** Einmalig: Passwörter aus älteren Versionen verschlüsselt ablegen. */
     suspend fun protectStoredPasswords() = withContext(Dispatchers.Default) {
         for (p in db.playlists().all()) {
-            if (p.password.isNullOrEmpty() || Credentials.isProtected(p.password)) continue
-            val protected = Credentials.protect(p.password)
-            if (Credentials.isProtected(protected)) db.playlists().setPassword(p.id, p.password, protected)
+            val plain = p.password
+            if (plain.isNullOrEmpty() || Credentials.isProtected(plain)) continue
+            val protected = Credentials.protect(plain)
+            if (Credentials.isProtected(protected)) db.playlists().setPassword(p.id, plain, protected)
         }
     }
 

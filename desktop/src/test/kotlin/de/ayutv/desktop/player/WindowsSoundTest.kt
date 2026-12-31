@@ -108,7 +108,7 @@ class WindowsSoundTest {
     }
 
     /** Spielt auf einem Kanal alle halbe Sekunde einen Klick und merkt sich, wann der Ausgang ihn gespielt haben will. */
-    private inner class Clicks(private val line: SoundLine, private val rate: Int, channel: Int, smooth: Boolean) {
+    private inner class Clicks(private val line: SoundLine, private val rate: Int, channel: Int, smooth: Boolean, /** Hier kommt so lange nichts nach: Der Puffer läuft leer. */ stall: LongRange = LongRange.EMPTY) {
         /** Meldungen: echte Zeit (ns) und Stelle (Proben). */
         private val seen = CopyOnWriteArrayList<Pair<Long, Double>>()
 
@@ -118,6 +118,7 @@ class WindowsSoundTest {
                 val block = ByteArray(rate / 100 * 4)
                 var frame = 0L
                 while (on) {
+                    if (frame == stall.first * rate / 1000) Thread.sleep(stall.last - stall.first)
                     for (i in 0 until block.size / 4) {
                         val loud = (frame + i - FIRST_MS * rate / 1000) % (rate / 2) in 0 until rate / 500
                         for (c in 0..1) {
@@ -184,10 +185,10 @@ class WindowsSoundTest {
     }
 
     /** Wie weit liegt die Stelle, die ein Ausgang nennt, neben der wirklichen? (−: Er hält den Ton für gespielt, bevor er zu hören ist.) */
-    private fun apart(name: String, rate: Int, line: SoundLine): Pair<Double, Double> {
+    private fun apart(name: String, rate: Int, line: SoundLine, stall: LongRange = LongRange.EMPTY): Pair<Double, Double> {
         recorder; reference
         val before = recorder.right.size
-        val clicks = Clicks(line, rate, 1, smooth = true)
+        val clicks = Clicks(line, rate, 1, smooth = true, stall)
         waitFor(20_000, "$name: Klicks fehlen, ${recorder.right.size - before}") { recorder.right.size >= before + 8 && recorder.left.size > 4 }
         Thread.sleep(300)
         val off = (2..7).map { (clicks.claimed(it) - heard(recorder.right[before + it])) / 1e6 }
@@ -203,6 +204,8 @@ class WindowsSoundTest {
             val (_, worst) = apart("WASAPI $rate Hz", rate, checkNotNull(WasapiLine.open(rate)))
             assertTrue("$rate Hz: $worst ms daneben", abs(worst) < 10)
         }
+        val (_, worst) = apart("WASAPI nach Leerlauf", 48_000, checkNotNull(WasapiLine.open(48_000)), stall = 1_000L..1_600L)
+        assertTrue("Nach einem Leerlauf: $worst ms daneben", abs(worst) < 10)
     }
 
     private class Pictures : DesktopEngine.Output {
