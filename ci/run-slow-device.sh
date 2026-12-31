@@ -76,6 +76,22 @@ elif [[ "$part" = vorrat* ]]; then
   { set +x; } 2>/dev/null
   echo "-- Abrufe beim Testserver"
   grep -E "\.ts" http.log | tail -120
+  # Auf manchen Testrechnern kam am 31.12. während der Wiedergabe auch über eine zweite, unabhängige Leitung kaum etwas an (0,3 statt 20 MB/s),
+  # obwohl das Gerät zur Hälfte nichts zu tun hatte. Bremst dort die Bremse selbst? Dasselbe Gerät, nur anders gebremst. Zählt nicht mit.
+  read -r share takt < /sys/fs/cgroup/langsam/kern0/cpu.max
+  echo "-- Gegenmessung, eingestellt sind $share von $takt µs"
+  for how in "$share $takt" "1000 $((1000 * takt / share))" "$((share * 4)) $((takt * 4))" "max 10000" "$share $takt"; do
+    for core in /sys/fs/cgroup/langsam/kern*; do echo "$how" | sudo tee "$core/cpu.max" > /dev/null; done
+    adb shell am force-stop de.ayutv
+    adb logcat -c
+    python3 ci/host-load.py 6 > /tmp/rechner.txt & load=$!
+    timeout 240 adb shell am instrument -w -e class de.ayutv.LiveSupplyTest -e messen 1 de.ayutv.test/de.ayutv.TvRunner > /tmp/messen.txt
+    kill "$load"
+    echo "== Bremse $how"
+    adb logcat -d -v time -s AyuVorrat | grep -E "Leitung|Gerät|Runde" | cut -c1-260
+    grep -q "^OK (" /tmp/messen.txt || tail -5 /tmp/messen.txt
+    tail -9 /tmp/rechner.txt | cut -c1-420
+  done
   set -x
 elif [[ "$part" = liste* ]]; then
   python3 ci/make-big-list.py ci-media || exit 1

@@ -27,6 +27,7 @@ for _ in $(seq 1 40); do
   sleep 0.05
 done
 [ ${#cores[@]} -gt 0 ] || { echo "Keine Kerne gefunden"; exit 1; }
+echo "Gebremst werden: $(for tid in "${!cores[@]}"; do cat "/proc/$pid/task/$tid/comm"; done | sort | paste -sd,)"
 group=/sys/fs/cgroup/langsam
 sudo mkdir -p "$group"
 echo "$pid" | sudo tee "$group/cgroup.procs" > /dev/null

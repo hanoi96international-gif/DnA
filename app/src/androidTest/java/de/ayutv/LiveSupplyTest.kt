@@ -124,6 +124,14 @@ class LiveSupplyTest {
 
     @Test
     fun theReserveNeverRunsDry() {
+        // „-e messen 1“: nur die Leitung während der Wiedergabe messen (ci/run-slow-device.sh vergleicht damit verschiedene Bremsen).
+        if (InstrumentationRegistry.getArguments().getString("messen") == "1") {
+            play("HD Test 50fps", 1) {
+                Thread.sleep(3_000)
+                repeat(4) { line("während der Wiedergabe"); Thread.sleep(1_500) }
+            }
+            return
+        }
         val rounds = ArrayList<Round>()
         val lines = arrayListOf(line("ohne Player, vorher"))
         for (round in 1..ROUNDS) for (name in listOf("HD Test 50fps", "Wackelige Leitung")) rounds += play(name, round)
