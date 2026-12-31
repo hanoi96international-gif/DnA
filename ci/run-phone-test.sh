@@ -7,10 +7,10 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb logcat -c
 # Film in Dolby Vision Profil 5: richtige Farben auch ohne Dolby-Vision-Decoder.
-timeout 300 adb shell am instrument -w -e class de.ayutv.DolbyVisionPlayerTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner | tee ci-phone/dolby.txt
+timeout 300 adb shell am instrument -w -e class de.ayutv.DolbyVisionPlayerTest -e handy 1 de.ayutv.test/de.ayutv.TvRunner | tee ci-phone/dolby.txt
 adb exec-out run-as de.ayutv cat files/ci/dolby.png > ci-phone/dolby.png || true
 adb logcat -d -v time | grep -E "DnaEngine|DnaDolbyVision|AyuDolby" > ci-phone/dolby_log.txt || true
-timeout 1200 adb shell am instrument -w -e class de.ayutv.PhoneTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner | tee ci-phone/instrument.txt
+timeout 1200 adb shell am instrument -w -e class de.ayutv.PhoneTest -e handy 1 de.ayutv.test/de.ayutv.TvRunner | tee ci-phone/instrument.txt
 adb exec-out run-as de.ayutv tar c -C files ci | tar x -C ci-phone --strip-components=1 || true
 adb logcat -d -v time AyuPhone:I AndroidRuntime:E '*:E' > ci-phone/logcat.txt 2>&1 || true
 status=0

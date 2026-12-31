@@ -11,7 +11,7 @@ status=0
 run() {
   local name=$1 limit=$2 class=$3 problem=$4; shift 4
   adb logcat -c
-  timeout "$limit" adb shell am instrument -w -e class "de.ayutv.$class" "$@" de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > "ci-sicher/$name.txt"
+  timeout "$limit" adb shell am instrument -w -e class "de.ayutv.$class" "$@" de.ayutv.test/de.ayutv.TvRunner > "ci-sicher/$name.txt"
   adb logcat -d -v time > "ci-sicher/logcat_$name.txt" 2>&1 || true
   grep -E "AyuTresor|AyuVpn|AyuTunnel|AyuTraces|TestVpn" "ci-sicher/logcat_$name.txt" | grep -vE "[[:space:]]at [a-z]" | cut -c1-300 | tail -30
   # Ein übersprungener Test meldet auch „OK“, hier muss aber jeder laufen.

@@ -1,0 +1,19 @@
+package de.ayutv
+
+import android.os.Bundle
+import androidx.test.runner.AndroidJUnitRunner
+import de.ayutv.ui.components.touchForTest
+
+/**
+ * Startet die Tests auf einem „Fernseher“: ohne Touchscreen, wie Fire TV und Android TV. Der Emulator meldet immer einen. Bis 0.80.5 liefen die
+ * Tests deshalb an vielen Stellen auf den Wegen des Handys – ohne Ruhebildschirm, mit anderem Übergang zum Player, ohne Umschalten der
+ * Bildwiederholrate, und beim Verlassen ging der Player ins kleine Fenster (daran starb am 31.12. mehrmals der Bildschirm-Dienst des Emulators).
+ *
+ * Mit „-e handy 1“ gilt, was das Gerät meldet. Festgelegt wird es hier, weil die App schon beim Starten danach fragt.
+ */
+class TvRunner : AndroidJUnitRunner() {
+    override fun onCreate(arguments: Bundle) {
+        if (arguments.getString("handy") != "1") touchForTest = false
+        super.onCreate(arguments)
+    }
+}

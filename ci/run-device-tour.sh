@@ -34,7 +34,7 @@ adb logcat -c
   adb shell "su 0 debuggerd -b $PID" > ci-out/haenger_nativ.txt 2>&1
   adb shell "ps -A -T -o PID,TID,S,WCHAN,TIME,CMD | grep -w $PID" > ci-out/haenger_threads.txt 2>&1 ) &
 HANG_WATCH=$!
-timeout 3000 adb shell am instrument -w -e class de.ayutv.DeviceTourTest -e upgradeSeeded "${UPGRADE_SEEDED:-false}" de.ayutv.test/androidx.test.runner.AndroidJUnitRunner | tee ci-out/instrument.txt
+timeout 3000 adb shell am instrument -w -e class de.ayutv.DeviceTourTest -e upgradeSeeded "${UPGRADE_SEEDED:-false}" de.ayutv.test/de.ayutv.TvRunner | tee ci-out/instrument.txt
 pkill -P $HANG_WATCH 2>/dev/null; kill $HANG_WATCH 2>/dev/null || true
 adb shell dumpsys gfxinfo de.ayutv > ci-out/gfxinfo.txt 2>&1 || true
 adb logcat -d -v time '*:W' AyuSubtitles:I AyuTour:I DnaEngine:I DnaReader:I DnaHls:I DnaEnginePlayer:I AyuPlayer:I > ci-out/logcat_warnings.txt 2>&1 || true
@@ -92,7 +92,7 @@ adb shell appops set de.ayutv REQUEST_INSTALL_PACKAGES allow
 adb push app/build/outputs/apk/release/app-release.apk /data/local/tmp/update.apk
 adb shell "run-as de.ayutv mkdir -p cache/update && cat /data/local/tmp/update.apk | run-as de.ayutv sh -c 'cat > cache/update/test.apk'"
 adb logcat -c
-timeout 240 adb shell am instrument -w -e class de.ayutv.UpdateInstallTest#installsWithTheDevicesInstaller de.ayutv.test/androidx.test.runner.AndroidJUnitRunner | tee ci-out/update_install.txt
+timeout 240 adb shell am instrument -w -e class de.ayutv.UpdateInstallTest#installsWithTheDevicesInstaller de.ayutv.test/de.ayutv.TvRunner | tee ci-out/update_install.txt
 for i in $(seq 1 30); do adb shell dumpsys package de.ayutv | grep -q "flags=.*DEBUGGABLE" || break; sleep 2; done
 for i in $(seq 1 30); do
   adb shell uiautomator dump /data/local/tmp/fenster.xml >/dev/null 2>&1
@@ -130,7 +130,7 @@ NEW_CODE_PID=$(adb shell pidof de.ayutv | tr -d '\r')
 echo "Prozess nach dem Update $OLD_CODE_PID, nach dem Verlassen $NEW_CODE_PID" >> ci-out/update_compiled.txt
 cat ci-out/update_compiled.txt ci-out/update_still_open.txt ci-out/update_open_while.txt
 adb logcat -d -v time DnASelfCompile:I DnAUpdate:I PackageManager:I PackageInstaller:I PackageInstallerSession:I dex2oat:I ActivityTaskManager:W AndroidRuntime:E '*:S' > ci-out/update_log.txt 2>&1 || true
-timeout 120 adb shell am instrument -w -e class de.ayutv.UpdateInstallTest#reportsCompilation de.ayutv.test/androidx.test.runner.AndroidJUnitRunner | tee ci-out/update_status.txt
+timeout 120 adb shell am instrument -w -e class de.ayutv.UpdateInstallTest#reportsCompilation de.ayutv.test/de.ayutv.TvRunner | tee ci-out/update_status.txt
 
 # Release-APK (R8-optimiert) über die Debug-Version installieren: gleiche Signatur, Daten bleiben erhalten.
 adb uninstall de.ayutv.test || true

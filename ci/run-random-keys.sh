@@ -17,27 +17,27 @@ adb logcat -G 16M
 if [ "$1" != suche ]; then
 # Zuerst: Beschädigte Datenbank – die App muss starten, Playlists und Favoriten müssen zurückkommen (DatabaseDamageTest).
 adb logcat -c
-timeout 300 adb shell am instrument -w -e class de.ayutv.DatabaseDamageTest,de.ayutv.GuideDamageTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/schaden.txt
+timeout 300 adb shell am instrument -w -e class de.ayutv.DatabaseDamageTest,de.ayutv.GuideDamageTest de.ayutv.test/de.ayutv.TvRunner > ci-keys/schaden.txt
 adb logcat -d -v time > ci-keys/logcat_schaden.txt 2>&1 || true
 grep -E "AyuSchaden" ci-keys/logcat_schaden.txt | cut -c1-500
 grep -q "^OK (" ci-keys/schaden.txt || { echo "::error::Beschädigte Datenbank: App erholt sich nicht"; tail -30 ci-keys/schaden.txt; status=1; }
 # Untertitel aus dem Internet: suchen, laden, an der Spur des Films bzw. am gesprochenen Ton ausrichten (SubtitleSearchTest).
 adb logcat -c
-timeout 1200 adb shell am instrument -w -e class de.ayutv.SubtitleSearchTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/untertitel.txt
+timeout 1200 adb shell am instrument -w -e class de.ayutv.SubtitleSearchTest de.ayutv.test/de.ayutv.TvRunner > ci-keys/untertitel.txt
 adb logcat -d -v time > ci-keys/logcat_untertitel.txt 2>&1 || true
 grep -E "AyuUntertitel|AyuSubtitles|DnAAudioAhead|Einblendungen laut" ci-keys/logcat_untertitel.txt | cut -c1-600
 grep -q "^OK (" ci-keys/untertitel.txt || { echo "::error::Untertitel werden nicht richtig ausgerichtet"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/untertitel.txt | tail -40; status=1; }
 adb shell am force-stop de.ayutv
 # Tasten gleich nach dem Start eines Senders, während 3000 Sender noch laden (EarlyKeysTest).
 adb logcat -c
-timeout 600 adb shell am instrument -w -e class de.ayutv.EarlyKeysTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/frueh.txt
+timeout 600 adb shell am instrument -w -e class de.ayutv.EarlyKeysTest de.ayutv.test/de.ayutv.TvRunner > ci-keys/frueh.txt
 adb logcat -d -v time > ci-keys/logcat_frueh.txt 2>&1 || true
 grep -E "AyuFrueh" ci-keys/logcat_frueh.txt | cut -c1-400
 grep -q "^OK (" ci-keys/frueh.txt || { echo "::error::Tasten gleich nach dem Start gehen ins Leere"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/frueh.txt | tail -40; status=1; }
 adb shell am force-stop de.ayutv
 # Live anhalten: Die Stelle bleibt stehen, weiter geht es genau dort (PausePositionTest).
 adb logcat -c
-timeout 600 adb shell am instrument -w -e class de.ayutv.PausePositionTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/pause.txt
+timeout 600 adb shell am instrument -w -e class de.ayutv.PausePositionTest de.ayutv.test/de.ayutv.TvRunner > ci-keys/pause.txt
 adb logcat -d -v time > ci-keys/logcat_pause.txt 2>&1 || true
 grep -E "AyuPause" ci-keys/logcat_pause.txt | grep -v " Pause: " | cut -c1-400
 grep -q "^OK (" ci-keys/pause.txt || { echo "::error::Die Stelle wandert in der Pause"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/pause.txt | tail -40; grep -E "AyuPause|DnaEngine" ci-keys/logcat_pause.txt | cut -c1-420 | tail -120; status=1; }
@@ -45,28 +45,28 @@ adb shell am force-stop de.ayutv
 # „Durchgehend“ sperrt den Sender: Der Player bietet den Weg über das VPN an, nach OK läuft er. Und die Einstellungen vergleichen die Standorte
 # des VPNs. Lehnt der Anbieter den VPN-Server ab, bietet der Player die Proxys an (alles EncryptOfferTest). Wo der Videoserver steht, sagen öffentliche Verzeichnisse (PlaceDirectoryTest, nur fürs Protokoll).
 adb logcat -c
-timeout 600 adb shell am instrument -w -e class de.ayutv.EncryptOfferTest,de.ayutv.PlaceDirectoryTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/angebot.txt
+timeout 600 adb shell am instrument -w -e class de.ayutv.EncryptOfferTest,de.ayutv.PlaceDirectoryTest de.ayutv.test/de.ayutv.TvRunner > ci-keys/angebot.txt
 adb logcat -d -v time > ci-keys/logcat_angebot.txt 2>&1 || true
 grep -E "AyuAngebot" ci-keys/logcat_angebot.txt | cut -c1-900
 grep -q "^OK (" ci-keys/angebot.txt || { echo "::error::Gesperrter Sender: Der Player hilft nicht weiter"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/angebot.txt | tail -60; status=1; }
 adb shell am force-stop de.ayutv
 # Neue Seiten und Favoriten, während der TV-Guide eingelesen wird (ImportWaitTest).
 adb logcat -c
-timeout 600 adb shell am instrument -w -e class de.ayutv.ImportWaitTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/warten.txt
+timeout 600 adb shell am instrument -w -e class de.ayutv.ImportWaitTest de.ayutv.test/de.ayutv.TvRunner > ci-keys/warten.txt
 adb logcat -d -v time > ci-keys/logcat_warten.txt 2>&1 || true
 grep -E "AyuWarten|unable to grant|EPG-Quelle" ci-keys/logcat_warten.txt | cut -c1-400
 grep -q "^OK (" ci-keys/warten.txt || { echo "::error::App wartet, während der TV-Guide eingelesen wird"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/warten.txt | tail -40; status=1; }
 adb shell am force-stop de.ayutv
 # Playlist löschen: sofort weg, auch während anderes lädt oder schreibt, und danach restlos aufgeräumt (PlaylistDeleteTest).
 adb logcat -c
-timeout 300 adb shell am instrument -w -e class de.ayutv.PlaylistDeleteTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/loeschen.txt
+timeout 300 adb shell am instrument -w -e class de.ayutv.PlaylistDeleteTest de.ayutv.test/de.ayutv.TvRunner > ci-keys/loeschen.txt
 adb logcat -d -v time > ci-keys/logcat_loeschen.txt 2>&1 || true
 grep -E "AyuLoeschen|PlaylistRepository" ci-keys/logcat_loeschen.txt | cut -c1-300
 grep -q "^OK (" ci-keys/loeschen.txt || { echo "::error::Playlist löschen dauert oder lässt Reste"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/loeschen.txt | tail -40; status=1; }
 adb shell am force-stop de.ayutv
 # Mehrere TV-Guide-Quellen: Jeder Sender bekommt sein eigenes Programm (GuideSourcesTest).
 adb logcat -c
-timeout 300 adb shell am instrument -w -e class de.ayutv.GuideSourcesTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/quellen.txt
+timeout 300 adb shell am instrument -w -e class de.ayutv.GuideSourcesTest de.ayutv.test/de.ayutv.TvRunner > ci-keys/quellen.txt
 adb logcat -d -v time > ci-keys/logcat_quellen.txt 2>&1 || true
 grep -E "AyuQuellen|EPG-Quelle" ci-keys/logcat_quellen.txt | cut -c1-900
 grep -q "^OK (" ci-keys/quellen.txt || { echo "::error::Sender bekommen ein falsches Programm"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/quellen.txt | tail -40; status=1; }
@@ -76,7 +76,7 @@ adb shell am force-stop de.ayutv
 # Zurück und Enter beenden nur die Eingabe (TextFieldTest). Einstellungen: jede Seite, Playlists umbenennen und löschen (SettingsPagesTest),
 # Gruppen, Länder, TV-Guide zuordnen, Sprache und Profile (SubPagesTest). Tempo der Animationen (MotionScaleTest).
 adb logcat -c
-timeout 1200 adb shell am instrument -w -e class de.ayutv.StartPageTest,de.ayutv.FreshListsTest,de.ayutv.IdleScreenTest,de.ayutv.TextFieldTest,de.ayutv.SettingsPagesTest,de.ayutv.SubPagesTest,de.ayutv.MotionScaleTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/ruhe.txt
+timeout 1200 adb shell am instrument -w -e class de.ayutv.StartPageTest,de.ayutv.FreshListsTest,de.ayutv.IdleScreenTest,de.ayutv.TextFieldTest,de.ayutv.SettingsPagesTest,de.ayutv.SubPagesTest,de.ayutv.MotionScaleTest de.ayutv.test/de.ayutv.TvRunner > ci-keys/ruhe.txt
 adb logcat -d -v time > ci-keys/logcat_ruhe.txt 2>&1 || true
 grep -E "AyuStart|AyuRuhe|AyuSeiten|Seitenwechsel: Player schließt" ci-keys/logcat_ruhe.txt | cut -c1-300
 grep -q "^OK (" ci-keys/ruhe.txt || { echo "::error::Startseite, Listen, Ruhebildschirm, Textfelder oder Einstellungen verhalten sich falsch"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/ruhe.txt | tail -40; status=1; }
@@ -84,7 +84,7 @@ adb shell am force-stop de.ayutv
 # Zurück aus dem Player, während sich an seinem Fenster noch etwas ändert: Die App darf dabei nicht stehen bleiben, und der eigene Decoder
 # darf nicht in eine Bildfläche zeichnen, die es nicht mehr gibt (PlayerCloseTest).
 adb logcat -c
-timeout 600 adb shell am instrument -w -e class de.ayutv.PlayerCloseTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/schluss.txt
+timeout 600 adb shell am instrument -w -e class de.ayutv.PlayerCloseTest de.ayutv.test/de.ayutv.TvRunner > ci-keys/schluss.txt
 adb logcat -d -v time > ci-keys/logcat_schluss.txt 2>&1 || true
 grep -E "AyuSchluss|dequeueBuffer failed|EGL_BAD_SURFACE|no connected producer|Decoder gab die Bildfläche|Bildfläche nach" ci-keys/logcat_schluss.txt | cut -c1-500
 grep -q "^OK (" ci-keys/schluss.txt || { echo "::error::App steht beim Schließen des Players oder zeichnet danach weiter"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/schluss.txt | tail -40; status=1; }
@@ -102,7 +102,7 @@ for run in "${runs[@]}"; do
   boot=$(adb shell cat /proc/sys/kernel/random/boot_id | tr -d '\r')
   adb logcat -v time > "ci-keys/strom_$seed.txt" 2>&1 & stream=$!
   adb shell dmesg -w > "ci-keys/kern_$seed.txt" 2>&1 & kernel=$!
-  timeout 420 adb shell am instrument -w -e class de.ayutv.RandomKeysTest -e sekunden 180 $look -e seed $run de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > "ci-keys/lauf_$seed.txt"
+  timeout 420 adb shell am instrument -w -e class de.ayutv.RandomKeysTest -e sekunden 180 $look -e seed $run de.ayutv.test/de.ayutv.TvRunner > "ci-keys/lauf_$seed.txt"
   adb logcat -d -v time > "ci-keys/logcat_$seed.txt" 2>&1 || true
   kill "$stream" "$kernel" 2> /dev/null
   # Stand die Bildausgabe, die Aufzeichnung der letzten Sekunden gleich sichern: Sie läuft weiter und überschreibt sich.

@@ -31,7 +31,7 @@ android {
         targetSdk = 35
         versionCode = 220
         versionName = "0.81.0"
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunner = "de.ayutv.TvRunner"
         ndk {
             // Fire TV: ARM (32/64 Bit). x86_64 nur für den Emulator-Test in der CI.
             abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")

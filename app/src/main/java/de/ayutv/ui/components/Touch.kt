@@ -49,7 +49,12 @@ import androidx.tv.material3.SurfaceColors
  */
 
 /** Gerät mit Touchscreen (Handy/Tablet). Fire TV und Android TV haben keinen. */
-fun Context.hasTouchscreen(): Boolean = packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+fun Context.hasTouchscreen(): Boolean = touchForTest ?: packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+
+/** Nur für Tests: Der Emulator meldet immer einen Touchscreen, auch wenn er einen Fernseher darstellt. null = wie das Gerät es sagt. */
+@androidx.annotation.VisibleForTesting
+@Volatile
+internal var touchForTest: Boolean? = null
 
 val isTouchDevice: Boolean
     @Composable get() {

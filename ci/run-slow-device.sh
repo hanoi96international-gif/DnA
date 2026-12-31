@@ -30,7 +30,7 @@ app_log() { # Alles, was die App selbst meldete, je einmal
 run() { # Name, Zeitgrenze, Klasse, Merkmale im Protokoll, weitere Angaben
   local name=$1 limit=$2 class=$3 tags=$4; shift 4
   adb logcat -c
-  timeout "$limit" adb shell am instrument -w -e class "de.ayutv.$class" "$@" de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > "/tmp/$name.txt"
+  timeout "$limit" adb shell am instrument -w -e class "de.ayutv.$class" "$@" de.ayutv.test/de.ayutv.TvRunner > "/tmp/$name.txt"
   adb logcat -d -v time > "/tmp/log_$name.txt" 2>&1 || true
   { set +x; } 2>/dev/null
   echo "== $name"

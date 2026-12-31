@@ -3,6 +3,7 @@ package de.ayutv.data
 import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
+import de.ayutv.ui.components.hasTouchscreen
 
 /** Was das Gerät verkraftet: Fire TV Sticks mit 32-Bit-Prozessor und 1,5–2 GB RAM sind knapp. */
 object DeviceInfo {
@@ -25,8 +26,7 @@ object DeviceInfo {
      * Anpassungen für Fernseher (Bildwiederholrate umschalten, Auflösung des Fernsehers) gelten hier nicht.
      */
     fun isPhone(context: Context): Boolean =
-        context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TOUCHSCREEN) &&
-            !de.ayutv.ui.apps.AppLauncher.isTv(context)
+        context.hasTouchscreen() && !de.ayutv.ui.apps.AppLauncher.isTv(context)
 
     /**
      * Wie viel Wiedergabepuffer (Bytes) dieses Gerät verträgt: höchstens ein Viertel des Speichers, den Android der
