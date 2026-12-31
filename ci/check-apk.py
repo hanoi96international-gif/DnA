@@ -6,6 +6,8 @@ gebraucht wird, fiele das erst auf dem Fernseher auf, und zwar als Absturz an ge
 
   check-apk.py <app.apk> <android.jar>                  jeder Verweis der App auf Klassen, Methoden und Variablen hat ein Ziel
   check-apk.py <app.apk> <android.jar> <ohne-r8.apk>    zusätzlich: Klassen außerhalb der optimierten Bausteine sind vollständig
+  check-apk.py <app.apk> <android.jar> --tests <test.apk>   jeder Verweis der Gerätetests auf die App hat dort ein Ziel. R8 kennt die Tests
+                                                        nicht: Was nur sie brauchen, wirft es weg, und das fiel erst im Emulator auf (30.12.)
 """
 import os
 import re
@@ -131,6 +133,9 @@ class Apk:
         # Geräte nicht darüber stolpern; benutzt wird die echte.)
         if content is None or owner in self.platform:
             return owner != "Ljava/lang/Object;" or part == 2 and what.split("(")[0] in OBJECT
+        # Konstruktoren erbt niemand: Sie stehen in der Klasse selbst oder gar nicht.
+        if part == 2 and what.startswith("<init>("):
+            return what in content[part]
         return what in content[part] or any(self.has(x, what, part, seen) for x in [content[0], *content[1]])
 
 
@@ -153,7 +158,25 @@ def optimized_parts():
     return tuple("L" + p.replace(".", "/") + "/" for p in parts)
 
 
+def check_tests(app, platform, path):
+    tests = Apk(path)
+    own = len(tests.classes)
+    # Auf dem Gerät liegen beide zusammen, die der Tests zuerst.
+    for name, content in app.classes.items():
+        tests.classes.setdefault(name, content)
+    # Fehlt eine ganze Klasse, zählt nur, was aus der App kommen müsste. Testbibliotheken nennen auch solche, die es hier nicht gibt.
+    ours = optimized_parts() + ("Lde/ayutv/",)
+    bad = sorted(m for m in tests.missing(platform) if "->" in m or m.startswith(ours) and not m.startswith(COMPILE_ONLY))
+    print(f"{os.path.basename(path)}: {own} Klassen")
+    for line in bad[:60]:
+        print(f"Die App hat das nicht (mehr), ein Gerätetest braucht es: {line}")
+    print(f"{len(bad)} Lücken" if bad else "Alle Aufrufe der Gerätetests haben ein Ziel.")
+    sys.exit(1 if bad else 0)
+
+
 def main():
+    if len(sys.argv) == 5 and sys.argv[3] == "--tests":
+        return check_tests(Apk(sys.argv[1]), platform_classes(sys.argv[2]), sys.argv[4])
     if len(sys.argv) not in (3, 4):
         sys.exit(__doc__)
     app, platform = Apk(sys.argv[1]), platform_classes(sys.argv[2])
