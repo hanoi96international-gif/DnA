@@ -109,7 +109,8 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
     /** Lesen ab [startUs] auf einem eigenen Thread (für Generation [gen] des Aufrufers). */
     fun start(gen: Int, startUs: Long, first: Boolean, guard: (String, () -> Unit) -> Unit) {
         val target = session
-        thread = thread(name = "dna-net", isDaemon = true) { guard("Lesen") { target.readerLoop(gen, startUs, first) } }
+        val priority = if (target.live) NetworkPrefetch.SUPPLY_PRIORITY else Thread.NORM_PRIORITY
+        thread = thread(name = "dna-net", isDaemon = true, priority = priority) { guard("Lesen") { target.readerLoop(gen, startUs, first) } }
     }
 
     /** Laufenden Abruf abbrechen (Spulen, Stopp); die Quelle eines Films bleibt für das nächste [start]. Wartet nie. */

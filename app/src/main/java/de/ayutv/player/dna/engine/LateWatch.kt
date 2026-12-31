@@ -16,6 +16,8 @@ internal class LateWatch(
     private val lateUs: Long,
     private val onTimeUs: Long,
     private val sustainedNs: Long,
+    /** Fällt das Bild so bald nach dem Aufholen wieder zurück, schafft der Decoder den Strom nicht (siehe [relapsed]). */
+    private val relapseNs: Long = 10_000_000_000L,
 ) {
     init {
         require(onTimeUs in 0..lateUs) { "onTimeUs muss zwischen 0 und lateUs liegen" }
@@ -23,6 +25,7 @@ internal class LateWatch(
 
     private var late = false
     private var sinceNs = 0L
+    private var caughtUpNs = Long.MIN_VALUE
 
     /**
      * Ein Bild liegt [earlyUs] vor (positiv) bzw. hinter (negativ) der Uhr, zur Zeit [nowNs] (System.nanoTime).
@@ -45,4 +48,20 @@ internal class LateWatch(
     fun restart(nowNs: Long) {
         if (late) sinceNs = nowNs
     }
+
+    /**
+     * Zu spät, aber noch innerhalb der Frist: Gleich kommt der Halt oder das Auslassen und bringt es in Ordnung. Bis dahin gehört jedes
+     * fertige Bild auf den Bildschirm. Es wegzuwerfen spart dem Decoder nichts, zu sehen waren dann nur noch 10 Bilder je Sekunde
+     * (Rundgang 31.12.: 212 fertig, 95 gezeigt). Dauerhaft so spät darf das Bild nicht laufen (0.61.26: ständig 0,3 s hinter dem Ton),
+     * deshalb nur bis zum Ende der Frist.
+     */
+    fun brief(nowNs: Long): Boolean = late && nowNs - sinceNs <= sustainedNs
+
+    /** Der Rückstand ist aufgeholt (durch einen Ton-Halt oder das Auslassen von Bildern). */
+    fun caughtUp(nowNs: Long) {
+        caughtUpNs = nowNs
+    }
+
+    /** Eben erst aufgeholt und schon wieder zurück: Ein weiterer Ton-Halt hilft nicht, der Decoder schafft den Strom auf Dauer nicht. */
+    fun relapsed(nowNs: Long): Boolean = caughtUpNs != Long.MIN_VALUE && nowNs - caughtUpNs < relapseNs
 }

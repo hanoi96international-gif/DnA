@@ -68,6 +68,8 @@ class LiveTimeshift(
     private val lock = Object()
     /** Bisher insgesamt aufgezeichnete Bytes (Stelle im Strom, nicht in der Datei). */
     @Volatile private var written = 0L
+    /** Erst ab dieser Stelle lohnt es sich, wartende Leser zu wecken (siehe [handle]). Nur unter [lock]. */
+    private var wakeAt = Long.MAX_VALUE
     @Volatile private var closed = false
     /** Laufender Abruf beim Anbieter: beim Schließen sofort abbrechen (viele Konten erlauben nur eine Verbindung). */
     @Volatile private var call: Call? = null
@@ -88,7 +90,7 @@ class LiveTimeshift(
     private val watcher: Thread
 
     init {
-        thread(name = "dna-ts-rec", isDaemon = true) { record() }
+        thread(name = "dna-ts-rec", isDaemon = true, priority = NetworkPrefetch.SUPPLY_PRIORITY) { record() }
         thread(name = "dna-ts-srv", isDaemon = true) { serve() }
         watcher = thread(name = "dna-ts-watch", isDaemon = true) { watch() }
     }
@@ -313,7 +315,10 @@ class LiveTimeshift(
                 if (marks.isEmpty() || now - marks.last()[0] >= 500) marks.addLast(longArrayOf(now, written - n))
                 // Alte Marken: aus dem Speicher gefallen oder älter als erlaubt.
                 while (marks.size > 2 && (marks[1][1] < oldest || now - marks[1][0] > maxBackMs)) marks.removeFirst()
-                lock.notifyAll()
+                if (written >= wakeAt) {
+                    wakeAt = Long.MAX_VALUE
+                    lock.notifyAll()
+                }
             }
         }
     }
@@ -321,7 +326,7 @@ class LiveTimeshift(
     private fun serve() {
         while (!closed) {
             val socket = runCatching { server.accept() }.getOrNull() ?: break
-            thread(name = "dna-ts-client", isDaemon = true) { runCatching { handle(socket) } ; runCatching { socket.close() } }
+            thread(name = "dna-ts-client", isDaemon = true, priority = NetworkPrefetch.SUPPLY_PRIORITY) { runCatching { handle(socket) } ; runCatching { socket.close() } }
         }
     }
 
@@ -348,13 +353,22 @@ class LiveTimeshift(
             while (!closed) {
                 // Zu weit zurück (überschrieben): beim Ältesten weiter.
                 if (position < oldest) position = align(oldest + TS_PACKET * 64)
-                var available = written - position
-                if (available <= 0) {
-                    synchronized(lock) {
-                        if (written - position <= 0 && !closed) lock.wait(1_000)
+                // Am Neuesten: kurz sammeln. Vom Anbieter kommen Stücke von oft nur 1 bis 8 KB, und jedes weckte bisher drei weitere Fäden
+                // (weitergeben, Netz-Puffer, zerlegen). Auf einem ausgelasteten Stick wartet jeder davon erst auf einen Prozessorkern:
+                // Es kam weniger durch, als der Sender braucht, und der Vorrat lief leer (Messung vom 31.12.).
+                if (written - position < HAND_OVER_BYTES) synchronized(lock) {
+                    if (written - position < HAND_OVER_BYTES && !closed) {
+                        wakeAt = minOf(wakeAt, position + HAND_OVER_BYTES)
+                        lock.wait(HAND_OVER_MS)
+                        // Der Anbieter schickt gerade nichts: bis zum nächsten Stück schlafen.
+                        if (written == position && !closed) {
+                            wakeAt = minOf(wakeAt, position + 1)
+                            lock.wait(1_000)
+                        }
                     }
-                    continue
                 }
+                var available = written - position
+                if (available <= 0) continue
                 val ring = capacity
                 val at = position % ring
                 available = minOf(available, ring - at, chunk.size.toLong())
@@ -407,6 +421,9 @@ class LiveTimeshift(
         /** So schnell beendet der Anbieter eine Verbindung, über die er den Sender gar nicht liefern will. */
         private const val SHORT_CONNECTION_MS = 3_000L
         private const val TS_PACKET = 188L
+        /** So viel gibt die Aufzeichnung am Stück an die Engine weiter, oder was nach dieser Zeit (ms) da ist. */
+        private const val HAND_OVER_BYTES = 32L * 1024
+        private const val HAND_OVER_MS = 20L
         /** Abstand zum Schreibkopf, damit die Engine nicht im gerade überschriebenen Bereich liest. */
         private const val KEEP_FREE = 8L * 1024 * 1024
         /** So oft nach dem freien Platz sehen, solange der Ring wächst, und so viel davon bleibt für den Rest der App. */

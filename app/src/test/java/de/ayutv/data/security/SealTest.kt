@@ -170,6 +170,38 @@ class SealTest {
         assertArrayEquals(plain, stream.open(sealed.inputStream()).readBytes())
     }
 
+    /** Weiterlaufen lassen, springen und abwechselnd an zwei Stellen arbeiten: immer dasselbe Ergebnis wie einzeln eingerichtet. */
+    @Test
+    fun continuingGivesTheSameBytesAsStartingAnew() {
+        val plain = Random(3).nextBytes(400_000)
+        val stream = StreamSeal()
+        fun anew(from: Int, size: Int) = plain.copyOfRange(from, from + size).also { part ->
+            // Ein neuer Faden hat noch nichts, was weiterlaufen könnte.
+            Thread { stream.apply(part, 0, size, from.toLong()) }.run { start(); join() }
+        }
+        val sizes = Random(4)
+        val sealed = ByteArray(plain.size)
+        var at = 0
+        var back = 0
+        while (at < plain.size) {
+            val n = minOf(sizes.nextInt(1, 9_000), plain.size - at)
+            val part = plain.copyOfRange(at, at + n)
+            stream.apply(part, 0, n, at.toLong())
+            assertArrayEquals("ab $at", anew(at, n), part)
+            part.copyInto(sealed, at)
+            at += n
+            // Derselbe Faden liest zwischendurch weiter vorn.
+            if (sizes.nextInt(3) == 0) {
+                val m = minOf(sizes.nextInt(1, 5_000), at - back)
+                val old = sealed.copyOfRange(back, back + m)
+                stream.apply(old, 0, m, back.toLong())
+                assertArrayEquals("zurück ab $back", plain.copyOfRange(back, back + m), old)
+                back += m
+            }
+        }
+        assertArrayEquals(plain, stream.open(sealed.inputStream()).readBytes())
+    }
+
     @Test
     fun recordingCanBeSoughtAndContinued() {
         val plain = Random(2).nextBytes(300_000)

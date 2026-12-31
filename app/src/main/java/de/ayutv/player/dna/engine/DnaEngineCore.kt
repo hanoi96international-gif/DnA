@@ -2892,7 +2892,12 @@ class DnaEngineCore(
                         // Auslassen auch, wenn der Decoder gemessen knapp Echtzeit schafft, die Halte dieser Minute aber
                         // aufgebraucht sind: Das Bild fällt dann immer wieder zurück, und ohne Halt blieben nur verworfene
                         // fertige Bilder – die sparen dem Decoder keine Arbeit, das Bild holt so nie auf.
-                        if (!startCatchUpHold(-earlyUs, if (speedMeasured && !hurryInput) decodeSpeed else 0.0) && h264 && !hurryInput &&
+                        if (h264 && !hurryInput && !hurryUseless && speedMeasured && lateWatch.relapsed(nowNs)) {
+                            // Gerade erst aufgeholt und wieder zurück: nicht noch einmal den Ton anhalten. Bis 0.80.5 kamen erst alle drei
+                            // Halte der Minute (Rundgang 31.12.: dreimal in drei Sekunden, dazwischen 10 Bilder je Sekunde).
+                            startHurry(nowNs, "$name: Bild fiel gleich nach dem Aufholen wieder ${-earlyUs / 1000} ms zurück " +
+                                "(Decoder ${(decodeSpeed * 100).toInt()} % Echtzeit) – lasse Bilder ohne Bezug aus")
+                        } else if (!startCatchUpHold(-earlyUs, if (speedMeasured && !hurryInput) decodeSpeed else 0.0) && h264 && !hurryInput &&
                             !hurryUseless && (slowDecoder || speedMeasured && !catchUpHoldsLeft())
                         ) {
                             startHurry(nowNs, if (slowDecoder) "$name schafft nur ${(decodeSpeed * 100).toInt()} % Echtzeit – lasse Bilder ohne Bezug aus"
@@ -2902,6 +2907,7 @@ class DnaEngineCore(
                     }
                 } else if (hurryInput && earlyUs > -CAUGHT_UP_US) {
                     hurryInput = false
+                    lateWatch.caughtUp(nowNs)
                 }
                 // Wie viele Bilder ohne Bezug wegfallen: was dem Decoder fehlt, plus Aufholen, mehr je weiter zurück.
                 if (hurryInput) pacer.update(if (speedMeasured) decodeSpeed else null, -earlyUs, CATCH_UP_US)
@@ -2910,7 +2916,7 @@ class DnaEngineCore(
                     if (caughtUp || SystemClock.elapsedRealtime() - catchUpHoldSinceMs > CATCH_UP_HOLD_MAX_US / 1000 + 1_000) {
                         endCatchUpHold(if (caughtUp) "eingeholt" else "Zeit abgelaufen")
                         // Nicht aufgeholt: nicht gleich der nächste Halt, erst wieder nach der vollen Frist.
-                        if (!caughtUp) lateWatch.restart(nowNs)
+                        if (caughtUp) lateWatch.caughtUp(nowNs) else lateWatch.restart(nowNs)
                     }
                 }
             }
@@ -2959,7 +2965,9 @@ class DnaEngineCore(
                 // zu verwerfen spart keine Decoder-Arbeit, es fehlt nur auf dem Bildschirm. Rundgang 22.11.: Decoder 73 %, nur
                 // 72 von 250 Bildern gezeigt (14 Bilder/s), 103 fertige verworfen. Den Rückstand bauen das Auslassen vor dem
                 // Dekodieren und – ab CATCH_UP_US – der Sprung zum Schlüsselbild ab.
-                firstFrameShown && earlyUs < -LATE_US && nowNs - lastRenderNs < MIN_FRAME_GAP_NS && !hurryInput -> {
+                // Und nicht, solange der Halt oder das Auslassen noch aussteht (siehe LateWatch.brief).
+                firstFrameShown && earlyUs < -LATE_US && !hurryInput &&
+                    nowNs - lastRenderNs < (if (lateWatch.brief(nowNs)) BRIEF_FRAME_GAP_NS else MIN_FRAME_GAP_NS) -> {
                     droppedFrames++
                     dropLate++
                     droppedLate++
@@ -3091,9 +3099,11 @@ class DnaEngineCore(
             // schneller, als er ist (Rundgang: 141 % gemessen bei tatsächlich 56 %). Danach kommen noch die, die er da schon hatte.
             if (hurryInput) holesUntilUs = fedUntilUs
             val holes = ptsUs <= holesUntilUs && holesUntilUs - ptsUs < JUMP_US
-            // Angehalten, Puffern oder Halt zum Aufholen: Die Zeit dazwischen ist keine Decoder-Zeit, sonst wirkt der Decoder nach jedem
-            // Puffern „langsam“.
-            val interrupted = paused || buffering || catchUpHold || hurryInput || holes
+            // Angehalten oder Puffern: Die Zeit dazwischen ist keine Decoder-Zeit, sonst wirkt der Decoder nach jedem Puffern „langsam“.
+            // Beim Halt zum Aufholen läuft das Bild dagegen weiter, so schnell der Decoder kann. Bis 0.80.5 begann die Messung auch
+            // danach von vorn: Bei einem Halt alle 1,3 s war das Fenster von 2 s nie voll, und es blieb bei der Messung vom Start
+            // (Rundgang 31.12.: „99 %“, geschafft wurden 84 %).
+            val interrupted = paused || buffering || hurryInput || holes
             if (!first) {
                 if (interrupted) speedMeter.interrupt()
                 return
@@ -4749,6 +4759,8 @@ class DnaEngineCore(
         private const val HURRY_RELAX_MS = 20_000L
         private const val HURRY_RELAX_MAX_MS = 160_000L
         private const val MIN_FRAME_GAP_NS = 100_000_000L
+        /** Kurz zurück: jedes Bild zeigen, höchstens eines je Bildwechsel des Fernsehers (kommen mehrere auf einmal, kein Zeitraffer). */
+        private const val BRIEF_FRAME_GAP_NS = 14_000_000L
         /** Auf dem Weg zum Schlüsselbild: Mindestabstand der noch gezeigten späten Bilder (siehe showLate). */
         private const val LATE_SHOW_GAP_NS = 50_000_000L
         /** Eigener Decoder kommt nicht nach: So oft wird trotzdem ein (spätes) Bild umgerechnet und gezeigt. */

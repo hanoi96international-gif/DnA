@@ -201,8 +201,13 @@ class SealedFiles(val seal: Seal) {
 class StreamSeal {
     private val key = SecretKeySpec(ByteArray(32).also { SecureRandom().nextBytes(it) }, "AES")
     private val nonce = ByteArray(8).also { SecureRandom().nextBytes(it) }
-    private val ciphers = object : ThreadLocal<Cipher>() {
-        override fun initialValue(): Cipher = Cipher.getInstance("AES/CTR/NoPadding")
+    /** [next]: Stelle im Strom, an der [cipher] ohne neues Einrichten weitermachen kann. */
+    private class Running(val cipher: Cipher) {
+        var next = NOWHERE
+    }
+
+    private val running = object : ThreadLocal<Running>() {
+        override fun initialValue() = Running(Cipher.getInstance("AES/CTR/NoPadding"))
     }
 
     /** Entschlüsselnd lesen, was ab dem Anfang mit [apply] verschlüsselt wurde. */
@@ -225,10 +230,25 @@ class StreamSeal {
         override fun close() = source.close()
     }
 
-    /** Ver- oder entschlüsselt [size] Byte ab [at] an Ort und Stelle; [offset] ist die Stelle des ersten Bytes im Strom. */
+    /**
+     * Ver- oder entschlüsselt [size] Byte ab [at] an Ort und Stelle; [offset] ist die Stelle des ersten Bytes im Strom.
+     *
+     * Geht es dort weiter, wo derselbe Faden aufhörte, läuft die Verschlüsselung einfach weiter. Bis 0.80.5 wurde sie für jedes Stück neu
+     * eingerichtet, und Android sucht dabei jedes Mal den passenden Baustein heraus und legt ihn neu an. Live kommen Stücke von
+     * höchstens 8 KB, jedes einmal beim Aufzeichnen und einmal beim Lesen: Das kostete den Stick mehr als das Verschlüsseln selbst.
+     */
     fun apply(data: ByteArray, at: Int, size: Int, offset: Long) {
         if (size <= 0) return
-        val cipher = ciphers.get()!!
+        val state = running.get()!!
+        if (offset != state.next) seek(state.cipher, offset)
+        // Erst wenn alles geklappt hat, darf es dort weitergehen.
+        state.next = NOWHERE
+        val done = state.cipher.update(data, at, size, data, at)
+        // Gibt ein Baustein nicht alles sofort heraus, holt der Abschluss den Rest, und das nächste Stück beginnt neu.
+        if (done < size) state.cipher.doFinal(data, at + done) else state.next = offset + size
+    }
+
+    private fun seek(cipher: Cipher, offset: Long) {
         val iv = ByteArray(16)
         nonce.copyInto(iv)
         val block = offset / 16
@@ -236,7 +256,10 @@ class StreamSeal {
         cipher.init(Cipher.ENCRYPT_MODE, key, IvParameterSpec(iv))
         val skip = (offset % 16).toInt()
         if (skip > 0) cipher.update(ByteArray(skip))
-        cipher.doFinal(data, at, size, data, at)
+    }
+
+    private companion object {
+        const val NOWHERE = -1L
     }
 }
 

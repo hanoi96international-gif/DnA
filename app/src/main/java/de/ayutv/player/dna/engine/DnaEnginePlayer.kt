@@ -233,6 +233,7 @@ class DnaEnginePlayer(
 
     init {
         DnaLog.sink = { tag, text -> de.ayutv.Log.i(tag, text) }
+        SupplyTrace.cpuMs = android.os.Process::getElapsedCpuTime
     }
 
     private var audioOnlyNoted = false

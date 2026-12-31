@@ -119,6 +119,52 @@ class LiveTimeshiftTest {
     }
 
     /**
+     * Der Anbieter schickt winzige Stücke: Sie kommen gesammelt beim Player an, nicht jedes einzeln (jedes weckte sonst drei Fäden, siehe
+     * LiveTimeshift.handle). Und ein einzelnes Stück bleibt nicht liegen, bis genug beisammen ist.
+     */
+    @Test
+    fun tinyPiecesArriveTogetherButNeverLate() {
+        val pieces = 1_000
+        val lastSentAt = java.util.concurrent.atomic.AtomicLong()
+        Provider { _, socket ->
+            socket.tcpNoDelay = true
+            socket.answer()
+            // Genug, um den Sender zu erkennen, dann alle ~1 ms ein kleines Stück, nach einer Pause noch ein letztes.
+            socket.section(600)
+            repeat(pieces) { socket.section(4); Thread.sleep(1) }
+            Thread.sleep(400)
+            lastSentAt.set(System.nanoTime())
+            socket.section(1)
+            Thread.sleep(5_000)
+        }.use { provider ->
+            val dir = Files.createTempDirectory("shift").toFile()
+            LiveTimeshift(provider.url, OkHttpClient(), null, dir, capacity = 16L * 1024 * 1024, maxBackMs = 60_000, clock = { System.nanoTime() / 1_000_000 }).use { shift ->
+                val address = java.net.URI(shift.urlAt(0))
+                Socket(InetAddress.getByName("127.0.0.1"), address.port).use { client ->
+                    client.soTimeout = 3_000
+                    client.getOutputStream().write("GET ${address.rawPath}?${address.rawQuery} HTTP/1.1\r\nHost: x\r\n\r\n".toByteArray())
+                    val input = client.getInputStream()
+                    val buffer = ByteArray(256 * 1024)
+                    var total = 0L
+                    var reads = 0
+                    val expected = (600 + pieces * 4) * 188L
+                    while (total < expected) {
+                        total += input.read(buffer)
+                        reads++
+                    }
+                    assertTrue("$reads Häppchen für $pieces Stücke", reads < pieces / 3)
+                    // Jetzt nur noch das letzte Stück.
+                    val n = input.read(buffer)
+                    val lateMs = (System.nanoTime() - lastSentAt.get()) / 1_000_000
+                    assertTrue("$n Byte", n in 1..188 + 400)
+                    assertTrue("kam erst nach $lateMs ms", lateMs in 0..300)
+                }
+            }
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
      * „Nur verschlüsselt“ sperrt den Sender. Bis 0.80.2 versuchte es die Aufzeichnung für immer weiter und sagte dem Player nichts davon: Dort stand
      * „lädt …“, dann „Stream hängt“, nie der Grund, und nach einem anderen Weg suchte auch niemand.
      */

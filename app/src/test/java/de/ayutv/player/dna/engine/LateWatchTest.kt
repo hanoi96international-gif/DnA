@@ -111,6 +111,30 @@ class LateWatchTest {
         assertTrue(w.update(-200_000, 103 * frameNs))
     }
 
+    /** Rundgang 31.12.: 212 Bilder fertig, 95 gezeigt. Bis zum Halt gehört jedes Bild auf den Schirm, danach nicht mehr. */
+    @Test
+    fun lateFramesAreShownUntilTheHoldIsDue() {
+        val w = watch()
+        assertFalse("pünktlich", w.brief(0))
+        for (i in 0..50) {
+            w.update(-150_000, i * frameNs)
+            assertTrue("Bild $i", w.brief(i * frameNs))
+        }
+        assertTrue(w.update(-150_000, 51 * frameNs))
+        assertFalse("Frist vorbei: nicht dauerhaft hinter dem Ton", w.brief(51 * frameNs))
+        w.update(-20_000, 52 * frameNs)
+        assertFalse(w.brief(52 * frameNs))
+    }
+
+    @Test
+    fun fallingBehindRightAfterCatchingUpIsARelapse() {
+        val w = watch()
+        assertFalse("noch nie aufgeholt", w.relapsed(0))
+        w.caughtUp(3_000_000_000L)
+        assertTrue(w.relapsed(4_300_000_000L))
+        assertFalse("nach langer ruhiger Zeit wieder ein Halt", w.relapsed(13_100_000_000L))
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun onTimeLimitMustNotExceedLateLimit() {
         LateWatch(lateUs = 60_000, onTimeUs = 120_000, sustainedNs = sustainedNs)

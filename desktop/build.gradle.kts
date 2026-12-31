@@ -148,6 +148,7 @@ sourceSets {
             "de/ayutv/player/dna/engine/SenderCheck.kt",
             "de/ayutv/player/dna/engine/VpnRefusal.kt",
             "de/ayutv/player/dna/engine/NetworkPrefetch.kt",
+            "de/ayutv/player/dna/engine/SupplyTrace.kt",
             "de/ayutv/player/dna/engine/NetRate.kt",
             "de/ayutv/player/dna/engine/DnaProbe.kt",
             "de/ayutv/player/dna/engine/DvbDecoder.kt",

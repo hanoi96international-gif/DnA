@@ -48,6 +48,7 @@ class NetworkPrefetch(
 
     private val thread = Thread({ pump() }, name).apply {
         isDaemon = true
+        priority = SUPPLY_PRIORITY
         start()
     }
 
@@ -160,8 +161,15 @@ class NetworkPrefetch(
         thread.interrupt()
     }
 
-    private companion object {
-        const val MIN_BYTES = 64 * 1024
-        const val START_BYTES = 1024 * 1024
+    companion object {
+        /**
+         * Vorrang der Fäden, die einen laufenden Sender vom Netz bis in den Vorrat bringen (Aufzeichnung, Weitergeben, Netz-Puffer, Zerlegen).
+         * Sie liefen gleichrangig mit allem, was die App nebenbei tut. Ein Film hat dafür eine halbe Minute Vorrat, ein Sender oft nur
+         * zwei Sekunden: Kam auf einem ausgelasteten Stick zu selten einer an die Reihe, stand das Bild. Auf Android ist das Stufe -8,
+         * unter der Bedienung (-10) und unter Bild und Ton (-16).
+         */
+        internal const val SUPPLY_PRIORITY = Thread.MAX_PRIORITY
+        private const val MIN_BYTES = 64 * 1024
+        private const val START_BYTES = 1024 * 1024
     }
 }

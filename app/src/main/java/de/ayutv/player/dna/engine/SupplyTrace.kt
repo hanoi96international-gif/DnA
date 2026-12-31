@@ -25,6 +25,8 @@ internal object SupplyTrace {
     private val parsed = AtomicLong()
     private val room = AtomicLong()
     @Volatile private var last: Mark? = null
+    /** Rechenzeit der ganzen App (ms); setzt der Player der Android-App, die Windows-App zählt sie nicht. */
+    @Volatile var cpuMs: () -> Long = { 0L }
 
     /** Aus der eigenen Aufzeichnung an den Player gegeben. */
     fun served(bytes: Int) {
@@ -42,7 +44,7 @@ internal object SupplyTrace {
     }
 
     private fun mark(loads: Map<Int, Load>?) =
-        Mark(System.nanoTime() / 1_000_000, NetRate.total(), served.get(), parsed.get(), room.get(), android.os.Process.getElapsedCpuTime(), loads)
+        Mark(System.nanoTime() / 1_000_000, NetRate.total(), served.get(), parsed.get(), room.get(), cpuMs(), loads)
 
     /** Neuer Sender: ab hier zählen. */
     fun begin() {
