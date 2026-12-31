@@ -178,14 +178,15 @@ class ChannelCheck(private val context: Context, private val container: AppConta
         fun late() = SystemClock.elapsedRealtime() - started > PROBE_TIMEOUT_MS
         // Eigene Aufrufliste, damit sich genau dieser Test kappen lässt: Er steht meist in einem blockierenden Lesen, und ohne
         // Kappen hielt er die einzige Verbindung beim Anbieter bis zu 30 Sekunden fest – auch wenn schon ein Sender startete.
-        val http = de.ayutv.data.net.ProviderTls.aside(container.http).newBuilder().dispatcher(okhttp3.Dispatcher()).build()
         val stopped = java.util.concurrent.atomic.AtomicBoolean(false)
+        val calls = de.ayutv.data.net.LoadCalls(stopped::get)
+        val http = de.ayutv.data.net.ProviderTls.aside(container.http).newBuilder().addInterceptor(calls).build()
         val guard = launch(Dispatchers.Default) {
             try {
                 while (!late() && !(stopWhenWatching && busy())) delay(200)
             } finally {
                 stopped.set(true)
-                http.dispatcher.cancelAll()
+                calls.cancelAll()
             }
         }
         val height = withContext(Dispatchers.IO) {

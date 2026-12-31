@@ -14,9 +14,12 @@ import de.ayutv.data.parse.XmltvParser
 import de.ayutv.data.parse.XtreamEpisode
 import de.ayutv.data.parse.XtreamParsing
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -55,7 +58,7 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
         val problems = ArrayList<String>()
         var loaded = false
         for (p in store.playlists.value.filter { it.enabled && de.ayutv.data.parse.SparseSync.due(it.lastSync, PLAYLIST_EVERY, now) }) {
-            runCatching { syncPlaylist(p.id); loaded = true }.onFailure { problems += "${p.name}: ${de.ayutv.data.net.NetError.tell(it)}" }
+            runCatching { if (syncPlaylist(p.id)) loaded = true }.onFailure { problems += "${p.name}: ${de.ayutv.data.net.NetError.tell(it)}" }
         }
         val guideDue = de.ayutv.data.parse.SparseSync.due(store.user.value.guideSyncedAt, GUIDE_EVERY, now) || store.guide.value.isEmpty()
         if (store.playlists.value.any { it.enabled } && (loaded || guideDue)) {
@@ -64,16 +67,17 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
         return problems
     }
 
-    suspend fun syncPlaylist(id: Long) = mutex.withLock {
-        val playlist = store.playlists.value.firstOrNull { it.id == id } ?: return@withLock
+    /** Eine Playlist laden. false = inzwischen gelöscht, es gibt nichts zu melden. */
+    suspend fun syncPlaylist(id: Long): Boolean = mutex.withLock {
+        val playlist = store.playlists.value.firstOrNull { it.id == id } ?: return@withLock false
         try {
             _status.value = "${playlist.name} wird geladen …"
-            val (content, epg) = withContext(Dispatchers.IO) {
+            val (content, epg) = whileItExists(id) { client ->
                 when (playlist.type) {
-                    PlaylistType.M3U -> importM3u(playlist)
-                    PlaylistType.XTREAM -> importXtream(playlist)
+                    PlaylistType.M3U -> importM3u(playlist, client)
+                    PlaylistType.XTREAM -> importXtream(playlist, client)
                 }
-            }
+            } ?: return@withLock false
             // Leere Antwort (Anmeldung kurz abgelehnt, Wartungsseite): die bisherige Liste behalten.
             val old = store.content.value[playlist.id] ?: Store.Content()
             if (playlist.type == PlaylistType.M3U) {
@@ -82,32 +86,51 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
                 SparseSync.requireNotLost(content.channels.size, old.channels.size, "Sender")
             }
             // Während des Ladens gelöscht: nicht wieder anlegen.
-            if (store.playlists.value.none { it.id == id }) return@withLock
+            if (store.playlists.value.none { it.id == id }) return@withLock false
             store.setContent(playlist.id, content)
             // Zeitzone des Servers (Xtream): die Archiv-Adressen rechnen in Serverzeit.
             val timezone = if (playlist.type == PlaylistType.XTREAM) {
-                runCatching { withContext(Dispatchers.IO) { account(playlist)?.timezone } }.getOrNull()
+                (whileItExists(id) { client -> runCatching { account(playlist, client)?.timezone }.getOrNull().orEmpty() } ?: return@withLock false).ifEmpty { null }
             } else null
             // Aktuellen Stand nehmen: Umbenannt, ausgeschaltet oder neues Passwort während des Ladens bleibt so.
-            val now = store.playlists.value.firstOrNull { it.id == id } ?: return@withLock
+            val now = store.playlists.value.firstOrNull { it.id == id } ?: return@withLock false
             store.savePlaylist(now.copy(lastSync = System.currentTimeMillis(), epgUrl = now.epgUrl ?: epg, timezone = timezone ?: now.timezone))
+            true
         } finally {
             _status.value = null
         }
     }
 
+    /**
+     * [load] ausführen, solange es die Playlist [id] gibt. Wird sie dabei gelöscht, verschwindet die Meldung sofort, ihre Abrufe enden, neue
+     * gibt es nicht, und das Ergebnis ist null – wie auf dem Fire TV. Bis 0.80.5 lud Windows sie zu Ende, und alles andere wartete so lange.
+     */
+    private suspend fun <T : Any> whileItExists(id: Long, load: (OkHttpClient) -> T): T? = coroutineScope {
+        fun exists(all: List<Playlist>) = all.any { it.id == id }
+        val calls = de.ayutv.data.net.LoadCalls { !exists(store.playlists.value) }
+        val client = http.newBuilder().addInterceptor(calls).build()
+        val watch = launch(Dispatchers.Default) {
+            store.playlists.first { !exists(it) }
+            _status.value = null
+            calls.cancelAll()
+        }
+        val loaded = withContext(Dispatchers.IO) { runCatching { load(client) } }
+        watch.cancel()
+        if (exists(store.playlists.value)) loaded.getOrThrow() else null
+    }
+
     /** Konto beim Anbieter (Xtream). Nennt er seinen HTTPS-Port, merkt sich die App ihn – bis 0.75.3 tat das nur die Fire-TV-App. */
-    fun account(playlist: Playlist): de.ayutv.data.parse.XtreamAccount? {
+    fun account(playlist: Playlist, client: OkHttpClient = http): de.ayutv.data.parse.XtreamAccount? {
         if (playlist.type != PlaylistType.XTREAM) return null
-        val api = Xtream(playlist)
+        val api = Xtream(playlist, client)
         return api.get(api.info(), XtreamParsing::account)?.also { de.ayutv.data.net.ProviderTls.hint(api.base, it.httpsPort) }
     }
 
-    private fun importM3u(playlist: Playlist): Pair<Store.Content, String?> {
+    private fun importM3u(playlist: Playlist, client: OkHttpClient): Pair<Store.Content, String?> {
         val channels = ArrayList<Channel>()
         val movies = ArrayList<Movie>()
         var position = 0
-        val header = reading(playlist.url) { input ->
+        val header = reading(playlist.url, client) { input ->
             M3uParser.parse(input.bufferedReader()) { entry ->
                 position++
                 if (entry.isVod) {
@@ -146,8 +169,8 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
         }
     }
 
-    private fun importXtream(playlist: Playlist): Pair<Store.Content, String?> {
-        val api = Xtream(playlist)
+    private fun importXtream(playlist: Playlist, client: OkHttpClient): Pair<Store.Content, String?> {
+        val api = Xtream(playlist, client)
         val liveGroups = api.get(api.action("get_live_categories"), XtreamParsing::categories)
         // Filme oder Serien nicht (ganz) geladen: die bisherigen behalten. Früher waren sie nach einem Aussetzer beim Anbieter weg.
         val old = store.content.value[playlist.id] ?: Store.Content()
@@ -376,10 +399,10 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
         return links
     }
 
-    private inline fun <T> reading(url: String, block: (InputStream) -> T): T = withinMemory { open(url).use { block(it.unpacked()) } }
+    private inline fun <T> reading(url: String, client: OkHttpClient = http, block: (InputStream) -> T): T = withinMemory { open(url, client).use { block(it.unpacked()) } }
 
-    private fun open(url: String): InputStream {
-        val response = http.newCall(Request.Builder().url(url).header("User-Agent", userAgent).build()).execute()
+    private fun open(url: String, client: OkHttpClient): InputStream {
+        val response = client.newCall(Request.Builder().url(url).header("User-Agent", userAgent).build()).execute()
         if (!response.isSuccessful) {
             response.close()
             throw IOException("Server antwortet mit HTTP ${response.code}" +
@@ -389,7 +412,7 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
     }
 
     /** Xtream-Zugang: Adressen wie in der Fire-TV-App. */
-    inner class Xtream(playlist: Playlist) {
+    inner class Xtream(playlist: Playlist, private val client: OkHttpClient = http) {
         val base = playlist.url.trim().trimEnd('/').let { if ("://" in it) it else "http://$it" }
             .removeSuffix("/player_api.php").removeSuffix("/get.php")
         private val user = playlist.username.orEmpty()
@@ -412,7 +435,7 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
         fun episode(id: String, extension: String) = "$base/series/${enc(user)}/${enc(pass)}/$id.$extension"
         fun guide() = "$base/xmltv.php?username=${enc(user)}&password=${enc(pass)}"
 
-        fun <T> get(url: String, read: (InputStream) -> T): T = reading(url, read)
+        fun <T> get(url: String, read: (InputStream) -> T): T = reading(url, client, read)
 
         private fun enc(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
     }

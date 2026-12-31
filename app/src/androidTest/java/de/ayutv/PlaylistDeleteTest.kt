@@ -36,6 +36,16 @@ class PlaylistDeleteTest {
     private val server = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))
     private val base = "http://127.0.0.1:${server.localPort}"
 
+    /** Was der Anbieter gefragt wurde. */
+    private val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+    /** Xtream-Zugang: ein Sender, je eine Gruppe; die Liste der Filme und die Kontodaten bleiben hängen (null). */
+    private fun account(asked: String): String? = when {
+        "_categories" in asked -> """[{"category_id":"1","category_name":"G"}]"""
+        "get_live_streams" in asked -> """[{"num":1,"name":"Eins","stream_id":1,"category_id":"1"}]"""
+        else -> null
+    }
+
     /** „/haengt“ schickt nur den Anfang der Liste und hält die Verbindung offen, wie ein überlasteter Anbieter. */
     private fun serve() = thread(isDaemon = true) {
         while (!server.isClosed) runCatching {
@@ -46,8 +56,9 @@ class PlaylistDeleteTest {
                         val request = it.getInputStream().bufferedReader()
                         val asked = request.readLine().orEmpty()
                         while (!request.readLine().isNullOrEmpty()) Unit
-                        val hangs = "haengt" in asked
-                        val body = (1..CHANNELS).joinToString("", "#EXTM3U\n") { n -> "#EXTINF:-1 group-title=\"G ${n % 9}\",Kanal $n\n$base/$n.ts\n" }.toByteArray()
+                        this@PlaylistDeleteTest.asked += asked
+                        val hangs = "haengt" in asked || "player_api" in asked && account(asked) == null
+                        val body = if ("player_api" in asked) account(asked).orEmpty().ifEmpty { "[" + " ".repeat(1_000) }.toByteArray() else (1..CHANNELS).joinToString("", "#EXTM3U\n") { n -> "#EXTINF:-1 group-title=\"G ${n % 9}\",Kanal $n\n$base/$n.ts\n" }.toByteArray()
                         it.getOutputStream().run {
                             write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
                             write(body, 0, if (hangs) body.size / 2 else body.size)
@@ -106,6 +117,50 @@ class PlaylistDeleteTest {
         playlists.sync(again)
         assertEquals(listOf("liste"), shown())
         assertEquals(CHANNELS, db.channels().countFor(again))
+    }
+
+    /**
+     * Auch die Meldung „… wird geladen“ gilt nicht mehr, sobald sie gelöscht ist – nicht erst, wenn der laufende Schritt des Ladens zu Ende ist. Hier
+     * wartet er auf die Datenbank, in der gerade anderes schreibt.
+     */
+    @Test
+    fun theLoadingMessageGoesWithIt() = runBlocking {
+        val old = add("liste")
+        val started = CompletableDeferred<Unit>()
+        val busy = launch(Dispatchers.IO) { db.runInTransaction { started.complete(Unit); Thread.sleep(BUSY) } }
+        started.await()
+        val loading = launch(Dispatchers.Default) { playlists.sync(old) }
+        until("Laden hat begonnen", BUSY / 2) { playlists.state.value is de.ayutv.data.repo.SyncState.Running }
+        delay(500)
+        val deleting = launch(Dispatchers.Default) { playlists.delete(old) }
+        until("Meldung weg", BUSY / 4) { playlists.state.value is de.ayutv.data.repo.SyncState.Idle }
+        assertTrue("Die Datenbank war schon wieder frei", busy.isActive)
+        // Und sie kommt nicht wieder, wenn das Laden weiterkommt und erst dann merkt, dass es aufhören soll.
+        while (deleting.isActive || loading.isActive) {
+            assertEquals(de.ayutv.data.repo.SyncState.Idle, playlists.state.value)
+            delay(5)
+        }
+        busy.join()
+        assertEquals("Reste der gelöschten Playlist", 0, db.channels().countFor(old))
+    }
+
+    /** Ein Zugang (Xtream) lädt gerade seine Filme: Löschen beendet das gleich, und der Anbieter bekommt danach keine Anfrage mehr. */
+    @Test
+    fun deletingAnAccountStopsAllItsRequests() = runBlocking {
+        val id = playlists.add(PlaylistEntity(name = "Konto", type = PlaylistType.XTREAM, url = base, username = "a", password = "b", epgUrl = null))
+        val loading = launch(Dispatchers.Default) { playlists.sync(id) }
+        until("Filme werden geladen", 20_000) { asked.any { "get_vod_streams" in it } }
+        delay(500)
+        val before = asked.size
+        val began = SystemClock.elapsedRealtime()
+        playlists.delete(id)
+        loading.join()
+        val took = SystemClock.elapsedRealtime() - began
+        Log.i("AyuLoeschen", "Zugang gelöscht nach $took ms")
+        assertTrue("Gelöscht erst nach $took ms", took < 5_000)
+        assertEquals("Anfragen nach dem Löschen", emptyList<String>(), asked.drop(before))
+        assertEquals("Reste der gelöschten Playlist", 0, db.channels().countFor(id))
+        assertEquals(de.ayutv.data.repo.SyncState.Idle, playlists.state.value)
     }
 
     /** Sie lädt gerade, der Anbieter antwortet nicht mehr: Löschen bricht das ab, und die nächste Playlist lädt trotzdem. */

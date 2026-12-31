@@ -87,12 +87,12 @@ class PlaylistRepository(
     private var importHttp: OkHttpClient = http
 
     /** Eigene Liste der laufenden Abrufe: [cancelImport] kappte sonst auch Senderlogos, Untertitel und was die App gerade noch lädt. */
-    private val importCalls = okhttp3.Dispatcher()
+    private val importCalls = de.ayutv.data.net.LoadCalls { importJob?.isActive == false }
 
     private suspend fun prepareImportClient() {
         val userAgent = settings.current().userAgent
         importHttp = http.newBuilder()
-            .dispatcher(importCalls)
+            .addInterceptor(importCalls)
             .readTimeout(120, TimeUnit.SECONDS)
             // Obergrenze je Datei: Ein Server, der nur tröpfelt, hält den Import sonst ewig fest.
             .callTimeout(20, TimeUnit.MINUTES)
@@ -121,6 +121,19 @@ class PlaylistRepository(
 
     /** Gelöschte Playlists: Sie stehen vom Tastendruck an nirgends mehr, auch wenn die Datenbank noch wartet (Nummern kommen nie wieder). */
     private val gone = MutableStateFlow<Set<Long>>(emptySet())
+    /** Zu welcher Playlist die letzte Meldung gehört. */
+    @Volatile private var told: Long? = null
+
+    /**
+     * Meldung zu einer Playlist, nur solange es sie gibt. Bis 0.80.5 stand nach dem Löschen oben noch „… wird geladen“, bis der laufende Schritt
+     * des Ladens zu Ende war – auf einem Stick mit großer Playlist 2 bis 3 s, als wäre nichts passiert (Messung vom 31.12.).
+     */
+    private fun tell(playlistId: Long, state: SyncState) {
+        told = playlistId
+        if (playlistId !in gone.value) _state.value = state
+        // Noch einmal: Vielleicht wurde sie eben erst gelöscht.
+        if (playlistId in gone.value) _state.value = SyncState.Idle
+    }
 
     val playlists: Flow<List<PlaylistEntity>> = combine(db.playlists().observeAll(), gone) { all, gone -> all.filter { it.id !in gone } }
 
@@ -188,6 +201,8 @@ class PlaylistRepository(
      */
     suspend fun delete(id: Long) = toTheEnd {
         gone.update { it + id }
+        // Auch eine Fehlermeldung zu ihr: Sie gilt einer Playlist, die es nicht mehr gibt.
+        if (told == id) _state.value = SyncState.Idle
         try {
             stopImport(id)
             withContext(Dispatchers.IO) {
@@ -384,7 +399,7 @@ class PlaylistRepository(
             channelsRewritten = false
             firstChannels = playlist.lastSync == 0L
             prepareImportClient()
-            _state.value = SyncState.Running("${playlist.name}: Sender werden geladen …")
+            tell(playlist.id, SyncState.Running("${playlist.name}: Sender werden geladen …"))
             try {
                 importing(playlistId) {
                     val updated = withContext(importDispatcher) {
@@ -407,8 +422,7 @@ class PlaylistRepository(
             } catch (e: Exception) {
                 Log.w(TAG, "Sync fehlgeschlagen", e)
                 // Abgebrochen, weil die Playlist gelöscht wurde: keine Fehlermeldung.
-                _state.value = if (db.playlists().byId(playlistId) == null) SyncState.Idle
-                else SyncState.Failed("${playlist.name}: ${de.ayutv.data.net.NetError.tell(e)}")
+                tell(playlistId, SyncState.Failed("${playlist.name}: ${de.ayutv.data.net.NetError.tell(e)}"))
                 false
             } finally {
                 firstChannels = false
@@ -516,7 +530,7 @@ class PlaylistRepository(
                                 catchupSource = entry.catchupSource,
                             ))
                         )
-                        if (position % 5000 == 0) _state.value = SyncState.Running("${playlist.name}: $position Einträge …")
+                        if (position % 5000 == 0) tell(playlist.id, SyncState.Running("${playlist.name}: $position Einträge …"))
                     }
                     detectedEpg = header.epgUrls.joinToString(",").ifEmpty { null }
                 }
@@ -700,7 +714,7 @@ class PlaylistRepository(
         list.write { rows ->
             list.shelf.put(rows)
             written += rows.size
-            if (written % 5000 == 0) _state.value = SyncState.Running("${playlist.name}: ${list.what}, $written von ${list.plan.writes} …")
+            if (written % 5000 == 0) tell(playlist.id, SyncState.Running("${playlist.name}: ${list.what}, $written von ${list.plan.writes} …"))
         }
         list.remove()
         true
@@ -740,7 +754,7 @@ class PlaylistRepository(
         fun categories(map: Map<String, String>) = map.entries.sortedBy { it.key }.joinToString("\u0001") { "${it.key}=${it.value}" }
         val vodExtra = categories(vodCategories) + "\u0002" + client.vodUrl("0", "mp4")
         val seriesExtra = categories(seriesCategories)
-        _state.value = SyncState.Running("${playlist.name}: Filme werden geladen …")
+        tell(playlist.id, SyncState.Running("${playlist.name}: Filme werden geladen …"))
         val vodFile = if (loadedVodCategories == null) null else runCatching {
             fetch(client.apiUrl("get_vod_streams"), "xtream-${playlist.id}-vod.json", "${playlist.name}: Filme werden geladen", attempts = 2, limitMinutes = LIBRARY_LIMIT_MIN)
         }.onFailure { Log.w(TAG, "Filme konnten nicht geladen werden", it) }.getOrNull()
@@ -769,7 +783,7 @@ class PlaylistRepository(
             if (takeOver(playlist, films, vodBefore)) memory["vod"] = vodDigest?.let { SparseSync.stored(it, db.vod().countFor(playlist.id)) } else complete = false
         } finally { discard(vodFile) }
 
-        _state.value = SyncState.Running("${playlist.name}: Serien werden geladen …")
+        tell(playlist.id, SyncState.Running("${playlist.name}: Serien werden geladen …"))
         val seriesFile = if (loadedSeriesCategories == null) null else runCatching {
             fetch(client.apiUrl("get_series"), "xtream-${playlist.id}-series.json", "${playlist.name}: Serien werden geladen", attempts = 2, limitMinutes = LIBRARY_LIMIT_MIN)
         }.onFailure { Log.w(TAG, "Serien konnten nicht geladen werden", it) }.getOrNull()
@@ -866,7 +880,7 @@ class PlaylistRepository(
                 return
             }
             prepareImportClient()
-            _state.value = SyncState.Running("${playlist.name}: TV-Guide wird geladen …")
+            tell(playlist.id, SyncState.Running("${playlist.name}: TV-Guide wird geladen …"))
             try {
                 importing(playlistId) {
                     val visible = db.channels().visibleIds(playlist.id).toHashSet()
@@ -889,8 +903,7 @@ class PlaylistRepository(
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "EPG fehlgeschlagen", e)
-                _state.value = if (db.playlists().byId(playlistId) == null) SyncState.Idle
-                else SyncState.Failed("TV-Guide: ${de.ayutv.data.net.NetError.tell(e)}")
+                tell(playlistId, SyncState.Failed("TV-Guide: ${de.ayutv.data.net.NetError.tell(e)}"))
             }
         }
     }
@@ -1529,7 +1542,7 @@ class PlaylistRepository(
                     step()
                     count += batch.size
                     db.programmes().insertAll(batch.drain())
-                    if (count % 10_000 < BATCH) _state.value = SyncState.Running("${playlist.name}: TV-Guide, $count Sendungen …")
+                    if (count % 10_000 < BATCH) tell(playlist.id, SyncState.Running("${playlist.name}: TV-Guide, $count Sendungen …"))
                 }
             }
         }
@@ -1607,7 +1620,7 @@ class PlaylistRepository(
                             // Fortschritt zeigen: Große Listen brauchen Minuten, so sieht man, dass es weitergeht.
                             if (progress != null && total - shown >= 1_000_000) {
                                 shown = total
-                                _state.value = SyncState.Running("$progress … ${"%.1f".format(java.util.Locale.GERMANY, total / 1e6)} MB")
+                                importing?.let { tell(it, SyncState.Running("$progress … ${"%.1f".format(java.util.Locale.GERMANY, total / 1e6)} MB")) }
                             }
                         }
                     }
@@ -1620,7 +1633,8 @@ class PlaylistRepository(
                 val hopeless = e is AnswerLimit.TooLarge || e is NoRoom
                 if (hopeless) target.delete()
                 if (hopeless || attempt == attempts - 1 || !insist && e is Refused && e.code in 400..499) throw e
-                Thread.sleep(wait)
+                // Kurz schlafen, nicht am Stück: Ein Abbruch soll gleich gelten.
+                repeat((wait / 100).toInt()) { Thread.sleep(100); stopIfCancelled() }
                 wait *= 3
             }
         }

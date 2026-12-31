@@ -164,6 +164,50 @@ class LiveTimeshiftTest {
         }
     }
 
+    /** Liest ab [url], bis [enough] Bytes da sind oder eine halbe Sekunde nichts mehr kommt. */
+    private fun read(url: String, enough: Int): ByteArray {
+        val address = java.net.URI(url)
+        Socket(InetAddress.getByName("127.0.0.1"), address.port).use { client ->
+            client.soTimeout = 500
+            client.getOutputStream().write("GET ${address.rawPath} HTTP/1.1\r\nHost: x\r\n\r\n".toByteArray())
+            val input = client.getInputStream()
+            val got = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            while (got.size() < enough) {
+                val n = try { input.read(buffer) } catch (e: java.net.SocketTimeoutException) { break }
+                if (n < 0) break
+                got.write(buffer, 0, n)
+            }
+            return got.toByteArray().let { all -> all.copyOfRange(String(all, Charsets.ISO_8859_1).indexOf("\r\n\r\n") + 4, all.size) }
+        }
+    }
+
+    /**
+     * Der Anbieter schickt zu Beginn einige Sekunden auf einmal, und das Gerät öffnet die Aufzeichnung erst danach: Der Player bekommt trotzdem
+     * alles davon. Der nächste Abruf ohne Stelle („Zu Live“) beginnt wie bisher kurz vor dem Neuesten.
+     */
+    @Test
+    fun theStartOfTheChannelIsNotThrownAway() {
+        val packets = 12_000
+        Provider { _, socket ->
+            socket.answer()
+            repeat(packets / 500) { socket.section(500) }
+            Thread.sleep(20_000)
+        }.use { provider ->
+            val dir = Files.createTempDirectory("shift").toFile()
+            LiveTimeshift(provider.url, OkHttpClient(), null, dir, capacity = 64L * 1024 * 1024, maxBackMs = 60_000, clock = { System.nanoTime() / 1_000_000 }).use { shift ->
+                val end = System.nanoTime() + 5_000_000_000L
+                while (shift.liveOffset() < packets * 188L - 512 * 1024 - 188 && System.nanoTime() < end) Thread.sleep(20)
+                val first = read(shift.liveUrl, packets * 188)
+                assertEquals(packets * 188, first.size)
+                assertTrue("beginnt nicht am Anfang", first.copyOf(500 * 188).contentEquals(stream.copyOf(500 * 188)))
+                val live = read(shift.liveUrl, packets * 188)
+                assertTrue("Zu Live: ${live.size} Bytes", live.size in 400 * 1024..600 * 1024)
+            }
+            dir.deleteRecursively()
+        }
+    }
+
     /**
      * „Nur verschlüsselt“ sperrt den Sender. Bis 0.80.2 versuchte es die Aufzeichnung für immer weiter und sagte dem Player nichts davon: Dort stand
      * „lädt …“, dann „Stream hängt“, nie der Grund, und nach einem anderen Weg suchte auch niemand.

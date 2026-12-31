@@ -106,6 +106,14 @@ class LiveTimeshift(
     /** Neueste Stelle (Live), auf ein TS-Paket ausgerichtet. */
     fun liveOffset(): Long = align((written - LIVE_LEAD_BYTES).coerceAtLeast(oldest))
 
+    /**
+     * Wo ein Abruf ohne Stelle beginnt. Der erste (der Sender geht gerade auf) bekommt alles, was schon da ist: Anbieter schicken zu Beginn
+     * einige Sekunden auf einmal, und das ist der ganze Vorrat für den ersten Abriss der Leitung. Bis 0.80.5 begann auch er kurz vor dem
+     * Neuesten. Auf einem langsamen Gerät lag der Startschub dann schon in der Aufzeichnung und wurde übersprungen – 1,7 MB in einer Messung
+     * vom 31.12., danach lief der Vorrat beim ersten Abriss leer.
+     */
+    private fun startOffset(): Long = if (readUpTo == 0L) offsetAt(clock() - FIRST_BACK_MS).first else liveOffset()
+
     /** Wie weit sich zurückspulen lässt (ms). */
     val rewindableMs: Long
         get() = synchronized(lock) {
@@ -358,7 +366,7 @@ class LiveTimeshift(
         out.flush()
         if (requestLine.startsWith("HEAD")) return
         RandomAccessFile(file, "r").use { reader ->
-            var position = align(from ?: liveOffset())
+            var position = align(from ?: startOffset())
             val chunk = ByteArray(64 * 1024)
             while (!closed) {
                 // Zu weit zurück (überschrieben): beim Ältesten weiter.
@@ -441,6 +449,8 @@ class LiveTimeshift(
         private const val MIN_RING = 32L * 1024 * 1024
         /** Beim Sprung zu Live etwas vor dem Neuesten beginnen (die Engine braucht ein Schlüsselbild). */
         private const val LIVE_LEAD_BYTES = 512L * 1024
+        /** Öffnet der Player die Aufzeichnung erst spät: höchstens so weit zurück beginnen, sonst liefe der Sender weit hinter Live. */
+        private const val FIRST_BACK_MS = 5_000L
 
         /** Speicher für den Zeitversatz: höchstens gut die Hälfte des freien Platzes, 200 MB bis 4 GB. */
         fun capacityFor(dir: File): Long {

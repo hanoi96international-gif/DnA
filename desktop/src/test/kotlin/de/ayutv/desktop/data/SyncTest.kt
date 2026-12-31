@@ -3,7 +3,12 @@ package de.ayutv.desktop.data
 import de.ayutv.data.parse.Hid
 
 import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -284,6 +289,64 @@ class SyncTest {
             assertEquals(emptyList<Playlist>(), store.playlists.value)
             assertEquals(null, store.content.value[1])
         } finally {
+            server.stop(0)
+        }
+    }
+
+    /**
+     * Gelöscht, während sie lädt: Das Laden endet gleich, die Meldung ist weg, der Anbieter bekommt keine Anfrage mehr, und die nächste Playlist lädt.
+     * Bis 0.80.5 lud Windows sie zu Ende, so lange der Anbieter eben brauchte.
+     */
+    @Test
+    fun deletingWhileLoadingStopsAtOnce() = runBlocking {
+        val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val free = java.util.concurrent.CountDownLatch(1)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = java.util.concurrent.Executors.newCachedThreadPool { Thread(it).apply { isDaemon = true } }
+        server.createContext("/player_api.php") { exchange ->
+            val query = exchange.requestURI.query
+            asked += query.substringAfter("action=", "konto")
+            val body = when {
+                "_categories" in query -> """[{"category_id":"1","category_name":"G"}]"""
+                "get_live_streams" in query -> """[{"num":1,"name":"Eins","stream_id":1,"category_id":"1"}]"""
+                else -> null
+            }
+            exchange.sendResponseHeaders(200, 0)
+            // Die Filme und alles danach: Der Anbieter schickt nur den Anfang.
+            exchange.responseBody.use { out ->
+                out.write((body ?: "[").toByteArray())
+                out.flush()
+                if (body == null) free.await(60, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        }
+        server.createContext("/liste.m3u") { exchange ->
+            val body = "#EXTM3U\n#EXTINF:-1,Eins\nhttp://h/1.ts\n".toByteArray()
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val store = Store(Files.createTempDirectory("dna").toFile())
+            store.savePlaylist(Playlist(1, "Konto", PlaylistType.XTREAM, base, username = "a", password = "b"))
+            store.savePlaylist(Playlist(2, "Liste", PlaylistType.M3U, "$base/liste.m3u"))
+            val sync = Sync(store, okhttp3.OkHttpClient())
+            val loading = async(Dispatchers.Default) { sync.syncPlaylist(1) }
+            withTimeout(10_000) { while ("get_vod_streams" !in asked) delay(20) }
+            delay(300)
+            assertEquals("Konto wird geladen …", sync.status.value)
+            val before = asked.size
+            store.deletePlaylist(1)
+            withTimeout(3_000) {
+                sync.status.first { it == null }
+                assertEquals(false, loading.await())
+                assertTrue(sync.syncPlaylist(2))
+            }
+            assertEquals(emptyList<String>(), asked.drop(before))
+            assertEquals(null, store.content.value[1])
+            assertEquals(1, store.content.value[2]?.channels?.size)
+        } finally {
+            free.countDown()
             server.stop(0)
         }
     }

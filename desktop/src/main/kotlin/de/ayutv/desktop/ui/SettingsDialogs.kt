@@ -140,8 +140,8 @@ internal fun PlaylistDialog(app: AppState, original: Playlist, onDismiss: () -> 
             if (same != null) app.toast("„${same.name}“ gibt es schon – aktualisiert, eigene Gruppen bleiben")
             onDismiss()
             app.scope.launch {
-                runCatching { app.sync.syncPlaylist(saved.id); app.sync.syncGuide() }
-                    .onSuccess { app.toast("${saved.name} geladen") }
+                runCatching { app.sync.syncPlaylist(saved.id).also { if (it) app.sync.syncGuide() } }
+                    .onSuccess { if (it) app.toast("${saved.name} geladen") }
                     .onFailure { app.toast("${saved.name}: ${de.ayutv.data.net.NetError.tell(it)}") }
             }
         }

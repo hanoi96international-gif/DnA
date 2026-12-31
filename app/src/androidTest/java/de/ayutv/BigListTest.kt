@@ -196,6 +196,9 @@ class BigListTest {
             press(KeyEvent.KEYCODE_DPAD_LEFT) { "Löschen" in inst.focusedText() }
             press(KeyEvent.KEYCODE_DPAD_CENTER) { "Wirklich" in inst.focusedText() }
             say("Playlist lädt noch: ${loading.isActive}")
+            // Bis 0.80.5 stand ihr Name oben noch, bis das Laden zu Ende war („Große Liste: … wird geladen“).
+            val pressed = SystemClock.elapsedRealtime()
+            loading.invokeOnCompletion { say("Laden zu Ende ${SystemClock.elapsedRealtime() - pressed} ms nach dem Löschen") }
             val gone = opened("Playlist löschen, bis sie weg ist") { !onScreen(LIST) && onScreen(OTHER) }
             within(3_000, "Playlist löschen", gone)
             val rest = time { while (db.channels().countFor(playlist) + db.vod().countFor(playlist) + db.programmes().countFor(playlist) > 0) delay(100) }

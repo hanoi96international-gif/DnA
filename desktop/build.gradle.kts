@@ -87,6 +87,7 @@ sourceSets {
             "de/ayutv/data/sport/LeagueTable.kt",
             "de/ayutv/data/net/VpnGuard.kt",
             "de/ayutv/data/net/AnswerLimit.kt",
+            "de/ayutv/data/net/LoadCalls.kt",
             "de/ayutv/data/net/StrongTls.kt",
             "de/ayutv/data/parental/PinLock.kt",
             "de/ayutv/data/net/OnlyEncrypted.kt",
