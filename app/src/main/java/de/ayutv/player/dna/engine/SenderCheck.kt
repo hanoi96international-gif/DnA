@@ -276,6 +276,15 @@ object SenderCheck {
         val wait = WAIT_MS[minOf(times, WAIT_MS.size) - 1]
         DnaLog.i(TAG, "Anbieter: Ersatzfilm statt des Senders ($times. Mal)")
         if (times < 2) return wait
+        val was = awaitFree(source, http, userAgent, pause, alive)
+        return if (was == true || !alive()) 0 else wait
+    }
+
+    /**
+     * Fragt den Anbieter, ob der Zugang in [source] noch belegt ist, und wartet, bis er frei wird (höchstens [BUSY_MS]). true = er war belegt, jetzt gleich
+     * neu verbinden, false = er ist frei, null = der Anbieter sagt es nicht. Auch nach einer Ablehnung (HTTP 403, 460, 509 …).
+     */
+    fun awaitFree(source: String, http: OkHttpClient, userAgent: String?, pause: (Long) -> Unit = Thread::sleep, alive: () -> Boolean = { true }): Boolean? {
         val until = clock() + BUSY_MS
         var was = false
         while (alive()) {
@@ -285,15 +294,15 @@ object SenderCheck {
                 if (busy == true && !state.busy) state.busySince = clock()
                 state.busy = busy == true
                 state.free = busy == false
-                state.lastAt = clock()
+                if (busy == true || state.times > 0) state.lastAt = clock()
             }
-            if (busy != true) return if (was) 0 else wait
+            if (busy != true) return if (was) true else busy
             if (!was) DnaLog.i(TAG, "Anbieter: Der Zugang ist noch belegt, warte, bis er frei ist")
             was = true
             if (clock() >= until) break
             pause(BUSY_ASK_MS)
         }
-        return 0
+        return was
     }
 
     /** Führt [fetch] aus, und solange statt des Senders [source] ein Ersatzfilm kommt, noch einmal (bis zu [ATTEMPTS] mal). Für Messungen und Tests. */
@@ -309,8 +318,9 @@ object SenderCheck {
         }
     }
 
-    /** Wird [source] gerade neu geholt, weil statt seiner Ersatzfilme kamen? Dann hängt nichts, und niemand muss von vorn anfangen. */
-    fun waiting(source: String?): Boolean = source != null && synchronized(lock) { states[source]?.let { it.times > 0 && clock() - it.lastAt < EPISODE_MS } == true }
+    /** Wird [source] gerade neu geholt, weil statt seiner Ersatzfilme kamen oder der Zugang belegt ist? Dann hängt nichts, und niemand muss von vorn anfangen. */
+    fun waiting(source: String?): Boolean =
+        source != null && synchronized(lock) { states[source]?.let { (it.times > 0 || it.busy) && clock() - it.lastAt < EPISODE_MS } == true }
 
     /** So lange (ms) belegt laut Anbieter schon jemand anders den Zugang, 0 = niemand. */
     fun busyMs(source: String?): Long = if (source == null) 0 else synchronized(lock) {

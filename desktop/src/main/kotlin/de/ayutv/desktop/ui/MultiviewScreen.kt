@@ -38,6 +38,8 @@ import de.ayutv.desktop.player.VideoPlayer
 class MultiTile {
     var channel by mutableStateOf<Channel?>(null)
     var player by mutableStateOf<VideoPlayer?>(null)
+    /** Passt auf, dass der Sender dieses Felds läuft. */
+    var watch: kotlinx.coroutines.Job? = null
 }
 
 /**

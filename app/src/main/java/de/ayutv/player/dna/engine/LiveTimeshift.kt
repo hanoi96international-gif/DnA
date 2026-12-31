@@ -27,7 +27,7 @@ class LiveTimeshift(
     /** Adresse des Senders beim Anbieter. */
     private val source: String,
     /** Abruf beim Anbieter (Proxy der App). */
-    upstream: OkHttpClient,
+    private val upstream: OkHttpClient,
     private val userAgent: String?,
     dir: File,
     /** Größe des Ringspeichers (wird kleiner, wenn der Speicher des Geräts vorher voll wird, siehe [write]). */
@@ -41,23 +41,22 @@ class LiveTimeshift(
     private val startDelayMs: Long = 0,
     /** Wann eine stille Verbindung als hängend gilt. */
     private val silence: LiveSilence = LiveSilence(reconnectMs = lastReconnectMs),
-    /** So lange darf der Anbieter nach der Anfrage bis zur Antwort brauchen. */
-    private val answerMs: Long = ANSWER_MS,
+    /** So lange darf der Aufbau einer Verbindung und danach die Antwort des Anbieters dauern (siehe [LiveStart]). */
+    connectMs: Long = LiveStart.CONNECT_MS,
+    answerMs: Long = LiveStart.ANSWER_MS,
     private val pollMs: Long = WATCH_POLL_MS,
     private val clock: () -> Long = SystemClock::elapsedRealtime,
     /** Freier Platz auf dem Speicher des Geräts. */
     private val freeBytes: () -> Long = { dir.usableSpace },
     /**
-     * Noch bevor etwas ankam, steht fest, dass es so nichts wird ([StreamStop]), mit dem Grund. Was nun, entscheidet der Player. Bis dahin
-     * versucht es die Aufzeichnung nur noch selten: Er braucht die Verbindung vielleicht für die Suche nach einem anderen Weg.
+     * Noch bevor etwas ankam, steht fest, dass es so nichts wird ([StreamStop], [LiveStart]), mit dem Grund. Was nun, entscheidet der Player. Bis
+     * dahin versucht es die Aufzeichnung nur noch selten: Er braucht die Verbindung vielleicht für die Suche nach einem anderen Weg.
      */
     private val onStopped: (reason: String) -> Unit = {},
 ) : Closeable {
     // Bis zur Antwort gilt eine feste Zeit. Danach erkennt [watch] hängende Verbindungen – eine feste Zeit genügt dafür nicht
     // (siehe [LiveSilence]) –, und [READ_MS] ist nur noch das letzte Netz darunter.
-    private val http = upstream.newBuilder().readTimeout(answerMs, TimeUnit.MILLISECONDS)
-        .addNetworkInterceptor { chain -> chain.proceed(chain.request()).also { runCatching { chain.connection()?.socket()?.soTimeout = READ_MS } } }
-        .build()
+    internal val start = LiveStart(upstream, connectMs, answerMs, READ_MS)
     private val file = File(dir, "dna-timeshift-${System.nanoTime()}.ts")
     private val writer = RandomAccessFile(file, "rw")
     private val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
@@ -171,7 +170,7 @@ class LiveTimeshift(
         var shortOnes = 0
         while (!closed) {
             try {
-                val current = http.newCall(Request.Builder().url(source).apply { userAgent?.let { header("User-Agent", it) } }.build())
+                val current = start.client().newCall(Request.Builder().url(source).apply { userAgent?.let { header("User-Agent", it) } }.build())
                 receiving = false
                 call = current
                 if (closed) break
@@ -190,6 +189,7 @@ class LiveTimeshift(
                         if (n < 0) {
                             val lasted = clock() - connectedAt
                             SenderCheck.ended(source, lasted)
+                            if (connectionBytes == 0L) start.failed(null)
                             if (!closed) runCatching { onDrop?.invoke(if (lasted < SHORT_CONNECTION_MS) ENDED_AT_ONCE else "Anbieter hat die Verbindung beendet") }
                             if (droppedAt == 0L) droppedAt = clock()
                             // Kurz nach dem Verbinden wieder beendet: zählt als Fehlversuch, damit die Wartezeit wächst. Vorher
@@ -202,7 +202,10 @@ class LiveTimeshift(
                         }
                         if (n == 0) continue
                         refusals = 0
-                        if (connectionBytes == 0L) VpnRefusal.delivered(source)
+                        if (connectionBytes == 0L) {
+                            VpnRefusal.delivered(source)
+                            start.received()
+                        }
                         if (droppedAt != 0L) {
                             reconnects++
                             DnaLog.i(TAG, "Anbieter: wieder Daten nach ${clock() - droppedAt} ms ($reconnects. Neuverbindung, ${failures} Fehlversuche)")
@@ -233,7 +236,7 @@ class LiveTimeshift(
                     call?.cancel()
                     if (droppedAt == 0L) droppedAt = clock()
                     shortOnes++
-                    val waitMs = SenderCheck.rejected(source, http, userAgent) { !closed }
+                    val waitMs = SenderCheck.rejected(source, upstream, userAgent) { !closed }
                     // Läuft das Bild noch aus dem Vorrat, eilt es nicht.
                     if (!closed) Thread.sleep(maxOf(waitMs, ProviderRefusal.waitAfterShortMs(shortOnes, reserve())))
                     continue
@@ -245,6 +248,7 @@ class LiveTimeshift(
                 failures++
                 refusalCode = if (silent) 0 else ProviderRefusal.codeOf(e.message) ?: 0
                 if (refusalCode != 0) refusals++ else refusals = 0
+                if (connectionBytes == 0L) start.failed(e, silent)
                 // Für den Kurzbericht: Lief die Verbindung (wie lange, wie viel), bevor sie verstummte? Regelmäßig wenige
                 // Sekunden Daten und dann Stille deutet auf Proxy oder Anbieter, nicht auf das WLAN.
                 if (connectionBytes > 0) {
@@ -262,15 +266,21 @@ class LiveTimeshift(
             // erst nach 1–2 s frei (bis dahin HTTP 509/403) – lange Pausen kosten hier nur Vorrat.
             // Lehnt der Anbieter ab (Verbindungslimit, HTTP 460/407/509 …), länger warten: Die vorige Verbindung muss bei ihm
             // erst zugehen – jeder Versuch davor hält das Limit nur weiter belegt.
-            val stop = written == 0L && failures > 0 && (if (refusals == 0) StreamStop.known(lastError, source) else VpnRefusal.certain(lastError, source, refusals))
-            if (stop && !closed) runCatching { onStopped(lastError.orEmpty()) }
+            val known = written == 0L && failures > 0 && (if (refusals == 0) StreamStop.known(lastError, source) else VpnRefusal.certain(lastError, source, refusals))
+            // Ein belegter Zugang wird wieder frei: beim Anbieter nachfragen statt blind zu warten.
+            val askedAt = clock()
+            val wasBusy = !known && (refusals >= 2 && !ProviderRefusal.byAddress(refusalCode) || refusals == 0 && start.mayBeBusy) &&
+                SenderCheck.awaitFree(source, upstream, userAgent) { !closed }.also(start::account) == true
+            val stop = known || written == 0L && start.inVain
+            if (stop && !closed) runCatching { onStopped((if (known) lastError else start.trouble?.text ?: lastError).orEmpty()) }
             val waitMs = when {
                 stop -> STOPPED_MS
-                refusals > 0 -> ProviderRefusal.waitMs(refusals)
+                wasBusy -> 0L
+                refusals > 0 -> (ProviderRefusal.waitMs(refusals) - (clock() - askedAt)).coerceAtLeast(0L)
                 shortOnes > 0 -> maxOf(ProviderRefusal.waitAfterShortMs(shortOnes, reserve()), minOf(300L * failures, 2_000L))
                 else -> minOf(300L * failures, 2_000L)
             }
-            if (refusals > 0 && !stop) DnaLog.w(TAG, ProviderRefusal.describe(refusalCode, waitMs) + " ($refusals. Ablehnung in Folge)")
+            if (refusals > 0 && !stop && !wasBusy) DnaLog.w(TAG, ProviderRefusal.describe(refusalCode, waitMs) + " ($refusals. Ablehnung in Folge)")
             if (!closed) Thread.sleep(waitMs)
         }
     }
@@ -404,8 +414,6 @@ class LiveTimeshift(
         private const val TAG = "AyuDnaTs"
         /** So lange dauerte das Neuverbinden zuletzt: Wie schnell der Anbieter die alte Verbindung freigibt, gilt für alle Sender. */
         @Volatile private var lastReconnectMs = 0L
-        /** So lange darf die Antwort des Anbieters auf sich warten lassen. */
-        private const val ANSWER_MS = 6_000L
         private const val WATCH_POLL_MS = 500L
         private const val STOPPED_MS = 10_000L
         /** Letztes Netz, falls der Abbruch durch [watch] nicht greift. */

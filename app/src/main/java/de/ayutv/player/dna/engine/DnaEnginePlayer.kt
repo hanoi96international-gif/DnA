@@ -215,7 +215,7 @@ class DnaEnginePlayer(
         override fun onInfo(text: String) = onMain {
             DnaLog.i("DnaEnginePlayer", text)
             lastInfo = text
-            if (text.startsWith("Anbieter hat") || text.startsWith("Verbindung unterbrochen")) runCatching { onDrop?.invoke(text) }
+            if (text.startsWith("Anbieter hat") || text.startsWith("Verbindung unterbrochen")) runCatching { onDrop?.invoke(text.substringBefore(" – verbinde neu")) }
             if (text.startsWith("⚠ ")) runCatching { onNotice?.invoke(text.removePrefix("⚠ ")) }
             if (text.startsWith("Anbieter wiederholte")) runCatching { onReplay?.invoke(text) }
         }
@@ -336,11 +336,14 @@ class DnaEnginePlayer(
         }
     }
 
-    /** Der Zeitversatz bekommt vom Anbieter nichts ([StreamStop]). Die Engine merkt das nicht: Sie liest ihn, und dort wartet sie nur auf Daten. */
+    /** Siehe [DnaReader.liveStart]. */
+    internal val liveStart: LiveStart? get() = core.liveStart
+
+    /** Der Zeitversatz bekommt vom Anbieter nichts ([StreamStop], [LiveStart]). Die Engine merkt das nicht: Sie liest ihn, und dort wartet sie nur auf Daten. */
     fun sourceStopped(reason: String) {
         if (released || playbackState != Player.STATE_BUFFERING) return
         DnaLog.w("DnaEnginePlayer", "Abbruch: $reason")
-        fail("Stream nicht erreichbar ($reason)")
+        fail(LiveStart.report(reason))
     }
 
     private fun fail(message: String) {
@@ -765,7 +768,7 @@ class DnaEnginePlayer(
                 .setCurrentCues(CueGroup.EMPTY_TIME_ZERO)
                 .build()
             val loader = DnaEnginePlayer::class.java.classLoader
-            for (c in listOf(DnaEnginePlayer::class.java, DnaEngineCore::class.java, DnaReader::class.java, LiveTimeshift::class.java, TsDemuxer::class.java,
+            for (c in listOf(DnaEnginePlayer::class.java, DnaEngineCore::class.java, DnaReader::class.java, LiveTimeshift::class.java, LiveStart::class.java, TsDemuxer::class.java,
                 SenderCheck::class.java, NetworkPrefetch::class.java)) Class.forName(c.name, true, loader)
         }
 
@@ -773,7 +776,7 @@ class DnaEnginePlayer(
         fun preview(http: OkHttpClient, userAgent: () -> String?): DnaEnginePlayer =
             DnaEnginePlayer(
                 http, userAgent,
-                config = DnaEngineCore.Config(liveBufferUs = 3_000_000, startBufferUs = 600_000, maxVideoHeight = 720, maxBufferBytes = 24L * 1024 * 1024),
+                config = DnaEngineCore.Config(liveBufferUs = 3_000_000, startBufferUs = 600_000, maxVideoHeight = 720, maxBufferBytes = 24L * 1024 * 1024, alone = false),
             ).apply { volume = 0f }
 
         /** Kann die DNA Engine diesen Stream? Alles außer DASH (.mpd). */

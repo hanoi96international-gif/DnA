@@ -49,6 +49,8 @@ import kotlin.concurrent.thread
 class DesktopEngine(
     private val http: OkHttpClient,
     private val output: Output,
+    /** Siehe [DnaReader.Config.alone]. */
+    alone: Boolean = true,
     /** Tonausgang für eine Abtastrate (null = der des Systems; Tests geben einen eigenen). */
     private val audioOutput: ((rate: Int) -> SourceDataLine?)? = null,
 ) {
@@ -161,7 +163,10 @@ class DesktopEngine(
     val positionUs: Long get() = if (!clock.started) seekTargetUs else clock.nowUs().coerceAtLeast(0)
     val bufferedUs: Long get() = synchronized(lock) { bufferedAheadLocked() }
 
-    private val reader = DnaReader(http, DnaReader.Config(), object : DnaReader.Sink {
+    /** Siehe [DnaReader.liveStart]. */
+    internal val liveStart: de.ayutv.player.dna.engine.LiveStart? get() = reader.liveStart
+
+    private val reader = DnaReader(http, DnaReader.Config(alone = alone), object : DnaReader.Sink {
         override fun alive(gen: Int) = this@DesktopEngine.alive(gen)
         override fun onPrepared(durationUs: Long, seekable: Boolean, live: Boolean) {
             this@DesktopEngine.durationUs = durationUs

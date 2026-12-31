@@ -58,6 +58,8 @@ class DnaEngineCore(
         val maxVideoHeight: Int = 2160,
         /** HLS: höchste Datenrate (bit/s, 0 = beliebig). */
         val maxBandwidth: Long = 0,
+        /** Siehe [DnaReader.Config.alone]. */
+        val alone: Boolean = true,
         /** Dolby/DTS durchreichen statt dekodieren (Einstellung „Ton an Receiver“). */
         val preferPassthrough: Boolean = false,
         /** Halbbilder (1080i) auf 50 Bilder/s umrechnen. */
@@ -120,6 +122,7 @@ class DnaEngineCore(
             // Deutlich unter der Grenze des Vorrats (bei knappem Speicher gelten zwei Drittel): Sonst käme die spätere Spur nie.
             filmReachBytes = (config.maxBufferBytes / 3).coerceAtMost(32L * 1024 * 1024),
             audioLanguage = { preferredAudioLanguage ?: java.util.Locale.getDefault().language },
+            alone = config.alone,
         ),
         object : DnaReader.Sink {
             override fun alive(gen: Int) = this@DnaEngineCore.alive(gen)
@@ -145,6 +148,9 @@ class DnaEngineCore(
             override val lastMediaUs: Long get() = this@DnaEngineCore.lastMediaUs
         },
     )
+
+    /** Siehe [DnaReader.liveStart]. */
+    internal val liveStart: LiveStart? get() = source.liveStart
 
     private val lock = Object()
     private val videoQueue = ArrayDeque<Sample>()

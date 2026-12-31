@@ -22,6 +22,13 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
         val filmReachBytes: Long = 32L * 1024 * 1024,
         /** HLS mit Ton in eigenen Listen: die Sprache, die geladen wird. */
         val audioLanguage: () -> String? = { java.util.Locale.getDefault().language },
+        /** Sender: So lange darf der erste Aufbau einer Verbindung dauern ([LiveStart]). */
+        val connectMs: Long = 4_000,
+        /**
+         * Nur dieser Sender läuft: Ist der Zugang noch belegt, wird er gleich frei, also darauf warten. false für Vorschau, kleines Bild und Multiview: Daneben
+         * läuft schon einer, und es hieße für immer warten.
+         */
+        val alone: Boolean = true,
     )
 
     interface Sink {
@@ -88,6 +95,8 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
 
     @Volatile private var session = Session()
     private var thread: Thread? = null
+    /** Sender direkt vom Anbieter: ob er schon läuft und was ihm sonst im Weg steht. null: Film, HLS oder die eigene Aufzeichnung. */
+    @Volatile internal var liveStart: LiveStart? = null; private set
 
     val durationUs: Long get() = session.durationUs
     val seekable: Boolean get() = session.seekable
@@ -101,6 +110,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
         this.reconnectUrl = reconnectUrl
         this.userAgent = userAgent
         this.liveHint = live
+        liveStart = null
         session = Session().also { it.live = live }
     }
 
@@ -224,14 +234,24 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
         /** Ablehnungen des Anbieters in Folge (siehe ProviderRefusal). */
         var refusals = 0
         var refusalCode = 0
+        val start = LiveStart(http, config.connectMs)
         live = true
         sink.onPrepared(-1, false, true)
         while (sink.alive(gen)) {
             val target = (if (first) url else reconnectUrl ?: url) ?: return
             first = false
+            /** Von dieser Verbindung kam schon etwas. */
+            var delivered = false
+            /** Vielleicht ist nur der Zugang noch belegt. */
+            var ask = false
+            var failure: String? = null
+            var note = "Anbieter hat die Verbindung beendet – verbinde neu …"
+            // Die eigene Aufzeichnung antwortet immer sofort.
+            val direct = NetRate.isNetwork(de.ayutv.data.net.AppProxy.hostOf(target).orEmpty())
+            liveStart = start.takeIf { direct }
             try {
                 val request = Request.Builder().url(target).apply { userAgent?.let { header("User-Agent", it) } }.build()
-                val current = http.newCall(request)
+                val current = (if (direct) start.client() else http).newCall(request)
                 call = current
                 if (closed || !sink.alive(gen)) return
                 val response = current.execute()
@@ -246,6 +266,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                     throw IOException("HTTP $code")
                 }
                 val network = NetRate.isNetwork(response.request.url.host)
+                if (direct) response.body.source().timeout().timeout(http.readTimeoutMillis.toLong(), java.util.concurrent.TimeUnit.MILLISECONDS)
                 val stream = response.body.byteStream()
                 val sender = try {
                     // Aus der eigenen Aufzeichnung kommt nur noch Geprüftes.
@@ -257,7 +278,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 }
                 // Eigener Netz-Thread liest die Verbindung ständig leer (4K: kein Stau beim Anbieter, keine Trennung). Nur er schließt sie auch.
                 val input = NetworkPrefetch(sender, config.prefetchBytes, current::cancel, countRate = network)
-                attempt = 0
+                if (!direct) attempt = 0
                 refusals = 0
                 connectedAt = (System.nanoTime() / 1_000_000)
                 // Immer schließen, auch wenn das Warten auf Platz unterbrochen wird (angehaltenen Sender verlassen): Sein Thread
@@ -269,6 +290,11 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                         if (n < 0) break
                         if (!received) VpnRefusal.delivered(target)
                         received = true
+                        if (!delivered) {
+                            delivered = true
+                            attempt = 0
+                            start.received()
+                        }
                         demuxer.feed(buffer, 0, n)
                         SupplyTrace.parsed(n)
                     }
@@ -278,30 +304,53 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                 val lasted = (System.nanoTime() / 1_000_000) - connectedAt
                 if (network) SenderCheck.ended(target, lasted)
                 quickCloses = if (lasted < 10_000) quickCloses + 1 else 0
-                sink.onInfo("Anbieter hat die Verbindung beendet – verbinde neu …")
+                if (direct && !delivered) {
+                    start.failed(null)
+                    ask = start.mayBeBusy
+                }
             } catch (e: InterruptedException) {
                 return
             } catch (e: SenderCheck.Substitute) {
                 // Nur diese Verbindung taugt nichts, der Sender ist in Ordnung: ohne Meldung neu holen, bis er selbst kommt.
                 if (!sink.alive(gen)) return
                 try { Thread.sleep(SenderCheck.rejected(target, http, userAgent) { sink.alive(gen) }) } catch (_: InterruptedException) { return }
+                if (full(target)) return
                 continue
             } catch (e: Exception) {
                 if (!sink.alive(gen)) return
                 attempt++
+                failure = e.message
                 refusalCode = ProviderRefusal.codeOf(e.message) ?: 0
                 if (refusalCode != 0) refusals++ else refusals = 0
+                if (direct && !delivered) start.failed(e)
                 DnaLog.i(TAG, "Netz: ${e.message}")
-                if (attempt >= MAX_ATTEMPTS || !received && (StreamStop.known(e.message, target) || VpnRefusal.certain(e.message, target, refusals))) {
-                    sink.onError("Stream nicht erreichbar (${e.message})", fatal = true)
+                val known = !received && (StreamStop.known(e.message, target) || VpnRefusal.certain(e.message, target, refusals))
+                if (known) {
+                    sink.onError(LiveStart.report(e.message), fatal = true)
                     return
                 }
-                sink.onInfo("Verbindung unterbrochen – verbinde neu ($attempt/$MAX_ATTEMPTS) …")
+                ask = direct && refusals >= 2 && !ProviderRefusal.byAddress(refusalCode)
+                note = "Verbindung unterbrochen: ${start.trouble?.text ?: e.message ?: e.javaClass.simpleName} – verbinde neu ($attempt/$MAX_ATTEMPTS) …"
             }
+            // Ein belegter Zugang wird wieder frei: beim Anbieter nachfragen statt blind zu warten.
+            var busy: Boolean? = null
+            if (ask) {
+                busy = try { SenderCheck.awaitFree(target, http, userAgent) { sink.alive(gen) } } catch (_: InterruptedException) { return }
+                if (!sink.alive(gen)) return
+                start.account(busy)
+            }
+            if (busy == true) {
+                if (full(target)) return
+                attempt = 0
+            } else if (attempt >= MAX_ATTEMPTS || direct && start.inVain) {
+                sink.onError(LiveStart.report(start.trouble?.text ?: failure), fatal = true)
+                return
+            } else sink.onInfo(note)
             // Neu verbinden: Läuft die Uhr des Senders weiter, nahtlos anschließen (doppelt Geliefertes fällt weg),
             // sonst lückenlos ab dem nächsten Schlüsselbild. Der Bild-Decoder bleibt in beiden Fällen.
             demuxer.reset()
             timeline.interrupted()
+            if (busy == true) continue
             val waitMs = if (refusals > 0) ProviderRefusal.waitMs(refusals) else maxOf(minOf(500L * attempt, 3_000L), minOf(300L * quickCloses, 2_000L))
             if (refusals > 0) {
                 DnaLog.w(TAG, ProviderRefusal.describe(refusalCode, waitMs))
@@ -309,6 +358,13 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
             }
             runCatching { Thread.sleep(waitMs) }
         }
+    }
+
+    /** Neben diesem läuft schon ein Sender ([Config.alone]), und der Zugang bleibt belegt: Dann gibt es hier nichts zu sehen. */
+    private fun full(target: String): Boolean {
+        if (config.alone || SenderCheck.busyMs(target) == 0L) return false
+        sink.onError(LiveStart.report(LiveStart.FULL), fatal = true)
+        return true
     }
 
     private fun Session.openByteSource(): ByteSource {

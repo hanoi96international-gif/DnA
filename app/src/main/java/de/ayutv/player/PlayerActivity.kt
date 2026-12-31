@@ -719,6 +719,48 @@ class PlayerActivity : ComponentActivity() {
 
     private var busyNotice: String? = null
 
+    /** Sender: Wie weit sein Leser ist, solange noch nichts von ihm kam ([de.ayutv.player.dna.engine.LiveStart]). null bei HLS und Filmen. */
+    private val liveStart: de.ayutv.player.dna.engine.LiveStart? get() = if (!isLive) null else dnaTimeshift?.start ?: dna?.liveStart
+    /** Zuletzt gezeigter Grund, warum der Sender noch nicht läuft: Nur ihn ersetzt der nächste, keine andere Meldung. */
+    private var startNotice: String? = null
+    private var notedTrouble: de.ayutv.player.dna.engine.LiveStart.Trouble? = null
+
+    /** Der Sender läuft noch nicht an: im Bild sagen, woran es liegt, und für den Kurzbericht merken. */
+    private fun showTrouble(start: de.ayutv.player.dna.engine.LiveStart) {
+        val trouble = start.trouble?.takeIf { it !== notedTrouble } ?: return
+        notedTrouble = trouble
+        opening?.note(trouble.text)
+        if (busyNotice != null || message != null && message != startNotice) return
+        startNotice = "${trouble.text} – neuer Versuch läuft …"
+        message = startNotice
+    }
+
+    /**
+     * Der Leser hat es mehrmals versucht, und so wird es nichts: gleich eine andere Fassung nehmen, sie liegt oft auf einem anderen Server. Gibt es
+     * keine, in Abständen weiter. Bis 0.80.5 begann derselbe Sender alle 20 s von vorn, für immer (Kurzbericht 31.12.: „Sender nicht geöffnet“).
+     */
+    private fun startFailed(reason: String, errorCode: Int = PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED) {
+        val start = liveStart
+        if (start != null) showTrouble(start)
+        // Schon der Anbieter war nicht zu erreichen: An der Fassung liegt es nicht, und nur eine von einem anderen Server kann helfen.
+        val way = start?.trouble?.way == true
+        // Die Aufzeichnung versuchte es sonst weiter und hielte dem nächsten Versuch die einzige Verbindung besetzt.
+        leaveTimeshift()
+        if (!tryNextVariant(reason, countFailure = !way, elsewhere = way) { retrySlowly(reason, errorCode) }) retrySlowly(reason, errorCode)
+    }
+
+    /** Nach [START_STALL_SECONDS] kam noch nichts vom Sender, und sein Leser gab auch nicht auf. */
+    private fun startStalls(start: de.ayutv.player.dna.engine.LiveStart) {
+        val trouble = start.trouble
+        // Der Weg zum Anbieter ist zu, und der Leser versucht es alle paar Sekunden: öfter als jeder Neustart. Nur anderswo könnte es gehen.
+        if (trouble?.way == true) {
+            playing?.key?.let { key -> tryNextVariant(trouble.text, countFailure = false, elsewhere = true) { failedVariants -= key } }
+            return
+        }
+        player?.stop()
+        startFailed(trouble?.text ?: "Vom Sender kommt nichts")
+    }
+
     /**
      * Kam statt des Senders ein Ersatzfilm, holt ihn der Leser gerade neu ([de.ayutv.player.dna.engine.SenderCheck]): true = nicht dazwischengehen, von vorn
      * anzufangen hielte das nur auf. Gibt es für den Sender wirklich nur ein stehendes Bild, geht es mit einer anderen Fassung weiter, wenn eine da ist.
@@ -733,10 +775,12 @@ class PlayerActivity : ComponentActivity() {
             if (busyNotice == null) presenceNote("Zugang laut Anbieter belegt")
             busyNotice = text
             message = text
+            opening?.noteOnce("Zugang laut Anbieter belegt")
         } else if (busyNotice != null) {
             if (message == busyNotice) message = null
             busyNotice = null
         }
+        if (waits && !everReady && check.busyMs(url) == 0L) opening?.noteOnce("Ersatzfilm statt des Senders")
         if (!waits && !timeshifted && !castingRemote && check.stands(url) && hasAlternative()) tryNextVariant("schickt nur ein stehendes Bild")
         return waits
     }
@@ -1026,7 +1070,10 @@ class PlayerActivity : ComponentActivity() {
             frozenVideoSeconds = if (frames != null && frames == lastFrames && framesAdvancing && p.isPlaying) frozenVideoSeconds + 1 else 0
             lastFrames = frames ?: -1
             // Beim ersten Verbinden hat der Loader eigene Wiederholversuche: die nicht abwürgen.
+            val start = liveStart?.takeIf { !it.started }
+            if (start != null) showTrouble(start)
             val limit = when {
+                start != null -> START_STALL_SECONDS
                 !everReady -> FIRST_CONNECT_STALL_SECONDS
                 isLive -> LIVE_STALL_SECONDS
                 else -> VOD_STALL_SECONDS
@@ -1038,6 +1085,10 @@ class PlayerActivity : ComponentActivity() {
             if (stalledSeconds >= limit && now - lastReconnect > 20_000) {
                 stalledSeconds = 0
                 lastReconnect = now
+                if (start != null) {
+                    startStalls(start)
+                    continue
+                }
                 // Hängt derselbe Sender binnen 3 Minuten zum dritten Mal und läuft dasselbe Spiel woanders: dorthin.
                 while (hangs.isNotEmpty() && now - hangs.first() > 180_000) hangs.removeFirst()
                 hangs.addLast(now)
@@ -1613,6 +1664,10 @@ class PlayerActivity : ComponentActivity() {
                 switchingVariant = true
                 try { playChannel(chosen) } finally { switchingVariant = false }
             }
+            if (isLive) {
+                startNotice = "$reason – neuer Versuch läuft …"
+                message = startNotice
+            }
         }, wait * 1000L)
     }
 
@@ -1807,6 +1862,8 @@ class PlayerActivity : ComponentActivity() {
      */
     private fun tryNextVariant(
         reason: String, countFailure: Boolean = true,
+        /** Nur Fassungen von einem anderen Server: Der Anbieter selbst ist gerade nicht zu erreichen. */
+        elsewhere: Boolean = false,
         /** Auch keine andere Fassung läuft: Was dann? Ohne Angabe bleibt [reason] stehen. */
         exhausted: () -> Unit = { fatalError = true; message = reason },
     ): Boolean {
@@ -1819,12 +1876,16 @@ class PlayerActivity : ComponentActivity() {
         val channel = playing ?: return false
         failedVariants += channel.key
         val generation = streamGeneration
+        val host = de.ayutv.data.net.AppProxy.hostOf(channel.url)
+        fun fits(other: ChannelEntity) = !elsewhere || de.ayutv.data.net.AppProxy.hostOf(other.url) != host
+        // Lief er noch gar nicht, ist auch bei der nächsten Fassung noch offen, ob sie läuft.
+        val then = if (everReady) "läuft jetzt über" else "weiter mit"
         lifecycleScope.launch {
-            val next = (if (settings.mergeVariants) container.content.variantsOf(channel).firstOrNull { it.key !in failedVariants } else null)
+            val next = (if (settings.mergeVariants) container.content.variantsOf(channel).firstOrNull { it.key !in failedVariants && fits(it) } else null)
                 // Keine Fassung mehr: ein anderer Sender mit derselben Übertragung (Sport), in dessen bester Fassung.
                 ?: alternatives.firstOrNull { it !in failedVariants && it != channel.key }?.let { key ->
                     failedVariants += key
-                    container.content.channel(key)?.let { runCatching { container.content.bestForSport(it) }.getOrDefault(it) }
+                    container.content.channel(key)?.let { runCatching { container.content.bestForSport(it) }.getOrDefault(it) }?.takeIf(::fits)
                 }
             if (generation != streamGeneration || playing?.key != channel.key) return@launch
             if (next == null) {
@@ -1835,7 +1896,7 @@ class PlayerActivity : ComponentActivity() {
             switchingVariant = true
             try { playChannel(next) } finally { switchingVariant = false }
             // Mit Grund (z. B. „Decoder lehnt 4K ab“): sonst sähe man nur, dass plötzlich eine kleinere Fassung läuft.
-            showNotice("${channel.name}: $reason – läuft jetzt über ${next.name}", 8_000)
+            showNotice("${channel.name}: $reason – $then ${next.name}", 8_000)
             statusHistory += "${channel.name}: $reason → ${next.name}"
         }
         return true
@@ -2029,6 +2090,28 @@ class PlayerActivity : ComponentActivity() {
         de.ayutv.data.parse.ChannelQuality.recordWatch(channel.key, watched, liveDrops.count + (playerErrors - watchErrorsAtStart))
     }
 
+    /** Gewählter Sender, auf dessen erstes Bild der Zuschauer wartet; null = es ist da. */
+    private var opening: de.ayutv.data.parse.OpenLog.Opening? = null
+
+    /** Das erste Bild ist da, oder der Zuschauer wartet nicht länger: für den Kurzbericht festhalten, ob und wie schnell der Sender aufging. */
+    private fun closeOpening() {
+        val done = opening ?: return
+        opening = null
+        notedTrouble = null
+        val entry = done.close(
+            SystemClock.elapsedRealtime(), picture = watchPictureSeen, sound = everReady && player?.videoFormat == null,
+            shown = playing?.name.orEmpty(), route = de.ayutv.data.parse.WatchLog.routeKind(routeText(live = false)),
+        ) ?: return
+        val file = java.io.File(filesDir, de.ayutv.data.Diagnostics.OPEN_FILE)
+        container.scope.launch(Dispatchers.IO) {
+            runCatching {
+                synchronized(de.ayutv.data.parse.OpenLog) {
+                    file.writeSealed(de.ayutv.data.parse.OpenLog.append(file.sealedLines(), entry, System.currentTimeMillis()).joinToString("\n") + "\n")
+                }
+            }
+        }
+    }
+
     /** Eine Zeile ins Wiedergabe-Protokoll des Kurzberichts (klein, nur auf dem Gerät, höchstens 60 Einträge / 48 h). */
     private fun logWatch(name: String, watchedMs: Long, sinceStartMs: Long = watchedMs) {
         // Trennungen über die ganze Zeit seit dem Start zählen, auch in Pausen (Zeitversatz): Der Mitschnitt läuft weiter.
@@ -2162,7 +2245,10 @@ class PlayerActivity : ComponentActivity() {
         watchStartedAt = SystemClock.elapsedRealtime()
         watchErrorsAtStart = playerErrors
         resetWatchStats()
+        // Eine andere Fassung gehört noch zum selben Versuch: Gewählt hat der Zuschauer nur einmal.
         if (!switchingVariant) {
+            closeOpening()
+            if (!castingRemote) opening = de.ayutv.data.parse.OpenLog.Opening(channel.name, System.currentTimeMillis(), SystemClock.elapsedRealtime())
             chosenChannel = channel
             slowRetries = 0
             failedVariants.clear()
@@ -6473,7 +6559,8 @@ class PlayerActivity : ComponentActivity() {
             created.addListener(object : Player.Listener {
                 override fun onPlayerError(error: PlaybackException) {
                     Log.w(TAG, "Kleines Bild: ${error.errorCodeName}", error)
-                    if (pipRetries++ < 3) {
+                    val reason = de.ayutv.player.dna.engine.LiveStart.reasonOf(error.message)
+                    if (reason != de.ayutv.player.dna.engine.LiveStart.FULL && pipRetries++ < 3) {
                         handler.postDelayed({ pipPlayer?.let { it.prepare(); it.play() } }, 1_500)
                         return
                     }
@@ -6481,7 +6568,7 @@ class PlayerActivity : ComponentActivity() {
                     closePip()
                     showNotice(if (limit != null && limit in 400..499) {
                         "Zweiter Sender abgelehnt (HTTP $limit) – vermutlich erlaubt das Konto nur eine Verbindung."
-                    } else "Zweites Bild nicht möglich: ${error.errorCodeName}", 8_000)
+                    } else "Zweites Bild nicht möglich: ${reason ?: error.errorCodeName}", 8_000)
                 }
                 override fun onPlaybackStateChanged(state: Int) {
                     if (state == Player.STATE_READY) pipRetries = 0
@@ -7324,6 +7411,7 @@ class PlayerActivity : ComponentActivity() {
         streamGeneration++
         presenceNote("Fernseher aus ($reason) – Wiedergabe angehalten")
         if (isLive) {
+            closeOpening()
             recordWatch()
             p.stop()
         } else p.pause()
@@ -7487,6 +7575,7 @@ class PlayerActivity : ComponentActivity() {
                 if (timeshifted && player?.isPlaying == true) timeshiftErrors = 0
                 if (message != notice) message = null
                 everReady = true
+                opening?.ready(SystemClock.elapsedRealtime())
                 fatalError = false
                 encryptOffer = null
                 proxyOffer = null
@@ -7520,6 +7609,7 @@ class PlayerActivity : ComponentActivity() {
 
         override fun onRenderedFirstFrame() {
             watchPictureSeen = true
+            closeOpening()
             if (zapStartedAt > 0) {
                 stats = stats.copy(startupMs = SystemClock.elapsedRealtime() - zapStartedAt)
                 zapStartedAt = 0
@@ -7612,6 +7702,8 @@ class PlayerActivity : ComponentActivity() {
             watchLastError = error.errorCodeName.removePrefix("ERROR_CODE_") +
                 ((error.cause?.message ?: error.message)?.takeIf { it.isNotBlank() }?.let { ": ${de.ayutv.data.Redaction.apply(it).take(180)}" } ?: "")
             if (watchFirstError.isEmpty()) watchFirstError = watchLastError
+            // Die Gründe, die der Leser selbst nennt, stehen schon dort.
+            if (de.ayutv.player.dna.engine.LiveStart.reasonOf(error.message) == null) opening?.note(watchLastError)
             // Der Decoder des Geräts ist blockiert: nicht weiter versuchen (jeder neue Decoder daneben verschlimmert es).
             if (error.message == de.ayutv.player.dna.engine.DnaEngineCore.DECODER_HUNG) {
                 handler.post { if (!isFinishing) onDecoderHung("hängt in der Freigabe") }
@@ -7672,6 +7764,9 @@ class PlayerActivity : ComponentActivity() {
                 }
                 // Einmal neu verbinden: Vielleicht schickt der Anbieter dann zu einem Server, der HTTPS kann. Der Zeitversatz hat das schon getan.
                 blocked != null && blockedForGood && (retries >= 1 || isLive && dnaTimeshift != null) -> onlyEncryptedStops(blocked)
+                // Der Leser hat es selbst schon mehrmals versucht: nicht noch dreimal dasselbe von vorn, sondern gleich eine andere Fassung.
+                isLive && blocked == null && de.ayutv.player.dna.engine.LiveStart.reasonOf(error.message) != null ->
+                    startFailed(de.ayutv.player.dna.engine.LiveStart.reasonOf(error.message).orEmpty(), error.errorCode)
                 // Viele Playlists liefern HLS ohne .m3u8-Endung. Dann einmal explizit als HLS versuchen,
                 // aber nur vor dem ersten Bild: Später ist ein Lesefehler kaputte Daten, kein falsches Format.
                 !triedHls && !everReady && error.isContainerError() -> {
@@ -8275,6 +8370,7 @@ class PlayerActivity : ComponentActivity() {
             runCatching { de.ayutv.data.FireTvHome.update(applicationContext, container) }
         }
         saveAheadTranslations()
+        closeOpening()
         recordWatch()
         container.scope.launch(Dispatchers.IO) { de.ayutv.data.parse.ChannelQuality.saveIfChanged(container.qualityFile) }
         // Für den Fehlerbericht: was zuletzt lief und was der Player gemeldet hat.
@@ -8482,6 +8578,8 @@ class PlayerActivity : ComponentActivity() {
         private const val DROP_WARN_COUNT = 3
         private const val RATE_WINDOW_MS = 30_000L
         private const val FIRST_CONNECT_STALL_SECONDS = 15
+        /** Sender, dessen Leser noch auf das erste Datenstück wartet: Er meldet sich selbst ([startFailed]), das hier ist nur das letzte Netz. */
+        private const val START_STALL_SECONDS = 45
         /** So viele eingebettete Einblendungen (gut 4 Minuten Dialog) ohne gemeinsamen Takt: falsche Datei. */
         private const val WRONG_FILE_REFERENCES = 60
         /** Ausrichten an wenigen Einblendungen ([startSparseSync]): so oft nachsehen … */

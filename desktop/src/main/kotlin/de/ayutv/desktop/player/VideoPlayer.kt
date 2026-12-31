@@ -25,12 +25,18 @@ class VideoPlayer(
     initialOptions: List<String> = emptyList(),
     /** Nur nebenbei (Vorschau): Wer richtig schaut, bekommt die Verbindung ([de.ayutv.data.net.ProviderTls.aside]). */
     aside: Boolean = false,
+    /** Der einzige laufende Sender ([de.ayutv.player.dna.engine.DnaReader.Config.alone]); Vorschau und Multiview sind es nicht. */
+    alone: Boolean = !aside,
 ) {
     /** RGB-Bild (nur wenn die Grafik den Shader nicht kann; die DNA Engine liefert sonst YUV). */
     var frame by mutableStateOf<ImageBitmap?>(null); private set
     var playing by mutableStateOf(false); private set
     var buffering by mutableStateOf(false); private set
     var error by mutableStateOf<String?>(null); private set
+    /** Der Leser hat es selbst schon mehrmals versucht, und so wird es nichts. Der Grund steht in [error]. */
+    var gaveUp = false; private set
+    /** Sender: ob schon etwas von ihm kam und was ihm sonst im Weg steht. */
+    internal val liveStart: de.ayutv.player.dna.engine.LiveStart? get() = engine?.liveStart
     var positionMs by mutableLongStateOf(0L); private set
     var durationMs by mutableLongStateOf(0L); private set
     var volume by mutableStateOf(100); private set
@@ -94,7 +100,7 @@ class VideoPlayer(
      */
     @Volatile private var session = 0
 
-    private val engine: DesktopEngine? = runCatching { DesktopEngine(de.ayutv.desktop.data.Network.http.let { if (aside) de.ayutv.data.net.ProviderTls.aside(it) else it }, Output()) }
+    private val engine: DesktopEngine? = runCatching { DesktopEngine(de.ayutv.desktop.data.Network.http.let { if (aside) de.ayutv.data.net.ProviderTls.aside(it) else it }, Output(), alone = alone) }
         .onFailure { error = "DNA Engine startet nicht: ${it.message}" }.getOrNull()
 
     val available: Boolean get() = engine != null
@@ -225,7 +231,9 @@ class VideoPlayer(
 
         override fun onError(message: String) = event {
             // Sperrt „Nur verschlüsselt“ die Verbindung, sagt der Grund allein genug.
-            error = de.ayutv.data.net.ProviderTls.blocked(message) ?: "Der Stream lässt sich nicht abspielen ($message)"
+            val reason = de.ayutv.player.dna.engine.LiveStart.reasonOf(message)
+            gaveUp = reason != null
+            error = de.ayutv.data.net.ProviderTls.blocked(message) ?: reason ?: "Der Stream lässt sich nicht abspielen ($message)"
             playing = false
             de.ayutv.desktop.Log.warn("DNA Engine: $message")
         }
@@ -271,6 +279,7 @@ class VideoPlayer(
             speechRestart = true
         }
         error = null
+        gaveUp = false
         buffering = true
         paused = false
         playing = false

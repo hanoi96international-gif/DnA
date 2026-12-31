@@ -27,7 +27,7 @@ import java.util.Locale
  */
 object Diagnostics {
     /** Alles, was für den Bericht mitgeschrieben wird ([Traces] löscht es beim Schließen). */
-    val FILES: List<String> get() = listOf(PLAYER_FILE, SELFTEST_FILE, CRASH_FILE, HANG_FILE, CAST_FILE, WATCH_FILE)
+    val FILES: List<String> get() = listOf(PLAYER_FILE, SELFTEST_FILE, CRASH_FILE, HANG_FILE, CAST_FILE, WATCH_FILE, OPEN_FILE)
     private const val PLAYER_FILE = "player_session.txt"
     private const val SELFTEST_FILE = "last_selftest.txt"
     private const val CRASH_FILE = "last_crash_report.txt"
@@ -35,6 +35,8 @@ object Diagnostics {
     private const val CAST_FILE = "cast_session.txt"
     /** Wiedergabe-Protokoll ([de.ayutv.data.parse.WatchLog]), vom Player geschrieben. */
     const val WATCH_FILE = "watch_log.tsv"
+    /** Welche Sender aufgingen, wie schnell, und welche nicht ([de.ayutv.data.parse.OpenLog]). */
+    const val OPEN_FILE = "open_log.tsv"
 
     /** Letzte Wiedergabe für den nächsten Bericht merken (Statusmeldungen, Technik, Abbrüche). */
     fun savePlayerSession(context: Context, title: String, lines: List<String>) {
@@ -123,6 +125,12 @@ object Diagnostics {
         runCatching {
             val lines = File(context.filesDir, WATCH_FILE).takeIf { it.isFile }?.readSealedLines().orEmpty()
             out.append(de.ayutv.data.parse.WatchLog.summary(lines.mapNotNull(de.ayutv.data.parse.WatchLog::decode), System.currentTimeMillis()))
+        }
+
+        section("Sender öffnen (letzte 48 h)")
+        runCatching {
+            val lines = File(context.filesDir, OPEN_FILE).takeIf { it.isFile }?.readSealedLines().orEmpty()
+            out.append(de.ayutv.data.parse.OpenLog.summary(lines.mapNotNull(de.ayutv.data.parse.OpenLog::decode), System.currentTimeMillis()))
         }
 
         section("Oberfläche")

@@ -520,6 +520,12 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
 
     /** Fassungen, die für den laufenden Sender schon versucht wurden. */
     private var triedVariants = mutableSetOf<String>()
+    /** Der selbst gewählte Sender: Läuft auch keine andere Fassung, geht es nach einer Pause wieder mit ihm los. */
+    private var chosen: Playback.Live? = null
+    /** So oft fing es nach einer Pause schon von vorn an ([de.ayutv.player.LiveRetry]). */
+    private var slowRetries = 0
+    /** Welche Sender wirklich gestört sind, zeigt sich erst, wenn gleich danach ein anderer läuft. */
+    private val failedChannels = de.ayutv.player.FailedChannels()
     /** Sender und Filme, für die seit dem Start schon ein Zuschauer auf einen verschlüsselten Weg wartete. */
     private val searchedEncrypted = HashSet<String>()
     private var watchdog: Job? = null
@@ -540,6 +546,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         if (playback is Playback.Live) {
             if (before != null && before.key != playback.channel.key) previousChannel = before
             triedVariants = mutableSetOf(playback.channel.key)
+            chosen = playback
+            slowRetries = 0
         }
         lastPlaybackAt = System.currentTimeMillis()
         (playing as? Playback.Live)?.let { previous ->
@@ -779,7 +787,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     fun setTile(index: Int, channel: Channel) {
         val mv = multiview ?: return
         val tile = mv.tiles[index]
-        val p = tile.player ?: VideoPlayer().also { created ->
+        val p = tile.player ?: VideoPlayer(alone = false).also { created ->
             created.networkCacheMs = BufferProfile.of(store.user.value.bufferProfile).cacheMs
             created.hdrMode = store.user.value.hdrMode
             created.videoLayout = store.user.value.videoLayout
@@ -789,11 +797,37 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         tile.channel = channel
         p.play(sync.liveUrl(channel), sync.userAgent, 0)
         lastPlaybackAt = System.currentTimeMillis()
+        watchTile(tile, p, channel)
+    }
+
+    /** Läuft ein Feld nicht an oder bricht es ab: andere Fassung, danach in Abständen wieder die gewählte. Bis 0.80.5 blieb es einfach stehen. */
+    private fun watchTile(tile: MultiTile, p: VideoPlayer, channel: Channel) {
+        tile.watch?.cancel()
+        tile.watch = scope.launch {
+            val tried = mutableSetOf(channel.key)
+            var slow = 0
+            while (true) {
+                delay(1_000)
+                if (p.error == null) {
+                    if (p.hasFrame) slow = 0
+                    continue
+                }
+                // Daran ändert ein neuer Versuch nichts.
+                if (p.error == de.ayutv.player.dna.engine.LiveStart.FULL || ProviderTls.blocked(p.error) != null) break
+                val next = store.alternatives(channel).firstOrNull { it.key !in tried }
+                if (next == null) {
+                    delay((de.ayutv.player.LiveRetry.waitSeconds(slow++, 2_001) ?: break) * 1_000L)
+                    tried.retainAll(setOf(channel.key))
+                } else tried += next.key
+                p.play(sync.liveUrl(next ?: channel), sync.userAgent, 0)
+            }
+        }
     }
 
     fun clearTile(index: Int) {
         val mv = multiview ?: return
         val tile = mv.tiles[index]
+        tile.watch?.cancel()
         tile.player?.stop()
         tile.channel = null
         if (mv.audio == index) mv.tiles.indexOfFirst { it.channel != null }.takeIf { it >= 0 }?.let { setMultiviewAudio(it) }
@@ -819,6 +853,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     fun closeMultiview(fullscreen: Channel?) {
         val mv = multiview ?: return
         multiview = null
+        mv.tiles.forEach { it.watch?.cancel() }
         // Erst alle Verbindungen schließen (Kontolimit), dann die Player im Hintergrund freigeben.
         mv.tiles.forEach { it.player?.stop() }
         scope.launch(kotlinx.coroutines.Dispatchers.IO) { mv.tiles.forEach { t -> t.player?.let { p -> runCatching { p.release() } } } }
@@ -890,10 +925,11 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                 delay(1_000)
                 if (playing !== playback) break
                 val now = System.currentTimeMillis()
-                // Radiosender haben kein Bild: die zählen nicht als eingefroren, solange der Ton läuft.
-                val stalled = !player.paused && now - player.lastFrameAt > STALL_MS && !(player.playing && !player.hasVideo)
-                val failed = player.error != null
                 val live = playback as? Playback.Live
+                val start = if (live == null) null else player.liveStart?.takeIf { !it.started }
+                // Radiosender haben kein Bild: die zählen nicht als eingefroren, solange der Ton läuft.
+                val stalled = !player.paused && now - player.lastFrameAt > (if (start != null) START_STALL_MS else STALL_MS) && !(player.playing && !player.hasVideo)
+                val failed = player.error != null
                 // Statt des Senders kam ein Ersatzfilm, der Leser holt ihn gerade neu: Von vorn anzufangen hielte das nur auf.
                 if (!failed && live != null && SenderCheck.waiting(sync.liveUrl(live.channel))) {
                     healthySince = now
@@ -902,13 +938,19 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                     continue
                 }
                 if (playerStatus == BUSY) playerStatus = null
+                val trouble = start?.trouble
+                if (!failed && !stalled && trouble != null) playerStatus = "${trouble.text} – neuer Versuch läuft …"
                 // Der Anbieter hat für diesen Sender wirklich nur ein stehendes Bild: Eine andere Fassung ist besser, wenn es eine gibt.
                 val standing = !failed && live != null && SenderCheck.stands(sync.liveUrl(live.channel)) &&
                     store.alternatives(live.channel).any { it.key !in triedVariants }
                 if (standing) attempts = MAX_RETRIES
                 if (!failed && !stalled && !standing) {
                     if (player.playing && now - healthySince > HEALTHY_MS) attempts = 0
-                    if (player.playing && playerStatus != null && now - player.lastFrameAt < 1_000) playerStatus = null
+                    if (player.playing && now - player.lastFrameAt < 1_000) {
+                        playerStatus = null
+                        slowRetries = 0
+                        live?.let { l -> failedChannels.works(l.channel.key, now).forEach { de.ayutv.data.parse.ChannelQuality.recordFailure(it) } }
+                    }
                     continue
                 }
                 healthySince = now
@@ -947,7 +989,11 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                 }
                 // Zweimal kein Bild: Vielleicht gibt es den Sender nicht als HLS. Dann der nächste Versuch wie in der Playlist.
                 if (!player.hasFrame && attempts == 1) live?.let { ProviderTls.noHls(it.channel.url) }
-                if (attempts < if (blocked == null) MAX_RETRIES else 1) {
+                // Schon der Anbieter war nicht zu erreichen: An der Fassung liegt es nicht, und nur eine von einem anderen Server kann helfen.
+                val way = trouble?.way == true
+                // Der Leser hat es selbst schon mehrmals versucht: nicht noch dreimal dasselbe von vorn, sondern gleich eine andere Fassung.
+                val inVain = live != null && blocked == null && (player.gaveUp || start != null)
+                if (!inVain && attempts < if (blocked == null) MAX_RETRIES else 1) {
                     attempts++
                     playerStatus = (if (failed) "Stream unterbrochen" else "Bild steht") + " – verbinde neu ($attempts/$MAX_RETRIES) …"
                     delay(500L shl (attempts - 1))
@@ -956,8 +1002,11 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                     continue
                 }
                 // Kommt von diesem Anbieter ohnehin nichts ganz verschlüsselt, hilft auch keine andere Fassung.
-                val next = live?.takeIf { blocked == null || !ProviderTls.hopeless(it.channel.url) }?.let { l -> store.alternatives(l.channel).firstOrNull { it.key !in triedVariants } }
-                if (blocked == null) live?.let { de.ayutv.data.parse.ChannelQuality.recordFailure(it.channel.key) }
+                val next = live?.takeIf { blocked == null || !ProviderTls.hopeless(it.channel.url) }?.let { l ->
+                    val host = AppProxy.hostOf(l.channel.url)
+                    store.alternatives(l.channel).firstOrNull { it.key !in triedVariants && (!way || AppProxy.hostOf(it.url) != host) }
+                }
+                if (blocked == null && !way) live?.let { failedChannels.failed(it.channel.key, now) }
                 if (live != null && next != null) {
                     de.ayutv.desktop.Log.info("Ausweichen: ${live.channel.name} → ${next.name}")
                     triedVariants.add(next.key)
@@ -983,6 +1032,24 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                         start(playback, atMs = (playback as? Playback.Vod)?.let { player.positionMs })
                         continue
                     }
+                }
+                // Live-Sender fallen oft nur ein paar Minuten aus: in größeren Abständen von selbst weiter, statt aufzugeben. Wie auf dem Fire TV.
+                val wait = if (live == null || blocked != null) null else de.ayutv.player.LiveRetry.waitSeconds(slowRetries, if (inVain) 2_001 else 2_000)
+                if (wait != null) {
+                    val reason = (if (inVain) trouble?.text ?: player.error else null) ?: "Der Sender liefert kein Bild"
+                    de.ayutv.desktop.Log.warn("${playback.title}: $reason, neuer Versuch in $wait s")
+                    player.stopWithError(reason)
+                    playerStatus = "$reason – neuer Versuch in $wait s (↑/↓ anderer Sender)"
+                    slowRetries++
+                    delay(wait * 1_000L)
+                    if (playing !== playback) break
+                    val again = chosen ?: live ?: break
+                    triedVariants = mutableSetOf(again.channel.key)
+                    playerStatus = "$reason – neuer Versuch läuft …"
+                    playing = again
+                    start(again)
+                    watch(again)
+                    return@launch
                 }
                 playerStatus = null
                 if (blocked != null) encryptOffer = url?.let(ProviderTls::wouldPlayOn)
@@ -1829,6 +1896,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         const val REFRESH_CHECK_MS = 15 * 60_000L
         /** So lange ohne neues Bild gilt ein Stream als eingefroren. */
         const val STALL_MS = 12_000L
+        /** Sender, dessen Leser noch auf das erste Datenstück wartet: Er gibt selbst auf ([VideoPlayer.gaveUp]), das hier ist nur das letzte Netz. */
+        const val START_STALL_MS = 45_000L
         /** So lange ist der Zugang belegt, bis der Player es sagt. */
         const val BUSY_NOTE_MS = 12_000L
         const val BUSY = "Dein Anbieter meldet deinen Zugang noch als belegt. Der Sender startet von selbst, sobald er frei ist."
