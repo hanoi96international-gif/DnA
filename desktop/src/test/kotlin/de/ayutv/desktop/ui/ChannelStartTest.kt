@@ -50,6 +50,8 @@ class ChannelStartTest {
     @Volatile private var provider: (String) -> String = { "404 Not Found" }
     /** Hier antwortet er über HTTPS (null = er kann es nicht). */
     @Volatile private var secureProvider: Int? = null
+    /** Fragt jemand nach HTTPS, wo es keines gibt, kommt nie eine Antwort (sonst gleich eine Absage). */
+    @Volatile private var silentTls = false
     /** Verbindungen, die der Proxy aufbauen sollte: „server:port“. */
     private val asked = CopyOnWriteArrayList<String>()
     private val vpn = ProviderTls.pathEncrypted
@@ -98,7 +100,7 @@ class ChannelStartTest {
         asked += "$host:$port"
         // Wie beim Nutzer: Der Anbieter selbst kann HTTPS, von seinen Video-Servern kommt dort nie eine Antwort.
         val secure = secureProvider
-        if (host == SILENT || secure != null && host != PROVIDER && port != 80) return@listen
+        if (host == SILENT || silentTls && port != 80 && !(secure != null && host == PROVIDER)) return@listen
         output.write(byteArrayOf(5, 0, 0, 1, 0, 0, 0, 0, 0, 0))
         if (secure != null && port == 443) Socket("127.0.0.1", secure).use { far ->
             closing += AutoCloseable { far.close() }
@@ -213,6 +215,15 @@ class ChannelStartTest {
     @Test
     fun onlyEncryptedOpensChannelsLikeOff() {
         secureProvider = secureProvider()
+        openLikeOff()
+    }
+
+    /** Dasselbe bei einem Anbieter, der nirgends HTTPS kann. */
+    @Test
+    fun onlyEncryptedOpensChannelsLikeOffWithoutAnyHttps() = openLikeOff()
+
+    private fun openLikeOff() {
+        silentTls = true
         provider = { path -> to("video${path.substringAfterLast('/').substringBefore('.')}.example") }
         val channels = (1..8).map { Channel("1:c:$it", 1, "Kanal $it", "Gruppe", url = "http://$PROVIDER/live/a/b/$it.ts") }
         store.setContent(1, Store.Content(channels))
