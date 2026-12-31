@@ -32,7 +32,7 @@ data class PlaylistEntity(
  */
 @Entity(
     tableName = "channels",
-    indices = [Index(value = ["key"], unique = true), Index("playlistId"), Index("groupTitle"), Index("epgId")],
+    indices = [Index(value = ["key"], unique = true), Index("playlistId"), Index("groupTitle", "playlistId"), Index("epgId")],
 )
 data class ChannelEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -92,7 +92,7 @@ object ProgrammeFlags {
 
 @Entity(
     tableName = "vod",
-    indices = [Index(value = ["key"], unique = true), Index("playlistId"), Index("category"), Index("added")],
+    indices = [Index(value = ["key"], unique = true), Index("playlistId"), Index("category", "playlistId"), Index("added")],
 )
 data class VodEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -108,7 +108,7 @@ data class VodEntity(
 
 @Entity(
     tableName = "series",
-    indices = [Index(value = ["key"], unique = true), Index("playlistId"), Index("category"), Index("added")],
+    indices = [Index(value = ["key"], unique = true), Index("playlistId"), Index("category", "playlistId"), Index("added")],
 )
 data class SeriesEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -176,6 +176,9 @@ data class HistoryEntity(
 )
 
 data class GroupCount(val name: String, val count: Int)
+
+/** Eine Gruppe einer Playlist mit ihrer Anzahl; [firstId] = Zeile ihres ersten Eintrags (Reihenfolge des Anbieters). */
+data class GroupSize(val playlistId: Long, val name: String, val count: Int, val firstId: Long)
 
 /** Kopf einer Sendung (für die Prüfung, ob ein TV-Guide glaubwürdig ist). */
 data class ProgrammeHead(val channelEpgId: String, val title: String, val subtitle: String?, val category: String?, val start: Long, val stop: Long)

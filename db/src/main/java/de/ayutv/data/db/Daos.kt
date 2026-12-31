@@ -66,15 +66,21 @@ interface ChannelDao {
     @Query("DELETE FROM channels WHERE id IN (:ids)")
     fun deleteRows(ids: List<Long>)
 
-    @Query("DELETE FROM channels WHERE playlistId = :playlistId")
-    fun deleteForPlaylist(playlistId: Long)
+    /** Höchstens [limit] Einträge der Playlist löschen; liefert, wie viele es waren. */
+    @Query("DELETE FROM channels WHERE id IN (SELECT id FROM channels WHERE playlistId = :playlistId LIMIT :limit)")
+    fun deleteSome(playlistId: Long, limit: Int): Int
+
+    /** Playlists, von denen noch Einträge da sind (auch von gelöschten). */
+    @Query("SELECT DISTINCT playlistId FROM channels")
+    fun playlistIds(): List<Long>
 
     /** Einträge einer Playlist (Abgleich: Ist der gespeicherte Stand noch da?). */
     @Query("SELECT COUNT(*) FROM channels WHERE playlistId = :playlistId")
     fun countFor(playlistId: Long): Int
 
-    @Query("SELECT groupTitle AS name, COUNT(*) AS count FROM visible_channels GROUP BY groupTitle ORDER BY MIN(id)")
-    suspend fun groups(): List<GroupCount>
+    /** Alle Gruppen aller Playlists, auch ausgeblendete (siehe GroupBook) – ganz aus dem Index, ohne die Sender selbst zu lesen. */
+    @Query("SELECT playlistId, groupTitle AS name, COUNT(*) AS count, MIN(id) AS firstId FROM channels GROUP BY groupTitle, playlistId")
+    suspend fun groupSizes(): List<GroupSize>
 
     /** Gruppe des Anbieters, in eigener Reihenfolge, wenn von Hand sortiert (sonst wie beim Anbieter). */
     @Query(
@@ -203,8 +209,13 @@ interface ProgrammeDao {
     @Insert
     fun insertAll(programmes: List<ProgrammeEntity>)
 
-    @Query("DELETE FROM programmes WHERE playlistId = :playlistId")
-    fun deleteForPlaylist(playlistId: Long)
+    /** Höchstens [limit] Einträge der Playlist löschen; liefert, wie viele es waren. */
+    @Query("DELETE FROM programmes WHERE id IN (SELECT id FROM programmes WHERE playlistId = :playlistId LIMIT :limit)")
+    fun deleteSome(playlistId: Long, limit: Int): Int
+
+    /** Playlists, von denen noch Einträge da sind (auch von gelöschten). */
+    @Query("SELECT DISTINCT playlistId FROM programmes")
+    fun playlistIds(): List<Long>
 
     /** Höchste vergebene Nummer: Alles bis dahin ist der bisherige TV-Guide, alles danach kommt vom laufenden Einlesen. */
     @Query("SELECT COALESCE(MAX(id), 0) FROM programmes")
@@ -326,15 +337,20 @@ interface VodDao {
     @Query("DELETE FROM vod WHERE id IN (:ids)")
     fun deleteRows(ids: List<Long>)
 
-    @Query("DELETE FROM vod WHERE playlistId = :playlistId")
-    fun deleteForPlaylist(playlistId: Long)
+    /** Höchstens [limit] Einträge der Playlist löschen; liefert, wie viele es waren. */
+    @Query("DELETE FROM vod WHERE id IN (SELECT id FROM vod WHERE playlistId = :playlistId LIMIT :limit)")
+    fun deleteSome(playlistId: Long, limit: Int): Int
+
+    /** Playlists, von denen noch Einträge da sind (auch von gelöschten). */
+    @Query("SELECT DISTINCT playlistId FROM vod")
+    fun playlistIds(): List<Long>
 
     /** Einträge einer Playlist (Abgleich: Ist der gespeicherte Stand noch da?). */
     @Query("SELECT COUNT(*) FROM vod WHERE playlistId = :playlistId")
     fun countFor(playlistId: Long): Int
 
-    @Query("SELECT category AS name, COUNT(*) AS count FROM visible_vod GROUP BY category ORDER BY MIN(id)")
-    suspend fun categories(): List<GroupCount>
+    @Query("SELECT playlistId, category AS name, COUNT(*) AS count, MIN(id) AS firstId FROM vod GROUP BY category, playlistId")
+    suspend fun groupSizes(): List<GroupSize>
 
     @Query("SELECT * FROM visible_vod WHERE category = :category ORDER BY id")
     suspend fun inCategory(category: String): List<VodEntity>
@@ -373,15 +389,20 @@ interface SeriesDao {
     @Query("DELETE FROM series WHERE id IN (:ids)")
     fun deleteRows(ids: List<Long>)
 
-    @Query("DELETE FROM series WHERE playlistId = :playlistId")
-    fun deleteForPlaylist(playlistId: Long)
+    /** Höchstens [limit] Einträge der Playlist löschen; liefert, wie viele es waren. */
+    @Query("DELETE FROM series WHERE id IN (SELECT id FROM series WHERE playlistId = :playlistId LIMIT :limit)")
+    fun deleteSome(playlistId: Long, limit: Int): Int
+
+    /** Playlists, von denen noch Einträge da sind (auch von gelöschten). */
+    @Query("SELECT DISTINCT playlistId FROM series")
+    fun playlistIds(): List<Long>
 
     /** Einträge einer Playlist (Abgleich: Ist der gespeicherte Stand noch da?). */
     @Query("SELECT COUNT(*) FROM series WHERE playlistId = :playlistId")
     fun countFor(playlistId: Long): Int
 
-    @Query("SELECT category AS name, COUNT(*) AS count FROM visible_series GROUP BY category ORDER BY MIN(id)")
-    suspend fun categories(): List<GroupCount>
+    @Query("SELECT playlistId, category AS name, COUNT(*) AS count, MIN(id) AS firstId FROM series GROUP BY category, playlistId")
+    suspend fun groupSizes(): List<GroupSize>
 
     @Query("SELECT * FROM visible_series WHERE category = :category ORDER BY id")
     suspend fun inCategory(category: String): List<SeriesEntity>
@@ -560,55 +581,15 @@ interface HiddenGroupDao {
 
     @Query("SELECT * FROM hidden_groups")
     suspend fun all(): List<HiddenGroupEntity>
-
-    /** Blendet eine Gruppe in allen Playlists aus, die sie enthalten (Schnellaktion in den Listen). */
-    @Query(
-        """INSERT OR IGNORE INTO hidden_groups (playlistId, kind, name)
-           SELECT DISTINCT playlistId, 'LIVE', groupTitle FROM channels WHERE groupTitle = :name"""
-    )
-    suspend fun hideLiveEverywhere(name: String)
-
-    @Query(
-        """INSERT OR IGNORE INTO hidden_groups (playlistId, kind, name)
-           SELECT DISTINCT playlistId, 'VOD', category FROM vod WHERE category = :name"""
-    )
-    suspend fun hideVodEverywhere(name: String)
-
-    @Query(
-        """INSERT OR IGNORE INTO hidden_groups (playlistId, kind, name)
-           SELECT DISTINCT playlistId, 'SERIES', category FROM series WHERE category = :name"""
-    )
-    suspend fun hideSeriesEverywhere(name: String)
-
-    @Query(
-        """SELECT c.groupTitle AS name, COUNT(*) AS count,
-           EXISTS(SELECT 1 FROM hidden_groups h WHERE h.playlistId = :playlistId AND h.kind = 'LIVE' AND h.name = c.groupTitle) AS hidden
-           FROM channels c WHERE c.playlistId = :playlistId GROUP BY c.groupTitle ORDER BY MIN(c.id)"""
-    )
-    fun observeLive(playlistId: Long): Flow<List<GroupToggle>>
-
-    @Query(
-        """SELECT v.category AS name, COUNT(*) AS count,
-           EXISTS(SELECT 1 FROM hidden_groups h WHERE h.playlistId = :playlistId AND h.kind = 'VOD' AND h.name = v.category) AS hidden
-           FROM vod v WHERE v.playlistId = :playlistId GROUP BY v.category ORDER BY MIN(v.id)"""
-    )
-    fun observeVod(playlistId: Long): Flow<List<GroupToggle>>
-
-    @Query(
-        """SELECT s.category AS name, COUNT(*) AS count,
-           EXISTS(SELECT 1 FROM hidden_groups h WHERE h.playlistId = :playlistId AND h.kind = 'SERIES' AND h.name = s.category) AS hidden
-           FROM series s WHERE s.playlistId = :playlistId GROUP BY s.category ORDER BY MIN(s.id)"""
-    )
-    fun observeSeries(playlistId: Long): Flow<List<GroupToggle>>
-
-    @Query("SELECT COUNT(*) FROM hidden_groups")
-    fun observeHiddenCount(): Flow<Int>
 }
 
 @Dao
 interface LockedGroupDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAll(groups: List<LockedGroupEntity>)
+
+    @Query("SELECT * FROM locked_groups")
+    suspend fun all(): List<LockedGroupEntity>
 
     @Query("DELETE FROM locked_groups")
     suspend fun clear()

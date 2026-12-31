@@ -234,17 +234,18 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
                 val sources = guideSources()
                 // Sender, deren TV-Guide eine spätere freie Quelle noch verbessern darf – wie auf dem Fire TV (siehe [GuideChoice]).
                 val grades = HashMap<String, GuideChoice.Grade>()
+                // Jeden Namen einmal zerlegen, nicht je Quelle.
+                val names = EpgMatcher.Names()
                 for (url in sources) {
                     val lands = EpgSources.countries(url)
                     val missing = channels.filter {
                         (it.key !in guide || lands != null && it.key in grades) &&
-                            (lands == null || EpgMatcher.analyse(it.name, isId = false).country in lands)
+                            (lands == null || names[it.name].key.country in lands)
                     }
                     if (missing.isEmpty()) continue
-                    if (!EpgSources.relevant(url, missing.map { it.name })) continue
                     _status.value = "TV-Guide: ${EpgSources.label(url)} …"
                     val part = HashMap<String, MutableList<Programme>>()
-                    runCatching { readGuide(url, missing, from, until, part, nameFirst = lands != null) }
+                    runCatching { readGuide(url, missing, from, until, part, names, nameFirst = lands != null) }
                         .onSuccess { links ->
                             loaded++
                             for (c in missing) {
@@ -332,7 +333,7 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
 
     /** Quelle [url] einlesen; Programme landen in [guide]. [nameFirst]: Der Name zählt vor der Kennung (siehe [EpgMatcher.match]). */
     private fun readGuide(
-        url: String, channels: List<Channel>, from: Long, until: Long, guide: MutableMap<String, MutableList<Programme>>, nameFirst: Boolean = false,
+        url: String, channels: List<Channel>, from: Long, until: Long, guide: MutableMap<String, MutableList<Programme>>, names: EpgMatcher.Names, nameFirst: Boolean = false,
     ): Map<String, Link> {
         val links = HashMap<String, Link>()
         reading(url) { input ->
@@ -343,8 +344,8 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
             var shifted: Map<String, List<Pair<String, Long>>> = emptyMap()
             parser.parse(input, wanted = { id, start, stop ->
                 val map = byGuideId ?: run {
-                    val matcher = EpgMatcher()
-                    parser.channels.forEach { (gid, names) -> matcher.addGuideChannel(gid, names) }
+                    val matcher = EpgMatcher(names = names)
+                    parser.channels.forEach { (gid, titles) -> matcher.addGuideChannel(gid, titles) }
                     val shifts = ArrayList<Pair<String, Pair<String, Long>>>()
                     channels.mapNotNull { c ->
                         matcher.match(c.epgId, c.name, nameFirst)?.let {

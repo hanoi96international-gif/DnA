@@ -9,7 +9,6 @@ import de.ayutv.data.db.CustomGroupItemEntity
 import de.ayutv.data.db.GroupOrderEntity
 import de.ayutv.data.db.GroupKind
 import de.ayutv.data.db.GroupToggle
-import de.ayutv.data.db.HiddenGroupEntity
 import de.ayutv.data.db.HistoryEntity
 import de.ayutv.data.db.HistoryKind
 import de.ayutv.data.db.Kept
@@ -24,7 +23,6 @@ import de.ayutv.data.db.sportStarting
 import de.ayutv.data.parse.ChannelVariants
 import de.ayutv.data.parse.ChannelQuality
 import de.ayutv.data.db.ProgrammeFlags
-import de.ayutv.data.parse.Countries
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -66,13 +64,15 @@ class ContentRepository(
     private val scope: CoroutineScope,
 ) {
     // Alles, was Seiten zeigen, bleibt im Speicher, bis sich daran etwas ändert (siehe [Kept]).
-    val groups = Kept(db.changes, *LIVE_TABLES) { db.channels().groups() }
+    /** Welche Gruppen es gibt und welche ausgeblendet sind. */
+    private val book = GroupBook.of(db)
+    val groups = book.shown(GroupKind.LIVE)
     /** Alle sichtbaren Sender, mit allen Fassungen. */
     val channelCount: Flow<Int> = groups.map { list -> list.sumOf { it.count } }
     val favoriteChannels = Kept(db.changes, "favorites", *LIVE_TABLES) { db.channels().favorites() }
     val favoriteKeys = Kept(db.changes, "favorites") { db.favorites().keys() }
-    val vodCategories = Kept(db.changes, "vod", *GROUP_TABLES) { db.vod().categories() }
-    val seriesCategories = Kept(db.changes, "series", *GROUP_TABLES) { db.series().categories() }
+    val vodCategories = book.shown(GroupKind.VOD)
+    val seriesCategories = book.shown(GroupKind.SERIES)
     /** Angefangene Filme und je Serie die zuletzt geschaute Folge ([ContinueWatching]). */
     // Auswahl aus bis zu 400 Einträgen abseits der Oberfläche (sonst lief sie im Sammler auf dem Hauptthread).
     val continueWatching = Kept(db.changes, "history") { withContext(Dispatchers.Default) { ContinueWatching.select(db.history().recentVod(400), 20) } }
@@ -645,59 +645,19 @@ class ContentRepository(
 
     // ---------------------------------------------------------------- Gruppen ein-/ausblenden
 
-    fun groupToggles(playlistId: Long, kind: GroupKind): Flow<List<GroupToggle>> = when (kind) {
-        GroupKind.LIVE -> db.hiddenGroups().observeLive(playlistId)
-        GroupKind.VOD -> db.hiddenGroups().observeVod(playlistId)
-        GroupKind.SERIES -> db.hiddenGroups().observeSeries(playlistId)
-    }
+    fun groupToggles(playlistId: Long, kind: GroupKind): Flow<List<GroupToggle>> = book.toggles(playlistId, kind)
 
-    val hiddenGroupCount = db.hiddenGroups().observeHiddenCount()
+    suspend fun setGroupsHidden(playlistId: Long, kind: GroupKind, names: List<String>, hidden: Boolean) =
+        book.set(names.associate { GroupKey(playlistId, kind, it) to hidden })
 
-    suspend fun setGroupsHidden(playlistId: Long, kind: GroupKind, names: List<String>, hidden: Boolean) = change("hidden_groups") {
-        names.chunked(SQL_CHUNK).forEach { chunk ->
-            if (hidden) {
-                db.hiddenGroups().hide(chunk.map { HiddenGroupEntity(playlistId, kind, it) })
-            } else {
-                db.hiddenGroups().show(playlistId, kind, chunk)
-            }
-        }
-    }
+    /** Länder nach Gruppennamen, mit Anzahl und ob sichtbar. */
+    val countries: Flow<List<CountryChoice>> = book.countries
 
-    /** Ein Land mit seinen Gruppen (Live, Filme, Serien) über alle Playlists. [visible]: mindestens eine Gruppe sichtbar. */
-    data class CountryChoice(val code: String, val label: String, val groups: Int, val items: Int, val visible: Boolean)
-
-    private suspend fun allGroups(): List<Triple<Long, GroupKind, GroupToggle>> = db.playlists().all().filter { it.enabled }.flatMap { playlist ->
-        GroupKind.entries.flatMap { kind -> groupToggles(playlist.id, kind).first().map { Triple(playlist.id, kind, it) } }
-    }
-
-    /** Länder nach Gruppennamen („DE | Sport“, „UK: News“); Gruppen ohne Länderkennung als eigener Eintrag (code ""). */
-    suspend fun countryChoices(): List<CountryChoice> = withContext(Dispatchers.Default) {
-        allGroups().groupBy { (_, _, g) -> Countries.of(g.name) }.map { (country, groups) ->
-            CountryChoice(
-                code = country?.code.orEmpty(),
-                label = country?.label ?: "Ohne Länderkennung",
-                groups = groups.size,
-                items = groups.sumOf { it.third.count },
-                visible = groups.any { !it.third.hidden },
-            )
-        }.sortedWith(compareBy({ it.code.isEmpty() }, { it.code !in PREFERRED }, { -it.items }))
-    }
-
-    /** Alle Gruppen eines Landes ([code], "" = ohne Länderkennung) ein- oder ausblenden. */
-    suspend fun setCountryVisible(code: String, visible: Boolean) = toTheEnd {
-        val groups = allGroups().filter { (_, _, g) -> Countries.of(g.name)?.code.orEmpty() == code }
-            .groupBy({ it.first to it.second }, { it.third.name })
-        change("hidden_groups") { groups.forEach { (key, names) -> setGroupsHidden(key.first, key.second, names, hidden = !visible) } }
-    }
+    /** Alle Gruppen dieser Länder (Kürzel, "" = ohne Länderkennung) ein- oder ausblenden. */
+    suspend fun setCountriesVisible(visible: Map<String, Boolean>) = book.setCountries(visible)
 
     /** Schnellaktion aus den Listen: Gruppe in allen Playlists ausblenden, die sie enthalten. */
-    suspend fun hideGroupEverywhere(kind: GroupKind, name: String) = change("hidden_groups") {
-        when (kind) {
-            GroupKind.LIVE -> db.hiddenGroups().hideLiveEverywhere(name)
-            GroupKind.VOD -> db.hiddenGroups().hideVodEverywhere(name)
-            GroupKind.SERIES -> db.hiddenGroups().hideSeriesEverywhere(name)
-        }
-    }
+    suspend fun hideGroupEverywhere(kind: GroupKind, name: String) = book.hideEverywhere(kind, name)
 
     suspend fun episodes(series: SeriesEntity): List<Pair<XtreamEpisode, String>> = withContext(Dispatchers.IO) {
         val playlist = db.playlists().byId(series.playlistId) ?: return@withContext emptyList()
@@ -741,7 +701,6 @@ class ContentRepository(
         val GROUP_TABLES = arrayOf("playlists", "hidden_groups", "locked_groups")
         /** Woran hängt, welche Sender zu sehen sind. */
         val LIVE_TABLES = arrayOf("channels", *GROUP_TABLES)
-        private val PREFERRED = setOf("DE", "AT", "CH")
         private const val HOUR = 3_600_000L
         private const val MERGED_KEPT = 4
         /** Zuerst gehört das Gerät der Seite, die gerade aufgeht; während eines Abgleichs ändert sich zudem laufend etwas. */

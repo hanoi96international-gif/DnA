@@ -53,6 +53,24 @@ class UserFirstTest {
         assertEquals("beim Herunterladen kürzer", 5_000, UserFirst.giveWay(5_000))
     }
 
+    /** Selbst „Aktualisieren“ gedrückt und weiter durch die Menüs: Drei Viertel der Zeit wird geladen, nicht ein Zwölftel (Rückmeldung 31.12.). */
+    @Test fun whatSomeoneWaitsForHardlyPauses() {
+        val from = now
+        var worked = 0L
+        while (now - from < 60_000) {
+            UserFirst.touched()
+            UserFirst.share()
+            now += 50
+            worked += 50
+        }
+        assertTrue("nur $worked von ${now - from} ms gearbeitet", worked >= (now - from) * 7 / 10)
+        assertTrue("macht gar keine Pause", worked < now - from)
+        now += UserFirst.QUIET_MS
+        val quiet = now
+        UserFirst.share()
+        assertEquals("Pause, obwohl niemand etwas tut", quiet, now)
+    }
+
     @Test fun openingTheAppCountsAsUse() {
         UserFirst.reserve(8_000)
         assertEquals(0, UserFirst.quietMs())

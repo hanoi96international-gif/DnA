@@ -74,12 +74,12 @@ object EpgSources {
     fun countries(url: String): Set<String?>? = SOURCES.firstOrNull { it.url == url }?.countries
 
     /**
-     * Lohnt die freie Quelle [url] für diese Sender (Namen der noch offenen)? Eigene Quellen (nicht in [SOURCES])
-     * immer. So lädt der Fire TV z. B. das griechische Programm nur, wenn griechische Sender in der Liste sind.
+     * Lohnt die freie Quelle [url] für Sender aus diesen Ländern (der noch offenen, siehe [EpgMatcher.Key.country])? Eigene Quellen
+     * (nicht in [SOURCES]) immer. So lädt der Fire TV z. B. das griechische Programm nur, wenn griechische Sender in der Liste sind.
      */
-    fun relevant(url: String, names: Iterable<String>): Boolean {
+    fun relevant(url: String, lands: Sequence<String?>): Boolean {
         val countries = SOURCES.firstOrNull { it.url == url }?.countries ?: return true
-        return names.any { EpgMatcher.analyse(it, isId = false).country in countries }
+        return lands.any { it in countries }
     }
 
     /** Dateiname im Zwischenspeicher: eindeutig je Adresse (zwei Dienste heißen beide „de.xml.gz“). */

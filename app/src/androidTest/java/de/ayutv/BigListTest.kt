@@ -2,9 +2,15 @@ package de.ayutv
 
 import android.os.SystemClock
 import android.util.Log
+import android.view.KeyEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.room.withTransaction
+import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import de.ayutv.data.UserFirst
+import de.ayutv.data.db.AyuDatabase
 import de.ayutv.data.db.GroupKind
 import de.ayutv.data.db.GroupToggle
 import de.ayutv.data.db.PlaylistEntity
@@ -37,6 +43,7 @@ import java.net.URL
  */
 @RunWith(AndroidJUnit4::class)
 class BigListTest {
+    private val inst = InstrumentationRegistry.getInstrumentation()
     private val app = ApplicationProvider.getApplicationContext<AyuApp>()
     private val content get() = app.container.content
     private val publicDir = File(app.cacheDir, "epg-public")
@@ -53,7 +60,7 @@ class BigListTest {
 
     @After
     fun tearDown() = runBlocking {
-        if (playlist != 0L) app.container.playlists.delete(playlist)
+        app.container.db.playlists().all().forEach { app.container.playlists.delete(it.id) }
         publicDir.deleteRecursively()
         app.container.settings.update { it.copy(ownGuideOnly = false, internetGuide = false) }
     }
@@ -90,7 +97,7 @@ class BigListTest {
     fun aListOfThisSizeStaysUsable() = runBlocking {
         val playlists = app.container.playlists
         val db = app.container.db
-        playlist = playlists.add(PlaylistEntity(name = "2", type = PlaylistType.M3U, url = "$BASE/liste.m3u", epgUrl = null))
+        playlist = playlists.add(PlaylistEntity(name = LIST, type = PlaylistType.M3U, url = "$BASE/liste.m3u", epgUrl = null))
         watched("Playlist zum ersten Mal laden") { playlists.sync(playlist, withEpg = false) }
         assertEquals("Sender", 17_831, db.channels().countFor(playlist))
         assertEquals("Filme", 60_000, db.vod().countFor(playlist))
@@ -116,6 +123,82 @@ class BigListTest {
         delay(5_000)
         groupsPage("während der TV-Guide lädt")
         guide.await()
+
+        // Einmal beim Update auf 0.81.0 (siehe AyuDatabase.MIGRATION_5_6).
+        val update = time { db.withTransaction { AyuDatabase.MIGRATION_5_6.migrate(db.openHelper.writableDatabase) } }
+        say("Umstellung der Datenbank: $update ms")
+        withTheRemote()
+    }
+
+    /** Dasselbe über die Seiten der App: Die Playlist lädt, und nebenbei blendet jemand Gruppen aus und löscht sie am Ende. */
+    private suspend fun withTheRemote() {
+        val playlists = app.container.playlists
+        val db = app.container.db
+        playlists.add(PlaylistEntity(name = OTHER, type = PlaylistType.M3U, url = "http://203.0.113.51/liste.m3u", epgUrl = null, enabled = false))
+        inst.setInTouchMode(false)
+        ActivityScenario.launch(MainActivity::class.java).use {
+            reached("Startseite") { inst.focusedText() == "Start" }
+            Thread.sleep(2_000)
+            val loading = app.container.scope.launch { playlists.sync(playlist) }
+            until(KeyEvent.KEYCODE_DPAD_DOWN, "Einstellungen", 14)
+            say("Einstellungen öffnen: ${press(KeyEvent.KEYCODE_DPAD_CENTER) { "Playlists" in inst.focusedText() }} ms")
+            say("Playlists öffnen: ${press(KeyEvent.KEYCODE_DPAD_CENTER) { "Aktiv" in inst.focusedText() }} ms")
+            press(KeyEvent.KEYCODE_DPAD_DOWN) { "Gruppen" in inst.focusedText() }
+            say("Gruppenseite öffnen, während die Playlist lädt: ${press(KeyEvent.KEYCODE_DPAD_CENTER) { "Live TV (" in inst.focusedText() }} ms")
+            until(KeyEvent.KEYCODE_DPAD_DOWN, "DE| SPORT", 6)
+            val total = content.groupToggles(playlist, GroupKind.LIVE).first().size
+            val ticks = (1..6).map { count ->
+                val took = press(KeyEvent.KEYCODE_DPAD_CENTER) { onScreen("Live TV (${total - count}/$total)") }
+                val row = inst.focusedText()
+                press(KeyEvent.KEYCODE_DPAD_DOWN) { inst.focusedText() != row }
+                took
+            }
+            say("Gruppen auf der Seite ausblenden, vom Tastendruck bis zum Häkchen: $ticks ms")
+            press(KeyEvent.KEYCODE_BACK) { "Einstellungen" in inst.focusedText() }
+            press(KeyEvent.KEYCODE_DPAD_CENTER) { "Playlists" in inst.focusedText() }
+            press(KeyEvent.KEYCODE_DPAD_CENTER) { "Aktiv" in inst.focusedText() }
+            press(KeyEvent.KEYCODE_DPAD_DOWN) { "Gruppen" in inst.focusedText() }
+            until(KeyEvent.KEYCODE_DPAD_RIGHT, "Mehr", 4)
+            press(KeyEvent.KEYCODE_DPAD_CENTER) { "Weniger" in inst.focusedText() }
+            press(KeyEvent.KEYCODE_DPAD_LEFT) { "Löschen" in inst.focusedText() }
+            press(KeyEvent.KEYCODE_DPAD_CENTER) { "Wirklich" in inst.focusedText() }
+            say("Playlist lädt noch: ${loading.isActive}")
+            say("Playlist löschen, bis sie weg ist: ${press(KeyEvent.KEYCODE_DPAD_CENTER) { !onScreen(LIST) && onScreen(OTHER) }} ms")
+            val rest = time { while (db.channels().countFor(playlist) + db.vod().countFor(playlist) + db.programmes().countFor(playlist) > 0) delay(100) }
+            say("Danach aufgeräumt nach $rest ms")
+            loading.join()
+        }
+    }
+
+    private fun press(key: Int, done: () -> Boolean): Long {
+        val began = SystemClock.elapsedRealtime()
+        inst.sendKeyDownUpSync(key)
+        reached("Taste $key", done)
+        return SystemClock.elapsedRealtime() - began
+    }
+
+    private fun reached(what: String, done: () -> Boolean) {
+        val end = SystemClock.elapsedRealtime() + 120_000
+        while (!done()) {
+            if (SystemClock.elapsedRealtime() > end) throw AssertionError("$what – gewählt ist „${inst.focusedText()}“")
+            Thread.sleep(50)
+        }
+    }
+
+    private fun until(key: Int, wanted: String, most: Int) {
+        repeat(most) {
+            if (wanted in inst.focusedText()) return
+            inst.sendKeyDownUpSync(key)
+            Thread.sleep(400)
+        }
+        reached("„$wanted“ nicht erreicht") { wanted in inst.focusedText() }
+    }
+
+    private fun onScreen(text: String): Boolean {
+        fun any(node: AccessibilityNodeInfo?): Boolean =
+            node != null && (node.text?.contains(text) == true || (0 until node.childCount).any { any(node.getChild(it)) })
+        inst.uiAutomation.serviceInfo = inst.uiAutomation.serviceInfo
+        return any(inst.uiAutomation.rootInActiveWindow)
     }
 
     /** Wie die Seite „Gruppen“: alle drei Listen beobachten, dann eine Gruppe nach der anderen umschalten und warten, bis das Häkchen wechselt. */
@@ -143,21 +226,16 @@ class BigListTest {
     }
 
     private suspend fun countries() {
-        var choices = content.countryChoices()
-        val read = time { choices = content.countryChoices() }
+        var choices = content.countries.first()
+        val read = time { choices = content.countries.first() }
         say("Länderseite: $read ms, ${choices.size} Einträge")
         // Wie „Nur Deutschland, Österreich, Schweiz“.
         val others = choices.filter { it.visible && it.code.isNotEmpty() && it.code !in setOf("DE", "AT", "CH") }
-        var done = 0
-        val end = SystemClock.elapsedRealtime() + 240_000
-        val took = time {
-            for (c in others) {
-                if (SystemClock.elapsedRealtime() > end) break
-                content.setCountryVisible(c.code, false)
-                done++
-            }
+        val seen = time {
+            CoroutineScope(Dispatchers.Default).launch { content.setCountriesVisible(others.associate { it.code to false }) }
+            content.countries.first { list -> list.none { c -> c.visible && c.code in others.map { it.code } } }
         }
-        say("Nur Deutschland, Österreich, Schweiz: $took ms für $done von ${others.size} Ländern")
+        say("Nur Deutschland, Österreich, Schweiz: $seen ms für ${others.size} Länder")
         val shown = time { content.groups.first { list -> list.size < 200 } }
         say("Danach Senderliste neu: $shown ms")
         content.setGroupsHidden(playlist, GroupKind.LIVE, app.container.db.hiddenGroups().all().filter { it.kind == GroupKind.LIVE }.map { it.name }, hidden = false)
@@ -166,5 +244,7 @@ class BigListTest {
 
     private companion object {
         const val BASE = "http://10.0.2.2:8000/gross"
+        const val LIST = "Große Liste"
+        const val OTHER = "Andere Liste"
     }
 }

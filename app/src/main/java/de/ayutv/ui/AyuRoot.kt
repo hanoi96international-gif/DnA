@@ -134,7 +134,7 @@ fun AyuRoot() {
     val channelCount by container.content.channelCount.collectAsStateWithLifecycle(initialValue = 0)
     LaunchedEffect(appSettings?.countryChoiceDone, channelCount > 0) {
         if (appSettings?.countryChoiceDone != false || channelCount == 0) return@LaunchedEffect
-        val countries = container.content.countryChoices().count { it.code.isNotEmpty() }
+        val countries = container.content.countries.first().count { it.code.isNotEmpty() }
         if (countries >= 2) choosingCountries = true
         // Speicher des Geräts voll: Dann fragt der nächste Start noch einmal (unbehandelt endete die App bei jedem Start).
         else de.ayutv.data.attempt { container.settings.update { it.copy(countryChoiceDone = true) } }.onFailure(de.ayutv.BackgroundErrors::record)

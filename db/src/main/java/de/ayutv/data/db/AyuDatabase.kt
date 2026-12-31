@@ -99,7 +99,7 @@ abstract class AyuDatabase : RoomDatabase() {
     }
 
     companion object {
-        const val VERSION = 5
+        const val VERSION = 6
 
         /** Alle Tabellen außer dem Programm: Das beobachtet keine Seite, und es bekommt beim Einlesen Zehntausende Zeilen. */
         val OBSERVED = arrayOf(
@@ -165,6 +165,19 @@ abstract class AyuDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * 5 → 6: Der Index der Gruppen enthält auch die Playlist. So zählt die App alle Gruppen, ohne einen Sender oder Film zu lesen –
+         * vorher las und entschlüsselte sie dafür jedes Mal die ganze Liste.
+         */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                for ((table, column) in listOf("channels" to "groupTitle", "vod" to "category", "series" to "category")) {
+                    db.execSQL("DROP INDEX IF EXISTS `index_${table}_$column`")
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_${table}_${column}_playlistId` ON `$table` (`$column`, `playlistId`)")
+                }
+            }
+        }
+
         private fun recreateViews(db: SupportSQLiteDatabase) {
             listOf(
                 "visible_channels" to VISIBLE_CHANNELS_SQL,
@@ -187,7 +200,7 @@ abstract class AyuDatabase : RoomDatabase() {
                 // WAL erzwingen: Die Oberfläche kann lesen, während im Hintergrund EPG geschrieben wird.
                 // Fire TV Sticks melden sich oft als "low RAM", dann würde Room sonst TRUNCATE wählen.
                 .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 // Nur für unbekannte Versionssprünge: Playlists sollen Updates sonst immer überstehen.
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()

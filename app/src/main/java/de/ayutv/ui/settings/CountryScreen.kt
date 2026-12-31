@@ -29,13 +29,13 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.ayutv.ui.components.Button
 import de.ayutv.ui.components.ClickableSurfaceDefaults
 import androidx.tv.material3.MaterialTheme
 import de.ayutv.ui.components.OutlinedButton
 import de.ayutv.ui.components.Surface
 import androidx.tv.material3.Text
-import de.ayutv.data.repo.ContentRepository.CountryChoice
 import de.ayutv.ui.LocalContainer
 import de.ayutv.ui.theme.AyuColors
 import de.ayutv.ui.theme.AyuFocus
@@ -51,11 +51,9 @@ import kotlinx.coroutines.launch
 fun CountryScreen(onDone: () -> Unit) {
     val container = LocalContainer.current
     val content = container.content
-    var choices by remember { mutableStateOf<List<CountryChoice>?>(null) }
-    var busy by remember { mutableStateOf(false) }
+    val choices by content.countries.collectAsStateWithLifecycle(null)
     val first = remember { FocusRequester() }
     BackHandler(onBack = onDone)
-    LaunchedEffect(Unit) { choices = content.countryChoices() }
     LaunchedEffect(choices != null) {
         if (choices == null) return@LaunchedEffect
         repeat(20) {
@@ -65,14 +63,8 @@ fun CountryScreen(onDone: () -> Unit) {
     }
 
     fun apply(changes: List<Pair<String, Boolean>>) {
-        if (busy || changes.isEmpty()) return
-        busy = true
         // Nicht an diese Seite gebunden: Wer gleich auf „Fertig“ drückte, brach das Umschalten mittendrin ab.
-        container.scope.launch {
-            changes.forEach { (code, visible) -> content.setCountryVisible(code, visible) }
-            choices = content.countryChoices()
-            busy = false
-        }
+        if (changes.isNotEmpty()) container.scope.launch { content.setCountriesVisible(changes.toMap()) }
     }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 32.dp)) {

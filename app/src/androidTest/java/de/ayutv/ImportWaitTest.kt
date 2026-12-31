@@ -71,7 +71,7 @@ class ImportWaitTest {
         while (import.isActive) {
             page = maxOf(page, time { assertTrue(content.channelsIn(sample.first().groupTitle).first().isNotEmpty()) })
             page = maxOf(page, time { assertTrue(db.channels().inGroup(sample.first().groupTitle).isNotEmpty()) })
-            page = maxOf(page, time { db.vod().categories() })
+            page = maxOf(page, time { db.vod().groupSizes() })
             write = maxOf(write, time {
                 val favorite = content.toggleFavorite(sample.first().key)
                 // Wer gleich danach liest, sieht die eigene Änderung – auch wenn die Datenbank sie wegen des Einlesens noch nicht gemeldet hat.
