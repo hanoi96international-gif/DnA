@@ -158,7 +158,7 @@ class MainActivity : ComponentActivity() {
             android.widget.Toast.makeText(this, de.ayutv.player.FrameRateMatcher.PROTECT_HINT, android.widget.Toast.LENGTH_LONG).show()
         }
         de.ayutv.data.net.SecureTunnel.retry()
-        // Neue Version bei GitHub? (höchstens alle 6 Stunden nachfragen)
+        // Neue Version bei GitHub? (höchstens jede halbe Stunde nachfragen, siehe Updater.check)
         (application as AyuApp).container.let { c -> c.scope.launch { c.updates.check() } }
         if (!de.ayutv.data.translate.OnDeviceTranslator.hasPendingPreparation(filesDir)) return
         val container = (application as AyuApp).container

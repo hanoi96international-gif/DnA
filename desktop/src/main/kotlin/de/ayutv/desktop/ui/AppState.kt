@@ -271,7 +271,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                 delay(if (de.ayutv.data.sport.MatchHints.matches.isEmpty()) 60_000L else 10 * 60_000L)
             }
         }
-        // Updates: kurz nach dem Start bei GitHub nachsehen, danach alle 6 Stunden.
+        // Updates: kurz nach dem Start bei GitHub nachsehen, danach jede halbe Stunde (siehe Updater.check).
         scope.launch {
             delay(20_000)
             var announced = ""

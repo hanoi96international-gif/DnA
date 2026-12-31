@@ -1,5 +1,7 @@
 package de.ayutv.desktop.update
 
+import kotlinx.coroutines.runBlocking
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -7,6 +9,44 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UpdaterTest {
+    private val requested = java.util.concurrent.CopyOnWriteArrayList<String>()
+    /** Was GitHub gerade als neuestes Release meldet; null = keine Verbindung. */
+    @Volatile private var newest: String? = null
+    private var clock = 1_000_000_000L
+
+    private val github = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+        val url = chain.request().url.toString()
+        requested += url
+        val version = newest ?: throw java.io.IOException("kein Netz")
+        val api = "api.github.com" in url
+        okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1).code(if (api) 200 else 404).message("")
+            .body((if (api) """{"tag_name":"v$version","assets":[{"name":"DnA-TV-Windows-Setup.exe","browser_download_url":"https://x.example/$version"}]}""" else "")
+                .toResponseBody()).build()
+    }.build()
+
+    /** Wie auf dem Fire TV: Eine neuere Version wird bald angeboten, und installiert wird immer die neueste. */
+    @Test
+    fun theNewestReleaseIsOfferedAndInstalled() = runBlocking {
+        val updater = Updater(github, "0.1.0") { clock }
+        newest = "900.1"
+        assertEquals("900.1", updater.check()?.version)
+        newest = "900.2"
+        clock += 10 * 60_000L
+        updater.check()
+        assertEquals("nicht dauernd fragen", 1, requested.size)
+        clock += 21 * 60_000L
+        val offered = updater.check()!!
+        assertEquals("900.2", offered.version)
+        newest = null
+        clock += 60 * 60_000L
+        assertEquals("ohne Antwort bleibt der Hinweis", "900.2", updater.check()?.version)
+        newest = "900.3"
+        clock += 5 * 60_000L
+        updater.install(offered) { }
+        assertEquals("https://x.example/900.3", requested.last())
+        assertFalse(requested.toString(), "https://x.example/900.2" in requested)
+    }
+
     @Test
     fun findsWindowsSetupInRelease() {
         val body = """{"tag_name":"v0.42.0","body":"Neu","assets":[

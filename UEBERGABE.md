@@ -1,6 +1,6 @@
-# Übergabe und To-do (Stand 31.12.2026, 22:35 Uhr MEZ, pausiert)
+# Übergabe und To-do (Stand 31.12.2026, 23:25 Uhr MEZ)
 
-Veröffentlicht ist **0.80.5**. In Arbeit ist **0.81.0** (versionCode 220) auf dem Zweig **`claude/youthful-mayer-ouaolx`**, alles eingecheckt und
+Veröffentlicht ist **0.80.5**. In Arbeit ist **0.81.0** (versionCode 220) auf dem Zweig **`claude/clever-tesla-wfqj1i`**, alles eingecheckt und
 hochgeladen. **0.81.0 ist nicht veröffentlicht.** Zusammenführen und veröffentlichen nur, wenn der Nutzer es für diese Version ausdrücklich sagt.
 CI starten und die Umgebung ändern darf ohne Nachfrage geschehen. Es gelten die Regeln in `CLAUDE.md`.
 
@@ -13,16 +13,16 @@ Höchstwert, nicht im Mittel.**
 
 | | Fehler | Stand |
 |---|---|---|
-| 1 | Decoder zu langsam: Das Bild pendelte dauernd 40 bis 240 ms hinter dem Ton, weil erst ab 120 ms eingegriffen wurde | Android eingebaut, Windows offen |
-| 2 | Durchgereichter Ton (Dolby an Soundbar): fehlende Rahmen summierten sich zu Versatz | Android eingebaut (Windows reicht nicht durch) |
+| 1 | Decoder zu langsam: Das Bild pendelte dauernd 40 bis 240 ms hinter dem Ton, weil erst ab 120 ms eingegriffen wurde | eingebaut (Android, Windows) |
+| 2 | Durchgereichter Ton (Dolby an Soundbar): fehlende Rahmen summierten sich zu Versatz | eingebaut (Windows reicht nicht durch) |
 | 3 | Stand die Tonausgabe kurz (HDMI, Soundbar), kamen Bild und Ton nie wieder zusammen | Android eingebaut |
 | 4 | Eigener Ton-Decoder: AC-3/E-AC-3 32 ms, DTS 11 ms falsch beschriftet | behoben, native Tests grün |
-| 5 | Software-Bild und Windows: Bilder folgen den Schritten der Tonausgabe, ungleichmäßig | Android eingebaut, **Windows offen** (nachgestellt: jedes vierte Bild rund 20 ms daneben) |
+| 5 | Software-Bild und Windows: Bilder folgen den Schritten der Tonausgabe, ungleichmäßig | eingebaut (Android, Windows: höchstens 1,8 ms im Test) |
 | 6 | Tonausgabe ohne Zeitstempel: Laufzeit nicht abgezogen | Android eingebaut |
 | 7 | Senderstart: Der Ton lief mit dem ersten Bild los, das zweite war oft noch in Arbeit (30 bis 80 ms zurück) | Android eingebaut |
-| 8 | Läuft der Ton langsam aus seiner Zeit, wird das erst ab 40 ms ausgeglichen, unter Windows ab 60 ms, beim Durchreichen bleiben bis 16 ms | **offen** |
+| 8 | Lief der Ton langsam aus seiner Zeit, wurde das erst ab 40 ms ausgeglichen (Windows 60 ms) | eingebaut: `SoundAhead` sieht die Lücke, bevor sie gespielt wird |
 
-„Eingebaut“ heißt: verdrahtet, übersetzt, die Bausteine einzeln getestet. **Auf einem Gerät oder im Emulator ist davon noch nichts gelaufen.**
+„Eingebaut“ heißt: verdrahtet, alle Unit-Tests grün. **Im Emulator ist es noch nicht gelaufen (CI unten), auf einem echten Gerät auch nicht.**
 
 ### Die Bausteine (`app/src/main/java/de/ayutv/player/dna/engine/`, je mit Test)
 
@@ -34,23 +34,9 @@ Höchstwert, nicht im Mittel.**
 
 ### To-do, in dieser Reihenfolge
 
-1. **Volle Unit-Tests der App** (`:app:testDebugUnitTest`) und die Gerätetests übersetzen: siehe „Prüfungen“ unten.
-2. **Ton enger führen (Fehler 8), noch nichts davon geändert.** `AudioDrift`: `START_US` 40 → etwa 6 ms, `STOP_US` 5 → etwa 1,5 ms,
-   `STRETCH_OVER_US` 4 → 2 s; in `smallHole` alles unter `HOLE_US` dem Strecken überlassen. `SoundTimes`: Abweichungen unter der Grenze mitteln und ab
-   etwa 4 ms die Uhr nachstellen. Die Tests in `AudioDriftTest` auf 10 ms verschärfen, das Zittern sauberer Ströme darf weiter nichts auslösen.
-3. **Windows umbauen (`DesktopEngine.kt`), noch nichts davon geändert:**
-   - Dekodieren und Anzeigen trennen: eigener Anzeige-Thread, Vorrat von 6 fertigen Bildern (4K: 4). Heute wird erst dekodiert, wenn das vorige Bild
-     gezeigt ist, also ohne Vorlauf. Bilder beim Beenden schließen (`yuv.close()`), `checkEnded` muss den Vorrat berücksichtigen.
-   - `LateSkip` vor dem Dekodieren, mit `FieldPairs` und `H264Sps.fieldParity` für Halbbilder.
-   - `SteadyClock` in `Clock.nowUs()` für den Ton-Zweig: zurücksetzen bei neuer Tonausgabe; nach einer Pause mit der gehaltenen Stelle beginnen, sonst
-     springt sie zurück.
-   - `AudioDrift` und `PcmStretch` statt der festen Grenze `GAP_US` (60 ms).
-   - In die Liste in `desktop/build.gradle.kts`: `SteadyClock`, `LeadKeeper`, `SparePictures`, `LateSkip`, `InterlaceFlow`, `AudioDrift`, `PcmStretch`.
-   - **`DesktopEngineTest.coarseSoundPositionDoesNotMakeThePictureStutter` ist bis dahin absichtlich rot**, er stellt den Fehler nach. Grenze nicht
-     lockern.
-4. **CI auf dem neuen Stand starten:** `build.yml` gewöhnlich und mit `langsam_teil` `tour`, `filmton`, `vorrat`, dazu `desktop.yml`. In den Zeilen
-   „Bild: im Mittel …“ die Werte „knappster“ und „Vorsprung“ mit dem Rundgang vom 31.12. vergleichen (Zweig `ci-results`).
-5. `ci/test-remux.sh`: `audio_test` auch mit AC-3 aufrufen. `fuzz_test.c` ist geändert, aber lokal nicht gebaut.
+1. **CI auf dem neuen Stand auswerten:** `build.yml` gewöhnlich und mit `langsam_teil` `keys`, `tour`, `filmton`, `vorrat`, dazu `desktop.yml`. In den
+   Zeilen „Bild: im Mittel …“ die Werte „knappster“ und „Vorsprung“ mit dem Rundgang vom 31.12. vergleichen (Zweig `ci-results`).
+2. Was dort rot ist, an der Ursache beheben.
 
 ### Was dabei offen gesagt werden muss
 
@@ -59,26 +45,21 @@ Höchstwert, nicht im Mittel.**
 - Schafft ein Decoder weniger, als die unentbehrlichen Bilder brauchen (etwa unter 55 bis 60 %), hilft nur der Sprung zum Schlüsselbild.
 - Was Fernseher oder Soundbar selbst verzögern, meldet Android nicht immer. Unter Windows ist die Laufzeit hinter Java Sound nicht geprüft.
 
-## Die drei Punkte der vorigen Übergabe
+## Die Punkte der vorigen Übergaben
 
-1. **Live-Vorrat läuft selten leer.** Lauf 53034021740 (ec8b849): vorrat1, 2 und 4 grün, vorrat3 rot (eine von zwölf Runden, „Wackelige Leitung“,
-   92 %, einmal angehalten). Belegt durch die neue Protokollzeile: Uhr und Ton liefen der echten Zeit in 28 s gemeinsam um 2,1 s voraus, also etwa
-   7 % zu schnell; im selben Lauf blieben sie ein andermal 2,4 s zurück. Der Anbieter liefert nur in Echtzeit, der Vorrat war damit aufgebraucht.
-   Uhr und Ton laufen dabei gleich weit, das spricht für die Tonausgabe des Emulators und gegen einen Sprung der App-Uhr. Noch zu tun: im Test
-   (`LiveSupplyTest`, Rohwerte stehen im Protokoll) das Tempo der Tonausgabe herausrechnen, ohne die Grenze zu lockern.
-2. **Große Playlists: erledigt und belegt.** Lauf 53033503781, `slow (liste)` grün: Gruppen ausblenden 144 bis 614 ms, gelöschte Playlist nach 621 ms
-   aus dem Bild.
-3. **„Nur verschlüsselt: An“ auf dem Fire TV (9 bis 13 s bis zum Bild):** Der Vergleich „An“ gegen „Aus“ läuft im Auftrag `keys` in 53033503781 und
-   53034021740, beide noch nicht fertig. Auswerten: Logcat-Tag `AyuOeffnen`.
+1. **Live-Vorrat lief selten leer** (53034021740, vorrat3): Die Tonausgabe des Emulators lief 2,1 s voraus, der Sender hat 2 s Vorlauf.
+   `LiveSupplyTest` wiederholt eine solche Runde (gemessen an den gespielten Proben); jedes andere Leerlaufen bleibt rot.
+2. **Große Playlists: erledigt und belegt** (53033503781, `slow (liste)`).
+3. **„Nur verschlüsselt: An“ 9 s bis zum Bild** (beide `keys`-Läufe): Fehler des Tests. Alle drei Sender zeigen denselben Film, `SenderCheck` hielt ihn
+   für einen Ersatzfilm. Der Test vergisst das jetzt vor jedem Öffnen; neu zu messen.
+4. **Update-Hinweis:** Ein Fix vom 03.12. (Zweig `claude/epic-mendel-ihik6m`) kam nie nach `main`. Nachgeholt für Fire TV, Handy und Windows: alle 30 Minuten
+   nachsehen, vor dem Laden noch einmal, der Hinweis verschwindet dabei nicht.
 
-Ebenfalls noch unterwegs: `device` in beiden Läufen. `phone`, `security`, `arm32`, `build` und `release` sind dort grün, ebenso der Windows-Lauf
-53034023640. **Alle diese Läufe prüfen Stände vor dem Umbau von Bild und Ton.**
+Offene Pull Requests gibt es nicht. Der Zweig `cool-feynman` (DNA-OS) ist ein eigenes Vorhaben und gehört nicht hierher.
 
-## Prüfungen auf dem Stand af6b2a1
+## Prüfungen
 
-- Grün: die Tests der neuen Bausteine sowie `LateWatchTest` und `InterlaceFlowTest`; native Ton-Tests (14 Fälle, höchstens 0,5 ms daneben).
-- Volle Unit-Tests der App: liefen beim Schreiben noch, Ergebnis unbekannt.
-- Rot, absichtlich: der Windows-Test oben.
+- Volle Unit-Tests der App (7cd2f1d): grün. Windows: 208 Tests, 0 Fehler, 3 übersprungen (brauchen ein echtes VPN oder Übersetzungsmodell).
 - Lokal bauen: `ANDROID_HOME=/opt/android-sdk ./gradlew …`; Windows ist ein eigener Bau (`-p desktop`) und braucht JDK 17
   (`apt-get install openjdk-17-jdk-headless`).
 

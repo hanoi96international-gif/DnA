@@ -86,6 +86,12 @@ class AudioWindow(
      */
     val slowOutput: Double? get() = played?.takeIf { engineClean && it in SLOW_MIN..SLOW_MAX }
 
+    /**
+     * So viel mehr Ton als in echter Zeit (ms) nahm die Tonausgabe ab, während sie lief; null = nicht messbar. Um so viel schrumpft bei einem
+     * Sender in Echtzeit der Vorrat, ohne dass die Engine etwas dafür kann.
+     */
+    val outputAheadMs: Long? get() = played?.let { (it * wallMs).toLong() - (wallMs - heldMs) }
+
     /** Lief die Uhr ([advancedMs] in [windowMs]) genau im Takt einer langsamen Tonausgabe ([slowOutput])? */
     fun clockFollowsSlowOutput(advancedMs: Long, windowMs: Long): Boolean =
         slowOutput?.let { abs(advancedMs - it * windowMs) <= FOLLOW_TOLERANCE_MS } == true

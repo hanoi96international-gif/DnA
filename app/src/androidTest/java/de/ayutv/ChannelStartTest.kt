@@ -22,6 +22,7 @@ import de.ayutv.data.security.readSealedLines
 import de.ayutv.player.PlayerActivity
 import de.ayutv.player.dna.engine.DnaEngineCore
 import de.ayutv.player.dna.engine.DnaEnginePlayer
+import de.ayutv.player.dna.engine.SenderCheck
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -66,6 +67,7 @@ class ChannelStartTest {
                 proxyType = ProxyType.SOCKS5, proxyHost = "127.0.0.1", proxyPort = port, proxyUser = "", proxyPassword = "", proxyEvenOpen = true).withEncryption(OnlyEncrypted.OFF)
         }
         assertTrue("Proxy kommt nicht an", waitFor(10_000) { AppProxy.proxies(PROVIDER) })
+        SenderCheck.forget()
         playlist = app.container.playlists.add(PlaylistEntity(name = "Sender öffnen", type = PlaylistType.M3U, url = "http://$PROVIDER/liste.m3u", epgUrl = null))
         app.container.playlists.sync(playlist)
         File(app.filesDir, Diagnostics.OPEN_FILE).delete()
@@ -132,6 +134,9 @@ class ChannelStartTest {
     /** Alle drei Sender nacheinander öffnen: wie lange bis zum Bild. Jeder kommt von einem anderen Video-Server. */
     private fun openings(mode: String): List<Long> = listOf("Testkanal HD", "Testkanal SD", "Einzelsender").map { name ->
         var took = 0L
+        // Alle drei zeigen denselben Film des Testservers. Für die App ist das nach dem dritten ein Ersatzfilm (bei einem Anbieter zu Recht), und sie
+        // verband sich mehrmals neu: „An“ brauchte so 9 s statt 2 und schien schuld zu sein.
+        SenderCheck.forget()
         val before = DnaEngineCore.journal().toHashSet()
         watch(name) { read, state, start ->
             assertTrue("Mit „$mode“ kein Bild: ${state()}", waitFor(45_000) { read { (it.player as? DnaEnginePlayer)?.renderedFrames ?: 0 } > 10 })

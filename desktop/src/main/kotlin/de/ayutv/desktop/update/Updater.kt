@@ -23,7 +23,9 @@ import java.io.IOException
  * (DnA-TV-Windows-Setup.exe) und startet ihn. Der Installer ersetzt die alte Version (gleiche Upgrade-Kennung),
  * Daten im Datenordner bleiben.
  */
-class Updater(private val http: OkHttpClient, val currentVersion: String = installedVersion()) {
+class Updater(
+    private val http: OkHttpClient, val currentVersion: String = installedVersion(), private val now: () -> Long = System::currentTimeMillis,
+) {
     /**
      * [sha256]: Prüfsumme des Installers, wie GitHub sie zur Datei meldet (Kleinbuchstaben-Hex), sonst null. [signatureUrl]: die Unterschrift
      * dazu, siehe [UpdateSignature].
@@ -44,25 +46,32 @@ class Updater(private val http: OkHttpClient, val currentVersion: String = insta
     var state by mutableStateOf<State>(State.Idle); private set
     private var lastCheck = 0L
 
-    /** Höchstens alle 6 Stunden nachfragen (nach einem Fehlschlag nach 10 Minuten), auf Wunsch sofort. */
+    /**
+     * Höchstens alle [CHECK_MS] nachfragen (nach einem Fehlschlag nach 10 Minuten), auf Wunsch sofort. Bis 0.80.5 alle sechs Stunden: So
+     * lange bot die App eine Version an, die schon überholt war.
+     */
     suspend fun check(force: Boolean = false): Release? = withContext(Dispatchers.IO) {
         // Lädt gerade: Der Fortschritt bliebe sonst nicht stehen.
         if (state is State.Downloading) return@withContext null
-        val now = System.currentTimeMillis()
-        if (!force && now - lastCheck < 6 * 3_600_000L) return@withContext (state as? State.Available)?.release
-        lastCheck = now
-        state = State.Checking
+        val at = now()
+        val offered = state as? State.Available
+        if (!force && at - lastCheck in 0 until CHECK_MS) return@withContext offered?.release
+        // Lädt gerade: Die Anzeige gehört dem Download, nicht einer neuen Prüfung.
+        if (state is State.Downloading) return@withContext null
+        lastCheck = at
+        // Was schon angeboten ist, bleibt währenddessen stehen.
+        if (force || offered == null) state = State.Checking
         runCatching { latest() }
-            .onSuccess { release -> state = if (release != null && isNewer(release.version, currentVersion)) State.Available(release) else State.UpToDate }
+            .onSuccess { release -> if (state !is State.Downloading) state = if (release != null && isNewer(release.version, currentVersion)) State.Available(release) else State.UpToDate }
             .onFailure {
                 Log.warn("Update-Prüfung fehlgeschlagen", it)
-                state = State.Failed("Keine Verbindung zu GitHub")
-                lastCheck = now - 6 * 3_600_000L + 10 * 60_000L
+                if ((force || offered == null) && state !is State.Downloading) state = State.Failed("Keine Verbindung zu GitHub")
+                lastCheck = at - CHECK_MS + 10 * 60_000L
             }
         (state as? State.Available)?.release
     }
 
-    private fun latest(): Release? {
+    private fun latest(http: OkHttpClient = this.http): Release? {
         val request = Request.Builder().url(LATEST_URL).header("Accept", "application/vnd.github+json").build()
         val body = http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
@@ -76,9 +85,22 @@ class Updater(private val http: OkHttpClient, val currentVersion: String = insta
         if (state !is State.Downloading) folder().deleteRecursively()
     }
 
-    /** Installer laden und starten; danach soll sich DnA-TV beenden ([onStarted]). */
-    suspend fun install(release: Release, onStarted: () -> Unit) {
+    /**
+     * Seit der Prüfung kann eine neuere Version erschienen sein: vor dem Laden noch einmal nachsehen. Antwortet GitHub nicht bald, bleibt es bei
+     * der angebotenen.
+     */
+    private fun newestNow(offered: Release): Release {
+        if (lastCheck == 0L || now() - lastCheck in 0..FRESH_MS) return offered
+        val quick = http.newBuilder().callTimeout(ASK_AGAIN_MS, java.util.concurrent.TimeUnit.MILLISECONDS).build()
+        val latest = runCatching { latest(quick) }.onSuccess { lastCheck = now() }.getOrNull()
+        return latest?.takeIf { isNewer(it.version, offered.version) } ?: offered
+    }
+
+    /** Die neueste Version (mindestens [offered]) laden und ihren Installer starten; danach soll sich DnA-TV beenden ([onStarted]). */
+    suspend fun install(offered: Release, onStarted: () -> Unit) {
         val file = withContext(Dispatchers.IO) {
+            state = State.Downloading(offered, 0)
+            val release = newestNow(offered)
             val dir = folder().apply { mkdirs() }
             dir.listFiles()?.forEach { it.delete() }
             val target = File(dir, "DnA-TV-${release.version}-Setup.exe")
@@ -136,6 +158,11 @@ class Updater(private val http: OkHttpClient, val currentVersion: String = insta
 
     companion object {
         const val LATEST_URL = "https://api.github.com/repos/hanoi96international-gif/DnA/releases/latest"
+        /** So oft höchstens (GitHub erlaubt ohne Anmeldung 60 Anfragen je Stunde und Adresse). */
+        internal const val CHECK_MS = 30 * 60_000L
+        /** So lange gilt eine Prüfung beim Klick auf „Installieren“ noch. */
+        private const val FRESH_MS = 60_000L
+        private const val ASK_AGAIN_MS = 8_000L
         const val SETUP = "DnA-TV-Windows-Setup.exe"
         private val json = Json { ignoreUnknownKeys = true }
 

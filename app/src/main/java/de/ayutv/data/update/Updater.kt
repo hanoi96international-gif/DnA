@@ -30,7 +30,7 @@ import java.io.IOException
  * Updates ohne Link: fragt das neueste Release bei GitHub ab, lädt die APK und übergibt sie dem
  * Paket-Installer. Android prüft dabei die Signatur; nur eine Version mit demselben Schlüssel geht drüber.
  */
-class Updater(private val context: Context, private val http: OkHttpClient) {
+class Updater(private val context: Context, private val http: OkHttpClient, private val now: () -> Long = System::currentTimeMillis) {
     /** [sha256]: Prüfsumme der APK, wie GitHub sie zur Datei meldet (Kleinbuchstaben-Hex), sonst null. */
     data class Release(val version: String, val apkUrl: String, val sizeBytes: Long, val notes: String, val sha256: String? = null)
 
@@ -57,24 +57,38 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
     val state: StateFlow<State> = _state.asStateFlow()
     private var lastCheck = 0L
 
-    /** Höchstens alle [minIntervalMs] bei GitHub nachfragen (beim App-Start), auf Wunsch sofort. */
-    suspend fun check(force: Boolean = false, minIntervalMs: Long = 6 * HOUR, direct: Boolean = false): Release? = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
-        if (!force && now - lastCheck < minIntervalMs) return@withContext (state.value as? State.Available)?.release
+    /**
+     * Höchstens alle [CHECK_MS] bei GitHub nachfragen (bei jeder Rückkehr ins Menü), auf Wunsch sofort. Bis 0.80.5 alle sechs Stunden: Der Fire
+     * TV hält die App stundenlang offen, am 03.12. bot der Stick noch 0.61.49 an, als 0.61.51 schon zwei Stunden draußen war.
+     */
+    suspend fun check(force: Boolean = false, direct: Boolean = false): Release? = withContext(Dispatchers.IO) {
+        val at = now()
+        val before = state.value
+        if (!force && at - lastCheck in 0 until CHECK_MS) return@withContext (before as? State.Available)?.release
         // Lädt gerade: Die Anzeige gehört dem Download, nicht einer neuen Prüfung.
-        if (state.value is State.Downloading) return@withContext null
-        lastCheck = now
-        _state.value = State.Checking
+        if (before is State.Downloading) return@withContext null
+        lastCheck = at
+        // Was schon angeboten ist, bleibt währenddessen stehen: Sonst verschwände der Hinweis jedes Mal kurz, samt der Auswahl darauf.
+        val offered = (before as? State.Available)?.release ?: (before as? State.Ready)?.release
+        val shown = if (force || offered == null) State.Checking.also { _state.value = it } else before
+        // Wurde währenddessen „Installieren“ gedrückt, gehört die Anzeige dem Download.
+        fun show(state: State) { _state.compareAndSet(shown, state) }
         runCatching { latest(client(direct)) }
             .onSuccess { release ->
-                _state.value = if (release != null && isNewer(release.version, BuildConfig.VERSION_NAME)) State.Available(release) else State.UpToDate
+                show(when {
+                    release == null || !isNewer(release.version, BuildConfig.VERSION_NAME) -> State.UpToDate
+                    // Schon geladen: nicht noch einmal.
+                    before is State.Ready && before.release.version == release.version && before.file.isFile -> before
+                    else -> State.Available(release)
+                })
             }
             .onFailure {
                 Log.i(TAG, "Update-Prüfung fehlgeschlagen", it)
-                // Kurz nach dem Einschalten ist das WLAN oft noch nicht da: nicht erst in sechs Stunden wieder fragen.
-                lastCheck = now - minIntervalMs + RETRY_MS
+                // Kurz nach dem Einschalten ist das WLAN oft noch nicht da: nicht erst in einer halben Stunde wieder fragen.
+                lastCheck = at - CHECK_MS + RETRY_MS
                 // Von selbst nachgefragt: kein Hinweis auf der Startseite, der Nutzer kann daran nichts tun.
-                _state.value = if (force) State.Failed("Keine Verbindung zu GitHub" + if (viaProxy && !direct) " über den Proxy" else "") else State.Idle
+                if (force) show(State.Failed("Keine Verbindung zu GitHub" + if (viaProxy && !direct) " über den Proxy" else ""))
+                else if (offered == null) show(State.Idle)
             }
         (state.value as? State.Available)?.release
     }
@@ -205,20 +219,36 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
             .putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
     }
 
-    /** Ablauf beim Klick auf „Installieren“: Erlaubnis holen, laden, Installer öffnen. */
-    suspend fun downloadAndInstall(release: Release, direct: Boolean = false, start: (Intent) -> Unit) {
+    /**
+     * Seit der Prüfung kann eine neuere Version erschienen sein: vor dem Laden noch einmal nachsehen, sonst installierte „OK“ die ältere (und
+     * danach käme gleich der nächste Hinweis). Antwortet GitHub nicht bald, bleibt es bei der angebotenen.
+     */
+    private suspend fun newestNow(offered: Release, direct: Boolean): Release = withContext(Dispatchers.IO) {
+        if (lastCheck == 0L || now() - lastCheck in 0..FRESH_MS) return@withContext offered
+        val quick = client(direct).newBuilder().callTimeout(ASK_AGAIN_MS, java.util.concurrent.TimeUnit.MILLISECONDS).build()
+        val latest = runCatching { latest(quick) }.onSuccess { lastCheck = now() }.getOrNull()
+        newest(offered, latest)
+    }
+
+    /** Ablauf beim Klick auf „Installieren“: neueste Version bestimmen, Erlaubnis holen, laden, Installer öffnen. */
+    suspend fun downloadAndInstall(offered: Release, direct: Boolean = false, start: (Intent) -> Unit) {
+        val loaded = state.value as? State.Ready
+        if (!browserOnly && !canInstall()) {
+            // Nach dem Erlauben einfach noch einmal auf „Installieren“.
+            permissionIntent()?.let { runCatching { start(it) } }
+            _state.value = State.Available(offered)
+            return
+        }
+        // Gleich zeigen, dass es losgeht: Die Nachfrage kann einige Sekunden dauern, ein zweites „OK“ lüde sonst doppelt.
+        _state.value = State.Downloading(offered, 0)
+        val release = newestNow(offered, direct)
         if (browserOnly) {
+            _state.value = State.Available(release)
             runCatching { start(Intent(Intent.ACTION_VIEW, Uri.parse(release.apkUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
                 .onFailure { _state.value = State.Failed("Browser nicht verfügbar: ${it.message}") }
             return
         }
-        if (!canInstall()) {
-            // Nach dem Erlauben einfach noch einmal auf „Installieren“.
-            permissionIntent()?.let { runCatching { start(it) } }
-            _state.value = State.Available(release)
-            return
-        }
-        val file = (state.value as? State.Ready)?.file?.takeIf { it.isFile } ?: download(release, direct) ?: return
+        val file = loaded?.takeIf { it.release.version == release.version }?.file?.takeIf { it.isFile } ?: download(release, direct) ?: return
         install(release, file, start)
     }
 
@@ -255,7 +285,11 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
         internal fun follows(theirs: List<String>, ours: List<String>): Boolean = ours.lastOrNull() in theirs
 
         private const val TAG = "DnAUpdate"
-        private const val HOUR = 3_600_000L
+        /** So oft höchstens (GitHub erlaubt ohne Anmeldung 60 Anfragen je Stunde und Adresse). */
+        internal const val CHECK_MS = 30 * 60_000L
+        /** So lange gilt eine Prüfung beim Klick auf „Installieren“ noch. */
+        private const val FRESH_MS = 60_000L
+        private const val ASK_AGAIN_MS = 8_000L
         private const val RETRY_MS = 5 * 60_000L
         const val LATEST_URL = "https://api.github.com/repos/hanoi96international-gif/DnA/releases/latest"
         private val json = Json { ignoreUnknownKeys = true }
@@ -277,6 +311,9 @@ class Updater(private val context: Context, private val http: OkHttpClient) {
                 ?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
             return Release(tag.removePrefix("v"), url, size, notes, digest)
         }
+
+        /** Was installiert wird: die angebotene Version oder die gerade gefundene, wenn sie neuer ist. */
+        fun newest(offered: Release, latest: Release?): Release = latest?.takeIf { isNewer(it.version, offered.version) } ?: offered
 
         /** "0.26.1" neuer als "0.26.0"? Zahlen je Stelle vergleichen, Zusätze („-beta“) ignorieren. */
         fun isNewer(candidate: String, current: String): Boolean {

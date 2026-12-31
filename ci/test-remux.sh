@@ -109,7 +109,7 @@ for track in 2 3; do
   echo "Untertitelspur $track: $got Zeilen (erwartet 10), doppelt $dupes"
   [ "$got" = 10 ] && [ "$dupes" = 0 ] || fail=1
 done
-# Ton-Decoder der DNA Engine (dnaaudio.c): DTS 5.1, TrueHD, E-AC-3, FLAC, MP2 – die ganze Dauer als PCM, 5.1 bleibt 5.1.
+# Ton-Decoder der DNA Engine (dnaaudio.c): DTS 5.1, TrueHD, AC-3, E-AC-3, FLAC, MP2 – die ganze Dauer als PCM, 5.1 bleibt 5.1.
 gcc -O1 -Wall -Werror -o audio_test "$ROOT/app/src/test/native/audio_test.c" "$ROOT/app/src/main/cpp/remux/dnaaudio.c" \
   -I"$ROOT/app/src/main/cpp/remux" -Ihost/include -Lhost/lib -lavformat -lavcodec -lswresample -lavutil -lm -lpthread
 [ -f media/h264_mp2.ts ] || src h264_mp2.ts 25 20 -map 0:v -map 1:a -c:v libx264 -g 50 -c:a mp2 -ac 2
@@ -117,6 +117,9 @@ gcc -O1 -Wall -Werror -o audio_test "$ROOT/app/src/test/native/audio_test.c" "$R
 for n in 1 2 3 24 96; do ./audio_test media/hevc_b8_truehd.mkv truehd 2 $n || fail=1; done
 for n in 1 3 7; do ./audio_test media/hevc_dts.mkv dca 6 $n || fail=1; done
 ./audio_test media/h264_eac3.mkv eac3 2 || fail=1
+# AC-3 5.1 ist der häufigste Ton bei Sendern und Filmen: auf Geräten ohne eigenen Decoder dekodiert ihn die App selbst.
+[ -f media/h264_ac3.mkv ] || src h264_ac3.mkv 25 20 -map 0:v -map 1:a -c:v libx264 -g 50 -c:a ac3 -ac 6
+for n in 1 3 7; do ./audio_test media/h264_ac3.mkv ac3 6 $n || fail=1; done
 ./audio_test media/h264_open_flac.mkv flac 1 || fail=1
 ./audio_test media/h264_mp2.ts mp2 2 || fail=1
 # Bild-Decoder der DNA Engine (dnavideo.c) für die alten Formate aus AVI: jedes Bild gleich dem, was ffmpeg daraus macht.

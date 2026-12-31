@@ -1,5 +1,7 @@
 package de.ayutv.data.update
 
+import kotlinx.coroutines.runBlocking
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -7,6 +9,65 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UpdaterTest {
+    private val requested = java.util.concurrent.CopyOnWriteArrayList<String>()
+    /** Was GitHub gerade als neuestes Release meldet; null = keine Verbindung. */
+    @Volatile private var newest: String? = null
+    private var clock = 1_000_000_000L
+
+    private val github = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+        val url = chain.request().url.toString()
+        requested += url
+        val version = newest ?: throw java.io.IOException("kein Netz")
+        val api = "api.github.com" in url
+        okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1).code(if (api) 200 else 404).message("")
+            .body((if (api) """{"tag_name":"v$version","assets":[{"name":"DnA-TV.apk","browser_download_url":"https://x.example/$version"}]}""" else "")
+                .toResponseBody()).build()
+    }.build()
+
+    private val updater = Updater(object : android.content.ContextWrapper(null) {
+        override fun getCacheDir() = java.nio.file.Files.createTempDirectory("dna-update").toFile().apply { deleteOnExit() }
+    }, github) { clock }
+
+    private fun offered() = (updater.state.value as? Updater.State.Available)?.release?.version
+
+    /** Stick 03.12.: 0.61.49 angeboten, als 0.61.51 schon zwei Stunden draußen war. */
+    @Test
+    fun aNewerReleaseIsOfferedSoon() = runBlocking {
+        newest = "900.1"
+        assertEquals("900.1", updater.check()?.version)
+        newest = "900.2"
+        clock += 10 * 60_000L
+        updater.check()
+        assertEquals("nicht dauernd fragen", 1, requested.size)
+        clock += 21 * 60_000L
+        assertEquals("900.2", updater.check()?.version)
+        assertEquals("900.2", offered())
+    }
+
+    @Test
+    fun theNewestReleaseIsInstalledNotTheOneOffered() = runBlocking {
+        newest = "900.1"
+        val offered = updater.check()!!
+        newest = "900.2"
+        clock += 5 * 60_000L
+        updater.downloadAndInstall(offered) { }
+        assertEquals("https://x.example/900.2", requested.last())
+        assertFalse(requested.toString(), "https://x.example/900.1" in requested)
+    }
+
+    /** Ohne Antwort von GitHub bleibt der Hinweis stehen, und installiert wird die angebotene. */
+    @Test
+    fun withoutAnAnswerTheOfferStays() = runBlocking {
+        newest = "900.1"
+        val offered = updater.check()!!
+        newest = null
+        clock += 60 * 60_000L
+        updater.check()
+        assertEquals("900.1", offered())
+        assertEquals("angebotene", "900.1", Updater.newest(offered, null).version)
+        assertEquals("nichts Älteres", "900.1", Updater.newest(offered, offered.copy(version = "900.0")).version)
+    }
+
     @Test
     fun versions() {
         assertTrue(Updater.isNewer("0.26.1", "0.26.0"))
