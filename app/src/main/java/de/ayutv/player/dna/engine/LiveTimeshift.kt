@@ -366,6 +366,7 @@ class LiveTimeshift(
                 out.flush()
                 position += n
                 readUpTo = position
+                SupplyTrace.served(n)
             }
         }
     }

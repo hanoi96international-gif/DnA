@@ -388,6 +388,7 @@ class DnaEngineCore(
         clock.setSpeed(playSpeed)
         source.open(url, userAgent, reconnectUrl, live)
         this.live = live
+        if (live) SupplyTrace.begin()
         durationUs = -1
         seekable = false
         videoTrack = null
@@ -578,7 +579,7 @@ class DnaEngineCore(
         bufferingSinceMs = if (value) SystemClock.elapsedRealtime() else 0L
         applyClockPause()
         // Puffern beginnt: ein laufender Halt zum Aufholen endet (das Puffern hält Uhr und Ton ohnehin an).
-        if (value) catchUpHold = false
+        if (value) catchUpHold = false else if (live && stalls > 0) SupplyTrace.refilled()
         currentAudioTrack?.let { steer(it) { paused || buffering || catchUpHold } }
         listener.onBuffering(value)
     }
@@ -837,6 +838,7 @@ class DnaEngineCore(
         lastStallMs = SystemClock.elapsedRealtime()
         streamKey?.let { key -> synchronized(stallMemory) { stallMemory[key] = stalls } }
         DnaLog.i(TAG, "Live: Vorrat leer – Stufe $stalls (Start ${startBufferUs() / 1000} ms, weiter ab ${resumeBufferUs() / 1000} ms)")
+        SupplyTrace.ranDry { DnaLog.routine(TAG, it) }
     }
 
     /**
@@ -1213,10 +1215,15 @@ class DnaEngineCore(
     private fun waitForRoom(gen: Int, limitUs: Long) {
         val headroomOk = memoryHeadroom?.ok() ?: true
         val effectiveMaxBytes = if (headroomOk) config.maxBufferBytes else (config.maxBufferBytes * 2 / 3)
+        var waitingSince = 0L
         synchronized(lock) {
             while (alive(gen) && (queuedBytes > effectiveMaxBytes ||
-                    bufferedAheadLocked() > (if (live) limitUs else maxOf(limitUs, extraReadAheadUs)) && !starvedLocked())) lock.wait(50)
+                    bufferedAheadLocked() > (if (live) limitUs else maxOf(limitUs, extraReadAheadUs)) && !starvedLocked())) {
+                if (waitingSince == 0L) waitingSince = SystemClock.elapsedRealtime()
+                lock.wait(50)
+            }
         }
+        if (live && waitingSince != 0L) SupplyTrace.waitedForRoom(SystemClock.elapsedRealtime() - waitingSince)
     }
 
     /**

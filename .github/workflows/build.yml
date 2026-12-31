@@ -707,7 +707,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        teil: ${{ fromJSON(inputs.langsam_teil == 'alle' && '["keys", "tour", "vorrat"]' || format('["{0}"]', inputs.langsam_teil)) }}
+        # Der Live-Vorrat allein: vier Geräte nebeneinander, denn leer lief er nur auf manchen Testrechnern.
+        teil: ${{ fromJSON(inputs.langsam_teil == 'alle' && '["keys", "tour", "vorrat1"]' || inputs.langsam_teil == 'vorrat' && '["vorrat1", "vorrat2", "vorrat3", "vorrat4"]' || format('["{0}"]', inputs.langsam_teil)) }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 

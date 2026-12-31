@@ -269,6 +269,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                         if (!received) VpnRefusal.delivered(target)
                         received = true
                         demuxer.feed(buffer, 0, n)
+                        SupplyTrace.parsed(n)
                     }
                 }
                 demuxer.flush()
@@ -590,6 +591,7 @@ class DnaReader(private val http: OkHttpClient, private val config: Config, priv
                     }
                 } else {
                     tsDemuxer.feed(data, 0, data.size)
+                    SupplyTrace.parsed(data.size)
                 }
                 passOn(segment.durationUs)
                 segment = loader.nextSegment() ?: break

@@ -52,8 +52,8 @@ run() { # Name, Zeitgrenze, Klasse, Merkmale im Protokoll, weitere Angaben
 }
 if [ "$part" = tour ]; then
   run rundgang 9000 DeviceTourTest "AyuTour|AyuHaenger"
-elif [ "$part" = vorrat ]; then
-  run vorrat 1500 LiveSupplyTest "AyuVorrat|Vorrat leer|Neuer Stream|Decoder-Reihenfolge"
+elif [[ "$part" = vorrat* ]]; then
+  run vorrat 1500 LiveSupplyTest "AyuVorrat|Vorrat leer|Nachschub in|Neuer Stream|Bild: im Mittel|abgerissen|Verbindung lieferte"
 else
   run warten 1200 ImportWaitTest "AyuWarten|unable to grant|EPG-Quelle"
   adb shell am force-stop de.ayutv
