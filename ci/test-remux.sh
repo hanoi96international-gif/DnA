@@ -113,8 +113,9 @@ done
 gcc -O1 -Wall -Werror -o audio_test "$ROOT/app/src/test/native/audio_test.c" "$ROOT/app/src/main/cpp/remux/dnaaudio.c" \
   -I"$ROOT/app/src/main/cpp/remux" -Ihost/include -Lhost/lib -lavformat -lavcodec -lswresample -lavutil -lm -lpthread
 [ -f media/h264_mp2.ts ] || src h264_mp2.ts 25 20 -map 0:v -map 1:a -c:v libx264 -g 50 -c:a mp2 -ac 2
-./audio_test media/hevc_dts.mkv dca 6 || fail=1
-./audio_test media/hevc_b8_truehd.mkv truehd 2 || fail=1
+# Jede Bündelung muss den ganzen Ton ergeben. Bis 0.80.5 blieb TrueHD stumm, wenn die Pakete einzeln kamen.
+for n in 1 2 3 24 96; do ./audio_test media/hevc_b8_truehd.mkv truehd 2 $n || fail=1; done
+for n in 1 3 7; do ./audio_test media/hevc_dts.mkv dca 6 $n || fail=1; done
 ./audio_test media/h264_eac3.mkv eac3 2 || fail=1
 ./audio_test media/h264_open_flac.mkv flac 1 || fail=1
 ./audio_test media/h264_mp2.ts mp2 2 || fail=1

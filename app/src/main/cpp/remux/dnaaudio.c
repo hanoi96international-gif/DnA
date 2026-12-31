@@ -33,6 +33,9 @@ struct DnaAudio {
     int out_len;
 };
 
+/** So oft darf der Parser hintereinander weder etwas verbrauchen noch etwas liefern (kaputte Daten: keine Endlosschleife). */
+#define MAX_IDLE 4
+
 static int out_channels_for(int in) {
     if (in <= 1) return 1;
     if (in == 2) return 2;
@@ -167,6 +170,10 @@ int dna_audio_decode(DnaAudio *a, const uint8_t *data, int len) {
     }
     const uint8_t *in = copy;
     int left = len;
+    // Findet der Parser den Anfang eines Rahmens, meldet er mitunter „0 Bytes verbraucht, nichts fertig“ und liefert erst beim nächsten
+    // Aufruf (TrueHD, wenn die Daten genau mit dem Rahmen beginnen). Bis 0.80.5 galt das als Ende, der Rest fiel weg: Einzelne Pakete
+    // blieben ganz stumm, gesammelte verloren nach jedem Spulen den Anfang.
+    int idle = 0;
     while (left > 0) {
         uint8_t *frame = NULL;
         int frame_size = 0;
@@ -175,7 +182,8 @@ int dna_audio_decode(DnaAudio *a, const uint8_t *data, int len) {
         in += used;
         left -= used;
         if (frame_size > 0) decode_packet(a, frame, frame_size);
-        if (used == 0 && frame_size == 0) break;
+        idle = used == 0 && frame_size == 0 ? idle + 1 : 0;
+        if (idle > MAX_IDLE) break;
     }
     av_free(copy);
     return a->out_len;
