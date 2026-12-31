@@ -2260,7 +2260,13 @@ class DeviceTourTest {
                 fun sound() = journal().firstOrNull { "Ton: AAC" in it || "Ton: MPEG_AUDIO" in it }
                 waitFor(20_000) { sound() != null }
                 log("dna_audio_track_kept: nach dem Neuverbinden ${sound()}")
-                assertTrue("nach dem Neuverbinden läuft die Aushilfe: ${sound()}", sound()?.contains("Ton: AAC") == true)
+                // Der Testserver schickt schneller als in Echtzeit, der Player steigt am Neuesten ein: Mal liegt das in der Lücke der gewählten Spur
+                // (31.12.). Dann darf die Aushilfe noch einmal einspringen, aber gemeldet als Aushilfe, und nach der Lücke (20 s) ist Schluss damit.
+                if (sound()?.contains("Ton: AAC") != true) {
+                    assertTrue("nach dem Neuverbinden gilt die Aushilfe als gewählt: ${sound()}", journal().any { "liefert nichts mehr – weiter mit Spur" in it })
+                    assertTrue("nach der Lücke läuft weiter die Aushilfe", waitFor(45_000) { journal().any { "Ton: AAC" in it } })
+                    log("dna_audio_track_kept: in der Lücke eingestiegen, danach ${journal().last { "Ton: AAC" in it }}")
+                }
             } finally {
                 runCatching { scenario.close() }
                 Thread.sleep(1_000)
