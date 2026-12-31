@@ -85,18 +85,48 @@ class LiveSupplyTest {
         }
     }
 
+    /**
+     * Gegenmessung: Was schafft die Leitung zum Testserver, wenn die App nichts abspielt? Am 31.12. kamen auf einem von vier Geräten zeitweise
+     * nur 390 bis 750 KB/s an, der Sender braucht 1040, und die Fäden der App warteten dabei fast nur auf das Netz. Ohne diese Zahl bleibt
+     * offen, ob die App ausbremst oder das Netz des gebremsten Emulators.
+     */
+    private fun line(whenever: String): String {
+        val buffer = ByteArray(64 * 1024)
+        var bytes = 0L
+        var gap = 0L
+        val from = SystemClock.elapsedRealtime()
+        val connection = java.net.URL("http://10.0.2.2:8000/hd50.ts").openConnection() as java.net.HttpURLConnection
+        connection.inputStream.use { input ->
+            var last = from
+            while (last - from < LINE_MS) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                bytes += n
+                val now = SystemClock.elapsedRealtime()
+                gap = maxOf(gap, now - last)
+                last = now
+            }
+        }
+        connection.disconnect()
+        val ms = (SystemClock.elapsedRealtime() - from).coerceAtLeast(1)
+        return "Leitung ohne Player, $whenever: ${bytes * 1000 / 1024 / ms} KB/s, längste Lücke $gap ms".also { Log.i(TAG, it) }
+    }
+
     @Test
     fun theReserveNeverRunsDry() {
         val rounds = ArrayList<Round>()
+        val lines = arrayListOf(line("vorher"))
         for (round in 1..ROUNDS) for (name in listOf("HD Test 50fps", "Wackelige Leitung")) rounds += play(name, round)
+        lines += line("nachher")
         Log.i(TAG, "fertig: ${rounds.joinToString { "${it.playedPercent} %/${it.stops}×" }}")
         val dry = rounds.filter { it.stops > 0 }
-        assertTrue("Der Vorrat lief leer: " + dry.joinToString("\n") { "${it.name} ${it.stops}× (lief ${it.playedPercent} %) ${it.explained.joinToString("\n  ", "\n  ")}" }, dry.isEmpty())
+        assertTrue("Der Vorrat lief leer (${lines.joinToString("; ")}): " + dry.joinToString("\n") { "${it.name} ${it.stops}× (lief ${it.playedPercent} %) ${it.explained.joinToString("\n  ", "\n  ")}" }, dry.isEmpty())
     }
 
     private companion object {
         const val TAG = "AyuVorrat"
         const val WATCH_MS = 30_000L
+        const val LINE_MS = 4_000L
         const val ROUNDS = 6
         /** Fäden vom Netz bis zum Vorrat der Engine. */
         val SUPPLY = setOf("dna-ts-rec", "dna-ts-client", "dna-net-prefetch", "dna-net")
