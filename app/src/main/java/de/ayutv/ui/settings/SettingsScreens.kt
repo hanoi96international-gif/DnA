@@ -164,7 +164,8 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
     var keyReport by remember { mutableStateOf<String?>(null) }
     var avTest by remember { mutableStateOf(false) }
     var hdrTest by remember { mutableStateOf(false) }
-    val hdrPhone = remember {
+    // Nur auf dem Handy gebraucht: Am Fernseher fragte die Seite sonst bei jedem Öffnen die Grafik ab, auf dem Hauptfaden.
+    val hdrPhone = touch && remember {
         val engine = de.ayutv.player.dna.engine.DnaEngineCore
         if (engine.appContext == null) engine.appContext = context.applicationContext
         engine.displayHdr10() && de.ayutv.player.dna.engine.GlYuvRenderer.hdrAvailable
@@ -1398,7 +1399,7 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                             ) { avTest = true }
                         }
                         // Handy mit HDR-Display: wie der eigene Software-Decoder (4K) HDR10 ausgibt – per Testbild gewählt.
-                        if (touch && hdrPhone) item {
+                        if (hdrPhone) item {
                             SettingRow(
                                 "Echtes HDR (Testbild)",
                                 de.ayutv.player.dna.engine.HdrVariant.entries.firstOrNull { it.name == settings.hdrVariant }?.label ?: "Aus",
