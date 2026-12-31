@@ -46,15 +46,16 @@ class AudioGapTest {
         drift.start(times.first(), 48_000)
         times.forEachIndexed { i, t ->
             val fix = drift.check(t, nowMs = i * 20L)
-            if (fix < 0) return@forEachIndexed
+            if (fix <= -20_000) return@forEachIndexed
+            val cut = if (fix < 0) -fix else 0L
             if (fix > 0) {
                 drift.wrote((fix * 48 / 1_000).toInt())
                 clockUs += fix
                 filled += fix
             }
-            errorUs = t - clockUs
-            drift.wrote(960)
-            clockUs += 20_000
+            errorUs = t + cut - clockUs
+            drift.wrote((960 - cut * 48 / 1_000).toInt())
+            clockUs += 20_000 - cut
         }
         return errorUs to filled
     }

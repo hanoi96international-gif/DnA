@@ -3496,6 +3496,8 @@ class DnaEngineCore(
         var worksNoted = false
         /** Fehlt im Strom Ton (siehe [AudioDrift])? */
         val drift = AudioDrift()
+        /** Die Zeiten der nächsten Ton-Pakete: Damit fällt eine Lücke auf, bevor der Ton dahinter geschrieben ist. */
+        val ahead = SoundAhead()
         val stretcher = PcmStretch()
         val downmix = Downmix()
         // Immer dasselbe Feld: Neue je 20 ms Ton (0,6 MB je Sekunde) machen der Speicherbereinigung Arbeit, und auf die kann der Faden warten müssen.
@@ -3759,12 +3761,19 @@ class DnaEngineCore(
                 if (running) audioSinkFullMs += SystemClock.elapsedRealtime() - now
             }
         }
+        /** Ins Protokoll gehören kleine Abweichungen nur ab und zu: Bei schlechtem Empfang fehlt alle paar Sekunden ein Rahmen. */
+        fun noteworthy(offUs: Long): Boolean {
+            val now = SystemClock.elapsedRealtime()
+            if (kotlin.math.abs(offUs) < 100_000 && timesLoggedMs != 0L && now - timesLoggedMs < TIMES_LOG_MS) return false
+            timesLoggedMs = now
+            return true
+        }
         // [frames]: Proben in diesem Block, nur beim Durchreichen gebraucht (0 = unbekannt).
         fun write(t: AudioTrack, data: ByteBuffer, ptsUs: Long, rate: Int, frames: Int = 0) {
             val measured = !passthroughMode && !tunnelActive
             if (firstPtsUs == Long.MIN_VALUE) {
-                firstPtsUs = ptsUs
-                drift.start(ptsUs, rate)
+                val startUs = drift.start(ptsUs, rate, ahead)
+                firstPtsUs = if (measured) startUs else ptsUs
                 val before = audioWrittenFrames
                 times = if (passthroughMode && !tunnelActive && frames > 0) SoundTimes(ptsUs, rate) else null
                 val audioClock = AudioClock(t, rate, firstPtsUs, reused = t === reusedTrack,
@@ -3809,17 +3818,19 @@ class DnaEngineCore(
             var pcm = data
             if (measured) {
                 // Fehlt Ton im Strom oder kommt er doppelt, wieder zu seiner Zeit spielen – sonst liefen Bild und Ton ab hier auseinander.
-                val offUs = drift.check(ptsUs, SystemClock.elapsedRealtime())
+                val offUs = drift.check(ptsUs, SystemClock.elapsedRealtime(), ahead)
                 val frameBytes = 2 * t.channelCount.coerceAtLeast(1)
                 audioOffUs = drift.meanUs
                 if (offUs < 0) {
-                    if (!skipping) DnaLog.i(TAG, "Ton: ${-offUs / 1000} ms doppelt im Strom – ausgelassen")
+                    if (!skipping && noteworthy(offUs)) DnaLog.i(TAG, "Ton: ${-offUs / 1000} ms doppelt im Strom – ausgelassen")
                     skipping = true
-                    return
-                }
-                skipping = false
+                    // Bis auf die Probe genau: Der Rest des Blocks gehört schon dorthin, wo der Ton weitergeht.
+                    val cut = -offUs * rate / 1_000_000L * frameBytes
+                    if (cut >= data.remaining()) return
+                    data.position(data.position() + cut.toInt())
+                } else skipping = false
                 if (offUs > 0) {
-                    DnaLog.i(TAG, "Ton: ${offUs / 1000} ms fehlen im Strom – mit Stille gefüllt")
+                    if (noteworthy(offUs)) DnaLog.i(TAG, "Ton: ${offUs / 1000} ms fehlen im Strom – mit Stille gefüllt")
                     var left = offUs * rate / 1_000_000L
                     while (left > 0 && alive(gen)) {
                         val n = minOf(left, rate / 20L).toInt().coerceAtLeast(1)
@@ -3830,7 +3841,7 @@ class DnaEngineCore(
                 }
                 val factor = drift.stretch()
                 if (factor != 1.0) {
-                    if (!stretching) DnaLog.i(TAG, "Ton ist dem Bild ${kotlin.math.abs(drift.meanUs) / 1000} ms ${if (drift.meanUs > 0) "voraus" else "hinterher"} – wird unhörbar angeglichen")
+                    if (!stretching && noteworthy(drift.meanUs)) DnaLog.i(TAG, "Ton ist dem Bild ${kotlin.math.abs(drift.meanUs) / 1000} ms ${if (drift.meanUs > 0) "voraus" else "hinterher"} – wird unhörbar angeglichen")
                     pcm = stretcher.apply(data, t.channelCount.coerceAtLeast(1), factor)
                 } else if (stretching) stretcher.reset()
                 stretching = factor != 1.0
@@ -3965,7 +3976,7 @@ class DnaEngineCore(
                     // Weiter erst mit genug Ton (der Ton treibt die Uhr): Mit genug Bild, aber ohne Ton war der Vorrat gleich
                     // wieder leer – Fire TV 14.11.: 2348 Ruckler in 13 h bei nur 50 Neuverbindungen.
                     if (buffering && started && !videoLeads() && (audioAheadLocked() >= resumeBufferUs() || inputEnded)) setBuffering(false)
-                    audioQueue.removeFirstOrNull()?.also { queuedBytes -= it.data.size; lock.notifyAll() }
+                    audioQueue.removeFirstOrNull()?.also { queuedBytes -= it.data.size; ahead.take(it, audioQueue); lock.notifyAll() }
                 }
                 if (gone) {
                     playOut()

@@ -31,6 +31,19 @@ class SteadyClockTest {
         assertTrue("bleibt bei der Tonausgabe: ${before - 10_000_000}", abs(before - 10_000_000L) < 10_000)
     }
 
+    /** Kurz vor einem Bild wird im Millisekundentakt gefragt: Die Schritte dürfen dadurch nicht wieder durchkommen. */
+    @Test
+    fun askingOftenDoesNotBringTheStepsBack() {
+        val clock = SteadyClock()
+        var before = 0L
+        for (i in 0..5_000) {
+            val now = i * 1_000L
+            val us = clock.next(stepping(now), now)
+            if (i > 2_000) assertTrue("bei $i ms: ${us - before} µs in einer Millisekunde", abs(us - before - 1_000) < 60)
+            before = us
+        }
+    }
+
     @Test
     fun jumpsAreTakenAtOnce() {
         val clock = SteadyClock()

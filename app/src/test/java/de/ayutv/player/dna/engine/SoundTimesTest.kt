@@ -68,6 +68,42 @@ class SoundTimesTest {
         assertEquals("danach geht es nahtlos weiter", 100 * blockUs, out.played[102])
     }
 
+    /** Bis 0.80.5 blieben Abweichungen bis 16 ms (ein halber Rahmen) für immer stehen. */
+    @Test
+    fun slowlyDriftingTimesAreFollowed() {
+        for (error in listOf(0.0005, -0.0005, 0.003, -0.003)) {
+            val out = output(0)
+            var worst = 0L
+            // Gehört wird rund eine halbe Sekunde nach dem Schreiben, so weit zurück fragt die Uhr.
+            for (i in 0 until 18_750) {
+                assertTrue(out.send((i * blockUs * (1 + error)).toLong()))
+                if (i >= 16) worst = maxOf(worst, kotlin.math.abs(out.off(i - 16, 0)))
+            }
+            assertTrue("Faktor $error: bis $worst µs", worst < 6_500)
+            // Kein Ruck: Von Rahmen zu Rahmen rückt die Uhr höchstens eine halbe Millisekunde.
+            for (i in 18_300 until 18_750) assertTrue(kotlin.math.abs(out.times.shiftAt(i.toLong() * block) - out.times.shiftAt((i - 1L) * block)) <= 500)
+        }
+    }
+
+    @Test
+    fun aSmallStepIsFollowed() {
+        for (step in listOf(5_000L, 12_000L, -5_000L, -12_000L)) {
+            val out = output(0)
+            for (i in 0 until 200) out.send(i * blockUs + if (i >= 100) step else 0)
+            val end = out.played.indices.drop(160).maxOf { kotlin.math.abs(out.off(it, 0)) }
+            assertTrue("Schritt $step: am Ende $end µs", end < 1_500)
+            assertTrue("Schritt $step", out.played.indices.all { kotlin.math.abs(out.off(it, 0)) < 6_000 })
+        }
+    }
+
+    @Test
+    fun shakyTimesDoNotShakeTheClock() {
+        val out = output(0)
+        val random = java.util.Random(2)
+        for (i in 0 until 10_000) out.send(i * blockUs + if (i == 0) 0 else random.nextInt(10_000) - 5_000)
+        assertTrue("${out.times.totalUs}", kotlin.math.abs(out.times.totalUs) < 5_000)
+    }
+
     @Test
     fun oneWrongTimeChangesNothing() {
         val out = output(0)

@@ -143,6 +143,15 @@ sourceSets {
             "de/ayutv/player/dna/engine/LiveTimeline.kt",
             "de/ayutv/player/dna/engine/TimelineJump.kt",
             "de/ayutv/player/dna/engine/KeyTarget.kt",
+            // Gleichmäßiges Bild und Ton zu seiner Zeit: dieselben Regeln wie auf dem Fire TV.
+            "de/ayutv/player/dna/engine/SteadyClock.kt",
+            "de/ayutv/player/dna/engine/LateSkip.kt",
+            "de/ayutv/player/dna/engine/LeadKeeper.kt",
+            "de/ayutv/player/dna/engine/SparePictures.kt",
+            "de/ayutv/player/dna/engine/InterlaceFlow.kt",
+            "de/ayutv/player/dna/engine/AudioDrift.kt",
+            "de/ayutv/player/dna/engine/SoundAhead.kt",
+            "de/ayutv/player/dna/engine/PcmStretch.kt",
             // Von DnaReader benutzt (Ablehnungen des Anbieters, Wartezeit).
             "de/ayutv/player/dna/engine/ProviderRefusal.kt",
             "de/ayutv/player/dna/engine/StreamStop.kt",

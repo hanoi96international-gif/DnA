@@ -57,12 +57,15 @@ class DesktopEngineTest {
             pcmFrames.addAndGet(frames.toLong())
             // Tonhöhe an den Nulldurchgängen (16 Bit, zwei Kanäle).
             val left = IntArray(frames) { (data[it * 4 + 1].toInt() shl 8) or (data[it * 4].toInt() and 0xFF) }
+            onSound(timeUs)
             pitch = (1 until frames).count { left[it - 1] < 0 && left[it] >= 0 } * rate / frames
         }
         @Volatile var pitch = 0
         /** Läuft auf dem Bild-Thread: Hier lässt sich ein langsames Gerät nachstellen. */
         @Volatile var onPicture: (Long) -> Unit = {}
         @Volatile var onYuv: (YuvFrame) -> Unit = {}
+        /** Läuft auf dem Ton-Thread, unmittelbar bevor der Block in den Ausgang geht. */
+        @Volatile var onSound: (Long) -> Unit = {}
     }
 
     private val out = Collect()
@@ -218,6 +221,8 @@ class DesktopEngineTest {
         private var running = false
         /** Gerät abgezogen: nimmt nichts mehr an und meldet das wie Java Sound mit „0 geschrieben“. */
         @Volatile var gone = false
+        /** Wo der Ton wirklich ist, ohne die groben Schritte. */
+        val exact: Double @Synchronized get() { advance(); return played }
         /** Bisher geschriebene Samples (auch Stille). */
         val frames: Long @Synchronized get() = written
 
@@ -327,6 +332,73 @@ class DesktopEngineTest {
         val typical = off[off.size * 3 / 4]
         println("Abstand der Bilder: drei von vier höchstens $typical µs daneben, größte ${off.last()} µs")
         assertTrue("Abstand der Bilder $typical µs daneben ($off)", typical < 5_000)
+    }
+
+    /**
+     * Bild und Ton höchstens 10 ms auseinander, bei jedem Bild: Gemessen wird, welche Stelle des Tons wirklich zu hören ist, wenn das Bild an die
+     * Oberfläche geht – auch hier mit einem Ausgang, der nur alle 22 ms weiterzählt.
+     */
+    @Test
+    fun everyPictureComesWithItsSound() {
+        lineStep = 48_000 * 22 / 1000
+        val apart = java.util.Collections.synchronizedList(ArrayList<Pair<Long, Double>>())
+        out.onPicture = { us -> lines.singleOrNull()?.let { apart += us to us / 1000.0 - it.exact / 48 } }
+        withSound.open(resource("/selftest/audio_hole.mkv"), null, live = false, startUs = 0)
+        assertTrue("Bilder: ${apart.size}", waitFor(15_000) { out.ended })
+        val seen = apart.toList().filter { it.first in 1_000_000..5_600_000 }
+        assertTrue("Bilder: ${seen.size}", seen.size >= 110)
+        val worst = seen.maxByOrNull { kotlin.math.abs(it.second) }!!
+        println("Bild gegen Ton: höchstens ${"%.1f".format(worst.second)} ms bei ${worst.first / 1000} ms")
+        assertTrue("Bild ${worst.first / 1000} ms: ${worst.second} ms neben dem Ton ($seen)", kotlin.math.abs(worst.second) < 10)
+    }
+
+    /**
+     * Schlechter Empfang: Immer wieder fehlt ein Stück Ton. Bis 0.80.5 blieb unter Windows alles unter 60 ms ungefüllt, der Ton lief dem Bild davon,
+     * bis genug zusammengekommen war. Jeder Block muss dort liegen, wo er hingehört.
+     */
+    @Test
+    fun lostSoundIsFilledWhereItIsMissing() {
+        val source = File(appMedia("two_audio.ts")).readBytes()
+        val packets = (0 until source.size / 188).map { source.copyOfRange(it * 188, it * 188 + 188) }
+        fun pid(p: ByteArray) = (p[1].toInt() and 0x1F shl 8) or (p[2].toInt() and 0xFF)
+        fun start(p: ByteArray) = p[1].toInt() and 0x40 != 0
+        // Tonspuren: ihre Pakete beginnen mit 00 00 01 C0.
+        fun sound(p: ByteArray): Boolean {
+            val at = 4 + if (p[3].toInt() and 0x20 != 0) 1 + (p[4].toInt() and 0xFF) else 0
+            return start(p) && at + 3 < 188 && p[at].toInt() == 0 && p[at + 1].toInt() == 0 && p[at + 2].toInt() == 1 && p[at + 3].toInt() and 0xE0 == 0xC0
+        }
+        val pids = packets.filter(::sound).map(::pid).toSet()
+        assertEquals("Tonspuren", 2, pids.size)
+        val count = HashMap<Int, Int>()
+        val counter = HashMap<Int, Int>()
+        val file = File.createTempFile("dna-", ".ts").apply { deleteOnExit() }
+        var lost = 0
+        file.outputStream().use { o ->
+            for (p in packets) {
+                val id = pid(p)
+                if (id in pids) {
+                    if (start(p)) count[id] = (count[id] ?: 0) + 1
+                    if (count[id]!! % 5 == 4) { if (start(p)) lost++; continue }
+                    // Durchgezählt wie beim Sender, der diesen Ton gar nicht erst hatte.
+                    val next = ((counter[id] ?: 0) + 1) and 15
+                    counter[id] = next
+                    p[3] = ((p[3].toInt() and 0xF0) or next).toByte()
+                }
+                o.write(p)
+            }
+        }
+        val apart = java.util.Collections.synchronizedList(ArrayList<Pair<Long, Double>>())
+        var first = Long.MIN_VALUE
+        out.onSound = { us ->
+            if (first == Long.MIN_VALUE) first = us
+            apart += us to (us - first) / 1000.0 - lines.single().frames / 48.0
+        }
+        withSound.open(file.path, null, live = false, startUs = 0)
+        assertTrue("Ende fehlt ${out.error} ${out.infos}", waitFor(20_000) { out.ended })
+        val worst = apart.toList().maxByOrNull { kotlin.math.abs(it.second) }!!
+        println("Verlorener Ton: $lost Stücke, höchstens ${"%.1f".format(worst.second)} ms daneben, ${apart.size} Blöcke, gefüllt ${lines.single().frames / 48 - apart.size * 1024 / 48} ms")
+        assertTrue("fehlende Stücke: $lost", lost >= 8)
+        assertTrue("Ton bei ${worst.first / 1000} ms: ${worst.second} ms daneben", kotlin.math.abs(worst.second) < 10)
     }
 
     @Test
