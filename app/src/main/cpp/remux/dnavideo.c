@@ -317,6 +317,10 @@ void dna_video_flush(DnaVideo *v) {
     avcodec_flush_buffers(v->ctx);
 }
 
+void dna_video_drain(DnaVideo *v) {
+    if (v) avcodec_send_packet(v->ctx, NULL);
+}
+
 int dna_video_width(DnaVideo *v) { return v ? v->out_w : 0; }
 int dna_video_height(DnaVideo *v) { return v ? v->out_h : 0; }
 

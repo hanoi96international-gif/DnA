@@ -122,18 +122,22 @@ for n in 1 3 7; do ./audio_test media/hevc_dts.mkv dca 6 $n || fail=1; done
 for n in 1 3 7; do ./audio_test media/h264_ac3.mkv ac3 6 $n || fail=1; done
 ./audio_test media/h264_open_flac.mkv flac 1 || fail=1
 ./audio_test media/h264_mp2.ts mp2 2 || fail=1
-# Bild-Decoder der DNA Engine (dnavideo.c) für die alten Formate aus AVI: jedes Bild gleich dem, was ffmpeg daraus macht.
+# Bild-Decoder der DNA Engine (dnavideo.c) für H.264, HEVC und die alten Formate aus AVI: jedes Bild gleich dem, was ffmpeg daraus macht.
 gcc -O1 -Wall -Werror -o video_test "$ROOT/app/src/test/native/video_test.c" "$ROOT/app/src/main/cpp/remux/dnavideo.c" \
   -I"$ROOT/app/src/main/cpp/remux" -Ihost/include -Lhost/lib -lavformat -lavcodec -lswscale -lswresample -lavutil -lm -lpthread
-video() {
-  local name=$1 decoder=$2
+video() { # Name (ohne Endung: AVI), Decoder, was ffmpeg daraus machen soll
+  local name=$1 decoder=$2 file=$1
   shift 2
-  ffmpeg -v error -y -f lavfi -i "testsrc2=s=640x352:r=25" -t 4 "$@" "media/$name.avi"
+  [[ $file == *.* ]] || file=$file.avi
+  ffmpeg -v error -y -f lavfi -i "testsrc2=s=640x352:r=25" -t 4 "$@" "media/$file"
   # Üblicher Helligkeitsumfang (16–235) ausdrücklich: Bei MJPEG lässt ffmpeg ab Version 7 sonst den vollen stehen.
-  ffmpeg -v error -y -i "media/$name.avi" -vf scale=out_range=tv -fps_mode passthrough -pix_fmt yuv420p -f rawvideo "$name.yuv"
-  ./video_test "media/$name.avi" "$decoder" "$name.yuv" || fail=1
+  ffmpeg -v error -y -i "media/$file" -vf scale=out_range=tv -fps_mode passthrough -pix_fmt yuv420p -f rawvideo "$name.yuv"
+  ./video_test "media/$file" "$decoder" "$name.yuv" || fail=1
   rm -f "$name.yuv"
 }
+video h264 h264 -c:v libx264 -bf 3 -g 25
+video h264_open h264 -c:v libx264 -bf 3 -g 25 -x264-params open-gop=1
+video hevc.mkv hevc -c:v libx265 -x265-params bframes=4:keyint=25:log-level=error
 video xvid mpeg4 -c:v mpeg4 -vtag XVID -bf 2 -g 50 -b:v 900k
 video div3 msmpeg4 -c:v msmpeg4 -g 50 -b:v 900k
 video mp42 msmpeg4v2 -c:v msmpeg4v2 -g 50 -b:v 900k

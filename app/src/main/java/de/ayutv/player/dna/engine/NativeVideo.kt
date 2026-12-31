@@ -151,6 +151,8 @@ internal object NativeVideo {
         fun drop() { if (handle != 0L) nativeDrop(handle) }
         fun hurry(level: Int) { if (handle != 0L) nativeHurry(handle, level) }
         fun flush() { if (handle != 0L) nativeFlush(handle) }
+        /** Es kommt vorerst nichts mehr: [receive] liefert auch die zurückgehaltenen Bilder. Weiter erst nach [flush]. */
+        fun drain() { if (handle != 0L) nativeDrain(handle) }
 
         fun release() {
             if (handle != 0L) nativeClose(handle)
@@ -175,5 +177,6 @@ internal object NativeVideo {
     @JvmStatic private external fun nativeDrop(handle: Long)
     @JvmStatic private external fun nativeHurry(handle: Long, level: Int)
     @JvmStatic private external fun nativeFlush(handle: Long)
+    @JvmStatic private external fun nativeDrain(handle: Long)
     @JvmStatic private external fun nativeClose(handle: Long)
 }

@@ -53,6 +53,9 @@ void dna_video_drop(DnaVideo *v);
 void dna_video_hurry(DnaVideo *v, int level);
 
 void dna_video_flush(DnaVideo *v);
+
+/** Es kommt vorerst nichts mehr: dna_video_receive liefert auch die zurückgehaltenen Bilder. Weiter erst nach dna_video_flush. */
+void dna_video_drain(DnaVideo *v);
 int dna_video_width(DnaVideo *v);
 int dna_video_height(DnaVideo *v);
 void dna_video_close(DnaVideo *v);

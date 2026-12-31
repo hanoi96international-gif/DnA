@@ -412,6 +412,27 @@ class DesktopEngineTest {
         assertTrue("Bild $ahead µs vor dem Ton", ahead in 900_000..1_150_000)
     }
 
+    /**
+     * Der Decoder schafft nur 70 %, und jedes Bild bezieht sich auf das davor: Einzelne auslassen geht nicht. Bis 0.80.5 waren hier
+     * 104 von 250 Bildern zu sehen, bis zu 615 ms zu spät. Jetzt endet manche Bildgruppe früher, und jedes Bild, das zu sehen ist, passt zum Ton.
+     */
+    @Test
+    fun pictureStaysWithTheSoundWhenTheDecoderIsTooSlow() {
+        val shown = CopyOnWriteArrayList<Pair<Long, Long>>()
+        withSound.beforeDecode = { Thread.sleep(57) }
+        out.onPicture = { shown += it to withSound.positionUs - it }
+        withSound.open(resource("/selftest/every_picture_needed.mkv"), null, live = false, startUs = 0)
+        assertTrue("Ende fehlt, Stelle ${withSound.positionUs}", waitFor(25_000) { out.ended })
+        assertNull(out.error)
+        // Die ersten Sekunden lernt die App das Tempo.
+        val settled = shown.filter { it.first > 4_000_000 }
+        val late = settled.map { it.second / 1000 }
+        println("Decoder 70 %: ${settled.size} von 250 Bildern, spät (ms): ${shown.map { it.second / 1000 }}")
+        assertTrue("zu spät: $late", late.count { it > 10 } <= 2)
+        // 57 ms je Bild: Mehr als 34 von 50 schafft er nicht. Etwas Luft bleibt für einen ausgelasteten Rechner.
+        assertTrue("nur ${settled.size} von 250 Bildern", settled.size > 140)
+    }
+
     /** Live: Nach dem Wechsel der Tonspur fehlte der Ton, bis der Vorrat (bis 8 s) durch war. */
     @Test
     fun otherSoundTrackPlaysAtOnceInLiveTv() {

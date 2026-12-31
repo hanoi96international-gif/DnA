@@ -1751,6 +1751,15 @@ class DnaEngineCore(
     /** Immer wieder Sprünge zum Schlüsselbild trotz Vorrat (siehe [JumpLoop]); gilt für den ganzen Strom, über Decoder hinweg. */
     private val jumpLoop = JumpLoop()
 
+    /** Das früheste Schlüsselbild im Vorrat ab [fromUs], [Long.MIN_VALUE] = keins (für [LateSkip]). */
+    private fun keyframeFrom(fromUs: Long): Long = synchronized(lock) { videoQueue.firstOrNull { it.keyframe && it.timeUs >= fromUs }?.timeUs ?: Long.MIN_VALUE }
+
+    /**
+     * So lange dauert es von der Freigabe eines Bildes, bis es zu sehen ist: Android setzt es zum nächsten Bildwechsel mit den anderen
+     * Flächen zusammen und zeigt es beim übernächsten, im Mittel sind das anderthalb. Knapper fertig heißt später zu sehen.
+     */
+    private val toScreenUs: Long get() = VsyncSampler.periodNs.let { if (it > 0) it * 3 / 2_000 else 25_000L }
+
     /** Auf dem Bild-Thread: den Decoder frisch anlegen und mit dem Schlüsselbild beginnen, das zur Uhr passt. */
     private fun restartAtClock(reason: String) {
         videoHandler?.post {
@@ -1885,6 +1894,10 @@ class DnaEngineCore(
         private val ready = ArrayDeque<NativeVideo.Frame>()
         /** Gezeigte Bilder zum Wiederverwenden (keine neuen Puffer je Bild). */
         private val spare = ArrayDeque<NativeVideo.Frame>()
+        /** So viele dürfen in [ready] warten (siehe [LateSkip.room]). */
+        @Volatile private var room = SOFT_QUEUE_FRAMES
+        /** So groß ist eins (nur Dekodier-Thread); vor dem ersten: kein Platz für mehr. */
+        private var frameBytes = Int.MAX_VALUE
         /** Von der Anzeige verworfene (zu späte) Bilder, noch nicht beim Sparen berücksichtigt. */
         private val lateAtDisplay = java.util.concurrent.atomic.AtomicInteger()
         // Zeitsprung oder nur zu langsam? Je einmal für den Dekodier- und den Anzeige-Thread.
@@ -1964,6 +1977,7 @@ class DnaEngineCore(
             /** Schon geprüft, der Decoder nahm sie nur noch nicht an. */
             var refused: Sample? = null
             var needKey = true
+            var drained = false
             try {
                 while (alive()) {
                     val pts = decoder.receive()
@@ -1981,7 +1995,17 @@ class DnaEngineCore(
                     val sample = pending ?: synchronized(lock) {
                         videoQueue.takeIf { gen == generation }?.removeFirstOrNull()?.also { queuedBytes -= it.data.size; lock.notifyAll() }
                             ?: run { lock.wait(10); null }
-                    } ?: continue
+                    }
+                    if (sample == null) {
+                        // Ende des Films: Der Decoder hält je Kern ein Bild zurück, ohne die fehlte das letzte Stück.
+                        if (!drained && !needKey && inputEnded && synchronized(lock) { videoQueue.isEmpty() }) {
+                            drained = true
+                            needKey = true
+                            drain()
+                        }
+                        continue
+                    }
+                    drained = false
                     pending = null
                     if (needKey && !sample.keyframe) {
                         droppedFrames++
@@ -1989,7 +2013,12 @@ class DnaEngineCore(
                         continue
                     }
                     needKey = false
-                    if (sample !== refused && skipLate(sample)) continue
+                    if (sample !== refused) {
+                        val jumping = lateSkip.jumping
+                        if (skipLate(sample)) continue
+                        // Hier geht es nach dem Sprung weiter. Was noch im Decoder steckt, ist pünktlich; danach beginnt er frisch.
+                        if (jumping) drain()
+                    }
                     refused = null
                     noteAspect(sample)
                     readColors(sample)
@@ -2018,6 +2047,13 @@ class DnaEngineCore(
                 synchronized(frameLock) { frameLock.notifyAll() }
                 decoder.release()
             }
+        }
+
+        /** Holt alles aus dem Decoder, was er noch zurückhält (je Kern ein Bild), und leert ihn. */
+        private fun drain() {
+            decoder.drain()
+            while (alive()) take(decoder.receive().takeIf { it != NativeVideo.NO_FRAME } ?: break)
+            decoder.flush()
         }
 
         /**
@@ -2054,11 +2090,20 @@ class DnaEngineCore(
         private fun skipLate(sample: Sample): Boolean {
             val possible = !sample.keyframe && firstFrameShown && clock.started && !paused && !buffering &&
                 synchronized(lock) { videoQueue.size } >= HURRY_MIN_QUEUE
+            val jumping = lateSkip.jumping
             val gone = lateSkip.skip(sample.timeUs, sample.data, sample.keyframe, fieldPairs.next(fieldParity(config, sample.data)), possible,
-                if (possible) clock.nowUs() + avSyncUs else 0L, System.nanoTime() / 1000, playSpeed)
+                if (possible) clock.nowUs() + avSyncUs + (toScreenUs * playSpeed).toLong() else 0L, System.nanoTime() / 1000, playSpeed, ::keyframeFrom)
             if (!gone) return false
-            skipping = true
             droppedFrames++
+            if (lateSkip.jumping) {
+                dropToKey++
+                if (!jumping) {
+                    keyJumps++
+                    noteLate(1)
+                }
+                return true
+            }
+            skipping = true
             dropNonRef++
             // Zählt wie ein zu spätes Bild: Muss dauernd ausgelassen werden, spart der Decoder an der Entblockung.
             noteLate(1)
@@ -2077,7 +2122,7 @@ class DnaEngineCore(
         /** Fertiges Bild übernehmen: zu spät gleich verwerfen (spart das Umrechnen), sonst umrechnen in den Vorrat. */
         private fun take(ptsUs: Long) {
             if (paused || buffering) lateSkip.keeper.interrupt()
-            lateSkip.keeper.out(ptsUs, System.nanoTime() / 1000, waiting = synchronized(frameLock) { ready.size } >= SOFT_QUEUE_FRAMES - 1)
+            lateSkip.keeper.out(ptsUs, System.nanoTime() / 1000, waiting = synchronized(frameLock) { ready.size } >= room - 1)
             if (ptsUs < seekTargetUs - 1_000) {
                 decoder.drop()
                 return
@@ -2086,6 +2131,21 @@ class DnaEngineCore(
                 val earlyUs = ((ptsUs - clock.nowUs() - avSyncUs) / playSpeed).toLong()
                 // Sprung im Live-Strom: Die Anzeige stellt die Uhr neu.
                 val jumped = live && decodedJump.check(ptsUs, earlyUs, newestVideoUs, clock.followsAudio)
+                val lateUs = toScreenUs - earlyUs
+                lateSkip.out(ptsUs, lateUs)
+                // Es käme nach seinem Ton auf den Schirm, und das nächste pünktliche ist schon unterwegs.
+                if (!jumped && !lateSkip.show(ptsUs, lateUs, (SystemClock.elapsedRealtime() - lastShownMs) * 1000, System.nanoTime() / 1000,
+                        fed = synchronized(lock) { videoQueue.size } >= HURRY_MIN_QUEUE)
+                ) {
+                    decoder.drop()
+                    droppedFrames++
+                    if (lateSkip.replaced(ptsUs)) dropToKey++ else {
+                        dropLate++
+                        noteLate(1)
+                        noteLateDrop(-earlyUs)
+                    }
+                    return
+                }
                 if (earlyUs < -LATE_US && !jumped) {
                     if (earlyUs < -CATCH_UP_US && ptsUs >= landedUs) farBehind = true
                     noteLate(1)
@@ -2102,8 +2162,10 @@ class DnaEngineCore(
                 }
             }
             // Vorrat voll: warten (der Decoder ist voraus – genau richtig).
+            room = lateSkip.room(SOFT_QUEUE_FRAMES, SOFT_AHEAD_BYTES / frameBytes, playSpeed)
+            if (room > SOFT_QUEUE_FRAMES && memoryHeadroom?.ok() == false) room = SOFT_QUEUE_FRAMES
             val target = synchronized(frameLock) {
-                while (alive() && ready.size >= SOFT_QUEUE_FRAMES) frameLock.wait(20)
+                while (alive() && ready.size >= room) frameLock.wait(20)
                 spare.removeFirstOrNull()
             }
             if (!alive()) {
@@ -2121,6 +2183,7 @@ class DnaEngineCore(
                 if (target != null) synchronized(frameLock) { spare.addLast(target) }
                 return
             }
+            frameBytes = maxOf(1, frame.y.capacity() + frame.u.capacity() + frame.v.capacity())
             frame.ptsUs = ptsUs
             frame.dolbyVision = if (dvReader != null) dvColors.remove(ptsUs) ?: dvLast else null
             synchronized(frameLock) {
@@ -2213,7 +2276,8 @@ class DnaEngineCore(
                         show(r, frame)
                     } finally {
                         synchronized(frameLock) {
-                            spare.addLast(frame)
+                            // Wird der Platz wieder kleiner, gehen die überzähligen zurück.
+                            if (ready.size + spare.size <= room) spare.addLast(frame)
                             frameLock.notifyAll()
                         }
                     }
@@ -2249,7 +2313,10 @@ class DnaEngineCore(
                 if (!owned(gen) { clock.reset(); clock.startFromVideo(ptsUs, hasAudio = audioPlayable) }) return
                 earlyUs = 0
             }
-            if (firstFrameShown && earlyUs < -LATE_US && SystemClock.elapsedRealtime() - lastShownMs < MIN_FRAME_GAP_NS / 1_000_000) {
+            val sinceShownMs = SystemClock.elapsedRealtime() - lastShownMs
+            // Beim Umrechnen verspätet: Ist nach einem Sprung schon ein pünktliches unterwegs, dann das.
+            val replaced = toScreenUs - earlyUs > LateSkip.LATEST_US && lateSkip.replaced(ptsUs) && sinceShownMs < KeyTarget.MAX_WAIT_US / 1000
+            if (firstFrameShown && (replaced || earlyUs < -LATE_US && sinceShownMs < MIN_FRAME_GAP_NS / 1_000_000)) {
                 droppedFrames++
                 dropLate++
                 noteLateDrop(-earlyUs)
@@ -2761,10 +2828,12 @@ class DnaEngineCore(
                 // Käme es zu spät heraus und bezieht sich kein anderes Bild darauf: gar nicht erst dekodieren (siehe LateSkip).
                 val useless = lateSkip.useless
                 val possible = maySkip(sample)
-                if (lateSkip.skip(sample.timeUs, sample.data, sample.keyframe, part, possible, if (possible) clock.nowUs() + avSyncUs else 0L,
-                        System.nanoTime() / 1000, playSpeed)
+                val jumping = lateSkip.jumping
+                if (lateSkip.skip(sample.timeUs, sample.data, sample.keyframe, part, possible,
+                        if (possible) clock.nowUs() + avSyncUs + (toScreenUs * playSpeed).toLong() else 0L, System.nanoTime() / 1000, playSpeed, ::keyframeFrom)
                 ) {
-                    noteSkipped()
+                    if (lateSkip.jumping && !jumping) keyJumps++
+                    noteSkipped(toKey = lateSkip.jumping)
                     continue
                 }
                 if (lateSkip.useless && !useless) {
@@ -2894,7 +2963,11 @@ class DnaEngineCore(
             // Ab dem Schlüsselbild des letzten Sprungs gilt wieder alles (auch ein neuer Sprung).
             if (ptsUs >= skipLandedUs) skipLandedUs = Long.MIN_VALUE
             lastEarlyUs = earlyUs
-            if (first) lateSkip.keeper.out(ptsUs, System.nanoTime() / 1000, waiting = earlyUs > holdUs)
+            val lateUs = toScreenUs - earlyUs
+            if (first) {
+                lateSkip.keeper.out(ptsUs, System.nanoTime() / 1000, waiting = earlyUs > holdUs)
+                lateSkip.out(ptsUs, lateUs)
+            }
             if (first && firstFrameShown && !catchUpHold) noteLead(earlyUs)
             if (firstFrameShown) noteLateness(earlyUs)
             if (first) noteFieldConversion()
@@ -2941,6 +3014,20 @@ class DnaEngineCore(
                     lastRenderNs = nowNs
                     renderedFrames++
                     shownUs = ptsUs
+                }
+                // Es käme nach seinem Ton auf den Schirm, und das nächste pünktliche ist schon unterwegs: nicht zeigen (siehe LateSkip.show).
+                first && firstFrameShown && !tunneled && !lateSkip.show(ptsUs, lateUs, (nowNs - lastRenderNs) / 1000, nowNs / 1000,
+                    fed = synchronized(lock) { videoQueue.size } >= HURRY_MIN_QUEUE) -> {
+                    droppedFrames++
+                    if (lateSkip.replaced(ptsUs)) {
+                        dropToKey++
+                        skippedToKey++
+                    } else {
+                        dropLate++
+                        droppedLate++
+                        noteLateDrop(-earlyUs)
+                    }
+                    codec.releaseOutputBuffer(index, false)
                 }
                 // Weit zurück, aber noch aus der Zeit vor dem letzten Sprung (lag schon im Decoder): spät zeigen, ohne noch
                 // einmal zu springen. Früher löste jedes dieser Bilder einen weiteren Sprung aus, jeder um ein Schlüsselbild
@@ -3083,12 +3170,17 @@ class DnaEngineCore(
             !tunneled && !sample.keyframe && firstFrameShown && clock.started && !paused && !buffering && !catchUpHold &&
                 synchronized(lock) { videoQueue.size } >= HURRY_MIN_QUEUE
 
-        /** Ein Bild ohne Bezug fiel weg. */
-        private fun noteSkipped() {
+        /** Ein Bild ohne Bezug fiel weg, oder ([toKey]) eins, weil es erst beim nächsten Schlüsselbild weitergeht. */
+        private fun noteSkipped(toKey: Boolean) {
             val nowNs = System.nanoTime()
             droppedFrames++
-            dropNonRef++
-            droppedNonRef++
+            if (toKey) {
+                dropToKey++
+                skippedToKey++
+            } else {
+                dropNonRef++
+                droppedNonRef++
+            }
             lastSkipNs = nowNs
             decoderSpeedPercent = speedPercent()
             if (!hurryInput) {
@@ -3098,7 +3190,8 @@ class DnaEngineCore(
                 if (!hurryLogged || nowNs - hurryLoggedNs > 60_000_000_000L) {
                     hurryLogged = true
                     hurryLoggedNs = nowNs
-                    DnaLog.w(TAG, "$name kommt nicht nach (${speedPercent()} % Echtzeit) – lasse einzelne Bilder ohne Bezug aus, damit das Bild beim Ton bleibt")
+                    DnaLog.w(TAG, "$name kommt nicht nach (${speedPercent()} % Echtzeit) – lasse " +
+                        (if (toKey) "das Ende mancher Bildgruppen" else "einzelne Bilder ohne Bezug") + " aus, damit das Bild beim Ton bleibt")
                 }
             } else if (nowNs - hurrySinceNs > THROTTLED_SKIPPING_NS && !rateBoosted) {
                 // Seit einer Sekunde muss ausgelassen werden: Vielleicht taktet er nur nach einer selbst angenommenen Bildrate.
@@ -4896,6 +4989,8 @@ class DnaEngineCore(
         private const val CLOCK_BASE_STEPS = 48
         /** Eigener Software-Decoder: so viele fertige Bilder Vorrat (Full HD, je ~3 MB) gegen schwere Einzelbilder. */
         private const val SOFT_QUEUE_FRAMES = 6
+        /** So viel dürfen fertige Bilder belegen, wenn der eigene Decoder zu langsam ist und vorarbeiten soll: 15 in Full HD, 34 in 720p. */
+        private const val SOFT_AHEAD_BYTES = 48 * 1024 * 1024
         /** Zu späte Bilder werden in diesem Fenster gezählt (ab 3 eine Sparstufe mehr). */
         private const val HURRY_WINDOW_MS = 2_000L
         /** Nach einem Stufenwechsel so lange warten, bis er wirkt. */

@@ -112,6 +112,13 @@ static void decode(const uint8_t *d, int64_t size) {
             av_packet_unref(pkt);
         }
         av_packet_free(&pkt);
+        if (dv) {
+            // Leeren wie vor einem Schlüsselbild und am Ende des Films.
+            dna_video_drain(dv);
+            int64_t pts;
+            while (dna_video_receive(dv, &pts)) dna_video_drop(dv);
+            dna_video_flush(dv);
+        }
         dna_video_close(dv);
         dna_audio_close(da);
     }

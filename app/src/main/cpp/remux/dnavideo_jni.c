@@ -99,6 +99,11 @@ JNIEXPORT void JNICALL FN(nativeFlush)(JNIEnv *env, jclass cls, jlong handle) {
     dna_video_flush((DnaVideo *)(intptr_t)handle);
 }
 
+JNIEXPORT void JNICALL FN(nativeDrain)(JNIEnv *env, jclass cls, jlong handle) {
+    (void)env; (void)cls;
+    dna_video_drain((DnaVideo *)(intptr_t)handle);
+}
+
 JNIEXPORT void JNICALL FN(nativeClose)(JNIEnv *env, jclass cls, jlong handle) {
     (void)env; (void)cls;
     dna_video_close((DnaVideo *)(intptr_t)handle);

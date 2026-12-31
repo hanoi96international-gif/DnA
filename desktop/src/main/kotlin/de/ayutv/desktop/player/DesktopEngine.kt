@@ -101,10 +101,15 @@ class DesktopEngine(
     @Volatile private var paused = false
     @Volatile var volume = 1f
     @Volatile var muted = false
+    /** Läuft vor jedem Bild auf dem Thread des Bild-Decoders: So lässt sich im Test ein zu langsamer nachstellen. */
+    @Volatile internal var beforeDecode: () -> Unit = {}
     /** Ton später (positiv) bzw. früher, ms. */
     @Volatile var audioDelayMs = 0L
     /** So lange (µs) braucht ein Bild nach [Output.onFrame] noch bis auf den Bildschirm, siehe [PictureDelay]. */
     @Volatile var pictureDelayUs: (untilUs: Long) -> Long = { 0 }
+    /** Dasselbe im Mittel: Ein Bild, das knapper fertig ist, kommt nach seinem Ton auf den Bildschirm. */
+    @Volatile var meanDelayUs: () -> Long = { 0 }
+    private val toScreenUs: Long get() = if (clock.audio != null) meanDelayUs() else 0
     /** Klangregelung je Band (dB, 10 Bänder 31 Hz … 16 kHz), null = aus. */
     @Volatile var equalizer: FloatArray? = null
     /** Nachtmodus/Dialoge: Dynamik zusammendrücken. */
@@ -486,6 +491,7 @@ class DesktopEngine(
                 if (resetVideo) {
                     resetVideo = false
                     decoder?.flush()
+                    pictures.restart()
                 }
                 if (decoder == null || decoder.track != sample.track) {
                     if (!sample.keyframe) continue
@@ -495,7 +501,11 @@ class DesktopEngine(
                     hardwareDecoding = decoder.hardware
                     pictures.start(sample.track)
                 }
+                val jumping = pictures.jumping
                 if (pictures.skip(sample)) continue
+                // Hier geht es nach einem Sprung weiter. Was noch im Decoder steckt, ist pünktlich; danach beginnt er frisch.
+                if (jumping) decoder.drain(pictures)
+                beforeDecode()
                 decoder.decode(sample, pictures)
             }
         } finally {
@@ -531,10 +541,14 @@ class DesktopEngine(
         private val decodedJump = TimelineJump()
         private val rate = RateMeter()
         private var keptNs = 0L
-        private var skip = LateSkip("")
+        /** Gesetzt vom Thread des Decoders; der der Anzeige fragt nur [LateSkip.replaced]. */
+        @Volatile private var skip = LateSkip("")
         private val fields = FieldPairs()
         private var sps: H264Sps.Info? = null
         private var track: Track? = null
+
+        /** Alles fällt weg bis zum nächsten Schlüsselbild, das zu schaffen ist ([LateSkip]). */
+        val jumping: Boolean get() = skip.jumping
 
         /** Neuer Decoder für [track]. */
         fun start(track: Track) {
@@ -542,6 +556,9 @@ class DesktopEngine(
             skip = LateSkip(track.codec.mime)
             sps = null
         }
+
+        /** Neu verbunden: Der Strom geht vielleicht woanders weiter. */
+        fun restart() = skip.reset()
 
         /**
          * Käme diese Probe zu spät heraus, und bezieht sich kein anderes Bild auf sie: auslassen, bevor sie Arbeit macht. Bis 0.80.5 fiel
@@ -553,8 +570,8 @@ class DesktopEngine(
             val parity = sps?.let { info -> runCatching { H264Sps.fieldParity(sample.data, info) }.getOrNull() }
             val possible = !sample.keyframe && firstShown && clock.started && !paused && synchronized(lock) { videoQueue.size } >= MIN_QUEUE
             if (paused) skip.keeper.interrupt()
-            if (!skip.skip(sample.timeUs, sample.data, sample.keyframe, fields.next(parity), possible, if (possible) clock.nowUs() else 0L,
-                    System.nanoTime() / 1000, 1f)) return false
+            if (!skip.skip(sample.timeUs, sample.data, sample.keyframe, fields.next(parity), possible, if (possible) clock.nowUs() + toScreenUs else 0L,
+                    System.nanoTime() / 1000, 1f, ::keyframeFrom)) return false
             dropped.incrementAndGet()
             return true
         }
@@ -576,7 +593,15 @@ class DesktopEngine(
                 landedUs = Long.MIN_VALUE
                 return true
             }
-            if (early >= -LATE_US || stalled(-early)) return true
+            if (stalled(-early)) return true
+            // Es käme nach seinem Ton auf den Schirm, und das nächste pünktliche ist schon unterwegs.
+            val lateUs = toScreenUs - early
+            skip.out(timeUs, lateUs)
+            if (!skip.show(timeUs, lateUs, (System.nanoTime() - shownNs) / 1000, System.nanoTime() / 1000, fed = synchronized(lock) { videoQueue.size } >= MIN_QUEUE)) {
+                dropped.incrementAndGet()
+                return false
+            }
+            if (early >= -LATE_US) return true
             if (early < -CATCH_UP_US && timeUs >= landedUs) farBehind = true
             // Lieber ab und zu ein spätes Bild als ein stehendes.
             val now = System.nanoTime()
@@ -591,7 +616,8 @@ class DesktopEngine(
         /** Ein fertiges Bild; wartet, solange genug bereitliegen (der Decoder ist voraus – genau richtig). */
         fun add(frame: Frame) {
             synchronized(monitor) {
-                most = if (frame.yuv.width.toLong() * frame.yuv.height > 1920L * 1088) READY_4K else READY
+                val pixels = frame.yuv.width.toLong() * frame.yuv.height
+                most = skip.room(if (pixels > 1920L * 1088) READY_4K else READY, (AHEAD_BYTES / (pixels * (if (frame.yuv.layout == YuvVideo.Layout.P010) 3 else 2))).toInt(), 1f)
                 try {
                     while (alive(gen) && !closed && ready.size >= most) monitor.wait(20)
                 } catch (e: InterruptedException) {
@@ -681,6 +707,11 @@ class DesktopEngine(
             }
             val late = clock.nowUs() - frame.timeUs
             if (firstShown && stalled(late)) clock.setWall(frame.timeUs)
+            // Beim Umrechnen verspätet, und nach einem Sprung ist schon ein pünktliches unterwegs.
+            else if (firstShown && late + toScreenUs > LateSkip.LATEST_US + SHOW_EARLY_US && skip.replaced(frame.timeUs) && System.nanoTime() - shownNs < KeyTarget.MAX_WAIT_US * 1000) {
+                dropped.incrementAndGet()
+                return false
+            }
             else if (firstShown && late > LATE_US) {
                 if (late > CATCH_UP_US && frame.timeUs >= landedUs) farBehind = true
                 // Lieber ab und zu ein spätes Bild als ein stehendes.
@@ -718,6 +749,9 @@ class DesktopEngine(
         (lock as Object).notifyAll()
         if (skipped > 0) target else Long.MIN_VALUE
     }
+
+    /** Das früheste Schlüsselbild im Vorrat ab [fromUs], [Long.MIN_VALUE] = keins (für [LateSkip]). */
+    private fun keyframeFrom(fromUs: Long): Long = synchronized(lock) { videoQueue.firstOrNull { it.keyframe && it.timeUs >= fromUs }?.timeUs ?: Long.MIN_VALUE }
 
     /** FFmpeg-Bilddecoder für eine Spur: Hardware (D3D11VA) wenn möglich, Halbbilder entflochten, Ausgabe als Ebenen. */
     private inner class VideoDecoder(val track: Track, firstKeyframe: ByteArray) {
@@ -1435,6 +1469,8 @@ class DesktopEngine(
         /** So viele fertige Bilder liegen bereit (rund 0,1 bis 0,25 s); 4K braucht je Bild bis zu 24 MB. */
         private const val READY = 6
         private const val READY_4K = 4
+        /** So viel dürfen fertige Bilder belegen, wenn der Decoder zu langsam ist und vorarbeiten soll: 48 in Full HD, 8 in 4K HDR. */
+        private const val AHEAD_BYTES = 200L * 1024 * 1024
         /** So kurz vor seiner Zeit geht ein Bild an die Oberfläche: Sie zeichnet es erst zum nächsten Bildwechsel. */
         private const val SHOW_EARLY_US = 2_000L
         /** Mit weniger Bildern im Vorrat ist nicht der Decoder schuld, wenn eins zu spät kommt, sondern das Netz. */

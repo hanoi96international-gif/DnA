@@ -102,7 +102,10 @@ class VideoPlayer(
 
     private val engine: DesktopEngine? = runCatching { DesktopEngine(de.ayutv.desktop.data.Network.http.let { if (aside) de.ayutv.data.net.ProviderTls.aside(it) else it }, Output(), alone = alone) }
         .onFailure { error = "DNA Engine startet nicht: ${it.message}" }.getOrNull()
-    internal val delay = PictureDelay().also { d -> engine?.pictureDelayUs = { d.leadUs(it) } }
+    internal val delay = PictureDelay().also { d ->
+        engine?.pictureDelayUs = { d.leadUs(it) }
+        engine?.meanDelayUs = { d.us }
+    }
 
     val available: Boolean get() = engine != null
 

@@ -1,7 +1,8 @@
 /*
  * Test des eigenen Bild-Decoders (dnavideo.c) auf dem Rechner: die Bilder einer Datei dekodieren und mit denen vergleichen, die
  * das Programm ffmpeg daraus macht (yuv420p am Stück). Alle Bilder müssen da sein, in der Reihenfolge der Anzeige, und gleich
- * aussehen (kleine Rundungsunterschiede sind erlaubt).
+ * aussehen (kleine Rundungsunterschiede sind erlaubt). Dasselbe noch einmal mit vier Threads, die je ein Bild zurückhalten, und nach
+ * dem Leeren noch einmal von vorn: So geht es nach einem Sprung zum Schlüsselbild weiter.
  * Aufruf: video_test <datei> <decoder> <vergleich.yuv>
  */
 #include <stdio.h>
@@ -91,25 +92,36 @@ int main(int argc, char **argv) {
     c.u = malloc(size / 4);
     c.v = malloc(size / 4);
     c.want = malloc(size * 3 / 2);
-    // Ein Thread: Dann kommen am Ende alle Bilder heraus, ohne dass der Decoder geleert werden muss.
-    DnaVideo *d = dna_video_open(argv[2], par->extradata, par->extradata_size, c.w, c.h, 1920, 1080, 1);
-    if (!d) {
-        fprintf(stderr, "Decoder %s fehlt\n", argv[2]);
-        return 1;
-    }
     AVPacket *pkt = av_packet_alloc();
+    AVPacket *all[4096];
     int packets = 0;
     while (av_read_frame(fmt, pkt) >= 0) {
-        if (pkt->stream_index == track && pkt->size > 0) {
-            while (dna_video_send(d, pkt->data, pkt->size, packets * 40000LL) == DNA_VIDEO_SEND_FULL) take(d, &c);
-            take(d, &c);
-            packets++;
-        }
+        if (pkt->stream_index == track && pkt->size > 0 && packets < 4096) all[packets++] = av_packet_clone(pkt);
         av_packet_unref(pkt);
     }
-    printf("%-12s %s: %d Bilder hinein, %d gleich verglichen, größte Abweichung %.2f\n", argv[2], argv[1], packets, c.frames, c.worst);
-    // Das letzte Bild (bei B-Bildern) bleibt im Decoder.
-    int ok = c.frames >= packets - 3 && c.frames > 0 && c.extra == 0 && c.worst < 2.0;
-    dna_video_close(d);
+    int ok = packets > 0;
+    for (int threads = 1; threads <= 4; threads += 3) {
+        DnaVideo *d = dna_video_open(argv[2], par->extradata, par->extradata_size, c.w, c.h, 1920, 1080, threads);
+        if (!d) {
+            fprintf(stderr, "Decoder %s fehlt\n", argv[2]);
+            return 1;
+        }
+        for (int round = 0; round < 2; round++) {
+            c.frames = c.extra = 0;
+            rewind(c.ref);
+            for (int i = 0; i < packets; i++) {
+                while (dna_video_send(d, all[i]->data, all[i]->size, i * 40000LL) == DNA_VIDEO_SEND_FULL) take(d, &c);
+                take(d, &c);
+            }
+            int before = c.frames;
+            dna_video_drain(d);
+            take(d, &c);
+            dna_video_flush(d);
+            printf("%-12s %s, %d Threads: %d Bilder hinein, %d gleich verglichen (%d erst beim Leeren), größte Abweichung %.2f\n",
+                   argv[2], argv[1], threads, packets, c.frames, c.frames - before, c.worst);
+            ok = ok && c.frames == packets && c.extra == 0 && c.worst < 2.0;
+        }
+        dna_video_close(d);
+    }
     return ok ? 0 : 1;
 }

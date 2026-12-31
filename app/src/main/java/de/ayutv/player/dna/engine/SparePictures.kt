@@ -26,6 +26,9 @@ internal class SparePictures(mime: String) {
         if (pictures < WATCH || keyframe) pictures++
     }
 
+    /** Ist schon zu sagen, was entbehrlich ist? */
+    val sure: Boolean get() = !hevc || pictures >= WATCH
+
     /** Bezieht sich kein anderes Bild auf dieses? Im Zweifel nein. */
     fun spare(data: ByteArray): Boolean = when {
         h264 -> h264(data)
