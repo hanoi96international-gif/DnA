@@ -35,11 +35,11 @@ internal object NativeAudio {
     }
 
     class Decoder internal constructor(private var handle: Long) {
-        /** PCM 16 Bit verschachtelt, null = (noch) nichts. */
+        /**
+         * PCM 16 Bit verschachtelt, immer in dasselbe Feld ([Pcm.bytes]): So entsteht je Paket kein Speichermüll. false = (noch) nichts.
+         */
         // Synchronisiert: Freigeben auf einem Thread, während ein anderer noch dekodiert, gab den Speicher frei, den
-        // FFmpeg gerade benutzte (Absturz statt Fehler). So wartet release, und danach liefert decode nur noch null.
-        @Synchronized fun decode(data: ByteArray): ByteArray? = if (handle == 0L) null else nativeDecode(handle, data, data.size)
-        /** Wie [decode], aber immer in dasselbe Feld ([Pcm.bytes]): Wer viele Minuten Ton am Stück liest, erzeugt so keinen Speichermüll. */
+        // FFmpeg gerade benutzte (Absturz statt Fehler). So wartet release, und danach liefert decode nur noch false.
         @Synchronized fun decode(data: ByteArray, into: Pcm): Boolean {
             into.length = if (handle == 0L) 0 else nativeDecodeLength(handle, data, data.size)
             if (into.length <= 0) return false
@@ -70,7 +70,6 @@ internal object NativeAudio {
 
     @JvmStatic private external fun nativeVersion(): Int
     @JvmStatic private external fun nativeOpen(codec: String, rate: Int, channels: Int, extra: ByteArray?): Long
-    @JvmStatic private external fun nativeDecode(handle: Long, data: ByteArray, len: Int): ByteArray?
     @JvmStatic private external fun nativeDecodeLength(handle: Long, data: ByteArray, len: Int): Int
     @JvmStatic private external fun nativeCopy(handle: Long, out: ByteArray, len: Int)
     @JvmStatic private external fun nativeRate(handle: Long): Int

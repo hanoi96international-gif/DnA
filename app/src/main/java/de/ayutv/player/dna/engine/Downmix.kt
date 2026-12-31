@@ -7,12 +7,17 @@ import java.nio.ByteOrder
  * Mehrkanalton (PCM 16 Bit, Android-Reihenfolge: vorn links, rechts, Mitte, Bass, hinten links, rechts, Seite links, rechts) auf Stereo:
  * Mitte und Surround mit −3 dB dazu, Bass weg, so skaliert, dass nichts übersteuert. Kanal für Kanal über Felder statt Probe für Probe aus
  * dem Puffer: Das läuft auf dem Ton-Faden, auf einem Fire TV Stick zählt jede Millisekunde. Nicht gleichzeitig von zwei Fäden aus benutzen.
+ * Alle Felder werden wiederverwendet, auch der Ausgang: Er gilt bis zum nächsten Aufruf.
  */
 internal class Downmix {
     private var input = ShortArray(0)
     private var left = FloatArray(0)
     private var right = FloatArray(0)
     private var mixed = ShortArray(0)
+    private var out = ByteBuffer.allocate(0)
+    private var weightsFor = 0
+    private var forLeft = FloatArray(0)
+    private var forRight = FloatArray(0)
 
     fun toStereo(pcm: ByteBuffer, channels: Int): ByteBuffer {
         val frames = pcm.remaining() / (2 * channels)
@@ -20,10 +25,16 @@ internal class Downmix {
             left = FloatArray(frames)
             right = FloatArray(frames)
             mixed = ShortArray(frames * 2)
+            out = ByteBuffer.allocate(frames * 4).order(ByteOrder.LITTLE_ENDIAN)
         }
         if (input.size < frames * channels) input = ShortArray(frames * channels)
         pcm.duplicate().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(input, 0, frames * channels)
-        val (forLeft, forRight) = weights(channels)
+        if (weightsFor != channels) {
+            val (l, r) = weights(channels)
+            forLeft = l
+            forRight = r
+            weightsFor = channels
+        }
         val norm = 1f / forLeft.sum().coerceAtLeast(1f)
         left.fill(0f, 0, frames)
         right.fill(0f, 0, frames)
@@ -35,7 +46,8 @@ internal class Downmix {
             mixed[f * 2] = left[f].coerceIn(-32768f, 32767f).toInt().toShort()
             mixed[f * 2 + 1] = right[f].coerceIn(-32768f, 32767f).toInt().toShort()
         }
-        val out = ByteBuffer.allocate(frames * 4).order(ByteOrder.LITTLE_ENDIAN)
+        out.clear()
+        out.limit(frames * 4)
         out.asShortBuffer().put(mixed, 0, frames * 2)
         return out
     }

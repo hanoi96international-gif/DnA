@@ -19,6 +19,7 @@ import java.nio.ByteOrder
  */
 class AudioEnhanceProcessor(private val enhance: AudioEnhance) : BaseAudioProcessor() {
     private var samples = FloatArray(0)
+    private var shorts = ShortArray(0)
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat =
         if (inputAudioFormat.encoding == C.ENCODING_PCM_16BIT || inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT) inputAudioFormat
@@ -43,12 +44,21 @@ class AudioEnhanceProcessor(private val enhance: AudioEnhance) : BaseAudioProces
         val count = remaining / if (float) 4 else 2
         if (samples.size < count) samples = FloatArray(count)
         val data = inputBuffer.order(ByteOrder.nativeOrder())
-        if (float) for (i in 0 until count) samples[i] = data.getFloat()
-        else for (i in 0 until count) samples[i] = data.getShort() / 32768f
+        // In einem Zug in ein Feld und zurück, nicht Probe für Probe aus dem Puffer: Das läuft auf dem Ton-Faden.
+        if (float) data.asFloatBuffer().get(samples, 0, count)
+        else {
+            if (shorts.size < count) shorts = ShortArray(count)
+            data.asShortBuffer().get(shorts, 0, count)
+            for (i in 0 until count) samples[i] = shorts[i] / 32768f
+        }
+        inputBuffer.position(inputBuffer.limit())
         enhance.process(samples, count / format.channelCount, format.channelCount, format.sampleRate)
         out.order(ByteOrder.nativeOrder())
-        if (float) for (i in 0 until count) out.putFloat(samples[i])
-        else for (i in 0 until count) out.putShort((samples[i] * 32767f).coerceIn(-32768f, 32767f).toInt().toShort())
-        out.flip()
+        if (float) out.asFloatBuffer().put(samples, 0, count)
+        else {
+            for (i in 0 until count) shorts[i] = (samples[i] * 32767f).coerceIn(-32768f, 32767f).toInt().toShort()
+            out.asShortBuffer().put(shorts, 0, count)
+        }
+        out.limit(count * if (float) 4 else 2)
     }
 }

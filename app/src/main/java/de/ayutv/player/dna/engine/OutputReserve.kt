@@ -4,7 +4,7 @@ package de.ayutv.player.dna.engine
  * Wie viel fertiger Ton in der Tonausgabe liegt. Android spielt erst los, wenn sie voll ist: Für einen schnellen Start muss sie klein sein.
  * Danach zählt das Gegenteil – kommt der Ton-Faden auf einem langsamen Gerät kurz nicht an die Reihe, spielt sie aus dem Vorrat weiter. Mit
  * 250 ms lief sie bei einem TrueHD-Film 50-mal in 10 s leer, obwohl der Faden ein Fünftel der Zeit nichts zu tun hatte (Rundgang 31.12.).
- * Deshalb beginnt sie klein und wird nach dem Anlaufen größer. Ohne Android-Klassen.
+ * Deshalb beginnt sie klein und wird größer, sobald sie spielt. Ohne Android-Klassen.
  */
 internal object OutputReserve {
     /** Größe zum Start (Proben): 250 ms, mindestens das Vierfache dessen, was das Gerät verlangt ([minFrames]). */
@@ -33,8 +33,6 @@ internal object OutputReserve {
     const val GRACE_MS = 200L
     private const val NEARLY_EMPTY_MS = 60L
     private const val GIVE_UP_MS = 1_000L
-    /** So lange läuft der Ton, bevor die Tonausgabe wächst. */
-    const val GROW_AFTER_MS = 1_000L
     /** Durchreichen (Dolby, DTS): Ihre Größe zählt in Bytes, die Dauer steht nicht fest; sie fasst mindestens 300 ms. */
     const val PASSTHROUGH_PAUSE_MS = 20L
     /** Angehalten oder beim Puffern: Es eilt nichts. */

@@ -19,6 +19,8 @@ import java.nio.ByteOrder
  */
 class SpeechTapProcessor(private val activity: SpeechActivity) : BaseAudioProcessor() {
     private var mono = FloatArray(0)
+    private var shorts = ShortArray(0)
+    private var floats = FloatArray(0)
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat =
         if (inputAudioFormat.encoding == C.ENCODING_PCM_16BIT || inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT) inputAudioFormat
@@ -40,20 +42,26 @@ class SpeechTapProcessor(private val activity: SpeechActivity) : BaseAudioProces
         val frames = remaining / format.bytesPerFrame
         if (mono.size < frames) mono = FloatArray(frames)
         val data = inputBuffer.duplicate().order(ByteOrder.nativeOrder())
-        val base = data.position()
-        val float = format.encoding == C.ENCODING_PCM_FLOAT
-        val bytes = if (float) 4 else 2
-        fun sample(frame: Int, channel: Int): Float {
-            val at = base + (frame * channels + channel) * bytes
-            return if (float) data.getFloat(at) else data.getShort(at) / 32768f
-        }
         // Kanalfolge bei Android: links, rechts, Center, Bass, …
         val center = channels == 3 || channels >= 6
-        for (i in 0 until frames) {
-            mono[i] = when {
-                center -> sample(i, 2)
-                channels >= 2 -> (sample(i, 0) + sample(i, 1)) * 0.5f
-                else -> sample(i, 0)
+        val first = if (center) 2 else 0
+        val second = if (!center && channels >= 2) 1 else first
+        // Erst alles auf einmal in ein Feld: Probe für Probe aus dem Puffer kostete auf einem langsamen Gerät ein Fünftel der Zeit (31.12.).
+        if (format.encoding == C.ENCODING_PCM_FLOAT) {
+            if (floats.size < frames * channels) floats = FloatArray(frames * channels)
+            data.asFloatBuffer().get(floats, 0, frames * channels)
+            var at = 0
+            for (i in 0 until frames) {
+                mono[i] = (floats[at + first] + floats[at + second]) * 0.5f
+                at += channels
+            }
+        } else {
+            if (shorts.size < frames * channels) shorts = ShortArray(frames * channels)
+            data.asShortBuffer().get(shorts, 0, frames * channels)
+            var at = 0
+            for (i in 0 until frames) {
+                mono[i] = (shorts[at + first] + shorts[at + second]) / 65536f
+                at += channels
             }
         }
         activity.add(mono, frames)

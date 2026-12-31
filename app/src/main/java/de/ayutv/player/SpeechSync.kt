@@ -149,7 +149,7 @@ class SpeechActivity(maxMinutes: Int = 300, private val detector: (() -> SpeechN
     fun add(samples: FloatArray, count: Int) {
         synchronized(this) {
             if (rate == 0) return
-            for (k in 0 until count) add(samples[k])
+            measure(samples, count)
         }
         if (detector != null && !tooSlow) synchronized(netLock) {
             if (netRate > 0 && netGeneration == generation) net?.let { listen(it, samples, count) }
@@ -197,11 +197,42 @@ class SpeechActivity(maxMinutes: Int = 300, private val detector: (() -> SpeechN
         if (bin in voice.indices) synchronized(this) { if (netGeneration == generation) voice[bin] = voiceSum / voiceCount }
     }
 
-    private fun add(sample: Float) {
-        val y = lp.process(hp.process(sample.toDouble()))
-        frameEnergy += y * y
-        frameFull += sample.toDouble() * sample
-        if (++frameSamples < frameSize) return
+    /**
+     * Stück für Stück bis zum Ende des nächsten 10-ms-Fensters. Die beiden Filter rechnen hier am Stück, mit ihrem Zustand in lokalen
+     * Variablen: 48 000-mal je Sekunde vier Aufrufe und zwanzig Felder kosteten auf einem langsamen Gerät gleich nach dem Start der App ein
+     * Fünftel der Zeit des Ton-Fadens (31.12.). Es sind dieselben Rechenschritte in derselben Reihenfolge.
+     */
+    private fun measure(samples: FloatArray, count: Int) {
+        val size = frameSize.coerceAtLeast(1)
+        val hb0 = hp.b0; val hb1 = hp.b1; val hb2 = hp.b2; val ha1 = hp.a1; val ha2 = hp.a2
+        val lb0 = lp.b0; val lb1 = lp.b1; val lb2 = lp.b2; val la1 = lp.a1; val la2 = lp.a2
+        // Zwischen den Filtern: Der Ausgang des ersten ist der Eingang des zweiten, auch der gemerkte.
+        var x1 = hp.x1; var x2 = hp.x2; var m1 = hp.y1; var m2 = hp.y2; var y1 = lp.y1; var y2 = lp.y2
+        var from = 0
+        while (from < count) {
+            val until = minOf(count, from + size - frameSamples)
+            var energy = frameEnergy
+            var full = frameFull
+            for (k in from until until) {
+                val x = samples[k].toDouble()
+                val m = hb0 * x + hb1 * x1 + hb2 * x2 - ha1 * m1 - ha2 * m2
+                val y = lb0 * m + lb1 * m1 + lb2 * m2 - la1 * y1 - la2 * y2
+                x2 = x1; x1 = x; m2 = m1; m1 = m; y2 = y1; y1 = y
+                energy += y * y
+                full += x * x
+            }
+            frameEnergy = energy
+            frameFull = full
+            frameSamples += until - from
+            from = until
+            if (frameSamples >= size) endFrame()
+        }
+        hp.x1 = x1; hp.x2 = x2; hp.y1 = m1; hp.y2 = m2
+        lp.x1 = m1; lp.x2 = m2; lp.y1 = y1; lp.y2 = y2
+    }
+
+    /** Ein 10-ms-Fenster ist voll: Lautstärke, Änderung und Anteil des Sprachbands dem 100-ms-Fach zurechnen. */
+    private fun endFrame() {
         val log = ln(frameEnergy / frameSamples + 1e-10)
         val bandShare = ln((frameEnergy + 1e-10) / (frameFull + 1e-10))
         val ms = startMs + sampleIndex * 1000 / rate

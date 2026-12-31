@@ -31,22 +31,7 @@ JNIEXPORT jlong JNICALL Java_de_ayutv_player_dna_engine_NativeAudio_nativeOpen(J
     return (jlong)(intptr_t)a;
 }
 
-JNIEXPORT jbyteArray JNICALL Java_de_ayutv_player_dna_engine_NativeAudio_nativeDecode(JNIEnv *env, jclass cls, jlong handle,
-                                                                                    jbyteArray data, jint len) {
-    (void)cls;
-    DnaAudio *a = (DnaAudio *)(intptr_t)handle;
-    if (!a || !data || len <= 0) return NULL;
-    jbyte *bytes = (*env)->GetByteArrayElements(env, data, NULL);
-    if (!bytes) return NULL;
-    int n = dna_audio_decode(a, (const uint8_t *)bytes, len);
-    (*env)->ReleaseByteArrayElements(env, data, bytes, JNI_ABORT);
-    if (n <= 0) return NULL;
-    jbyteArray out = (*env)->NewByteArray(env, n);
-    if (out) (*env)->SetByteArrayRegion(env, out, 0, n, (const jbyte *)dna_audio_output(a));
-    return out;
-}
-
-/** Wie nativeDecode, aber ohne neues Java-Feld je Paket: liefert die Länge, abgeholt wird mit nativeCopy. */
+/** Dekodiert ohne neues Java-Feld je Paket: liefert die Länge des Tons (0 = nichts), abgeholt wird er mit nativeCopy. */
 JNIEXPORT jint JNICALL Java_de_ayutv_player_dna_engine_NativeAudio_nativeDecodeLength(JNIEnv *env, jclass cls, jlong handle,
                                                                                     jbyteArray data, jint len) {
     (void)cls;

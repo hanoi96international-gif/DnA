@@ -1403,8 +1403,7 @@ class DnaEngineCore(
      */
     private fun gatherSmall(first: Sample): ByteArray {
         if (first.data.size > GATHER_BYTES / 4) return first.data
-        val parts = ArrayList<ByteArray>()
-        parts += first.data
+        var parts: ArrayList<ByteArray>? = null
         var total = first.data.size
         synchronized(lock) {
             while (true) {
@@ -1412,15 +1411,16 @@ class DnaEngineCore(
                 if (next.track != first.track || next.timeUs - first.timeUs >= GATHER_US || total + next.data.size > GATHER_BYTES) break
                 audioQueue.removeFirst()
                 queuedBytes -= next.data.size
-                parts += next.data
+                val list = parts ?: ArrayList<ByteArray>().also { it += first.data; parts = it }
+                list += next.data
                 total += next.data.size
             }
-            lock.notifyAll()
+            if (parts != null) lock.notifyAll()
         }
-        if (parts.size == 1) return first.data
+        val all = parts ?: return first.data
         val out = ByteArray(total)
         var at = 0
-        for (p in parts) {
+        for (p in all) {
             System.arraycopy(p, 0, out, at, p.size)
             at += p.size
         }
@@ -3430,6 +3430,8 @@ class DnaEngineCore(
         val drift = AudioDrift()
         val stretcher = PcmStretch()
         val downmix = Downmix()
+        // Immer dasselbe Feld: Neue je 20 ms Ton (0,6 MB je Sekunde) machen der Speicherbereinigung Arbeit, und auf die kann der Faden warten müssen.
+        val nativePcm = NativeAudio.Pcm()
         /** Wird gerade gestreckt bzw. ausgelassen? (Einmal je Mal ins Protokoll.) */
         var stretching = false
         var skipping = false
@@ -3464,9 +3466,9 @@ class DnaEngineCore(
             startFrames = if (passthroughMode || tunnelActive) 0 else runCatching { t.bufferSizeInFrames }.getOrDefault(0)
             deep = false
         }
-        /** Läuft der Ton eine Weile, darf mehr davon fertig in der Tonausgabe liegen (siehe [OutputReserve]). */
+        /** Spielt sie, darf mehr Ton fertig in der Tonausgabe liegen (siehe [OutputReserve]). */
         fun deepenOutput(t: AudioTrack) {
-            if (deep || startFrames == 0 || playingSinceMs == 0L || SystemClock.elapsedRealtime() - playingSinceMs < OutputReserve.GROW_AFTER_MS) return
+            if (deep || startFrames == 0 || playingSinceMs == 0L || runCatching { t.playbackHeadPosition }.getOrDefault(0) == 0) return
             deep = true
             setOutputFrames(t, runCatching { t.bufferCapacityInFrames }.getOrDefault(startFrames))
         }
@@ -4076,9 +4078,9 @@ class DnaEngineCore(
                         // Winzige Pakete (TrueHD in MKV: 1200 je Sekunde) gesammelt dekodieren: Der Parser im Decoder
                         // trennt die Rahmen wieder, aber JNI, Ton-Verarbeitung und Tonausgabe laufen nur einmal je ~20 ms.
                         val data = if (NativeAudio.parsesFrames(sample.track.codec)) gatherSmall(sample) else sample.data
-                        val pcm = nd.decode(data)
+                        val decoded = nd.decode(data, nativePcm)
                         pathInputs++
-                        if (pcm != null && pcm.isNotEmpty()) {
+                        if (decoded) {
                             val rate = nd.sampleRate
                             val channels = nd.channels
                             if (track == null || rate != outRate || channels != outChannels) {
@@ -4090,7 +4092,7 @@ class DnaEngineCore(
                                 openPcm(outRate, outChannels)
                                 firstPtsUs = Long.MIN_VALUE
                             }
-                            write(track!!, processPcm(mix(ByteBuffer.wrap(pcm)), sample.timeUs), sample.timeUs, outRate)
+                            write(track!!, processPcm(mix(ByteBuffer.wrap(nativePcm.bytes, 0, nativePcm.length)), sample.timeUs), sample.timeUs, outRate)
                         } else if (pathOutputs == 0 && pathInputs >= SILENT_AUDIO_INPUTS && SystemClock.elapsedRealtime() - pathSinceMs > SILENT_AUDIO_MS) {
                             throw AudioPathFailed("eigener Decoder liefert nichts")
                         }
