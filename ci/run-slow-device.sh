@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Läuft im gestarteten Emulator, gebremst auf das Tempo eines Sticks (slow-device.sh). $1: keys = Tasten, tour = ganzer Rundgang.
+# Läuft im gestarteten Emulator, gebremst auf das Tempo eines Sticks (slow-device.sh). $1: keys = Tasten, tour = ganzer Rundgang, vorrat = Live-Vorrat.
 set -x
 part=${1:-keys}
 adb wait-for-device
@@ -22,7 +22,7 @@ run() { # Name, Zeitgrenze, Klasse, Merkmale im Protokoll, weitere Angaben
   adb logcat -d -v time > "/tmp/log_$name.txt" 2>&1 || true
   { set +x; } 2>/dev/null
   echo "== $name"
-  grep -E "$tags" "/tmp/log_$name.txt" | cut -c1-420 | tail -160
+  grep -E "$tags" "/tmp/log_$name.txt" | cut -c1-420 | tail -400
   # Was tat der Player vor jedem Fehler? (Der Auszug oben zeigt nur das Ende.)
   if grep -q "FEHLER in" "/tmp/log_$name.txt"; then
     echo "-- Vor jedem Fehler"
@@ -52,6 +52,8 @@ run() { # Name, Zeitgrenze, Klasse, Merkmale im Protokoll, weitere Angaben
 }
 if [ "$part" = tour ]; then
   run rundgang 9000 DeviceTourTest "AyuTour|AyuHaenger"
+elif [ "$part" = vorrat ]; then
+  run vorrat 1500 LiveSupplyTest "AyuVorrat|Vorrat leer|Neuer Stream|Decoder-Reihenfolge"
 else
   run warten 1200 ImportWaitTest "AyuWarten|unable to grant|EPG-Quelle"
   adb shell am force-stop de.ayutv

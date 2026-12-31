@@ -11,6 +11,11 @@ on:
         description: Zusätzlich auf einem gebremsten Gerät prüfen (Tempo eines Fire TV Sticks)
         type: boolean
         default: false
+      langsam_teil:
+        description: Auf dem gebremsten Gerät nur diesen Teil
+        type: choice
+        options: [alle, keys, tour, vorrat]
+        default: alle
       haenger:
         description: Zusätzlich viele Läufe mit zufälligen Tasten nebeneinander (einen seltenen Hänger einfangen)
         type: boolean
@@ -25,7 +30,7 @@ permissions:
 # Neuer Push auf denselben PR: den alten Lauf abbrechen (main und Tags laufen immer zu Ende).
 concurrency:
   # Die Prüfung auf dem gebremsten Gerät dauert Stunden: eigene Gruppe, damit gewöhnliche Läufe nicht darauf warten.
-  group: build-${{ github.event.pull_request.number || github.ref }}${{ inputs.langsam && '-langsam' || inputs.haenger && '-haenger' || '' }}
+  group: build-${{ github.event.pull_request.number || github.ref }}${{ inputs.langsam && format('-langsam-{0}', inputs.langsam_teil) || inputs.haenger && '-haenger' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -702,7 +707,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        teil: [keys, tour]
+        teil: ${{ fromJSON(inputs.langsam_teil == 'alle' && '["keys", "tour", "vorrat"]' || format('["{0}"]', inputs.langsam_teil)) }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
