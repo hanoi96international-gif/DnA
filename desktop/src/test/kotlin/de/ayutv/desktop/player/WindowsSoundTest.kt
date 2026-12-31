@@ -1,8 +1,17 @@
 package de.ayutv.desktop.player
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposeWindow
+import androidx.compose.ui.graphics.Color
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
@@ -135,7 +144,8 @@ class WindowsSoundTest {
                             block[i * 4 + c * 2 + 1] = (v shr 8).toByte()
                         }
                     }
-                    if (line.write(block, 0, block.size) < block.size) break
+                    var off = 0
+                    while (on && off < block.size) off += line.write(block, off, block.size - off).also { if (it == 0) Thread.sleep(2) }
                     frame += block.size / 4
                 }
             }
@@ -179,7 +189,7 @@ class WindowsSoundTest {
     private fun waitFor(ms: Long, what: String, condition: () -> Boolean) {
         val until = System.currentTimeMillis() + ms
         while (!condition()) {
-            recorder.problem?.let { throw it }
+            recorderNow?.problem?.let { throw it }
             assertTrue(what, System.currentTimeMillis() < until)
             Thread.sleep(50)
         }
@@ -320,6 +330,66 @@ class WindowsSoundTest {
     /** Dasselbe im Fenster der App: Abgelesen wird der Bildschirm. */
     @Test
     fun theScreenChangesWhenTheSoundIsHeard() {
+        val before = System.getProperty("skiko.vsync.enabled")
+        closing += { if (before == null) System.clearProperty("skiko.vsync.enabled") else System.setProperty("skiko.vsync.enabled", before) }
+        val worst = listOf(true, false).map { wait ->
+            System.setProperty("skiko.vsync.enabled", "$wait")
+            box("Fläche, warten=$wait")
+            screen("Bildschirm, warten=$wait")
+        }.last()
+        assertTrue("Bildschirm $worst ms neben dem Ton", abs(worst) < 10)
+    }
+
+    /** Wann die Oberfläche ein Bild zu zeichnen beginnt und wann es an Windows übergeben ist. */
+    private class Drawing : SkiaLayerAnalytics {
+        val begun = CopyOnWriteArrayList<Long>()
+        val given = CopyOnWriteArrayList<Long>()
+        override fun device(skikoVersion: String, os: OS, api: GraphicsApi, deviceName: String?) = object : SkiaLayerAnalytics.DeviceAnalytics {
+            override fun beforeFrameRender() { begun += System.nanoTime() }
+            override fun afterFrameRender() { given += System.nanoTime() }
+        }
+        /** Dauer in ms: mittlere und längste. */
+        fun took(): String = begun.zip(given).map { (it.second - it.first) / 1e6 }.sorted().let { "%.1f, längstens %.1f ms".format(it[it.size / 2], it.last()) }
+    }
+
+    private fun window(drawing: Drawing, content: @Composable () -> Unit): ComposeWindow {
+        lateinit var window: ComposeWindow
+        SwingUtilities.invokeAndWait {
+            window = ComposeWindow(skiaLayerAnalytics = drawing).apply {
+                setBounds(80, 60, 640, 420)
+                isAlwaysOnTop = true
+                setContent { content() }
+                isVisible = true
+            }
+        }
+        closing += { SwingUtilities.invokeAndWait { window.dispose() } }
+        return window
+    }
+
+    /** Wie oft kommt eine einfache Fläche, die sich ständig ändert, auf den Schirm? Das kann dieser Rechner höchstens. */
+    private fun box(name: String) {
+        val drawing = Drawing()
+        val window = window(drawing) {
+            var tick by remember { mutableLongStateOf(0L) }
+            LaunchedEffect(Unit) { while (true) withFrameNanos { tick = it } }
+            Canvas(Modifier.fillMaxSize()) { drawRect(if (tick / 100_000_000 % 2 == 0L) Color.Black else Color.White) }
+        }
+        Thread.sleep(1_000)
+        val seen = CopyOnWriteArrayList<Long>()
+        val screen = WindowsScreen(window.x + 320, window.y + 210) { _, ns -> seen += ns }
+        val from = drawing.given.size
+        val pictures = screen.pictures
+        Thread.sleep(3_000)
+        println("$name: ${(drawing.given.size - from) / 3} gezeichnet je Sekunde, ${(screen.pictures - pictures) / 3} zu sehen, eins braucht im Mittel ${drawing.took()}")
+        ScreenClock.beat()?.let { beat ->
+            println("$name: Windows nennt einen Wechsel alle ${"%.2f".format(beat.periodNs / 1e6)} ms, der letzte vor ${"%.1f".format((System.nanoTime() - beat.atNs) / 1e6)} ms; " +
+                "gelesene Wechsel dagegen " + seen.takeLast(12).joinToString(" ") { "%.1f".format(Math.floorMod(it - beat.atNs, beat.periodNs) / 1e6) })
+        } ?: println("$name: Windows nennt keinen Bildwechsel")
+        screen.close()
+        closing.removeLast().invoke()
+    }
+
+    private fun screen(name: String): Double {
         recorder; reference
         waitFor(10_000, "Vergleichston fehlt") { recorder.left.size > 2 }
         val before = recorder.right.size
@@ -327,49 +397,39 @@ class WindowsSoundTest {
         // Der Weg eines Bildes: abgegeben, gezeichnet, an Windows übergeben, zu sehen.
         val drawn = CopyOnWriteArrayList<Pair<Long, Long>>()
         player.delay.trace = { from, to -> drawn += from to to }
-        val given = CopyOnWriteArrayList<Long>()
-        val watching = object : SkiaLayerAnalytics {
-            override fun device(skikoVersion: String, os: OS, api: GraphicsApi, deviceName: String?) = object : SkiaLayerAnalytics.DeviceAnalytics {
-                override fun afterFrameRender() { given += System.nanoTime() }
-            }
-        }
-        lateinit var window: ComposeWindow
-        SwingUtilities.invokeAndWait {
-            window = ComposeWindow(skiaLayerAnalytics = watching).apply {
-                setBounds(80, 60, 640, 420)
-                isAlwaysOnTop = true
-                setContent { VideoView(player, Modifier.fillMaxSize()) }
-                isVisible = true
-            }
-        }
-        closing += { SwingUtilities.invokeAndWait { window.dispose() }; player.release() }
+        val drawing = Drawing()
+        val window = window(drawing) { VideoView(player, Modifier.fillMaxSize()) }
         Thread.sleep(1_000)
-        println("Fenster: ${window.renderApi}, ${DisplayRate.current()} Hz, schneller Bildweg ${player.gpuVideo}")
+        println("$name: ${window.renderApi}, ${DisplayRate.current()} Hz, schneller Bildweg ${player.gpuVideo}")
         val changes = CopyOnWriteArrayList<Long>()
         val scale = window.graphicsConfiguration.defaultTransform.scaleX
         val screen = WindowsScreen(((window.x + window.width / 2) * scale).toInt(), ((window.y + window.height / 2) * scale).toInt()) { _, ns -> changes += ns }
-        closing += { screen.close() }
-        SwingUtilities.invokeAndWait { player.play(clickFilm().path, null, 0) }
-        waitFor(30_000, "Klicks: ${recorder.right.size - before}, Fehler ${player.error}") { recorder.right.size >= before + 23 }
-        Thread.sleep(300)
-        screen.problem?.let { throw it }
-        val steps = recorder.right.drop(before).subList(2, 23).map { click ->
-            val heard = heard(click)
-            val seen = changes.minBy { abs(it - heard) }
-            // Das Bild zum Klick: das, das der Zeit nach am ehesten seins ist.
-            val (from, to) = drawn.minBy { abs(it.first + player.pictureDelayUs * 1000 - heard) }
-            val present = given.firstOrNull { it >= to } ?: to
-            listOf(from - heard, to - from, present - to, seen - present).joinToString("/") { "%.0f".format(it.toDouble() / 1e6) }
+        try {
+            SwingUtilities.invokeAndWait { player.play(clickFilm().path, null, 0) }
+            waitFor(30_000, "Klicks: ${recorder.right.size - before}, Fehler ${player.error}") { recorder.right.size >= before + 23 }
+            Thread.sleep(300)
+            screen.problem?.let { throw it }
+            val steps = recorder.right.drop(before).subList(2, 23).map { click ->
+                val heard = heard(click)
+                val seen = changes.minBy { abs(it - heard) }
+                // Das Bild zum Klick: das, das der Zeit nach am ehesten seins ist.
+                val (from, to) = drawn.minBy { abs(it.first + player.pictureDelayUs * 1000 - heard) }
+                val begun = drawing.begun.firstOrNull { it >= to } ?: to
+                val given = drawing.given.firstOrNull { it >= to } ?: to
+                listOf(from - heard, to - from, begun - to, given - begun, seen - given).joinToString("/") { "%.0f".format(it.toDouble() / 1e6) }
+            }
+            println("$name: abgegeben gegen Ton/aufgenommen/begonnen/übergeben/zu sehen, ms: ${steps.joinToString("  ")}")
+            println("$name: aufgenommen ${drawn.size}, übergeben ${drawing.given.size}, eins braucht im Mittel ${drawing.took()}, ${screen.pictures} auf dem Bildschirm, " +
+                "davon nicht gelesen ${screen.missed}, ${changes.size} Wechsel, ${player.pictureDelayUs / 1000.0} ms früher abgegeben, Rechenkerne ${Runtime.getRuntime().availableProcessors()}")
+            return report(name, recorder.right.drop(before).subList(2, 23).map { click ->
+                val heard = heard(click)
+                (changes.minBy { abs(it - heard) } - heard) / 1e6
+            }).second
+        } finally {
+            screen.close()
+            closing.removeLast().invoke()
+            SwingUtilities.invokeAndWait { player.release() }
         }
-        println("Weg (abgegeben gegen Ton/gezeichnet/übergeben/zu sehen, ms): ${steps.joinToString("  ")}")
-        println("Gezeichnet ${drawn.size}, übergeben ${given.size}, vom Bildschirm nicht gelesen ${screen.missed}, Rechenkerne ${Runtime.getRuntime().availableProcessors()}")
-        println("Bildschirm: ${screen.pictures} Bilder, ${changes.size} Wechsel, Bilder ${player.pictureDelayUs / 1000.0} ms früher abgegeben")
-        val off = recorder.right.drop(before).subList(2, 23).map { click ->
-            val heard = heard(click)
-            (changes.minBy { abs(it - heard) } - heard) / 1e6
-        }
-        val (_, worst) = report("Bildschirm", off)
-        assertTrue("Bildschirm $worst ms neben dem Ton", abs(worst) < 10)
     }
 
     private companion object {

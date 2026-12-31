@@ -1,0 +1,36 @@
+package de.ayutv.desktop.player
+
+import com.sun.jna.Library
+import com.sun.jna.Memory
+import com.sun.jna.Native
+import com.sun.jna.Pointer
+
+/** Wann der Bildschirm das Bild wechselt. Windows nennt den letzten Wechsel und den Abstand der Wechsel. */
+internal object ScreenClock {
+    /** Ein Wechsel war um [atNs] (System.nanoTime), danach alle [periodNs]. */
+    class Beat(val atNs: Long, val periodNs: Long)
+
+    @Suppress("FunctionName")
+    private interface Dwm : Library { fun DwmGetCompositionTimingInfo(window: Pointer?, info: Pointer): Int }
+
+    private val dwm: Dwm? by lazy {
+        if (!System.getProperty("os.name").orEmpty().startsWith("Windows")) null
+        else runCatching { Native.load("dwmapi", Dwm::class.java) }.getOrNull()
+    }
+    private val javaAhead by lazy { Wasapi.aheadOfJava() }
+
+    /** Null = nicht zu sagen (kein Windows, kein Bildschirm). */
+    fun beat(): Beat? {
+        val lib = dwm ?: return null
+        // DWM_TIMING_INFO liegt ohne Lücken im Speicher.
+        val info = Memory(SIZE).apply { clear(); setInt(0, SIZE.toInt()) }
+        if (lib.DwmGetCompositionTimingInfo(null, info) < 0) return null
+        val perSecond = Wasapi.ticksPerSecond
+        val period = info.getLong(12) * 1_000_000_000 / perSecond
+        val at = info.getLong(28)
+        if (at <= 0 || period !in 2_000_000..50_000_000) return null
+        return Beat((at / perSecond * 10_000_000 + at % perSecond * 10_000_000 / perSecond - javaAhead) * 100, period)
+    }
+
+    private const val SIZE = 292L
+}

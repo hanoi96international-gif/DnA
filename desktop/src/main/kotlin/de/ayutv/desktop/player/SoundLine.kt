@@ -11,7 +11,7 @@ interface SoundLine {
     val running: Boolean
     /** Er spielt nichts mehr (abgezogen), oder Windows spielt inzwischen woanders: neu öffnen. */
     val gone: Boolean get() = false
-    /** Wartet, bis alles im Puffer ist. Liefert, wie viele Bytes er nahm; weniger = er nimmt nichts mehr an. */
+    /** Liefert, wie viele Bytes er nahm. 0 = gerade kein Platz (gleich noch einmal), auf Dauer = er nimmt nichts mehr an. */
     fun write(data: ByteArray, offset: Int, length: Int): Int
     fun start()
     fun stop()
@@ -33,7 +33,14 @@ interface SoundLine {
 internal class JavaSoundLine(private val line: SourceDataLine) : SoundLine {
     override val position: Long get() = line.longFramePosition
     override val running: Boolean get() = line.isRunning
-    override fun write(data: ByteArray, offset: Int, length: Int): Int = line.write(data, offset, length)
+    /**
+     * Nur so viel, wie gerade Platz hat: Verschwindet das Gerät, wartet Java Sound sonst für immer darauf, dass der Rest hineinpasst, und der
+     * Film steht (Windows, Tongerät aus- und wieder eingeschaltet).
+     */
+    override fun write(data: ByteArray, offset: Int, length: Int): Int {
+        val room = minOf(length, line.available()) / 4 * 4
+        return if (room <= 0) 0 else line.write(data, offset, room)
+    }
     override fun start() = line.start()
     override fun stop() = line.stop()
     override fun close() = line.close()
