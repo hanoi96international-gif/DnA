@@ -90,7 +90,9 @@ class Handler(SimpleHTTPRequestHandler):
         wie ein hängender Anbieter. Der Player muss das selbst merken und neu verbinden."""
         global FLAKY_EPOCH
         if FLAKY_EPOCH is None:
-            FLAKY_EPOCH = time.time()
+            # Er läuft beim ersten Abruf schon so lange, wie der Vorlauf reicht. Sonst bekam die erste Verbindung 2 s aus der Zukunft, und nach
+            # dem ersten Abbruch wiederholte der Server 4 s, davon 2 s nur in Echtzeit: So lange konnte nichts Neues kommen, das Bild stand.
+            FLAKY_EPOCH = time.time() - 2
         path, seconds = os.path.join(ROOT, "flaky.ts"), 450.0  # 5 × 90 s (make-test-media.sh)
         if not os.path.exists(path):
             path, seconds = os.path.join(ROOT, "hd50.ts"), 90.0
