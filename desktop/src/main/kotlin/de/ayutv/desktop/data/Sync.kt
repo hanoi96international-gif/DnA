@@ -86,16 +86,13 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
                 SparseSync.requireNotLost(content.channels.size, old.channels.size, "Sender")
             }
             // Während des Ladens gelöscht: nicht wieder anlegen.
-            if (store.playlists.value.none { it.id == id }) return@withLock false
-            store.setContent(playlist.id, content)
+            if (!store.contentLoaded(id, content)) return@withLock false
             // Zeitzone des Servers (Xtream): die Archiv-Adressen rechnen in Serverzeit.
             val timezone = if (playlist.type == PlaylistType.XTREAM) {
                 (whileItExists(id) { client -> runCatching { account(playlist, client)?.timezone }.getOrNull().orEmpty() } ?: return@withLock false).ifEmpty { null }
             } else null
             // Aktuellen Stand nehmen: Umbenannt, ausgeschaltet oder neues Passwort während des Ladens bleibt so.
-            val now = store.playlists.value.firstOrNull { it.id == id } ?: return@withLock false
-            store.savePlaylist(now.copy(lastSync = System.currentTimeMillis(), epgUrl = now.epgUrl ?: epg, timezone = timezone ?: now.timezone))
-            true
+            store.updatePlaylist(id) { now -> now.copy(lastSync = System.currentTimeMillis(), epgUrl = now.epgUrl ?: epg, timezone = timezone ?: now.timezone) }
         } finally {
             _status.value = null
         }

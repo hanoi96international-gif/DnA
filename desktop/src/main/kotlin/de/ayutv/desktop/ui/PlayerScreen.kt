@@ -937,6 +937,7 @@ fun VideoView(player: de.ayutv.desktop.player.VideoPlayer, modifier: Modifier = 
             player.frameTick // Neuzeichnen bei jedem Bild
             val frame = player.currentFrame() ?: return@Canvas
             drawIntoCanvas { canvas -> frame.draw(canvas.nativeCanvas, size.width, size.height, fit.ordinal) }
+            player.drawn(frame)
         }
     } else {
         val frame = player.frame ?: return

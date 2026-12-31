@@ -89,12 +89,12 @@ internal object Wasapi {
 
     fun free(memory: Pointer) { ole32?.CoTaskMemFree(memory) }
 
-    private val frequency: Long by lazy { LongByReference().also { kernel32.QueryPerformanceFrequency(it) }.value }
+    val ticksPerSecond: Long by lazy { LongByReference().also { kernel32.QueryPerformanceFrequency(it) }.value }
 
     /** Die Uhr, nach der Windows Ton stempelt (in 100 ns). */
     fun now(): Long {
         val count = LongByReference().also { kernel32.QueryPerformanceCounter(it) }.value
-        return count / frequency * 10_000_000 + count % frequency * 10_000_000 / frequency
+        return count / ticksPerSecond * 10_000_000 + count % ticksPerSecond * 10_000_000 / ticksPerSecond
     }
 
     /** So viel zeigt sie mehr als [System.nanoTime] (in 100 ns): einmal gemessen, dann reicht die schnellere von Java. */

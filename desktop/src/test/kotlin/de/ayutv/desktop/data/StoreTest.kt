@@ -7,6 +7,9 @@ import de.ayutv.desktop.sealWith
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.junit.Test
 import java.nio.file.Files
 
@@ -433,5 +436,55 @@ class StoreTest {
     fun reorderPutsShownKeysFirst() {
         assertEquals(listOf("c", "a", "b", "d"), Ordering.reorder(listOf("a", "b", "c", "d"), listOf("c", "a", "b")))
         assertEquals(listOf("x", "y"), Ordering.apply(listOf("y", "x"), listOf("x")) { it })
+    }
+
+    /** Gelöscht, während das Laden seinen Stand einträgt: Weder die Playlist noch ihr Inhalt kommt zurück, auch nicht als Datei. */
+    @Test
+    fun whatIsDeletedStaysDeletedWhateverLoadingDoes() {
+        val dir = Files.createTempDirectory("dna").toFile()
+        val s = Store(dir)
+        fun content() = dir.listFiles().orEmpty().map { it.name }.filter { it.startsWith("content-") }
+        val list = Playlist(7, "Liste", PlaylistType.M3U, "http://a.example/liste.m3u")
+        s.savePlaylist(list)
+        assertTrue(s.contentLoaded(7, Store.Content(listOf(channel(1, "Eins")))))
+        assertEquals(1, content().size)
+        // Wer sieht, dass die Playlist weg ist, findet auch keinen Inhalt mehr.
+        var left: Store.Content? = null
+        val watch = CoroutineScope(Dispatchers.Unconfined).launch { s.playlists.collect { if (it.isEmpty()) left = s.content.value[7] } }
+        s.deletePlaylist(7)
+        watch.cancel()
+        assertEquals(null, left)
+        assertEquals(false, s.contentLoaded(7, Store.Content(listOf(channel(1, "Eins")))))
+        assertEquals(false, s.updatePlaylist(7) { it.copy(lastSync = 1) })
+        assertEquals(emptyList<Playlist>(), s.playlists.value)
+        assertEquals(null, s.content.value[7])
+        assertEquals(emptyList<String>(), content())
+        // Gleichzeitig, viele Male: Am Ende ist immer alles weg.
+        repeat(60) {
+            s.savePlaylist(list)
+            val loading = kotlin.concurrent.thread {
+                s.contentLoaded(7, Store.Content(listOf(channel(1, "Eins"))))
+                s.updatePlaylist(7) { it.copy(lastSync = 1) }
+            }
+            if (it % 3 > 0) Thread.sleep(it % 3L)
+            s.deletePlaylist(7)
+            loading.join()
+            assertEquals("Runde $it", emptyList<Playlist>(), s.playlists.value)
+            assertEquals("Runde $it", null, s.content.value[7])
+            assertEquals("Runde $it", emptyList<String>(), content())
+        }
+    }
+
+    /** Umbenannt, während das Laden seinen Stand einträgt: Beides gilt. */
+    @Test
+    fun renamingWhileLoadingIsKept() {
+        val s = Store(Files.createTempDirectory("dna").toFile())
+        s.savePlaylist(Playlist(7, "Alt", PlaylistType.M3U, "http://a.example/liste.m3u"))
+        repeat(100) { n ->
+            val loading = kotlin.concurrent.thread { s.updatePlaylist(7) { it.copy(lastSync = n + 1L) } }
+            s.updatePlaylist(7) { it.copy(name = "Neu $n") }
+            loading.join()
+            assertEquals("Neu $n" to n + 1L, s.playlists.value.single().let { it.name to it.lastSync })
+        }
     }
 }

@@ -518,7 +518,21 @@ class Store(val dir: File) {
         save(FORMER, ListSerializer(FormerPlaylist.serializer()), list)
     }
 
-    fun savePlaylist(playlist: Playlist) {
+    /**
+     * Playlists und ihr Inhalt ändern sich nur unter dieser Sperre. Sonst kam eine Playlist, die mitten im Eintragen des frisch Geladenen
+     * gelöscht wurde, samt Inhalt zurück, und ein Umbenennen im selben Moment ging verloren.
+     */
+    private val lists = Any()
+
+    private fun has(id: Long) = _playlists.value.any { it.id == id }
+
+    /** Ändert die Playlist, wie sie jetzt ist. False: Es gibt sie nicht mehr. */
+    fun updatePlaylist(id: Long, change: (Playlist) -> Playlist): Boolean = synchronized(lists) {
+        savePlaylist(change(_playlists.value.firstOrNull { it.id == id } ?: return false))
+        true
+    }
+
+    fun savePlaylist(playlist: Playlist) = synchronized(lists) {
         // Wieder in Gebrauch.
         setFormer(former.filterNot { it.id == playlist.id })
         _playlists.update { list -> if (list.any { it.id == playlist.id }) list.map { if (it.id == playlist.id) playlist else it } else list + playlist }
@@ -554,22 +568,40 @@ class Store(val dir: File) {
         }
     }
 
-    fun deletePlaylist(id: Long) {
+    fun deletePlaylist(id: Long) = synchronized(lists) {
         _playlists.value.firstOrNull { it.id == id }?.let { p ->
             setFormer(former.filterNot { it.id == id } + FormerPlaylist(id, fingerprint(p.type, p.url, p.username)))
         }
-        _playlists.update { list -> list.filterNot { it.id == id } }
+        // Der Inhalt zuerst: Wer auf das Verschwinden der Playlist wartet, findet dann auch von ihm nichts mehr.
         _content.update { it - id }
+        _playlists.update { list -> list.filterNot { it.id == id } }
         save(PLAYLISTS, ListSerializer(Playlist.serializer()), _playlists.value)
+        dropFiles(id)
+    }
+
+    private fun dropFiles(id: Long) {
         File(dir, "content-$id.json.gz").delete()
         File(dir, "content-$id.json.gz.tmp").delete()
     }
 
     fun setContent(playlistId: Long, content: Content) {
         val unique = content.unique()
-        rescueKeys(_content.value[playlistId]?.channels.orEmpty(), unique.channels)
-        _content.update { it + (playlistId to unique) }
+        synchronized(lists) { put(playlistId, unique) }
         save("content-$playlistId.json.gz", Content.serializer(), unique)
+    }
+
+    private fun put(id: Long, content: Content) {
+        rescueKeys(_content.value[id]?.channels.orEmpty(), content.channels)
+        _content.update { it + (id to content) }
+    }
+
+    /** Frisch geladen. False: Die Playlist ist inzwischen gelöscht, dann bleibt von ihr auch nichts liegen. */
+    fun contentLoaded(id: Long, content: Content): Boolean {
+        val unique = content.unique()
+        synchronized(lists) { if (has(id)) put(id, unique) else return false }
+        // Nicht unter der Sperre: Eine große Liste zu schreiben dauert, so lange soll das Löschen nicht warten.
+        save("content-$id.json.gz", Content.serializer(), unique)
+        return synchronized(lists) { has(id).also { if (!it) dropFiles(id) } }
     }
 
     fun setGuide(guide: Map<String, List<Programme>>) {

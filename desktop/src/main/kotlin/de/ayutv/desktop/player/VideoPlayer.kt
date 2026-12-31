@@ -102,9 +102,11 @@ class VideoPlayer(
 
     private val engine: DesktopEngine? = runCatching { DesktopEngine(de.ayutv.desktop.data.Network.http.let { if (aside) de.ayutv.data.net.ProviderTls.aside(it) else it }, Output(), alone = alone) }
         .onFailure { error = "DNA Engine startet nicht: ${it.message}" }.getOrNull()
+    private val delay = PictureDelay().also { d -> engine?.pictureDelayUs = { d.us } }
 
     val available: Boolean get() = engine != null
 
+    private var ticks = 0
     /** Läuft bis [release]: Sonst hielte er jeden Player fest, auch die der Vorschau und der Multiview-Felder. */
     private val ticker = javax.swing.Timer(100) { tick() }.apply { isRepeats = true }
 
@@ -116,6 +118,7 @@ class VideoPlayer(
 
     private fun tick() {
         val e = engine ?: return
+        if (playing && ticks++ % 20 == 0) delay.rate = DisplayRate.current()
         if (playing || paused) {
             positionMs = e.positionUs / 1000
             durationMs = if (e.durationUs > 0) e.durationUs / 1000 else durationMs
@@ -200,6 +203,7 @@ class VideoPlayer(
         override fun onStreamEvent(event: StreamEvent) = event { if (event.present) streamNow = event else streamNext = event }
 
         override fun onFrame(frame: DesktopEngine.Frame) {
+            delay.handed(frame.yuv)
             val old = yuv.getAndSet(frame.yuv)
             framesRendered.incrementAndGet()
             val now = System.currentTimeMillis()
@@ -508,6 +512,10 @@ class VideoPlayer(
     val gpuVideo: Boolean = YuvVideo.available
     private val yuv = java.util.concurrent.atomic.AtomicReference<YuvFrame?>(null)
     fun currentFrame(): YuvFrame? = yuv.get()
+    /** Die Oberfläche hat [frame] gezeichnet. */
+    fun drawn(frame: YuvFrame) = delay.drawn(frame)
+    /** So viel früher gibt die Engine die Bilder ab, damit sie zu ihrem Ton auf dem Bildschirm sind (µs). */
+    val pictureDelayUs: Long get() = delay.us
     /** Zählt jedes neue Bild (die Oberfläche zeichnet dann neu, ohne alles neu aufzubauen). */
     var frameTick by mutableLongStateOf(0L); private set
     /** Es gibt ein Bild. */

@@ -5,7 +5,6 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.RawQuery
-import androidx.room.Update
 import androidx.room.Upsert
 import androidx.sqlite.db.SimpleSQLiteQuery
 import androidx.sqlite.db.SupportSQLiteQuery
@@ -25,11 +24,22 @@ interface PlaylistDao {
     @Insert
     suspend fun insert(playlist: PlaylistEntity): Long
 
-    @Update
-    suspend fun update(playlist: PlaylistEntity)
+    // Jede Änderung setzt nur ihre eigenen Felder: Vorher schrieb das Ende des Ladens die ganze Zeile zurück, und was in dem Moment umbenannt
+    // oder ausgeschaltet wurde, war wieder wie vorher.
+    @Query("UPDATE playlists SET name = :name WHERE id = :id")
+    suspend fun rename(id: Long, name: String)
 
-    @Query("UPDATE playlists SET password = :password WHERE id = :id")
-    suspend fun setPassword(id: Long, password: String?)
+    /** Geladen. Eine eingetragene Adresse für den TV-Guide bleibt. */
+    @Query("UPDATE playlists SET lastSync = :time, timezone = :timezone, epgUrl = COALESCE(epgUrl, :epgUrl) WHERE id = :id")
+    suspend fun loaded(id: Long, time: Long, timezone: String?, epgUrl: String?)
+
+    /** Derselbe Zugang noch einmal eingegeben: wieder eingeschaltet, mit neuem Passwort und neuer Adresse für den TV-Guide, falls angegeben. */
+    @Query("UPDATE playlists SET password = COALESCE(:password, password), epgUrl = COALESCE(:epgUrl, epgUrl), enabled = 1 WHERE id = :id")
+    suspend fun entered(id: Long, password: String?, epgUrl: String?)
+
+    /** Nur, solange noch [before] dasteht: Ein inzwischen neu eingegebenes Passwort bleibt. */
+    @Query("UPDATE playlists SET password = :password WHERE id = :id AND password = :before")
+    suspend fun setPassword(id: Long, before: String, password: String?)
 
     @Query("UPDATE playlists SET lastEpgSync = :time WHERE id = :id")
     suspend fun setLastEpgSync(id: Long, time: Long)

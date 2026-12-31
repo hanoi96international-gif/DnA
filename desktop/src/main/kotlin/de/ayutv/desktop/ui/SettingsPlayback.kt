@@ -93,12 +93,12 @@ private fun PlaylistRow(c: SettingsContext, p: Playlist, first: FocusRequester?)
     }
     fun save() {
         val name = newName.trim().take(60)
-        if (name.isNotEmpty() && name != p.name) app.store.savePlaylist(p.copy(name = name))
+        if (name.isNotEmpty() && name != p.name) app.store.updatePlaylist(p.id) { it.copy(name = name) }
         renaming = false
     }
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            ActiveToggle(p.enabled, first) { app.store.savePlaylist(p.copy(enabled = !p.enabled)) }
+            ActiveToggle(p.enabled, first) { app.store.updatePlaylist(p.id) { it.copy(enabled = !p.enabled) } }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Label(p.name, Type.heading.copy(fontSize = 17.sp, color = if (p.enabled) Palette.text else Palette.secondary))

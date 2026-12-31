@@ -146,13 +146,7 @@ class PlaylistRepository(
         val password = withContext(Dispatchers.Default) { Credentials.protect(playlist.password) }
         val same = findSame(playlist)
         if (same == null) return db.playlists().insert(playlist.copy(password = password)).also { db.changes.touch("playlists") }
-        db.playlists().update(
-            same.copy(
-                password = password ?: same.password,
-                epgUrl = playlist.epgUrl ?: same.epgUrl,
-                enabled = true,
-            )
-        )
+        db.playlists().entered(same.id, password, playlist.epgUrl)
         db.changes.touch("playlists")
         return same.id
     }
@@ -167,7 +161,7 @@ class PlaylistRepository(
         for (p in db.playlists().all()) {
             if (p.password.isNullOrEmpty() || Credentials.isProtected(p.password)) continue
             val protected = Credentials.protect(p.password)
-            if (Credentials.isProtected(protected)) db.playlists().setPassword(p.id, protected)
+            if (Credentials.isProtected(protected)) db.playlists().setPassword(p.id, p.password, protected)
         }
     }
 
@@ -175,8 +169,7 @@ class PlaylistRepository(
     suspend fun rename(id: Long, name: String) {
         val trimmed = name.trim().take(60)
         if (trimmed.isEmpty()) return
-        val playlist = db.playlists().byId(id) ?: return
-        db.playlists().update(playlist.copy(name = trimmed))
+        db.playlists().rename(id, trimmed)
     }
 
     /** Playlist ein- oder ausschalten. Daten bleiben erhalten; eine nie geladene Playlist wird jetzt geladen. */
@@ -410,9 +403,7 @@ class PlaylistRepository(
                     }
                     // Während des Imports geändert (umgeschaltet, umbenannt, neues Passwort, andere EPG-Adresse)? Den aktuellen Stand
                     // behalten und nur eintragen, was der Import herausgefunden hat.
-                    db.playlists().byId(playlistId)?.let { now ->
-                        db.playlists().update(now.copy(lastSync = updated.lastSync, timezone = updated.timezone, epgUrl = now.epgUrl ?: updated.epgUrl))
-                    }
+                    db.playlists().loaded(playlistId, updated.lastSync, updated.timezone, updated.epgUrl)
                     rewritten = channelsRewritten
                     if (rewritten) db.changes.touch("channels")
                 }.also { _state.value = SyncState.Idle }

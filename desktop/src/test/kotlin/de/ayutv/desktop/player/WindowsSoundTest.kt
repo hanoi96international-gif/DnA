@@ -15,9 +15,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
-import java.awt.Point
-import java.awt.Robot
+import org.junit.rules.TestRule
+import org.junit.runners.model.Statement
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ConcurrentHashMap
@@ -32,6 +33,22 @@ import kotlin.math.abs
  */
 class WindowsSoundTest {
     private val closing = CopyOnWriteArrayList<() -> Unit>()
+
+    /** Hängt etwas, zeigt das Protokoll, wo – statt dass der Auftrag still abläuft. */
+    @get:Rule val limit: TestRule = TestRule { base, description ->
+        object : Statement() {
+            override fun evaluate() {
+                var problem: Throwable? = null
+                val run = thread(name = "test", isDaemon = true) { problem = runCatching { base.evaluate() }.exceptionOrNull() }
+                run.join(120_000)
+                if (run.isAlive) {
+                    Thread.getAllStackTraces().filter { it.value.isNotEmpty() }.forEach { (t, stack) -> println("${t.name}\n    " + stack.take(12).joinToString("\n    ")) }
+                    throw AssertionError("${description.methodName} hängt")
+                }
+                problem?.let { throw it }
+            }
+        }
+    }
 
     @Before fun onlyWithASoundCard() = assumeTrue("DNA_TONKARTE fehlt", System.getenv("DNA_TONKARTE") != null)
 
@@ -138,8 +155,11 @@ class WindowsSoundTest {
         }
     }
 
-    private val recorder by lazy { Recorder() }
-    private val reference by lazy { Clicks(checkNotNull(WasapiLine.open(48_000)) { "WASAPI geht nicht" }, 48_000, 0, smooth = false) }
+    private var recorderNow: Recorder? = null
+    private val recorder: Recorder get() = recorderNow ?: Recorder().also { recorderNow = it }
+    private var referenceNow: Clicks? = null
+    private val reference: Clicks get() = referenceNow ?: newReference().also { referenceNow = it }
+    private fun newReference() = Clicks(checkNotNull(WasapiLine.open(48_000)) { "WASAPI geht nicht" }, 48_000, 0, smooth = false)
 
     /** Wann (ns) war die Stelle [sample] der Aufnahme am Lautsprecher? */
     private fun heard(sample: Long): Double {
@@ -239,6 +259,41 @@ class WindowsSoundTest {
         assertTrue("Bild $worst ms neben dem Ton", abs(worst) < 10)
     }
 
+    private fun pnputil(vararg args: String): String = ProcessBuilder("pnputil", *args).redirectErrorStream(true).start().let { p -> p.inputStream.bufferedReader().readText().also { p.waitFor() } }
+
+    /** Das Gerät verschwindet mitten im Film und kommt wieder (Kopfhörer, Fernseher aus): Das Bild läuft weiter, danach passt wieder beides. */
+    @Test
+    fun soundComesBackWithTheDevice() {
+        val cable = pnputil("/enum-devices", "/class", "MEDIA").split(Regex("\\r?\\n\\s*\\r?\\n")).first { "VB-Audio" in it }.lines().first { ":" in it && "\\" in it }.substringAfter(':').trim()
+        val out = Pictures()
+        val engine = DesktopEngine(OkHttpClient(), out)
+        closing += { engine.release() }
+        engine.open(clickFilm().path, null, live = false, startUs = 0)
+        waitFor(15_000, "Bilder fehlen ${out.error}") { out.shown.size > 50 }
+        println("Gerät weg: ${pnputil("/disable-device", cable).trim().lines().last()}")
+        closing += { pnputil("/enable-device", cable) }
+        waitFor(5_000, "Windows hat noch ein Tongerät") { Wasapi.speaker()?.first?.release() == null }
+        val without = out.shown.size
+        Thread.sleep(1_500)
+        assertTrue("Ohne Tongerät nur ${out.shown.size - without} Bilder in 1,5 s", out.shown.size - without > 60)
+        println("Gerät wieder da: ${pnputil("/enable-device", cable).trim().lines().last()}")
+        waitFor(10_000, "Tongerät kommt nicht wieder") { Wasapi.speaker()?.first?.release() != null }
+        reference
+        waitFor(10_000, "Vergleichston fehlt") { recorder.left.size > 2 }
+        assertNull(out.error)
+        val back = recorder.right.size
+        // Der Film dauert nur 12 s: noch einmal von vorn. Einen neuen Ausgang versucht die Engine alle 5 s.
+        out.shown.clear()
+        engine.seekTo(0)
+        waitFor(12_000, "Ton kommt nicht wieder ${out.error} ${out.infos}") { recorder.right.size >= back + 6 }
+        val off = recorder.right.drop(back).drop(1).map { click ->
+            val at = heard(click)
+            (0 until 24).mapNotNull { out.shown[(240 + it * 500) * 1_000L] }.map { (it - at) / 1e6 }.minBy { abs(it) }
+        }
+        val (_, worst) = report("Nach dem Wiederkommen", off)
+        assertTrue("Bild $worst ms neben dem Ton", abs(worst) < 10)
+    }
+
     /** Dasselbe im Fenster der App: Abgelesen wird der Bildschirm. */
     @Test
     fun theScreenChangesWhenTheSoundIsHeard() {
@@ -258,34 +313,18 @@ class WindowsSoundTest {
         closing += { SwingUtilities.invokeAndWait { window.dispose() }; player.release() }
         Thread.sleep(1_000)
         println("Fenster: ${window.renderApi}, ${DisplayRate.current()} Hz, schneller Bildweg ${player.gpuVideo}")
-        // Wechsel des Punktes in der Mitte: frühestens (letztes Mal noch alt) und spätestens (neu gesehen).
-        val changes = CopyOnWriteArrayList<Pair<Long, Long>>()
-        var on = true
-        var looks = 0
-        val at = Point(window.x + window.width / 2, window.y + window.height / 2)
-        val watcher = thread(name = "bildschirm") {
-            val robot = Robot()
-            var last = System.nanoTime()
-            var bright = robot.getPixelColor(at.x, at.y).green > 128
-            while (on) {
-                val start = System.nanoTime()
-                val now = robot.getPixelColor(at.x, at.y).green > 128
-                looks++
-                if (now != bright) changes += last to System.nanoTime()
-                bright = now
-                last = start
-            }
-        }
-        closing += { on = false; watcher.join() }
-        val started = System.nanoTime()
+        val changes = CopyOnWriteArrayList<Long>()
+        val scale = window.graphicsConfiguration.defaultTransform.scaleX
+        val screen = WindowsScreen(((window.x + window.width / 2) * scale).toInt(), ((window.y + window.height / 2) * scale).toInt()) { _, ns -> changes += ns }
+        closing += { screen.close() }
         SwingUtilities.invokeAndWait { player.play(clickFilm().path, null, 0) }
         waitFor(30_000, "Klicks: ${recorder.right.size - before}, Fehler ${player.error}") { recorder.right.size >= before + 23 }
         Thread.sleep(300)
-        println("Bildschirm: ${looks * 1_000_000_000L / (System.nanoTime() - started)} Blicke je Sekunde, ${changes.size} Wechsel")
+        screen.problem?.let { throw it }
+        println("Bildschirm: ${screen.pictures} Bilder, ${changes.size} Wechsel, Bilder ${player.pictureDelayUs / 1000.0} ms früher abgegeben")
         val off = recorder.right.drop(before).subList(2, 23).map { click ->
             val heard = heard(click)
-            val (from, to) = changes.minBy { abs((it.first + it.second) / 2 - heard) }
-            ((from + to) / 2 - heard) / 1e6
+            (changes.minBy { abs(it - heard) } - heard) / 1e6
         }
         val (_, worst) = report("Bildschirm", off)
         assertTrue("Bildschirm $worst ms neben dem Ton", abs(worst) < 10)

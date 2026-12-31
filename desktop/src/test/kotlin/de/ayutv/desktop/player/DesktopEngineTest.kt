@@ -331,10 +331,19 @@ class DesktopEngineTest {
      * Oberfläche geht – auch hier mit einem Ausgang, der nur alle 22 ms weiterzählt.
      */
     @Test
-    fun everyPictureComesWithItsSound() {
+    fun everyPictureComesWithItsSound() = picturesComeWithTheirSound(early = 0)
+
+    /** Braucht die Oberfläche danach noch 33 ms bis auf den Bildschirm, gibt die Engine jedes Bild um so viel früher ab. */
+    @Test
+    fun everyPictureLeavesInTimeForTheScreen() {
+        withSound.pictureDelayUs = { 33_000 }
+        picturesComeWithTheirSound(early = 33)
+    }
+
+    private fun picturesComeWithTheirSound(early: Int) {
         lineStep = 48_000 * 22 / 1000
         val apart = java.util.Collections.synchronizedList(ArrayList<Pair<Long, Double>>())
-        out.onPicture = { us -> lines.singleOrNull()?.let { apart += us to us / 1000.0 - it.exact / 48 } }
+        out.onPicture = { us -> lines.singleOrNull()?.let { apart += us to us / 1000.0 - it.exact / 48 - early } }
         withSound.open(resource("/selftest/audio_hole.mkv"), null, live = false, startUs = 0)
         assertTrue("Bilder: ${apart.size}", waitFor(15_000) { out.ended })
         val seen = apart.toList().filter { it.first in 1_000_000..5_600_000 }

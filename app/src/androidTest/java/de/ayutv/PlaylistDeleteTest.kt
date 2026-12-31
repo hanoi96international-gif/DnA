@@ -86,6 +86,33 @@ class PlaylistDeleteTest {
 
     private suspend fun add(name: String) = playlists.add(PlaylistEntity(name = name, type = PlaylistType.M3U, url = "$base/$name.m3u", epgUrl = null))
 
+    /** Umbenannt und ausgeschaltet, während sie lädt: Am Ende des Ladens gilt beides, dazu, was das Laden herausfand. */
+    @Test
+    fun changesDuringLoadingStay() = runBlocking {
+        val id = add("liste")
+        val dao = db.playlists()
+        repeat(40) { n ->
+            dao.setEnabled(id, true)
+            val loaded = launch(Dispatchers.IO) { dao.loaded(id, n + 1L, "Europe/Berlin", "http://gefunden.example/guide.xml") }
+            playlists.rename(id, "Neu $n")
+            dao.setEnabled(id, false)
+            loaded.join()
+            val now = dao.byId(id)!!
+            assertEquals("Neu $n" to false, now.name to now.enabled)
+            assertEquals(n + 1L to "Europe/Berlin", now.lastSync to now.timezone)
+        }
+        assertEquals("http://gefunden.example/guide.xml", dao.byId(id)!!.epgUrl)
+        dao.loaded(id, 99, null, "http://andere.example/guide.xml")
+        assertEquals("http://gefunden.example/guide.xml", dao.byId(id)!!.epgUrl)
+        // Derselbe Zugang noch einmal: wieder an, Name und Stand bleiben.
+        assertEquals(id, add("liste"))
+        assertEquals(listOf("Neu 39" to true), dao.all().map { it.name to it.enabled })
+        // Gelöscht ist gelöscht.
+        playlists.delete(id)
+        dao.loaded(id, 100, null, null)
+        assertEquals(emptyList<PlaylistEntity>(), dao.all())
+    }
+
     private suspend fun shown() = playlists.playlists.first().map { it.name }
 
     private suspend fun until(what: String, ms: Long, check: suspend () -> Boolean): Long {
