@@ -42,6 +42,10 @@ object SportKinds {
     private val CLUBS = rx(Hid.s("GAwnTgg0awahejIyI1EINGE8oVUmEh1PIjB7BqF1JgEzWCclfju/bC0ANV81NX8uv2slFyRfOnZ6mX9nJwYkQygwdHqhaD0LM0MoCnUv8lJzVxxxNipLOLY7H19ycAg0"))
     private val NOT_FOOTBALL_CHANNEL = rx(Hid.s("GAwlVDoKdSawfSUHJkgoPnY0p2slAi1RNjdkMaZ9Jg8tQSggeDavbD0MIEE4"))
 
+    /** Steht im Text überhaupt etwas, woran eines der Muster ansetzt? Meist nicht: Dann genügt dieser eine Blick. */
+    private val ANY = WordPattern.AnyOf(RULES.map { it.second } + FOOTBALL + CLUBS)
+    internal fun mayBeSport(text: String): Boolean = ANY.mayMatch(text)
+
     /**
      * Sportart einer Sendung. [footballMatch]: der Spielplan (OpenLigaDB, nur Fußball) kennt das Spiel. Ohne
      * eindeutigen Hinweis [Kind.OTHER].
@@ -51,7 +55,7 @@ object SportKinds {
         val main = listOfNotNull(title, subtitle, category).joinToString(" ")
         // Erst Titel, Untertitel, Kategorie (eindeutig), dann die Beschreibung, zuletzt der Sendername.
         for (text in listOf(main, description.orEmpty(), channel)) {
-            if (text.isBlank()) continue
+            if (text.isBlank() || !mayBeSport(text)) continue
             RULES.firstOrNull { (_, words) -> words.containsMatchIn(text) }?.let { return it.first }
             if (FOOTBALL.containsMatchIn(text)) return Kind.FOOTBALL
             if (text !== channel && CLUBS.containsMatchIn(text) && !NOT_FOOTBALL_CHANNEL.containsMatchIn(channel)) return Kind.FOOTBALL

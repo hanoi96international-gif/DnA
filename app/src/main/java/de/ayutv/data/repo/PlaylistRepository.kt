@@ -1087,6 +1087,14 @@ class PlaylistRepository(
                 runCatching { clear(-playlist.id, db.programmes()::deleteSome) }.onFailure { Log.w(TAG, "TV-Guide aufräumen", it) }
             }
         }
+        // Was nach der letzten Quelle noch kommt, einzeln gestoppt (Kurzbericht).
+        val after = StringBuilder()
+        var last = android.os.SystemClock.elapsedRealtime()
+        fun done(what: String) {
+            val at = android.os.SystemClock.elapsedRealtime()
+            after.append(if (after.isEmpty()) "" else ", ").append(what).append(' ').append(at - last).append(" ms")
+            last = at
+        }
         if (!cleared) {
             // Nichts zu tun (keine Live-Sender, keine eigene Quelle, keine passende freie): kein Fehler.
             if (firstError == null && !empty) return GuideRun(used, complete = !degraded)
@@ -1099,6 +1107,7 @@ class PlaylistRepository(
             // Sender, die in keiner Quelle mehr vorkommen: ihr bisheriges Programm.
             while (db.programmes().deleteOldRest(playlist.id, lastOld, BATCH) > 0) step()
         }
+        done("Altes entfernt")
         // Event-Sender (PPV): das Spiel aus dem Sendernamen als Programm, damit es im TV-Guide und im Sport erscheint.
         val events = runCatching { eventProgrammes(playlist, channels.filter { it.id !in covered }, taken) }
             .onFailure { Log.w(TAG, "Events aus Sendernamen", it) }.getOrDefault(emptySet())
@@ -1106,12 +1115,16 @@ class PlaylistRepository(
             covered += events
             counts += "Events aus dem Sendernamen" to events.count { it in visible }
         }
+        done("Events")
         step()
         // Angeglichene Fassungen haben jetzt ein Programm: nicht mehr als „ohne TV-Guide“ melden.
         runCatching { covered += unifyVariants(playlist.id, forced, manual, grades, origin, analysed) }.onFailure { Log.w(TAG, "TV-Guide der Fassungen angleichen", it) }
+        done("Fassungen")
         step()
         writeStatus(playlist.id, channels, visible, covered, counts, idle - covered)
         runCatching { File(statusDir, "epg-guide-${playlist.id}.tsv").writeSealed(guideIndex.joinToString("\n")) }
+        done("Übersicht")
+        Log.i(TAG, "TV-Guide nach der letzten Quelle: $after")
         return GuideRun(used, complete = !degraded)
     }
 
@@ -1193,11 +1206,13 @@ class PlaylistRepository(
         // Gezählt ohne Platzhalter: Eine Fassung mit lauter „Sendepause“ soll nicht das Programm für alle liefern.
         val counts = db.programmes().realCountsByChannel(playlistId, now, now + 24 * HOUR).associate { it.name to it.count }
         if (counts.isEmpty()) return emptySet()
-        val groups = db.channels().forEpgNow(playlistId)
+        val all = db.channels().forEpgNow(playlistId)
+        val sporty = all.mapNotNullTo(HashSet()) { c -> c.id.takeIf { de.ayutv.data.parse.GuidePlausibility.isSportChannel(c.name) } }
+        val groups = all
             .groupBy { c ->
                 // Sport-Sender sind im deutschsprachigen Raum dieselben. Andere gleichnamige zeigen in jedem Land etwas Eigenes.
                 de.ayutv.data.parse.ChannelVariants.key(c.name)?.let { key ->
-                    key to if (de.ayutv.data.parse.GuidePlausibility.isSportChannel(c.name)) null else analysed[c.name].key.country ?: "de"
+                    key to if (c.id in sporty) null else analysed[c.name].key.country ?: "de"
                 }
             }
         val changed = HashMap<Long, String>()
@@ -1213,7 +1228,7 @@ class PlaylistRepository(
                 .filterNot { id -> de.ayutv.data.parse.EpgMatcher.numberConflict(de.ayutv.data.parse.EpgMatcher.analyse(id, isId = true).strong, key) }
             // Von Hand zugeordnet (eine Fassung): Diese Wahl gilt für alle Fassungen des Senders.
             val chosen = members.filter { it.id in manual }.mapNotNull { it.epgId?.takeIf { id -> (counts[id] ?: 0) > 0 } }.distinct().singleOrNull()
-            val sport = members.any { de.ayutv.data.parse.GuidePlausibility.isSportChannel(it.name) }
+            val sport = members.any { it.id in sporty }
             val lead = chosen
                 ?: (if (sport) GuideChoice.lead(ids.mapNotNull { id ->
                     // Nur Fassungen, die ihr Programm selbst gefunden haben; was der Strom gezeigt hat, gilt für genau einen Sender.
@@ -1247,12 +1262,14 @@ class PlaylistRepository(
         val shared = open.mapNotNull { it.epgId?.takeIf { id -> id.isNotBlank() } }.groupingBy { it }.eachCount()
         // Fassungen ohne Spiel im Namen („Sendername“) übernehmen das Spiel ihrer Schwester („Sendername“).
         val named = HashMap<String, de.ayutv.data.parse.EventNames.Event>()
+        val events = HashMap<Long, de.ayutv.data.parse.EventNames.Event>()
         for (channel in open) {
             val event = de.ayutv.data.parse.EventNames.parse(channel.name, now) ?: continue
+            events[channel.id] = event
             de.ayutv.data.parse.EventNames.baseKey(channel.name)?.let { named.putIfAbsent(it, event) }
         }
-        for (channel in open) {
-            val event = de.ayutv.data.parse.EventNames.parse(channel.name, now)
+        if (events.isNotEmpty()) for (channel in open) {
+            val event = events[channel.id]
                 ?: de.ayutv.data.parse.EventNames.baseKey(channel.name)?.takeIf { !de.ayutv.data.parse.EventNames.isIdle(channel.name) }?.let(named::get)
                 ?: continue
             if (event.stop < now) continue

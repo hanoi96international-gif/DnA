@@ -19,8 +19,7 @@ class WordPattern(val regex: Regex) {
         // „motorsport“ ist überflüssig, wenn auch „sport“ genügt.
         all.filter { w -> all.none { it != w && !it.start && !it.end && it.text in w.text } }
     }
-    private val byFirst: Array<Array<Word>?> = Array(ASCII) { c -> words?.filter { it.text[0].code == c }?.takeIf { it.isNotEmpty() }?.toTypedArray() }
-    private val others: Array<Word> = words.orEmpty().filter { it.text[0].code >= ASCII }.toTypedArray()
+    private val finder = Finder(words)
 
     fun containsMatchIn(text: String): Boolean = mayMatch(text) && regex.containsMatchIn(text)
 
@@ -31,21 +30,40 @@ class WordPattern(val regex: Regex) {
     fun replace(text: String, replacement: String): String = if (mayMatch(text)) regex.replace(text, replacement) else text
 
     /** false = sicher kein Treffer. */
-    internal fun mayMatch(text: String): Boolean {
-        if (words == null) return true
-        for (i in text.indices) {
-            val c = simple(text[i])
-            if (c in LIGATURES) return true
-            for (word in (if (c.code < ASCII) byFirst[c.code] else others) ?: continue) if (isAt(text, i, word)) return true
-        }
-        return false
+    internal fun mayMatch(text: String): Boolean = finder.mayMatch(text)
+
+    /**
+     * Mehrere Muster auf einmal: Kann überhaupt eines passen? Der Text wird dafür nur einmal gelesen. Die Frage „Ist das ein Sport-Sender?“
+     * ging ihn vorher für jedes ihrer 17 Muster durch, bei einer Playlist mit 18.000 Sendern sekundenlang (31.12.2026).
+     */
+    class AnyOf(patterns: List<WordPattern>) {
+        private val finder = Finder(if (patterns.any { it.words == null }) null else patterns.flatMap { it.words.orEmpty() }.distinct())
+
+        /** false = sicher passt keines. */
+        fun mayMatch(text: String): Boolean = finder.mayMatch(text)
     }
 
-    private fun isAt(text: String, at: Int, word: Word): Boolean {
-        val end = at + word.text.length
-        if (end > text.length) return false
-        for (k in word.text.indices) if (simple(text[at + k]) != word.text[k]) return false
-        return !(word.start && at > 0 && joined(text[at - 1], text[at])) && !(word.end && end < text.length && joined(text[end - 1], text[end]))
+    /** Sucht viele Wörter in einem Durchgang; [words] null = immer „vielleicht“. */
+    private class Finder(private val words: List<Word>?) {
+        private val byFirst: Array<Array<Word>?> = Array(ASCII) { c -> words?.filter { it.text[0].code == c }?.takeIf { it.isNotEmpty() }?.toTypedArray() }
+        private val others: Array<Word> = words.orEmpty().filter { it.text[0].code >= ASCII }.toTypedArray()
+
+        fun mayMatch(text: String): Boolean {
+            if (words == null) return true
+            for (i in text.indices) {
+                val c = simple(text[i])
+                if (c in LIGATURES) return true
+                for (word in (if (c.code < ASCII) byFirst[c.code] else others) ?: continue) if (isAt(text, i, word)) return true
+            }
+            return false
+        }
+
+        private fun isAt(text: String, at: Int, word: Word): Boolean {
+            val end = at + word.text.length
+            if (end > text.length) return false
+            for (k in word.text.indices) if (simple(text[at + k]) != word.text[k]) return false
+            return !(word.start && at > 0 && joined(text[at - 1], text[at])) && !(word.end && end < text.length && joined(text[end - 1], text[end]))
+        }
     }
 
     /** Liest aus einem Muster die Wörter, von denen jeder Treffer mindestens eines enthält. */

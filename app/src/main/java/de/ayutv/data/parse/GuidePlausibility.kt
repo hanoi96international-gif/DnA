@@ -8,7 +8,7 @@ package de.ayutv.data.parse
 object GuidePlausibility {
     // Einmal übersetzt: Beide laufen beim Einlesen über jeden Sendernamen.
     private val PREFIXES = Regex("""^(?:\s*[^:|]{1,24}?\s*[:|]+\s*)+""")
-    private val SPORT = Regex(Hid.s("bFEoBCcmeCi3dSAPO0MoJXwj4zYjAQ=="))
+    private val SPORT = WordPattern(Hid.s("bFEoBCcmeCi3dSAPO0MoJXwj4zYjAQ=="))
 
     class Item(val title: String, val subtitle: String?, val category: String?, val start: Long, val stop: Long)
 
@@ -36,7 +36,8 @@ object GuidePlausibility {
 
     /** Lohnt die Prüfung (Sport-Sender: eigene Sportart im Namen oder „Sport“)? */
     fun isSportChannel(channelName: String): Boolean =
-        expectedKind(channelName) != SportKinds.Kind.OTHER || SPORT.containsMatchIn(channelName)
+        // „Sport“ im Namen ist der schnellste Hinweis. Steht im ganzen Namen kein Wort aus dem Sport, dann auch nicht hinter dem Vorsatz.
+        SPORT.containsMatchIn(channelName) || SportKinds.mayBeSport(channelName) && expectedKind(channelName) != SportKinds.Kind.OTHER
 
     /**
      * Was das Programm von [channelName] im Zeitraum [from, to) taugt:

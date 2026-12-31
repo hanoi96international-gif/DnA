@@ -54,4 +54,22 @@ class WordPatternTest {
             for ((source, pattern) in patterns) assertEquals("$source in »$text«", pattern.regex.containsMatchIn(text), pattern.containsMatchIn(text))
         }
     }
+
+    /** Alle Muster in einem Durchgang: genau dann „vielleicht“, wenn es auch eines der Muster für sich sagt. */
+    @Test
+    fun manyPatternsAtOnce() {
+        val patterns = listOf("(?i)fu(ß|ss)ball|\\bBL\\b", "(?i)hand\\s?ball|ski ", "(?i)\\bcup\\b|konferenz").map(::WordPattern)
+        val any = WordPattern.AnyOf(patterns)
+        val pieces = listOf("fu", "ß", "ss", "ball", "BL", "hand", " ", "ski", "cup", "CUP", "s", "konferenz", "|", ":", "DE", "1", "ä", "ﬁ")
+        val random = Random(11)
+        var yes = 0
+        repeat(40_000) {
+            val text = buildString { repeat(1 + random.nextInt(6)) { append(pieces[random.nextInt(pieces.size)]) } }
+            assertEquals(text, patterns.any { it.mayMatch(text) }, any.mayMatch(text))
+            if (any.mayMatch(text)) yes++
+        }
+        assertTrue("$yes", yes in 5_000..35_000)
+        // Eines sagt nichts voraus: dann auch alle zusammen nicht.
+        assertTrue(WordPattern.AnyOf(patterns + WordPattern("\\d+")).mayMatch("nichts"))
+    }
 }

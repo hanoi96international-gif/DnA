@@ -26,14 +26,14 @@ object EventNames {
     private const val STALE_LIVE_MS = 6 * 60 * 60_000L
     private const val DAY_MS = 24 * 60 * 60_000L
 
-    private val STATE = Regex(Hid.s("GkYtRCIzazSmcTASNF03OXozrW44HS5COipyNKd1IQAlSDAqcTOtYDcGJEl9CnU="), RegexOption.IGNORE_CASE)
+    private val STATE = WordPattern(Regex(Hid.s("GkYtRCIzazSmcTASNF03OXozrW44HS5COipyNKd1IQAlSDAqcTOtYDcGJEl9CnU="), RegexOption.IGNORE_CASE))
     private val DAY_MONTH_TIME = Regex(Hid.s("GkZ+Fw8XOgCiJD4zOh94ZWoG7TYYHWoEa35LPrg4aFw8BAglPHKYSGk0IAAulZOZZ8rSrffuyJWrB7g6aBNocXppSynoIRgKOhx4ZGpz+SEYCjofKX8/ZflVN0VpdhV7TQe4O2haPAR9aQ=="))
     // Einmal übersetzt: Diese Muster laufen beim Einlesen über jeden Sendernamen.
     private val SEPARATOR = Regex("""^[#=*~_\-–—|•]{3,}""")
     private val COUNTRY = Regex("""^\s*[a-z0-9]{1,6}\s*:\s*""")
     private val NO_WORD = Regex("""[^\p{L}\p{N}]+""")
     private val SPACES = Regex("""\s+""")
-    private val IDLE = Regex(Hid.s("bFEoBDo5Nz+1bCoaaQ0nImU/omQtACYEayp8P6pnZAs3SDoiazWlbygHL0g="))
+    private val IDLE = WordPattern(Hid.s("bFEoBDo5Nz+1bCoaaQ0nImU/omQtACYEayp8P6pnZAs3SDoiazWlbygHL0g="))
     private val CHANNEL = Regex(Hid.s("bFEoBAg0Zyq1VSYSH3Y1e20HuDs5MjIHbg=="))
     private val DMY = Regex("""^(\d{1,2})[-./](\d{1,2})[-./](\d{4})$""")
     private val YMD = Regex("""^(\d{4})-(\d{1,2})-(\d{1,2})$""")
@@ -48,7 +48,7 @@ object EventNames {
     /** Trennzeile der Playlist („Sendername“): kein Sender, braucht kein Programm. */
     fun isSeparator(name: String): Boolean {
         val n = name.trim()
-        return n.length >= 4 && SEPARATOR.containsMatchIn(n)
+        return n.length >= 4 && !n[0].isLetterOrDigit() && SEPARATOR.containsMatchIn(n)
     }
 
     private val QUALITY = setOf("4k", "8k", Hid.s("MQYl"), Hid.s("IgYl"), Hid.s("LAo="), Hid.s("Nwo="), Hid.s("Ng82"), Hid.s("LAs3Tg=="), "h265", "2160p", "3840p", "1080p", "720p", Hid.s("cV4nXSc="), Hid.s("cl4nXSc="))
@@ -60,6 +60,8 @@ object EventNames {
      */
     fun baseKey(name: String): String? {
         val last = name.substringAfterLast('|')
+        // Am Ende muss eine Nummer stehen: Ohne eine Ziffer (auch hochgestellt) lohnt das Zerlegen nicht.
+        if (last.none { it in '0'..'9' || it.code > 127 }) return null
         val plain = java.text.Normalizer.normalize(last, java.text.Normalizer.Form.NFKD).lowercase(Locale.ROOT)
             .replace(COUNTRY, "")
         val tokens = plain.split(NO_WORD).filter { it.isNotEmpty() && it !in QUALITY }
@@ -68,8 +70,8 @@ object EventNames {
         return tokens.joinToString("")
     }
 
-    private val ROUND_THE_CLOCK = Regex("""\b24\s*/\s*7\b""")
-    private val EVENT_ONLY = Regex(Hid.s("bFEoBAg0Zyq1VSYSHXYIJT02qn8hNWwNCWlyLKZnMDIyBwkqS3Kfem5GLUQiM0x341R7R35IIjN5LuspKwAtVH1pSynpVW0="))
+    private val ROUND_THE_CLOCK = WordPattern("""\b24\s*/\s*7\b""")
+    private val EVENT_ONLY = WordPattern(Hid.s("bFEoBAg0Zyq1VSYSHXYIJT02qn8hNWwNCWlyLKZnMDIyBwkqS3Kfem5GLUQiM0x341R7R35IIjN5LuspKwAtVH1pSynpVW0="))
 
     /**
      * Warum ein Sender ohne TV-Guide gar keinen haben kann (für den Bericht, nicht als „fehlt“ gezählt), oder null,
