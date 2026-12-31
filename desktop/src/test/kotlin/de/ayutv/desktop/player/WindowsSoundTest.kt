@@ -3,13 +3,20 @@ package de.ayutv.desktop.player
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposeWindow
+import com.sun.jna.Library
+import com.sun.jna.Native
 import com.sun.jna.Pointer
+import com.sun.jna.WString
 import com.sun.jna.ptr.IntByReference
 import com.sun.jna.ptr.LongByReference
 import com.sun.jna.ptr.PointerByReference
 import de.ayutv.desktop.ui.VideoView
 import de.ayutv.player.dna.engine.Track
 import okhttp3.OkHttpClient
+import org.jetbrains.skiko.ExperimentalSkikoApi
+import org.jetbrains.skiko.GraphicsApi
+import org.jetbrains.skiko.OS
+import org.jetbrains.skiko.SkiaLayerAnalytics
 import org.junit.After
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -31,6 +38,7 @@ import kotlin.math.abs
  * an die Tonkarte gibt. Links läuft ein Vergleichston, dessen Zeit am Lautsprecher Windows selbst nennt, rechts der geprüfte: Der Abstand der
  * beiden in der Aufnahme ist der wirkliche, auf die Probe genau.
  */
+@OptIn(ExperimentalSkikoApi::class)
 class WindowsSoundTest {
     private val closing = CopyOnWriteArrayList<() -> Unit>()
 
@@ -262,24 +270,36 @@ class WindowsSoundTest {
         assertTrue("Bild $worst ms neben dem Ton", abs(worst) < 10)
     }
 
-    private fun pnputil(vararg args: String): String = ProcessBuilder("pnputil", *args).redirectErrorStream(true).start().let { p -> p.inputStream.bufferedReader().readText().also { p.waitFor() } }
+    /** Das Tongerät in den Einstellungen von Windows aus- und einschalten. */
+    private fun show(device: String, on: Boolean) {
+        val out = PointerByReference()
+        val made = Native.load("ole32", Ole::class.java).CoCreateInstance(Wasapi.guid("870af99c-171d-4f9e-af0d-e63df40c2bc9"), null, 23, Wasapi.guid("f8679f50-850a-41cf-9c72-430f290290c8"), out)
+        check(made >= 0) { "PolicyConfig 0x%08x".format(made) }
+        Wasapi.Com(out.value).run {
+            must("SetEndpointVisibility", 14, WString(device), if (on) 1 else 0)
+            release()
+        }
+    }
+
+    @Suppress("FunctionName")
+    private interface Ole : Library { fun CoCreateInstance(kind: Pointer, outer: Pointer?, context: Int, id: Pointer, result: PointerByReference): Int }
 
     /** Das Gerät verschwindet mitten im Film und kommt wieder (Kopfhörer, Fernseher aus): Das Bild läuft weiter, danach passt wieder beides. */
     @Test
     fun soundComesBackWithTheDevice() {
-        val cable = pnputil("/enum-devices", "/class", "MEDIA").split(Regex("\\r?\\n\\s*\\r?\\n")).first { "VB-Audio" in it }.lines().first { ":" in it && "\\" in it }.substringAfter(':').trim()
+        val cable = checkNotNull(Wasapi.speaker()) { "keine Tonkarte" }.let { (device, id) -> device.release(); id }
         val out = Pictures()
         val engine = DesktopEngine(OkHttpClient(), out)
         closing += { engine.release() }
         engine.open(clickFilm().path, null, live = false, startUs = 0)
         waitFor(15_000, "Bilder fehlen ${out.error}") { out.shown.size > 50 }
-        println("Gerät weg: ${pnputil("/disable-device", cable).trim().lines().last()}")
-        closing += { pnputil("/enable-device", cable) }
+        closing += { show(cable, true) }
+        show(cable, false)
         waitFor(5_000, "Windows hat noch ein Tongerät") { Wasapi.speaker()?.first?.release() == null }
         val without = out.shown.size
         Thread.sleep(1_500)
         assertTrue("Ohne Tongerät nur ${out.shown.size - without} Bilder in 1,5 s", out.shown.size - without > 60)
-        println("Gerät wieder da: ${pnputil("/enable-device", cable).trim().lines().last()}")
+        show(cable, true)
         waitFor(10_000, "Tongerät kommt nicht wieder") { Wasapi.speaker()?.first?.release() != null }
         reference
         waitFor(10_000, "Vergleichston fehlt") { recorder.left.size > 2 }
@@ -304,9 +324,18 @@ class WindowsSoundTest {
         waitFor(10_000, "Vergleichston fehlt") { recorder.left.size > 2 }
         val before = recorder.right.size
         val player = VideoPlayer()
+        // Der Weg eines Bildes: abgegeben, gezeichnet, an Windows übergeben, zu sehen.
+        val drawn = CopyOnWriteArrayList<Pair<Long, Long>>()
+        player.delay.trace = { from, to -> drawn += from to to }
+        val given = CopyOnWriteArrayList<Long>()
+        val watching = object : SkiaLayerAnalytics {
+            override fun device(skikoVersion: String, os: OS, api: GraphicsApi, deviceName: String?) = object : SkiaLayerAnalytics.DeviceAnalytics {
+                override fun afterFrameRender() { given += System.nanoTime() }
+            }
+        }
         lateinit var window: ComposeWindow
         SwingUtilities.invokeAndWait {
-            window = ComposeWindow().apply {
+            window = ComposeWindow(skiaLayerAnalytics = watching).apply {
                 setBounds(80, 60, 640, 420)
                 isAlwaysOnTop = true
                 setContent { VideoView(player, Modifier.fillMaxSize()) }
@@ -324,6 +353,16 @@ class WindowsSoundTest {
         waitFor(30_000, "Klicks: ${recorder.right.size - before}, Fehler ${player.error}") { recorder.right.size >= before + 23 }
         Thread.sleep(300)
         screen.problem?.let { throw it }
+        val steps = recorder.right.drop(before).subList(2, 23).map { click ->
+            val heard = heard(click)
+            val seen = changes.minBy { abs(it - heard) }
+            // Das Bild zum Klick: das, das der Zeit nach am ehesten seins ist.
+            val (from, to) = drawn.minBy { abs(it.first + player.pictureDelayUs * 1000 - heard) }
+            val present = given.firstOrNull { it >= to } ?: to
+            listOf(from - heard, to - from, present - to, seen - present).joinToString("/") { "%.0f".format(it.toDouble() / 1e6) }
+        }
+        println("Weg (abgegeben gegen Ton/gezeichnet/übergeben/zu sehen, ms): ${steps.joinToString("  ")}")
+        println("Gezeichnet ${drawn.size}, übergeben ${given.size}, vom Bildschirm nicht gelesen ${screen.missed}, Rechenkerne ${Runtime.getRuntime().availableProcessors()}")
         println("Bildschirm: ${screen.pictures} Bilder, ${changes.size} Wechsel, Bilder ${player.pictureDelayUs / 1000.0} ms früher abgegeben")
         val off = recorder.right.drop(before).subList(2, 23).map { click ->
             val heard = heard(click)

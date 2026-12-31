@@ -21,6 +21,8 @@ Höchstwert, nicht im Mittel.**
 | 6 | Tonausgabe ohne Zeitstempel: Laufzeit nicht abgezogen | Android eingebaut |
 | 7 | Senderstart: Der Ton lief mit dem ersten Bild los, das zweite war oft noch in Arbeit (30 bis 80 ms zurück) | Android eingebaut |
 | 8 | Lief der Ton langsam aus seiner Zeit, wurde das erst ab 40 ms ausgeglichen (Windows 60 ms) | eingebaut: `SoundAhead` sieht die Lücke, bevor sie gespielt wird |
+| 9 | Windows: Java Sound hielt den Ton 23 ms zu früh für gespielt, das Bild lief voraus (höchstens 25,6 ms, am Ausgang gemessen) | behoben: `WasapiLine`, höchstens 2,9 ms |
+| 10 | Windows: Zeichnen und Bildwechsel zog niemand ab, das Bild kam auf dem Bildschirm im Mittel 23 ms nach seinem Ton | `PictureDelay` eingebaut, Messung am Bildschirm läuft (`windows-ton.yml`) |
 
 „Eingebaut“ heißt: verdrahtet, alle Unit-Tests grün. **Im Emulator ist es noch nicht gelaufen (CI unten), auf einem echten Gerät auch nicht.**
 
@@ -43,7 +45,7 @@ Höchstwert, nicht im Mittel.**
 - Ein Bild erscheint nur zum Bildwechsel des Fernsehers: bis 10 ms (50 Hz) bzw. 8 ms (60 Hz) sind dadurch immer möglich.
 - Steht das Gerät selbst kurz, sind einzelne Bilder zu spät; danach ist das Bild wieder beim Ton.
 - Schafft ein Decoder weniger, als die unentbehrlichen Bilder brauchen (etwa unter 55 bis 60 %), hilft nur der Sprung zum Schlüsselbild.
-- Was Fernseher oder Soundbar selbst verzögern, meldet Android nicht immer. Unter Windows ist die Laufzeit hinter Java Sound nicht geprüft.
+- Was Fernseher oder Soundbar selbst verzögern, meldet Android nicht immer. Dasselbe gilt für Bildschirme am PC.
 
 ## Die Punkte der vorigen Übergaben
 
@@ -55,11 +57,16 @@ Höchstwert, nicht im Mittel.**
 4. **Update-Hinweis:** Ein Fix vom 03.12. (Zweig `claude/epic-mendel-ihik6m`) kam nie nach `main`. Nachgeholt für Fire TV, Handy und Windows: alle 30 Minuten
    nachsehen, vor dem Laden noch einmal, der Hinweis verschwindet dabei nicht.
 
+5. **Playlist im falschen Moment geändert** (gefunden durch einen selten roten `SyncTest`): Unter Windows konnte eine gelöschte Playlist samt Inhalt
+   zurückkommen; auf allen Geräten ging ein Umbenennen oder Ausschalten verloren, wenn das Laden gerade seinen Stand eintrug. Jetzt unteilbar.
+
 Offene Pull Requests gibt es nicht. Der Zweig `cool-feynman` (DNA-OS) ist ein eigenes Vorhaben und gehört nicht hierher.
 
 ## Prüfungen
 
 - Volle Unit-Tests der App (7cd2f1d): grün. Windows: 208 Tests, 0 Fehler, 3 übersprungen (brauchen ein echtes VPN oder Übersetzungsmodell).
+- `windows-ton.yml` misst Bild und Ton unter Windows am wirklichen Ausgang: virtuelle Tonkarte (`ci/windows-tonkarte.ps1`), Aufnahme dessen, was
+  Windows ausgibt, und der Bildschirm über Desktop Duplication (`WindowsSoundTest`).
 - Lokal bauen: `ANDROID_HOME=/opt/android-sdk ./gradlew …`; Windows ist ein eigener Bau (`-p desktop`) und braucht JDK 17
   (`apt-get install openjdk-17-jdk-headless`).
 

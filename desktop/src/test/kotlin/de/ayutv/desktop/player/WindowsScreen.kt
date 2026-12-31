@@ -31,6 +31,9 @@ internal class WindowsScreen(x: Int, y: Int, private val changed: (bright: Boole
     /** So viele Bilder gab Windows bisher aus. */
     @Volatile var pictures = 0
         private set
+    /** So viele davon kamen schneller, als sie hier zu lesen waren. */
+    @Volatile var missed = 0
+        private set
 
     init {
         check(Native.load("dxgi", Dxgi::class.java).CreateDXGIFactory1(Wasapi.guid("770aae78-f26f-4dba-a829-253c83d1b387"), out) >= 0)
@@ -78,7 +81,9 @@ internal class WindowsScreen(x: Int, y: Int, private val changed: (bright: Boole
             val at = info.getLong(0)
             // 0 = nur der Mauszeiger.
             if (at != 0L) {
-                pictures++
+                val since = info.getInt(16)
+                pictures += since
+                missed += since - 1
                 resource.must("Texture2D", 0, texture, out)
                 val picture = Wasapi.Com(out.value)
                 context.call(46, copy, 0, 0, 0, 0, out.value, 0, box)

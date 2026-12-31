@@ -17,6 +17,9 @@ internal class PictureDelay {
     /** So viel früher abgeben. */
     val us: Long get() = if (drawUs == 0L) 0 else (drawUs + 1_000_000L / (if (rate in 23..500) rate else 60)).coerceAtMost(MAX_US)
 
+    /** Für Messungen: wann abgegeben, wann gezeichnet (ns). */
+    @Volatile var trace: ((handedNs: Long, drawnNs: Long) -> Unit)? = null
+
     /** [picture] geht an die Oberfläche. */
     @Synchronized fun handed(picture: Any, ns: Long = System.nanoTime()) {
         handed = picture
@@ -27,6 +30,7 @@ internal class PictureDelay {
     @Synchronized fun drawn(picture: Any, ns: Long = System.nanoTime()) {
         if (picture !== handed) return
         handed = null
+        trace?.invoke(handedNs, ns)
         last[(count++ % KEEP).toInt()] = (ns - handedNs) / 1000
         // Die mittlere: Einzelne Hänger verschieben nichts.
         if (count >= FEW) drawUs = last.copyOf(minOf(count, KEEP.toLong()).toInt()).apply { sort() }.let { it[it.size / 2] }.coerceAtLeast(1)
