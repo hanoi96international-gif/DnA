@@ -76,21 +76,24 @@ elif [[ "$part" = vorrat* ]]; then
   { set +x; } 2>/dev/null
   echo "-- Abrufe beim Testserver"
   grep -E "\.ts" http.log | tail -120
-  # Auf manchen Testrechnern kam am 31.12. während der Wiedergabe auch über eine zweite, unabhängige Leitung kaum etwas an (0,3 statt 20 MB/s),
-  # obwohl das Gerät zur Hälfte nichts zu tun hatte. Bremst dort die Bremse selbst? Dasselbe Gerät, nur anders gebremst. Zählt nicht mit.
-  read -r share takt < /sys/fs/cgroup/langsam/kern0/cpu.max
-  echo "-- Gegenmessung, eingestellt sind $share von $takt µs"
-  for how in "$share $takt" "1000 $((1000 * takt / share))" "$((share * 4)) $((takt * 4))" "max 10000" "$share $takt"; do
-    for core in /sys/fs/cgroup/langsam/kern*; do echo "$how" | sudo tee "$core/cpu.max" > /dev/null; done
+  # Auf manchen Testrechnern kam am 31.12. während der Wiedergabe auch über eine zweite, unabhängige Leitung kaum etwas an (0,5 statt 14 MB/s):
+  # Ein Kern des Geräts war dauernd angehalten, die anderen frei. Der Takt der Bremse ändert daran nichts (Lauf 52988592317). Vermutung: Der
+  # Emulator dekodiert das Video in dem Kern, der darum bittet, und hält ihn so lange an; sind das zugleich die Meldungen der Netzkarte, wartet
+  # das Netz. Dasselbe Gerät mit dem Decoder auf dem Kern der Netzkarte (1), auf den übrigen (e) und wie von selbst (f). Zählt nicht mit.
+  adb root; sleep 3; adb wait-for-device
+  echo "-- Gegenmessung"
+  adb shell ps -A -o PID,NAME | grep -iE "codec|omx|c2@"
+  for where in f 1 e 1 e f; do
+    adb shell "for p in \$(ps -A -o PID,NAME | grep -iE 'codec|omx|c2@' | sed 's/^ *//' | cut -d' ' -f1); do taskset -ap $where \$p > /dev/null; done"
     adb shell am force-stop de.ayutv
     adb logcat -c
-    python3 ci/host-load.py 6 > /tmp/rechner.txt & load=$!
+    (sleep 14; python3 ci/guest-load.py > /tmp/geraet.txt 2>&1) & load=$!
     timeout 240 adb shell am instrument -w -e class de.ayutv.LiveSupplyTest -e messen 1 de.ayutv.test/de.ayutv.TvRunner > /tmp/messen.txt
-    kill "$load"
-    echo "== Bremse $how"
-    adb logcat -d -v time -s AyuVorrat | grep -E "Leitung|Gerät|Runde" | cut -c1-260
+    wait "$load"
+    echo "== Decoder auf Kernen $where"
+    adb logcat -d -v time -s AyuVorrat | grep -E "Leitung|Runde" | cut -c1-200
     grep -q "^OK (" /tmp/messen.txt || tail -5 /tmp/messen.txt
-    tail -9 /tmp/rechner.txt | cut -c1-420
+    cut -c1-200 /tmp/geraet.txt
   done
   set -x
 elif [[ "$part" = liste* ]]; then
