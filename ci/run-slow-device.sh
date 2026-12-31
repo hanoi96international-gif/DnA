@@ -74,6 +74,10 @@ elif [[ "$part" = filmton* ]]; then
     adb shell am force-stop de.ayutv
     run "filmton_kalt$cold" 600 FilmSoundTest "$sound" -e runden 1
   done
+  { set +x; } 2>/dev/null
+  echo "-- Abrufe beim Testserver"
+  grep -E "\.mkv" http.log | tail -80
+  set -x
 else
   run warten 1200 ImportWaitTest "AyuWarten|unable to grant|EPG-Quelle"
   adb shell am force-stop de.ayutv

@@ -91,11 +91,14 @@ class FilmSoundTest {
         Thread.sleep(2_000)
         fun window(what: String, ms: Long): Part {
             val places = ThreadPlaces { it.name == "dna-audio" }
+            // Kommt der Film schnell genug herein? Im Rundgang (31.12.) war sein Vorrat fast leer, wo andere Filme 40 s hatten.
+            val loading = ThreadPlaces { it.name == "dna-net" }
             val before = onMain { player()?.audioStats() }
             val loads = ThreadLoads.now()
             val from = SystemClock.elapsedRealtime()
             while (SystemClock.elapsedRealtime() - from < ms) {
                 places.look()
+                loading.look()
                 Thread.sleep(50)
             }
             val now: AudioStats? = onMain { player()?.audioStats() }
@@ -104,7 +107,7 @@ class FilmSoundTest {
             val sound = before?.let { now?.since(it, took) }
             Log.i(TAG, "Runde $round $title, $what: ${sound ?: "nicht messbar"}")
             after.since(loads, took).forEach { Log.i(TAG, "  $it") }
-            places.lines(8).forEach { Log.i(TAG, "  $it") }
+            (places.lines(8) + loading.lines(8)).forEach { Log.i(TAG, "  $it") }
             return Part("$title $what", sound)
         }
         if (!paced) return listOf(window("Tempo 100 %", 10_000))

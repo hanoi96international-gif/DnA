@@ -36,7 +36,7 @@ class Handler(SimpleHTTPRequestHandler):
         super().__init__(*args, directory=ROOT, **kwargs)
 
     def log_message(self, fmt, *args):
-        sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
+        sys.stderr.write("%s %s %s\n" % (time.strftime("%H:%M:%S"), self.address_string(), fmt % args))
 
     def send_json(self, data):
         body = json.dumps(data).encode()
@@ -164,6 +164,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         if getattr(self, "head_only", False):
             return
+        began = time.time()
         with open(path, "rb") as f:
             f.seek(start)
             remaining = end - start + 1
@@ -176,6 +177,10 @@ class Handler(SimpleHTTPRequestHandler):
                     remaining -= len(chunk)
             except (BrokenPipeError, ConnectionResetError):
                 pass
+        # Wie schnell holte die App ab? Zusammen mit den Anfragen zeigt das, ob zwei Leser sich die Leitung teilen.
+        sent, took = end - start + 1 - remaining, time.time() - began
+        if took > 1:
+            self.log_message("%s", "%s ab %.1f MB: %.1f MB in %.1f s" % (os.path.basename(path), start / 1e6, sent / 1e6, took))
 
 
 if __name__ == "__main__":

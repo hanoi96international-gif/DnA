@@ -18,6 +18,7 @@ class SoundWatch(private val tag: String, private val name: String, private val 
     /** Leerläufe seit dem ersten Ton. */
     @Volatile var underruns = 0
         private set
+    private val supply = ArrayList<Long>()
     private var sound: Thread? = null
     private var stat: File? = null
     private val gcAtStart = gc("art.gc.blocking-gc-time")
@@ -26,6 +27,7 @@ class SoundWatch(private val tag: String, private val name: String, private val 
     fun end() {
         ended = true
         worker.join(2_000)
+        Log.i(tag, "$name Vorrat vom ersten Ton an, alle 2 s: ${supply.joinToString(" ") { "%.1f".format(java.util.Locale.GERMANY, it / 1000.0) }} s")
         Log.i(tag, "$name ab dem ersten Ton: leer $underruns×, Speicherbereinigung hielt Fäden ${gc("art.gc.blocking-gc-time") - gcAtStart} ms an, " +
             "${gc("art.gc.gc-count")} Bereinigungen seit App-Start")
     }
@@ -65,6 +67,7 @@ class SoundWatch(private val tag: String, private val name: String, private val 
             if (s != null) {
                 val now = SystemClock.elapsedRealtime()
                 if (soundSince == 0L) soundSince = now
+                if (now - soundSince >= supply.size * 2_000L) supply += s.inputAheadMs
                 last += Moment(now - soundSince, left(s), gc("art.gc.blocking-gc-time") - gcAtStart, place())
                 if (last.size > 25) last.removeFirst()
                 // Neue Tonausgabe (anderes Tempo): Ihr Zähler beginnt von vorn.
