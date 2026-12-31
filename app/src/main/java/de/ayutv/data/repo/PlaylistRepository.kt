@@ -86,9 +86,13 @@ class PlaylistRepository(
     @Volatile
     private var importHttp: OkHttpClient = http
 
+    /** Eigene Liste der laufenden Abrufe: [cancelImport] kappte sonst auch Senderlogos, Untertitel und was die App gerade noch lädt. */
+    private val importCalls = okhttp3.Dispatcher()
+
     private suspend fun prepareImportClient() {
         val userAgent = settings.current().userAgent
         importHttp = http.newBuilder()
+            .dispatcher(importCalls)
             .readTimeout(120, TimeUnit.SECONDS)
             // Obergrenze je Datei: Ein Server, der nur tröpfelt, hält den Import sonst ewig fest.
             .callTimeout(20, TimeUnit.MINUTES)
@@ -108,7 +112,7 @@ class PlaylistRepository(
         Thread({
             // Knapp über "Hintergrund": nicht in die stark gedrosselte Hintergrundgruppe von Fire OS,
             // gibt der Wiedergabe aber trotzdem Vorrang.
-            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND + Process.THREAD_PRIORITY_MORE_FAVORABLE)
+            Process.setThreadPriority(IMPORT_PRIORITY)
             task.run()
         }, "ayu-import")
     }.asCoroutineDispatcher()
@@ -236,7 +240,7 @@ class PlaylistRepository(
     /** Laufenden Import abbrechen (auch blockierende Downloads). */
     private fun cancelImport() {
         importJob?.cancel()
-        importHttp.dispatcher.cancelAll()
+        importCalls.cancelAll()
     }
 
     /** Playlist, die gerade lädt (Sender oder TV-Guide), und der Ladevorgang selbst. */
@@ -366,6 +370,7 @@ class PlaylistRepository(
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
         false
     } finally {
+        withContext(kotlinx.coroutines.NonCancellable + importDispatcher) { ahead.close() }
         importing = null
         importJob = null
     }
@@ -997,6 +1002,7 @@ class PlaylistRepository(
         for ((index, entry) in sources.withIndex()) {
             step()
             val (url, isPublic) = entry
+            fun paused(url: String) = memory != null && !ignorePauses && !degraded && SparseSync.paused(memory["pause:$url"], names, now)
             val lands = if (isPublic) EpgSources.countries(url) else null
             val open = (channels.filter { it.id !in covered } +
                 // Ohne die fragliche Kennung: Ein Treffer im freien EPG bekommt dessen Kennung (setEpgId).
@@ -1005,12 +1011,12 @@ class PlaylistRepository(
                 .filter { lands == null || it.id in forced || landOf[it.id] in lands }
             if (open.isEmpty()) continue
             if (isPublic && !EpgSources.relevant(url, open.asSequence().filter { it.id in visible }.map { landOf[it.id] })) continue
-            if (isPublic && memory != null && !ignorePauses && !degraded && SparseSync.paused(memory["pause:$url"], names, now)) {
+            if (isPublic && paused(url)) {
                 counts += "${EpgSources.label(url)} (pausiert, zuletzt ohne Treffer)" to 0
                 continue
             }
             val source = try {
-                if (isPublic) fetchCached(url, PUBLIC_MAX_AGE) else fetch(url, "epg-${playlist.id}-$index.xml")
+                if (isPublic) ahead.take(url) else fetch(url, "epg-${playlist.id}-$index.xml")
             } catch (e: IOException) {
                 Log.w(TAG, "EPG-Quelle ${index + 1} nicht erreichbar", e)
                 if (isPublic && (e as? Refused)?.gone == true) {
@@ -1025,6 +1031,10 @@ class PlaylistRepository(
                 degraded = true
                 continue
             }
+            // Während diese Quelle eingelesen wird, kommt die nächste freie schon herunter – dieselbe Auswahl wie oben, nach dem Stand von jetzt.
+            sources.subList(index + 1, sources.size).firstOrNull { (next, public) ->
+                public && !paused(next) && !isFresh(next) && EpgSources.relevant(next, channels.asSequence().filter { it.id !in covered && it.id in visible }.map { landOf[it.id] })
+            }?.let { ahead.begin(it.first) }
             try {
                 val began = android.os.SystemClock.elapsedRealtime()
                 val found = HashSet<Long>()
@@ -1612,6 +1622,15 @@ class PlaylistRepository(
         throw IOException("Download fehlgeschlagen")
     }
 
+    /** Lädt die nächste freie Quelle, während die jetzige eingelesen wird. */
+    private val ahead = de.ayutv.data.LoadAhead(abort = importCalls::cancelAll) { url ->
+        Process.setThreadPriority(IMPORT_PRIORITY)
+        fetchCached(url, PUBLIC_MAX_AGE)
+    }
+
+    /** Liegt die freie Quelle [url] schon in einer Fassung von heute bereit? */
+    private fun isFresh(url: String) = File(publicDir, EpgSources.cacheName(url)).let { it.length() > 0 && System.currentTimeMillis() - it.lastModified() < PUBLIC_MAX_AGE }
+
     /** Freie Quelle aus dem Zwischenspeicher, wenn jünger als [maxAge], sonst neu laden (alte Datei bleibt bei Fehlern). */
     private fun fetchCached(url: String, maxAge: Long): File {
         publicDir.mkdirs()
@@ -1652,6 +1671,7 @@ class PlaylistRepository(
         /** Filme und Serien: höchstens so viele Minuten je Datei (die Sender stehen dann längst bereit). */
         private const val LIBRARY_LIMIT_MIN = 8L
         private const val TAG = "PlaylistRepository"
+        private const val IMPORT_PRIORITY = Process.THREAD_PRIORITY_BACKGROUND + Process.THREAD_PRIORITY_MORE_FAVORABLE
         private const val BATCH = 1000
         /** So viele Filme oder Serien je Schreibvorgang (höchstens 999: Grenze von SQLite für eine Abfrage). */
         private const val SHELF_STEP = 500
