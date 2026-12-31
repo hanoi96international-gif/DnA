@@ -26,4 +26,16 @@ class JavaSoundLineTest {
         assertEquals(4_000, line(9_000, taken).write(ByteArray(4_000), 0, 4_000))
         assertEquals(listOf(1_000, 4_000), taken)
     }
+
+    /** Was Java Sound zu früh als gespielt nennt, zählt noch nicht; vor dem ersten Ton gibt es keine Stelle davor. */
+    @Test
+    fun soundOnItsWayIsNotPlayedYet() {
+        var at = 0L
+        val line = JavaSoundLine(Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SourceDataLine::class.java)) { _, _, _ -> at } as SourceDataLine, 1_200)
+        assertEquals(0, line.position)
+        at = 1_000
+        assertEquals(0, line.position)
+        at = 48_000
+        assertEquals(46_800, line.position)
+    }
 }

@@ -30,8 +30,8 @@ interface SoundLine {
  * Java Sound. Unter Windows ist das DirectSound, seit Vista nur noch ein Nachbau: Seine Stelle geht in Schritten, und was dahinter noch bis zum
  * Lautsprecher vergeht, kommt darin nicht vor. Dort nur, wenn [WasapiLine] nicht geht.
  */
-internal class JavaSoundLine(private val line: SourceDataLine) : SoundLine {
-    override val position: Long get() = line.longFramePosition
+internal class JavaSoundLine(private val line: SourceDataLine, /** So viele Proben nennt er zu früh als gespielt. */ private val aheadFrames: Int = 0) : SoundLine {
+    override val position: Long get() = (line.longFramePosition - aheadFrames).coerceAtLeast(0)
     override val running: Boolean get() = line.isRunning
     /**
      * Nur so viel, wie gerade Platz hat: Verschwindet das Gerät, wartet Java Sound sonst für immer darauf, dass der Rest hineinpasst, und der
@@ -46,12 +46,15 @@ internal class JavaSoundLine(private val line: SourceDataLine) : SoundLine {
     override fun close() = line.close()
 
     companion object {
+        /** Gemessen mit virtueller Tonkarte (Windows-Prüfrechner, 31.12.2026): in zwölf Läufen 19 bis 31 ms. */
+        private const val WINDOWS_AHEAD_MS = 25
+
         fun open(rate: Int): JavaSoundLine {
             val format = AudioFormat(rate.toFloat(), 16, 2, true, false)
             return JavaSoundLine(AudioSystem.getSourceDataLine(format).apply {
                 open(format, rate * 4 / 1000 * SoundLine.BUFFER_MS)
                 start()
-            })
+            }, if (System.getProperty("os.name").orEmpty().startsWith("Windows")) rate * WINDOWS_AHEAD_MS / 1000 else 0)
         }
     }
 }

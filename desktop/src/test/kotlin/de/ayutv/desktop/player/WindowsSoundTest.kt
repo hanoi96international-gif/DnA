@@ -276,9 +276,10 @@ class WindowsSoundTest {
     /** Ein ganzer Film: Jedes Bild kommt, wenn sein Ton am Lautsprecher ist (−: vorher). */
     @Test
     fun picturesComeWhenTheirSoundIsHeard() {
-        runCatching { film("Film über Java Sound") { JavaSoundLine.open(it) } }.onFailure { println("Film über Java Sound: $it") }
-        val (_, worst) = film("Film über WASAPI", null)
-        assertTrue("Bild $worst ms neben dem Ton", abs(worst) < 10)
+        for ((name, open) in listOf<Pair<String, ((Int) -> SoundLine)?>>("Film über Java Sound" to { JavaSoundLine.open(it) }, "Film über WASAPI" to null)) {
+            val (_, worst) = film(name, open)
+            assertTrue("$name: Bild $worst ms neben dem Ton", abs(worst) < 10)
+        }
     }
 
     /** Das Tongerät in den Einstellungen von Windows aus- und einschalten. */
@@ -395,7 +396,8 @@ class WindowsSoundTest {
                 "gelesene Wechsel dagegen " + seen.takeLast(12).joinToString(" ") { "%.1f".format(Math.floorMod(it - beat.atNs, beat.periodNs) / 1e6) })
         } ?: println("$name: Windows nennt keinen Bildwechsel")
         screen.close()
-        val toScreen = seen.map { at -> (at - (drawing.given.lastOrNull { it <= at } ?: at)) / 1000 }.sorted()
+        // Die Übergabe ist erst danach vermerkt: Manches Bild ist da schon einen Hauch zu sehen. Deshalb die nächstliegende, nicht die davor.
+        val toScreen = seen.map { at -> (at - drawing.given.minBy { abs(it - at) }) / 1000 }.sorted()
         println("$name: von der Übergabe bis zu sehen ${toScreen.joinToString(" ") { "%.1f".format(it / 1e3) }} ms")
         SwingUtilities.invokeAndWait { way.leave() }
         closing.removeLast().invoke()
