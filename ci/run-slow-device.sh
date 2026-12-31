@@ -47,6 +47,13 @@ run() { # Name, Zeitgrenze, Klasse, Merkmale im Protokoll, weitere Angaben
     echo "::error::Langsames Gerät, $name"
     grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" "/tmp/$name.txt" | tail -40
     grep -E "AndroidRuntime|ANR in|Fatal signal" "/tmp/log_$name.txt" | cut -c1-240 | tail -40
+    # Stürzte ein Dienst von Android ab (31.12. zweimal der Bildschirm-Dienst, gleich nachdem der Player zuging): wo, und was die App davor tat.
+    if grep -q "Fatal signal" "/tmp/log_$name.txt"; then
+      echo "-- Absturz"
+      grep -E " F/DEBUG" "/tmp/log_$name.txt" | cut -c1-200 | head -60
+      echo "-- Unmittelbar davor"
+      grep -m1 -B60 "Fatal signal" "/tmp/log_$name.txt" | cut -c1-220
+    fi
     grep -E "dequeueBuffer|Davey! duration=[0-9]{4,}|Input event dispatching timed out|SurfaceFlinger" "/tmp/log_$name.txt" | cut -c1-200 | tail -20
     # Hing die Bedienung, legt Android die Stapel aller Fäden ab. Am 26.12. wartete der Hauptthread 6 s auf den Zeichen-Faden, und worauf der
     # wartete, stand in keinem Protokoll.
