@@ -140,9 +140,9 @@ class PlaylistRepository(
         return same.id
     }
 
-    /** Vorhandene Playlist mit demselben Zugang, sonst null. */
+    /** Vorhandene Playlist mit demselben Zugang, sonst null. Eine, die gerade gelöscht wird, zählt nicht: Sonst verschwände die neue mit ihr. */
     suspend fun findSame(playlist: PlaylistEntity): PlaylistEntity? = db.playlists().all().firstOrNull {
-        de.ayutv.data.parse.PlaylistIdentity.same(it.type.name, it.url, it.username, playlist.type.name, playlist.url, playlist.username)
+        it.id !in gone.value && de.ayutv.data.parse.PlaylistIdentity.same(it.type.name, it.url, it.username, playlist.type.name, playlist.url, playlist.username)
     }
 
     /** Einmalig: Passwörter aus älteren Versionen verschlüsselt ablegen. */
@@ -356,6 +356,8 @@ class PlaylistRepository(
         kotlinx.coroutines.coroutineScope {
             importJob = coroutineContext[kotlinx.coroutines.Job]
             importing = playlistId
+            // Gelöscht, kurz bevor es losging: [stopImport] sah da noch keinen Ladevorgang.
+            if (playlistId in gone.value) throw kotlinx.coroutines.CancellationException("Playlist gelöscht")
             work()
         }
         true

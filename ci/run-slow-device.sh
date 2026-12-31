@@ -84,6 +84,8 @@ elif [[ "$part" = filmton* ]]; then
 else
   run warten 1200 ImportWaitTest "AyuWarten|unable to grant|EPG-Quelle"
   adb shell am force-stop de.ayutv
+  run loeschen 600 PlaylistDeleteTest "AyuLoeschen|PlaylistRepository"
+  adb shell am force-stop de.ayutv
   run frueh 1200 EarlyKeysTest "AyuFrueh"
   adb shell am force-stop de.ayutv
   # Mehr Runden als sonst: Was dem Hauptthread hier nur manchmal dazwischenkommt, fiel mit acht nur in einem von zwei Läufen auf (31.12.).

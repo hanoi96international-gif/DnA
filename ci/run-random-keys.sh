@@ -57,6 +57,13 @@ adb logcat -d -v time > ci-keys/logcat_warten.txt 2>&1 || true
 grep -E "AyuWarten|unable to grant|EPG-Quelle" ci-keys/logcat_warten.txt | cut -c1-400
 grep -q "^OK (" ci-keys/warten.txt || { echo "::error::App wartet, während der TV-Guide eingelesen wird"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/warten.txt | tail -40; status=1; }
 adb shell am force-stop de.ayutv
+# Playlist löschen: sofort weg, auch während anderes lädt oder schreibt, und danach restlos aufgeräumt (PlaylistDeleteTest).
+adb logcat -c
+timeout 300 adb shell am instrument -w -e class de.ayutv.PlaylistDeleteTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/loeschen.txt
+adb logcat -d -v time > ci-keys/logcat_loeschen.txt 2>&1 || true
+grep -E "AyuLoeschen|PlaylistRepository" ci-keys/logcat_loeschen.txt | cut -c1-300
+grep -q "^OK (" ci-keys/loeschen.txt || { echo "::error::Playlist löschen dauert oder lässt Reste"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/loeschen.txt | tail -40; status=1; }
+adb shell am force-stop de.ayutv
 # Mehrere TV-Guide-Quellen: Jeder Sender bekommt sein eigenes Programm (GuideSourcesTest).
 adb logcat -c
 timeout 300 adb shell am instrument -w -e class de.ayutv.GuideSourcesTest de.ayutv.test/androidx.test.runner.AndroidJUnitRunner > ci-keys/quellen.txt
