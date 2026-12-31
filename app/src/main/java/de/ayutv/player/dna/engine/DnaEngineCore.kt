@@ -2799,7 +2799,7 @@ class DnaEngineCore(
                 }
                 decodedFrames++
             }
-            noteDecodeSpeed(ptsUs)
+            noteDecodeSpeed(ptsUs, first)
             if (ptsUs < seekTargetUs - 1_000) {
                 // Vor der Spulstelle: dekodiert, aber nicht gezeigt.
                 codec.releaseOutputBuffer(index, false)
@@ -3071,36 +3071,29 @@ class DnaEngineCore(
                 DnaLog.w(TAG, message)
             }
         }
-        /** Wie schnell der Decoder Bilder liefert, gemessen an ihren Zeitstempeln (1.0 = Echtzeit, Fenster 2 s, das erste 1 s). */
-        private var decodeSpeed = 1.0
-        private var speedMeasured = false
-        private var speedStartMs = 0L
-        private var speedStartPts = 0L
-        private var lastSpeedNoteMs = 0L
+        /** Tempo des Decoders, Fenster 2 s, das erste 1 s. */
+        private val speedMeter = DecoderSpeed(FIRST_SPEED_WINDOW_MS, SPEED_WINDOW_MS)
+        private val decodeSpeed: Double get() = speedMeter.speed
+        private val speedMeasured: Boolean get() = speedMeter.measured
+        /** Bis hierher fehlen in dem, was der Decoder bekam, ausgelassene Bilder. */
+        private var holesUntilUs = Long.MIN_VALUE
 
-        private fun noteDecodeSpeed(ptsUs: Long) {
-            val now = SystemClock.elapsedRealtime()
-            // Angehalten, Puffern oder Halt zum Aufholen: Die Zeit dazwischen ist keine Decoder-Zeit – Fenster neu
-            // beginnen, sonst wirkt der Decoder nach jedem Puffern „langsam“.
-            val gap = now - lastSpeedNoteMs
-            lastSpeedNoteMs = now
-            // Ebenso, solange Bilder ohne Bezug ausgelassen werden: Die Zeitstempel springen dann über die ausgelassenen
-            // Bilder, der Decoder wirkte schneller, als er ist (Rundgang: 141 % gemessen bei tatsächlich 56 %).
-            if (paused || buffering || catchUpHold || hurryInput || gap > 500) {
-                speedStartMs = 0L
+        /** [first]: Das Bild kommt gerade aus dem Decoder (sonst liegt es schon da und wartet auf seine Zeit). */
+        private fun noteDecodeSpeed(ptsUs: Long, first: Boolean) {
+            // Solange Bilder ohne Bezug ausgelassen werden, springen die Zeitstempel über die ausgelassenen Bilder, der Decoder wirkte
+            // schneller, als er ist (Rundgang: 141 % gemessen bei tatsächlich 56 %). Danach kommen noch die, die er da schon hatte.
+            if (hurryInput) holesUntilUs = fedUntilUs
+            val holes = ptsUs <= holesUntilUs && holesUntilUs - ptsUs < JUMP_US
+            // Angehalten, Puffern oder Halt zum Aufholen: Die Zeit dazwischen ist keine Decoder-Zeit, sonst wirkt der Decoder nach jedem
+            // Puffern „langsam“.
+            val interrupted = paused || buffering || catchUpHold || hurryInput || holes
+            if (!first) {
+                if (interrupted) speedMeter.interrupt()
                 return
             }
-            if (speedStartMs == 0L || ptsUs < speedStartPts) {
-                speedStartMs = now
-                speedStartPts = ptsUs
-            } else if (now - speedStartMs >= if (speedMeasured) 2_000L else FIRST_SPEED_WINDOW_MS) {
-                decodeSpeed = (ptsUs - speedStartPts) / 1000.0 / (now - speedStartMs)
-                decoderSpeedPercent = (decodeSpeed * 100).toInt()
-                speedMeasured = true
-                speedStartMs = now
-                speedStartPts = ptsUs
-                checkThrottled()
-            }
+            if (!speedMeter.note(SystemClock.elapsedRealtime(), ptsUs, skipLandedUs, interrupted)) return
+            decoderSpeedPercent = (decodeSpeed * 100).toInt()
+            checkThrottled()
         }
 
         /** Zuletzt gemessener Abstand eines Bildes zur Uhr (µs, negativ = zu spät). */
@@ -4793,6 +4786,7 @@ class DnaEngineCore(
          * verworfen. Eine zu grobe erste Messung richtet die nächste.
          */
         private const val FIRST_SPEED_WINDOW_MS = 1_000L
+        private const val SPEED_WINDOW_MS = 2_000L
         /** Sprung zum Schlüsselbild: so weit (µs) darf es nach der Uhr liegen (der Decoder braucht bis zum ersten Bild). */
         private const val SKIP_AHEAD_US = 300_000L
         /** Decoder frisch anlegen ([restartAtClock]): so viel länger als beim Sprung dauert es bis zum ersten Bild (µs). */

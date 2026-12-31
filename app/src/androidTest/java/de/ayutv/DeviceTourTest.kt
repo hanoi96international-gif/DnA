@@ -1325,16 +1325,24 @@ class DeviceTourTest {
             val request = VodRequest(movie.key, HistoryKind.VOD, movie.name, movie.category, null, movie.url)
             launchPlayer(PlayerActivity.vodIntent(app, request)).use { scenario ->
                 val ready = waitFor(25_000) { scenario.read { it.player?.playbackState } == Player.STATE_READY }
+                fun audio() = scenario.read { (it.player as? de.ayutv.player.dna.engine.DnaEnginePlayer)?.audioStats() }
+                val audioBefore = audio()
+                val from = System.nanoTime()
                 val start = scenario.read { it.player?.currentPosition } ?: 0L
                 Thread.sleep(5_000)
                 val position = scenario.read { it.player?.currentPosition } ?: 0L
+                val windowMs = (System.nanoTime() - from) / 1_000_000
+                val audioAfter = audio()
+                val sound = if (audioBefore != null && audioAfter != null) audioAfter.since(audioBefore, windowMs) else null
                 val stats = scenario.read { it.stats }
                 val audioTracks = scenario.read { a -> a.tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }.map { it.getTrackFormat(0).sampleMimeType } }
                 log(
                     "audio ${movie.name}: ready=$ready advanced_ms=${position - start} audio=${stats.audioCodec}/${stats.audioChannels}ch " +
-                        "decoder=${stats.audioDecoder} tracks=$audioTracks message=${scenario.read { it.message }} status=${scenario.read { it.subtitleStatus }}"
+                        "decoder=${stats.audioDecoder} tracks=$audioTracks message=${scenario.read { it.message }} status=${scenario.read { it.subtitleStatus }} ton=$sound"
                 )
-                assertTrue("${movie.name} spielt nicht (ready=$ready, ${position - start} ms)", ready && position - start >= 3_000 && stats.audioDecoder.isNotEmpty())
+                // Spielt die Tonausgabe des Emulators selbst langsamer als die echte Zeit, folgt die Uhr ihr zu Recht (siehe dna_engine).
+                val plays = position - start >= 3_000 || sound?.clockFollowsSlowOutput(position - start, windowMs) == true
+                assertTrue("${movie.name} spielt nicht (ready=$ready, ${position - start} ms in $windowMs ms; Ton: ${sound ?: "nicht messbar"})", ready && plays && stats.audioDecoder.isNotEmpty())
             }
         } }
 
