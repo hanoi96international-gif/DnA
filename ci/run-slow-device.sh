@@ -57,7 +57,8 @@ else
   adb shell am force-stop de.ayutv
   run frueh 1200 EarlyKeysTest "AyuFrueh"
   adb shell am force-stop de.ayutv
-  run pause 900 PausePositionTest "AyuPause|DnaEngine"
+  # Mehr Runden als sonst: Was dem Hauptthread hier nur manchmal dazwischenkommt, fiel mit acht nur in einem von zwei Läufen auf (31.12.).
+  run pause 900 PausePositionTest "AyuPause|DnaEngine" -e runden 24
   adb shell am force-stop de.ayutv
   for seed in 11 12 13; do
     run "tasten$seed" 900 RandomKeysTest "AyuKeys" -e sekunden 420 -e schwach 1 -e seed "$seed"
