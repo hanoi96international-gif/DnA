@@ -55,9 +55,9 @@ adb logcat -d -v time > ci-keys/logcat_angebot.txt 2>&1 || true
 grep -E "AyuAngebot" ci-keys/logcat_angebot.txt | cut -c1-900
 grep -q "^OK (" ci-keys/angebot.txt || { echo "::error::Gesperrter Sender: Der Player hilft nicht weiter"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/angebot.txt | tail -60; status=1; }
 adb shell am force-stop de.ayutv
-# Ein Video-Server des Anbieters schweigt, oder es gibt den Sender gerade nicht: andere Fassung, von selbst weiter, Grund im Bild und im Kurzbericht (ChannelStartTest).
+# Ein Video-Server des Anbieters schweigt, oder es gibt den Sender gerade nicht: andere Fassung (auch bei einer Aufnahme), von selbst weiter, Grund im Bild und im Kurzbericht (ChannelStartTest).
 adb logcat -c
-timeout 600 adb shell am instrument -w -e class de.ayutv.ChannelStartTest de.ayutv.test/de.ayutv.TvRunner > ci-keys/oeffnen.txt
+timeout 900 adb shell am instrument -w -e class de.ayutv.ChannelStartTest de.ayutv.test/de.ayutv.TvRunner > ci-keys/oeffnen.txt
 adb logcat -d -v time > ci-keys/logcat_oeffnen.txt 2>&1 || true
 grep -E "AyuOeffnen" ci-keys/logcat_oeffnen.txt | cut -c1-400
 grep -q "^OK (" ci-keys/oeffnen.txt || { echo "::error::Sender geht nicht auf, und der Player findet keinen anderen Weg"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/oeffnen.txt | tail -80; status=1; }

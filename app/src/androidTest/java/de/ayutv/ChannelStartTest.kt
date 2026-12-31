@@ -16,6 +16,8 @@ import de.ayutv.data.net.ProxyMode
 import de.ayutv.data.net.ProxyRoute
 import de.ayutv.data.net.ProxyType
 import de.ayutv.data.parse.OpenLog
+import de.ayutv.data.record.Recording
+import de.ayutv.data.security.SealedMedia
 import de.ayutv.data.security.readSealedLines
 import de.ayutv.player.PlayerActivity
 import de.ayutv.player.dna.engine.DnaEngineCore
@@ -124,6 +126,29 @@ class ChannelStartTest {
             Log.i(TAG, "Mit „An“: Bild nach ${SystemClock.elapsedRealtime() - start} ms")
             assertEquals(name, read { it.current?.name })
             assertEquals(null, read { it.message })
+        }
+    }
+
+    /**
+     * Dasselbe bei einer Aufnahme, bei der niemand zusieht: Bis 0.80.5 fragte sie bis zum Ende der Sendung nur die eine Adresse, und die Datei blieb leer.
+     * Einmal schweigt der Video-Server, einmal gibt es den Sender gerade nicht.
+     */
+    @Test
+    fun aRecordingTakesTheOtherVersionToo() {
+        val recordings = app.container.recordings
+        val channel = runBlocking { app.container.content.zapList(null, false, merge = false) }.first { it.name == "Testkanal HD" }
+        for ((title, answer) in listOf("Aufnahme schweigt" to to(SILENT), "Aufnahme fehlt" to "404 Not Found")) {
+            provider = { path -> if (path == "/1.ts") answer else to(VIDEO) }
+            fun mine() = recordings.all.value.filter { it.title == title }
+            val start = System.currentTimeMillis()
+            try {
+                runBlocking { recordings.toggleRecording(channel.key, channel.name, title, channel.url, "Test", start, start + 600_000, null) }
+                assertTrue("$title: nichts aufgenommen, ${mine()}, am Proxy=${asked.toList()}", waitFor(60_000) { mine().singleOrNull()?.let { SealedMedia.length(recordings.file(it)) > 500_000 } == true })
+                Log.i(TAG, "$title: Aufnahme läuft nach ${System.currentTimeMillis() - start} ms über die andere Fassung")
+                assertEquals(Recording.State.RUNNING, mine().single().state)
+            } finally {
+                runBlocking { mine().forEach { recordings.delete(it) } }
+            }
         }
     }
 
