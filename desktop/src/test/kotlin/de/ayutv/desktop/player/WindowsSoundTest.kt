@@ -1,9 +1,13 @@
 package de.ayutv.desktop.player
 
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.awt.ComposeWindow
 import com.sun.jna.Pointer
 import com.sun.jna.ptr.IntByReference
 import com.sun.jna.ptr.LongByReference
 import com.sun.jna.ptr.PointerByReference
+import de.ayutv.desktop.ui.VideoView
 import de.ayutv.player.dna.engine.Track
 import okhttp3.OkHttpClient
 import org.junit.After
@@ -12,9 +16,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
+import java.awt.Point
+import java.awt.Robot
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ConcurrentHashMap
+import javax.swing.SwingUtilities
 import kotlin.concurrent.thread
 import kotlin.math.abs
 
@@ -196,25 +203,27 @@ class WindowsSoundTest {
         override fun onPcm(data: ByteArray, frames: Int, rate: Int, timeUs: Long) = Unit
     }
 
+    /** 12 s: Bei jedem Klick (0,24 s + n/2) wechselt das Bild zwischen Schwarz und Weiß. */
+    private fun clickFilm(): File = File.createTempFile("dna-", ".mkv").apply {
+        deleteOnExit()
+        this@WindowsSoundTest.javaClass.getResourceAsStream("/ton/klick.mkv")!!.use { from -> outputStream().use { from.copyTo(it) } }
+    }
+
     private fun film(name: String, open: ((Int) -> SoundLine?)?): Pair<Double, Double> {
         recorder; reference
         waitFor(10_000, "Vergleichston fehlt") { recorder.left.size > 2 }
-        val file = File.createTempFile("dna-", ".mkv").apply { deleteOnExit() }
-        javaClass.getResourceAsStream("/ton/klick.mkv")!!.use { from -> file.outputStream().use { from.copyTo(it) } }
         val before = recorder.right.size
         val out = Pictures()
         val engine = DesktopEngine(OkHttpClient(), out, audioOutput = open)
         try {
-            engine.open(file.path, null, live = false, startUs = 0)
+            engine.open(clickFilm().path, null, live = false, startUs = 0)
             waitFor(30_000, "$name: Ende fehlt ${out.error} ${out.infos}") { out.ended }
             assertNull(out.error)
             Thread.sleep(300)
             val heard = recorder.right.drop(before)
             assertTrue("$name: ${heard.size} von 24 Klicks", heard.size == 24)
-            // Klick n liegt bei 0,25 s + n/2, das Bild davor 10 ms vorher.
             val off = (2 until 23).map { n ->
-                val picture = checkNotNull(out.shown[(240 + n * 500) * 1_000L]) { "$name: Bild zu Klick $n fehlt" } + 10_000_000L
-                (picture - heard(heard[n])) / 1e6
+                (checkNotNull(out.shown[(240 + n * 500) * 1_000L]) { "$name: Bild zu Klick $n fehlt" } - heard(heard[n])) / 1e6
             }
             return report(name, off)
         } finally {
@@ -228,6 +237,58 @@ class WindowsSoundTest {
         runCatching { film("Film über Java Sound") { JavaSoundLine.open(it) } }.onFailure { println("Film über Java Sound: $it") }
         val (_, worst) = film("Film über WASAPI", null)
         assertTrue("Bild $worst ms neben dem Ton", abs(worst) < 10)
+    }
+
+    /** Dasselbe im Fenster der App: Abgelesen wird der Bildschirm. */
+    @Test
+    fun theScreenChangesWhenTheSoundIsHeard() {
+        recorder; reference
+        waitFor(10_000, "Vergleichston fehlt") { recorder.left.size > 2 }
+        val before = recorder.right.size
+        val player = VideoPlayer()
+        lateinit var window: ComposeWindow
+        SwingUtilities.invokeAndWait {
+            window = ComposeWindow().apply {
+                setBounds(80, 60, 640, 420)
+                isAlwaysOnTop = true
+                setContent { VideoView(player, Modifier.fillMaxSize()) }
+                isVisible = true
+            }
+        }
+        closing += { SwingUtilities.invokeAndWait { window.dispose() }; player.release() }
+        Thread.sleep(1_000)
+        println("Fenster: ${window.renderApi}, ${DisplayRate.current()} Hz, schneller Bildweg ${player.gpuVideo}")
+        // Wechsel des Punktes in der Mitte: frühestens (letztes Mal noch alt) und spätestens (neu gesehen).
+        val changes = CopyOnWriteArrayList<Pair<Long, Long>>()
+        var on = true
+        var looks = 0
+        val at = Point(window.x + window.width / 2, window.y + window.height / 2)
+        val watcher = thread(name = "bildschirm") {
+            val robot = Robot()
+            var last = System.nanoTime()
+            var bright = robot.getPixelColor(at.x, at.y).green > 128
+            while (on) {
+                val start = System.nanoTime()
+                val now = robot.getPixelColor(at.x, at.y).green > 128
+                looks++
+                if (now != bright) changes += last to System.nanoTime()
+                bright = now
+                last = start
+            }
+        }
+        closing += { on = false; watcher.join() }
+        val started = System.nanoTime()
+        SwingUtilities.invokeAndWait { player.play(clickFilm().path, null, 0) }
+        waitFor(30_000, "Klicks: ${recorder.right.size - before}, Fehler ${player.error}") { recorder.right.size >= before + 23 }
+        Thread.sleep(300)
+        println("Bildschirm: ${looks * 1_000_000_000L / (System.nanoTime() - started)} Blicke je Sekunde, ${changes.size} Wechsel")
+        val off = recorder.right.drop(before).subList(2, 23).map { click ->
+            val heard = heard(click)
+            val (from, to) = changes.minBy { abs((it.first + it.second) / 2 - heard) }
+            ((from + to) / 2 - heard) / 1e6
+        }
+        val (_, worst) = report("Bildschirm", off)
+        assertTrue("Bildschirm $worst ms neben dem Ton", abs(worst) < 10)
     }
 
     private companion object {
