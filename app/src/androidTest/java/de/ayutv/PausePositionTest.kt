@@ -32,6 +32,9 @@ import kotlin.concurrent.thread
  *
  * Gelesen wird direkt im Hauptthread. ActivityScenario.onActivity wartet vorher, bis er gar nichts mehr zu tun hat: Am 31.12. kamen so nach dem
  * Weiterspielen in 1,5 s nur zwei Werte an, und ob die App hing oder nur zeichnete, war nicht zu sehen. [MainProbe] hält beides auseinander.
+ *
+ * Der Sender läuft weiter wie ein echter (dauer.ts). Bis zum 31.12. war es eine Datei von 90 s, die immer wieder von vorn kam: In Runde 24 war sie
+ * zu Ende, der Player übersprang die Wiederholung, wie er soll, und der Test hielt den Neustart danach für einen Sprung um 89 s zurück.
  */
 @RunWith(AndroidJUnit4::class)
 class PausePositionTest {
@@ -45,7 +48,7 @@ class PausePositionTest {
         app.container.settings.update {
             it.copy(internetGuide = false, ownGuideOnly = false, countryChoiceDone = true, liveTimeshift = true, timeshiftOnPause = false)
         }
-        playlist = app.container.playlists.add(PlaylistEntity(name = "Pause", type = PlaylistType.M3U, url = "http://10.0.2.2:8000/playlist.m3u", epgUrl = null))
+        playlist = app.container.playlists.add(PlaylistEntity(name = "Pause", type = PlaylistType.M3U, url = "http://10.0.2.2:8000/dauer.m3u", epgUrl = null))
         app.container.playlists.sync(playlist)
     }
 
@@ -128,7 +131,7 @@ class PausePositionTest {
 
     @Test
     fun theLivePictureStaysWhereItWasPaused() {
-        val channel = runBlocking { app.container.content.zapList(null, false, merge = false) }.first { it.name == "HD Test 50fps" }
+        val channel = runBlocking { app.container.content.zapList(null, false, merge = false) }.first { it.playlistId == playlist }
         ActivityScenario.launch<PlayerActivity>(PlayerActivity.liveIntent(app, channel.key, null)).use { scenario ->
             val found = AtomicReference<PlayerActivity>()
             scenario.onActivity { found.set(it) }

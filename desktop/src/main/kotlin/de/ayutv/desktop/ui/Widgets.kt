@@ -169,13 +169,22 @@ fun Label(text: String, style: TextStyle = Type.body, modifier: Modifier = Modif
  */
 object Pointing {
     var mouse by androidx.compose.runtime.mutableStateOf(false)
-        internal set
+        private set
+    /** Letzte Taste, letzter Klick, letztes Mausrad (Uhrzeit in ms): Solange jemand etwas tut, belegt nichts nebenbei die Verbindung zum Anbieter. */
+    @Volatile var usedAt = System.currentTimeMillis()
+        private set
+
+    internal fun used(mouse: Boolean = this.mouse) {
+        this.mouse = mouse
+        usedAt = System.currentTimeMillis()
+    }
 }
 
 /** Ganz außen: merkt sich, ob zuletzt geklickt oder eine Taste gedrückt wurde ([Pointing]). */
 fun Modifier.noticesPointing(): Modifier = this
-    .onPointerEvent(PointerEventType.Press, androidx.compose.ui.input.pointer.PointerEventPass.Initial) { Pointing.mouse = true }
-    .onPreviewKeyEvent { Pointing.mouse = false; false }
+    .onPointerEvent(PointerEventType.Press, androidx.compose.ui.input.pointer.PointerEventPass.Initial) { Pointing.used(mouse = true) }
+    .onPointerEvent(PointerEventType.Scroll, androidx.compose.ui.input.pointer.PointerEventPass.Initial) { Pointing.used() }
+    .onPreviewKeyEvent { Pointing.used(mouse = false); false }
 
 /**
  * Bedienung eines wählbaren Elements mit Maus (Klick, Rechtsklick = [onMenu]), Tastatur und Fire-TV-Fernbedienung

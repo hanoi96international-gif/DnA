@@ -25,5 +25,5 @@ class EncryptionSource(private val container: AppContainer) : EncryptionSearch.S
     override fun busy() = container.watching || UserFirst.quietMs() < 1_000 || de.ayutv.ui.UiPerformance.previewPlaying || container.recordings.running ||
         ChannelCheck.running || de.ayutv.player.PlayerActivity.activeTv != null || AppProxy.gateClosed
 
-    override suspend fun awaitQuiet() = UserFirst.awaitQuiet(15_000, atMostMs = 10 * 60_000L)
+    override fun quietMs() = UserFirst.quietMs()
 }

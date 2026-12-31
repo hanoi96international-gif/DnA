@@ -141,8 +141,9 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     val channelCheck = de.ayutv.desktop.player.ChannelCheck(store) { sync.userAgent }
     /** Zuletzt etwas abgespielt (der Sender-Check wartet danach 5 Minuten). */
     @Volatile private var lastPlaybackAt = System.currentTimeMillis()
-    val encryptionSource = de.ayutv.desktop.data.EncryptionSource(store, { sync.userAgent }, { lastPlaybackAt }) {
-        playing != null || multiview != null || castTarget != null || channelCheck.running || VpnSwitch.blocking.value ||
+    val encryptionSource = de.ayutv.desktop.data.EncryptionSource(store, { sync.userAgent }, { maxOf(lastPlaybackAt, Pointing.usedAt) }) {
+        // Eine Taste genügt: Wer blättert, startet vielleicht gleich einen Sender, und dann muss die Verbindung frei sein.
+        playing != null || multiview != null || castTarget != null || channelCheck.running || VpnSwitch.blocking.value || System.currentTimeMillis() - Pointing.usedAt < 1_000 ||
             store.user.value.recordings.any { it.state == de.ayutv.desktop.data.Recording.RUNNING }
     }
     /** Sucht für Videos, die lesbar ankommen, von selbst einen ganz verschlüsselten Weg. */

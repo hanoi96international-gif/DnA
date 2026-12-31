@@ -68,6 +68,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self.serve_flaky()
         if url.path == "/stall.ts":
             return self.serve_flaky(stall=True)
+        if url.path == "/dauer.ts":
+            return self.serve_flaky(steady=True)
         if url.path == "/xmltv.php":
             self.path = "/epg.xml"
             return self.serve_file()
@@ -83,11 +85,13 @@ class Handler(SimpleHTTPRequestHandler):
             self.path = "/" + target
         return self.serve_file()
 
-    def serve_flaky(self, stall=False):
+    def serve_flaky(self, stall=False, steady=False):
         """Wie ein wackeliger IPTV-Server: liefert flaky.ts in Echtzeit (nach kurzem Startschub) und
         trennt die Verbindung nach 15 Sekunden. Der Player muss neu verbinden, ohne hängen zu bleiben.
         Mit stall: Statt zu trennen, schickt der Server 12 s lang nichts mehr (die Verbindung bleibt offen),
-        wie ein hängender Anbieter. Der Player muss das selbst merken und neu verbinden."""
+        wie ein hängender Anbieter. Der Player muss das selbst merken und neu verbinden.
+        Mit steady: Er trennt nie, ein Sender, der einfach weiterläuft. hd50.ts ist dafür keiner: Nach 90 s kommt dort dasselbe noch einmal,
+        und der Player überspringt es zu Recht als Wiederholung."""
         global FLAKY_EPOCH
         if FLAKY_EPOCH is None:
             # Er läuft beim ersten Abruf schon so lange, wie der Vorlauf reicht. Sonst bekam die erste Verbindung 2 s aus der Zukunft, und nach
@@ -116,7 +120,7 @@ class Handler(SimpleHTTPRequestHandler):
         with open(path, "rb") as f:
             f.seek(start)
             try:
-                while time.time() - began < 15:
+                while steady or time.time() - began < 15:
                     chunk = f.read(32 * 1024)
                     if not chunk:
                         f.seek(0)

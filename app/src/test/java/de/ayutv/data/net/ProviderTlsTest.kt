@@ -1073,10 +1073,10 @@ class ProviderTlsTest {
             }
             override suspend fun samples(id: Long) = EncryptionSearch.Samples(listOf(2, 30).map { video(panel.plain, number = it) }, "Test")
             override fun busy() = false
-            override suspend fun awaitQuiet() { steps += "ruhig" }
+            override fun quietMs(): Long = 1_000L.also { steps += "ruhig" }
         }
         val log = Collections.synchronizedList(ArrayList<String>())
-        val search = EncryptionSearch(source) { log += it }
+        val search = EncryptionSearch(source, quietMs = 200, pauseMs = 200, checkMs = 20) { log += it }
         // Der Zuschauer wartet auf Sender 4.
         ProviderTls.onlyEncrypted = true
         ProviderTls.throughout = true
@@ -1088,7 +1088,7 @@ class ProviderTlsTest {
         assertEquals("lesbar: ${panel.end.seen}", before, panel.readable)
         assertFalse("schon gefunden", search.now(channel) { false })
         // Und nebenbei, nach einem Neustart ohne das Gefundene.
-        val kept = memory.filterKeys { "verteiler" !in it } + ("anbieter.example:${panel.plain.port} video" to "ok video offen verteiler.example:${panel.end.port}")
+        val kept = memory.filterKeys { "verteiler" !in it && !it.endsWith(" stand") && !it.endsWith(" gesamt") } + ("anbieter.example:${panel.plain.port} video" to "ok video offen verteiler.example:${panel.end.port}")
         ProviderTls.forget()
         memory.putAll(kept)
         start()
@@ -1101,6 +1101,47 @@ class ProviderTlsTest {
         assertEquals("GGG", get(video(panel.plain, number = 5)).second)
         assertEquals("lesbar: ${panel.end.seen}", before, panel.readable)
         assertFalse("$log", log.any { ".example" in it })
+    }
+
+    /**
+     * Die Suche belegt den Zugang, und viele erlauben nur eine Verbindung. Sie beginnt deshalb erst, wenn lange niemand etwas tat, hört bei der ersten
+     * Taste auf und fängt dann nicht gleich wieder an. Bis 0.80.5: nach 15 s im Menü, nach jeder Unterbrechung 30 s später von vorn.
+     */
+    @Test
+    fun theSearchKeepsOutOfTheWay() = kotlinx.coroutines.runBlocking {
+        val panel = Panel { null }
+        fun asked() = panel.secure.seen.count { "/live/" in it }
+        var usedAt = System.nanoTime()
+        var busy = false
+        val source = object : EncryptionSearch.Source {
+            override suspend fun providers() = listOf(EncryptionSearch.Provider(1, list(panel.plain), emptyList()))
+            override suspend fun samples(id: Long) = EncryptionSearch.Samples((1..8).map { video(panel.plain, number = it) }, "Test")
+            override fun busy() = busy
+            override fun quietMs() = (System.nanoTime() - usedAt) / 1_000_000
+        }
+        assertTrue(ProviderTls.worthSearching(list(panel.plain)))
+        // Jede Frage braucht so lange, dass die Suche bei der Taste sicher noch läuft.
+        ProviderTls.pauseMs = 60_000
+        val before = asked()
+        val job = launch(kotlinx.coroutines.Dispatchers.IO) { EncryptionSearch(source, quietMs = 600, pauseMs = 1_500, checkMs = 20) { }.run() }
+        suspend fun until(what: String, check: () -> Boolean) = kotlinx.coroutines.withTimeoutOrNull(10_000) { while (!check()) kotlinx.coroutines.delay(10) } ?: error(what)
+        // Jemand blättert: alle 200 ms eine Taste.
+        repeat(6) { kotlinx.coroutines.delay(200); usedAt = System.nanoTime() }
+        assertEquals("beim Blättern", before, asked())
+        until("Die Suche beginnt nicht") { asked() > before }
+        assertTrue("erst nach der Ruhe", source.quietMs() >= 600)
+        // Eine Taste: Schluss, und eine ganze Weile Ruhe.
+        busy = true
+        usedAt = System.nanoTime()
+        kotlinx.coroutines.delay(700)
+        busy = false
+        val stopped = asked()
+        kotlinx.coroutines.delay(1_000)
+        assertEquals("gleich wieder von vorn", stopped, asked())
+        until("Sie kommt nie wieder") { asked() > stopped }
+        job.cancel()
+        // Und so lange ist es auf Fire TV, Handy und Windows.
+        assertTrue(EncryptionSearch.QUIET_MS >= 5 * 60_000 && EncryptionSearch.PAUSE_MS >= 30 * 60_000)
     }
 
     /** In der Stream-Info steht, wie das Bild selbst ankam. Bei HLS zählen die Stücke, auch wenn sie erst in einer Unterliste stehen. */

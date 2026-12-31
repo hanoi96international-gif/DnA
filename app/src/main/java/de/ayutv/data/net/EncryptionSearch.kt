@@ -8,8 +8,15 @@ import kotlinx.coroutines.withContext
 /**
  * Kommt ein Video lesbar an, sucht die App von selbst nach einem ganz verschlüsselten Weg ([ProviderTls.searchQuietly]), sobald niemand die
  * Verbindung zum Anbieter braucht. Bis 0.80.0 fand sie ihn nur, wenn der Nutzer in den Einstellungen nachsah.
+ *
+ * Sie fragt mit dem Zugang des Nutzers nach Sendern, und mancher Anbieter erlaubt nur eine Verbindung. Bis 0.80.5 begann sie schon nach 15 s ohne
+ * Taste (Windows: 30 s nach dem letzten Bild) und nach jeder Unterbrechung 30 s später von vorn: Wer im Menü einen Sender aussuchte, bekam ihn dann
+ * nicht oder nur schwarz, weil sein Zugang belegt war. Jetzt gilt überall dasselbe: [quietMs] Ruhe vorher und [pauseMs] Abstand danach.
  */
-class EncryptionSearch(private val source: Source, private val log: (String) -> Unit) {
+class EncryptionSearch(
+    private val source: Source, private val quietMs: Long = QUIET_MS, private val pauseMs: Long = PAUSE_MS, private val checkMs: Long = CHECK_MS,
+    private val log: (String) -> Unit,
+) {
     /** Eine Playlist; [streams]: je Server ihrer Sender und Filme eine Adresse. */
     class Provider(val id: Long, val url: String, val streams: List<String>)
     /** Adressen von Sendern und Filmen, die laufen sollten, die wichtigsten zuerst, und die Kennung des Players. */
@@ -22,10 +29,10 @@ class EncryptionSearch(private val source: Source, private val log: (String) -> 
          * Sender, die der Nutzer schaut, und ein paar quer durch die Playlist: Oft verteilt der Anbieter sie auf mehrere Server.
          */
         suspend fun samples(id: Long): Samples
-        /** Läuft gerade etwas, oder tut jemand etwas? Mancher Anbieter erlaubt nur eine Verbindung. */
+        /** Läuft gerade etwas, oder tut jemand etwas? Dann beginnt keine Suche, und eine laufende hört sofort auf. */
         fun busy(): Boolean
-        /** Wartet, bis eine Weile niemand etwas getan hat. */
-        suspend fun awaitQuiet()
+        /** So lange (ms) hat schon niemand etwas getan. */
+        fun quietMs(): Long
     }
 
     suspend fun samples(id: Long): Samples = withContext(Dispatchers.IO) { source.samples(id) }
@@ -53,15 +60,18 @@ class EncryptionSearch(private val source: Source, private val log: (String) -> 
             awaitQuiet()
             if (search(provider, null, source::busy)) return
             // Etwas kam dazwischen, die Frage ist noch offen: später weiter, sobald wieder niemand schaut.
-            delay(PAUSE_MS)
+            delay(pauseMs)
         }
     }
 
+    /** Wartet, bis [quietMs] lang nichts lief und niemand etwas tat. Ein Sender kann auch ohne Taste enden, deshalb zählt beides. */
     private suspend fun awaitQuiet() {
-        do {
-            while (source.busy()) delay(CHECK_MS)
-            source.awaitQuiet()
-        } while (source.busy())
+        var idleSince = System.nanoTime()
+        while (true) {
+            if (source.busy()) idleSince = System.nanoTime()
+            else if (minOf(source.quietMs(), (System.nanoTime() - idleSince) / 1_000_000) >= quietMs) return
+            delay(checkMs)
+        }
     }
 
     /**
@@ -84,9 +94,10 @@ class EncryptionSearch(private val source: Source, private val log: (String) -> 
         return finished
     }
 
-    private companion object {
-        const val NONE = Long.MIN_VALUE
-        const val CHECK_MS = 5_000L
-        const val PAUSE_MS = 30_000L
+    internal companion object {
+        private const val NONE = Long.MIN_VALUE
+        private const val CHECK_MS = 5_000L
+        const val QUIET_MS = 5 * 60_000L
+        const val PAUSE_MS = 30 * 60_000L
     }
 }

@@ -277,6 +277,7 @@ object SenderCheck {
         DnaLog.i(TAG, "Anbieter: Ersatzfilm statt des Senders ($times. Mal)")
         if (times < 2) return wait
         val was = awaitFree(source, http, userAgent, pause, alive)
+        if (was != true) ProviderTls.notTheChannel(source)
         return if (was == true || !alive()) 0 else wait
     }
 

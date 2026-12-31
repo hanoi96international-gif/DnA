@@ -2,13 +2,12 @@ package de.ayutv.desktop.data
 
 import de.ayutv.data.net.AppProxy
 import de.ayutv.data.net.EncryptionSearch
-import kotlinx.coroutines.delay
 
 /**
- * Was die Suche nach verschlüsselten Videos unter Windows braucht. [inUse]: Läuft etwas, das die Verbindung zum Anbieter braucht? [stoppedAt]: Wann
- * lief zuletzt etwas?
+ * Was die Suche nach verschlüsselten Videos unter Windows braucht. [inUse]: Läuft etwas, das die Verbindung zum Anbieter braucht? [usedAt]: Wann
+ * lief zuletzt etwas, oder wann drückte zuletzt jemand eine Taste oder die Maus?
  */
-class EncryptionSource(private val store: Store, private val agent: () -> String, private val stoppedAt: () -> Long, private val inUse: () -> Boolean) : EncryptionSearch.Source {
+class EncryptionSource(private val store: Store, private val agent: () -> String, private val usedAt: () -> Long, private val inUse: () -> Boolean) : EncryptionSearch.Source {
     override suspend fun providers() = store.playlists.value.filter { it.enabled }.map { EncryptionSearch.Provider(it.id, it.url, streams(it.id)) }
 
     /** Je Server der Sender und Filme eine Adresse. */
@@ -30,11 +29,5 @@ class EncryptionSource(private val store: Store, private val agent: () -> String
 
     override fun busy() = inUse() || AppProxy.gateClosed
 
-    override suspend fun awaitQuiet() {
-        while (System.currentTimeMillis() - stoppedAt() < QUIET_MS) delay(1_000)
-    }
-
-    private companion object {
-        const val QUIET_MS = 30_000L
-    }
+    override fun quietMs() = System.currentTimeMillis() - usedAt()
 }

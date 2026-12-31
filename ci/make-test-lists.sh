@@ -55,6 +55,13 @@ http://10.0.2.2:8000/movie/test/test/3003.avi
 http://10.0.2.2:8000/movie/test/test/3004.avi
 M3U
 
+# Ein Sender, der minutenlang weiterläuft (PausePositionTest). In einer eigenen Liste: Der Rundgang zählt die Sender der ersten.
+cat > dauer.m3u <<'M3U'
+#EXTM3U
+#EXTINF:-1 group-title="Test HD",Läuft und läuft
+http://10.0.2.2:8000/dauer.ts
+M3U
+
 python3 - <<'PY'
 import datetime as dt
 now = dt.datetime.now(dt.timezone.utc).replace(minute=0, second=0, microsecond=0) - dt.timedelta(hours=2)
