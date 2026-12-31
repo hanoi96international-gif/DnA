@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -156,7 +157,9 @@ class BigListTest {
         val work = MainThreadWork().start()
         val took = press(KeyEvent.KEYCODE_DPAD_CENTER, done)
         say("$what: $took ms")
-        work.stop().forEach { say("  $it") }
+        val lines = work.stop()
+        lines.forEach { say("  $it") }
+        assertTrue("$what: QR-Code im Hauptfaden gerechnet", lines.none { "qrPicture" in it })
         return took
     }
 
