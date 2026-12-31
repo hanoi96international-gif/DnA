@@ -5,8 +5,20 @@ part=${1:-keys}
 adb wait-for-device
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-# Der Test-Build ist nicht vorübersetzt; auf dem Stick läuft die Release-Fassung.
-adb shell cmd package compile -m speed -f de.ayutv
+# Der Test-Build ist nicht vorübersetzt; auf dem Stick übersetzt Android die App nach dem Update erst in der Nacht vor. Zwei der vier Geräte
+# für den Filmton bleiben deshalb so, wie sie gleich nach einem Update sind. Der Dienst fehlt kurz nach dem Start manchmal noch
+# („Can't find service: package“, 31.12.): Dann lief das Gerät unbemerkt ohne Vorübersetzen.
+case "$part" in
+  filmton3 | filmton4) echo "nicht vorübersetzt" ;;
+  *)
+    for try in 1 2 3 4 5 6 7 8 9 10; do
+      adb shell cmd package compile -m speed -f de.ayutv 2>&1 | tee /tmp/compile.txt
+      grep -q Success /tmp/compile.txt && break
+      [ "$try" = 10 ] && { echo "::error::Vorübersetzen klappt nicht"; exit 1; }
+      sleep 3
+    done
+    ;;
+esac
 adb logcat -G 32M
 ci/slow-device.sh "${LANGSAM:-2300}" || exit 1
 status=0
@@ -55,7 +67,13 @@ if [ "$part" = tour ]; then
 elif [[ "$part" = vorrat* ]]; then
   run vorrat 1500 LiveSupplyTest "AyuVorrat|Vorrat leer|Nachschub in|Neuer Stream|Bild: im Mittel|Bild fiel gleich|Ton kurz angehalten|abgerissen|wieder Daten nach|wiederholte|Neu verbunden|Verbindung lieferte"
 elif [[ "$part" = filmton* ]]; then
-  run filmton 1500 FilmSoundTest "AyuFilmton|Neuer Stream|Bild: im Mittel|Ton: |Ton-Uhr|hinter der Uhr"
+  sound="AyuFilmton|Neuer Stream|Bild: im Mittel|Ton: |Ton-Uhr|hinter der Uhr"
+  run filmton 1500 FilmSoundTest "$sound"
+  # Am engsten ist es beim ersten Film nach dem Start der App: noch dreimal, jedes Mal in einem frischen Prozess.
+  for cold in 1 2 3; do
+    adb shell am force-stop de.ayutv
+    run "filmton_kalt$cold" 600 FilmSoundTest "$sound" -e runden 1
+  done
 else
   run warten 1200 ImportWaitTest "AyuWarten|unable to grant|EPG-Quelle"
   adb shell am force-stop de.ayutv

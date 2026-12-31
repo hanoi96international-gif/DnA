@@ -74,42 +74,51 @@ class FilmSoundTest {
             val found = AtomicReference<PlayerActivity>()
             scenario.onActivity { found.set(it) }
             fun player() = found.get().player as? DnaEnginePlayer
-            assertTrue("$title läuft nicht an", waitFor(40_000) {
-                onMain { player()?.let { it.isPlaying && it.playbackState == Player.STATE_READY && it.renderedFrames > 0 } == true }
-            })
-            if (paced) assertTrue("$title: Tempo nicht angepasst", waitFor(8_000) { onMain { player()?.displayPace ?: 0f } > 1.04f })
-            Thread.sleep(2_000)
-            fun window(what: String, ms: Long): Part {
-                val places = ThreadPlaces { it.name == "dna-audio" }
-                val before = onMain { player()?.audioStats() }
-                val loads = ThreadLoads.now()
-                val from = SystemClock.elapsedRealtime()
-                while (SystemClock.elapsedRealtime() - from < ms) {
-                    places.look()
-                    Thread.sleep(50)
-                }
-                val now: AudioStats? = onMain { player()?.audioStats() }
-                val took = SystemClock.elapsedRealtime() - from
-                val after = ThreadLoads.now()
-                val sound = before?.let { now?.since(it, took) }
-                Log.i(TAG, "Runde $round $title, $what: ${sound ?: "nicht messbar"}")
-                after.since(loads, took).forEach { Log.i(TAG, "  $it") }
-                places.lines(8).forEach { Log.i(TAG, "  $it") }
-                return Part("$title $what", sound)
+            val watch = SoundWatch(TAG, "Runde $round $title") { player()?.audioStats() }
+            try {
+                return measure(title, paced, round, ::player)
+            } finally {
+                watch.end()
             }
-            if (!paced) return listOf(window("Tempo 100 %", 10_000))
-            val fast = window("Tempo 104 %", 10_000)
-            FilmPace.testDisplayHz = 60f
-            assertTrue("$title: Tempo nicht zurückgenommen", waitFor(8_000) { onMain { player()?.displayPace } == 1f })
-            Thread.sleep(2_000)
-            return listOf(fast, window("Tempo 100 %", 8_000))
         }
+    }
+
+    private fun measure(title: String, paced: Boolean, round: Int, player: () -> DnaEnginePlayer?): List<Part> {
+        assertTrue("$title läuft nicht an", waitFor(40_000) {
+            onMain { player()?.let { it.isPlaying && it.playbackState == Player.STATE_READY && it.renderedFrames > 0 } == true }
+        })
+        if (paced) assertTrue("$title: Tempo nicht angepasst", waitFor(8_000) { onMain { player()?.displayPace ?: 0f } > 1.04f })
+        Thread.sleep(2_000)
+        fun window(what: String, ms: Long): Part {
+            val places = ThreadPlaces { it.name == "dna-audio" }
+            val before = onMain { player()?.audioStats() }
+            val loads = ThreadLoads.now()
+            val from = SystemClock.elapsedRealtime()
+            while (SystemClock.elapsedRealtime() - from < ms) {
+                places.look()
+                Thread.sleep(50)
+            }
+            val now: AudioStats? = onMain { player()?.audioStats() }
+            val took = SystemClock.elapsedRealtime() - from
+            val after = ThreadLoads.now()
+            val sound = before?.let { now?.since(it, took) }
+            Log.i(TAG, "Runde $round $title, $what: ${sound ?: "nicht messbar"}")
+            after.since(loads, took).forEach { Log.i(TAG, "  $it") }
+            places.lines(8).forEach { Log.i(TAG, "  $it") }
+            return Part("$title $what", sound)
+        }
+        if (!paced) return listOf(window("Tempo 100 %", 10_000))
+        val fast = window("Tempo 104 %", 10_000)
+        FilmPace.testDisplayHz = 60f
+        assertTrue("$title: Tempo nicht zurückgenommen", waitFor(8_000) { onMain { player()?.displayPace } == 1f })
+        Thread.sleep(2_000)
+        return listOf(fast, window("Tempo 100 %", 8_000))
     }
 
     @Test
     fun theSoundOutputNeverRunsDry() {
         val parts = ArrayList<Part>()
-        for (round in 1..ROUNDS) for ((title, paced) in listOf("Tontest TrueHD" to true, "Tontest DTS 5.1" to false)) parts += play(title, paced, round)
+        for (round in 1..rounds) for ((title, paced) in listOf("Tontest TrueHD" to true, "Tontest DTS 5.1" to false)) parts += play(title, paced, round)
         Log.i(TAG, "fertig: ${parts.joinToString { "${it.name} leer ${it.sound?.underruns}× (${it.sound?.played?.let { p -> (p * 100).toInt() }} %)" }}")
         val dry = parts.filter { it.sound == null || (it.sound.underruns ?: 0) > 0 }
         assertTrue("Die Tonausgabe lief leer: " + dry.joinToString("\n") { "${it.name}: ${it.sound}" }, dry.isEmpty())
@@ -117,6 +126,7 @@ class FilmSoundTest {
 
     private companion object {
         const val TAG = "AyuFilmton"
-        const val ROUNDS = 3
+        /** „-e runden 1“ aus einem frischen Prozess: ein Kaltstart. */
+        val rounds = InstrumentationRegistry.getArguments().getString("runden")?.toInt() ?: 3
     }
 }
