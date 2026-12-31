@@ -929,7 +929,12 @@ class PlaylistRepository(
         val missingChannels: List<MissingChannel>,
     ) {
         val missingInGroups: List<Pair<String, String>> get() = missingChannels.map { it.group to it.name }
-        val missing: List<String> get() = missingChannels.map { it.name }.distinct()
+
+        /**
+         * Einmal beim Lesen gebildet (abseits des Hauptfadens), nicht bei jedem Zugriff: Die Seite „Playlists“ fragt bei jedem Neuzeichnen
+         * dreimal danach, und das können 17.000 Namen je Playlist sein. Bis 0.80.5 stand die Seite deshalb bei jedem Tastendruck.
+         */
+        val missing: List<String> = missingChannels.mapTo(LinkedHashSet()) { it.name }.toList()
     }
 
     data class MissingChannel(val rowId: Long?, val group: String, val name: String)

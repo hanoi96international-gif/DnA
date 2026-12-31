@@ -174,6 +174,7 @@ class BigListTest {
             openGroups("während die Playlist lädt")
             until(KeyEvent.KEYCODE_DPAD_DOWN, "DE| SPORT", 6)
             val total = content.groupToggles(playlist, GroupKind.LIVE).first().size
+            val ticking = MainThreadWork().start()
             val ticks = (1..6).map { count ->
                 val took = press(KeyEvent.KEYCODE_DPAD_CENTER) { onScreen("Live TV (${total - count}/$total)") }
                 val row = inst.focusedText()
@@ -181,6 +182,7 @@ class BigListTest {
                 took
             }
             say("Gruppen auf der Seite ausblenden, vom Tastendruck bis zum Häkchen: $ticks ms")
+            ticking.stop().forEach { say("  $it") }
             within(1_500, "Gruppen mit der Fernbedienung ausblenden", ticks.max())
             press(KeyEvent.KEYCODE_BACK) { "Einstellungen" in inst.focusedText() }
             // Die Einstellungen stehen noch auf der Seite „Playlists“.
@@ -191,8 +193,7 @@ class BigListTest {
             press(KeyEvent.KEYCODE_DPAD_LEFT) { "Löschen" in inst.focusedText() }
             press(KeyEvent.KEYCODE_DPAD_CENTER) { "Wirklich" in inst.focusedText() }
             say("Playlist lädt noch: ${loading.isActive}")
-            val gone = press(KeyEvent.KEYCODE_DPAD_CENTER) { !onScreen(LIST) && onScreen(OTHER) }
-            say("Playlist löschen, bis sie weg ist: $gone ms")
+            val gone = opened("Playlist löschen, bis sie weg ist") { !onScreen(LIST) && onScreen(OTHER) }
             within(3_000, "Playlist löschen", gone)
             val rest = time { while (db.channels().countFor(playlist) + db.vod().countFor(playlist) + db.programmes().countFor(playlist) > 0) delay(100) }
             say("Danach aufgeräumt nach $rest ms")

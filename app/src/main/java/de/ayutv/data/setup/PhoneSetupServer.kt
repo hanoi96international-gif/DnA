@@ -140,9 +140,12 @@ class PhoneSetupServer(private val container: AppContainer) {
         secret = { name -> if (name == LocalLink.PIN) pin.toByteArray() else null },
         failed = { if (failures.incrementAndGet() > MAX_FAILURES) rotatePin() },
     )
-    private val endpoint = LinkEndpoint(link, LinkPage.html("DnA-TV einrichten", STYLE, "<p>Verbinden …</p>", SCRIPT), SCRIPT) { request ->
-        failures.set(0)
-        dispatch(request)
+    /** Erst wenn ein Handy anfragt: Die Einstellungen legen den Server bei jedem Öffnen an, auf dem Hauptfaden. */
+    private val endpoint by lazy {
+        LinkEndpoint(link, LinkPage.html("DnA-TV einrichten", STYLE, "<p>Verbinden …</p>", SCRIPT), SCRIPT) { request ->
+            failures.set(0)
+            dispatch(request)
+        }
     }
 
     private fun proxyType(value: String?) = de.ayutv.data.net.ProxyType.entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: de.ayutv.data.net.ProxyType.HTTP

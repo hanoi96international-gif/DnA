@@ -13,7 +13,11 @@ import de.ayutv.ui.components.touchForTest
  */
 class TvRunner : AndroidJUnitRunner() {
     override fun onCreate(arguments: Bundle) {
-        if (arguments.getString("handy") != "1") touchForTest = false
+        if (arguments.getString("handy") != "1") try {
+            touchForTest = false
+        } catch (_: NoSuchMethodError) {
+            // Beim Prüfen des Updates legt dieselbe Test-App erst Daten in der Vorversion an, und die kennt den Schalter nicht.
+        }
         super.onCreate(arguments)
     }
 }
