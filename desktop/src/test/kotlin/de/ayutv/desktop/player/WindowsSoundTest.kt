@@ -3,6 +3,7 @@ package de.ayutv.desktop.player
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -319,7 +320,9 @@ class WindowsSoundTest {
         out.shown.clear()
         engine.seekTo(0)
         waitFor(12_000, "Ton kommt nicht wieder ${out.error} ${out.infos}") { recorder.right.size >= back + 6 }
-        val off = recorder.right.drop(back).drop(1).map { click ->
+        // Aufgenommen ist der Ton, kurz bevor er zu hören ist: Das Bild zum letzten Klick kommt erst noch.
+        Thread.sleep(300)
+        val off = recorder.right.subList(back + 1, back + 6).map { click ->
             val at = heard(click)
             (0 until 24).mapNotNull { out.shown[(240 + it * 500) * 1_000L] }.map { (it - at) / 1e6 }.minBy { abs(it) }
         }
@@ -327,16 +330,15 @@ class WindowsSoundTest {
         assertTrue("Bild $worst ms neben dem Ton", abs(worst) < 10)
     }
 
-    /** Dasselbe im Fenster der App: Abgelesen wird der Bildschirm. */
+    /**
+     * Dasselbe im Fenster der App: Abgelesen wird der Bildschirm. Der Prüfrechner hat keinen echten: Windows setzt dort sofort zusammen statt
+     * zum Bildwechsel. Wie lange das dauert, misst [box] vorher, und nur dieser eine Wert wird der App vorgegeben. Wie sie auf einem echten
+     * Bildschirm den Bildwechsel trifft, prüft [PictureDelayTest].
+     */
     @Test
     fun theScreenChangesWhenTheSoundIsHeard() {
-        val before = System.getProperty("skiko.vsync.enabled")
-        closing += { if (before == null) System.clearProperty("skiko.vsync.enabled") else System.setProperty("skiko.vsync.enabled", before) }
-        val worst = listOf(true, false).map { wait ->
-            System.setProperty("skiko.vsync.enabled", "$wait")
-            box("Fläche, warten=$wait")
-            screen("Bildschirm, warten=$wait")
-        }.last()
+        val fixed = box("Fläche")
+        val worst = screen("Bildschirm", fixed)
         assertTrue("Bildschirm $worst ms neben dem Ton", abs(worst) < 10)
     }
 
@@ -358,7 +360,8 @@ class WindowsSoundTest {
             window = ComposeWindow(skiaLayerAnalytics = drawing).apply {
                 setBounds(80, 60, 640, 420)
                 isAlwaysOnTop = true
-                setContent { content() }
+                val window: java.awt.Window = this
+                setContent { CompositionLocalProvider(LocalVideoWindow provides window) { content() } }
                 isVisible = true
             }
         }
@@ -366,30 +369,41 @@ class WindowsSoundTest {
         return window
     }
 
-    /** Wie oft kommt eine einfache Fläche, die sich ständig ändert, auf den Schirm? Das kann dieser Rechner höchstens. */
-    private fun box(name: String) {
+    /**
+     * Eine einfache Fläche, die sich ständig ändert, auf dem kurzen Weg: höchstens ein Bild je Bildwechsel. Liefert, wie lange ein Bild auf
+     * diesem Rechner von der Übergabe an Windows bis auf den Schirm braucht (µs).
+     */
+    private fun box(name: String): Long {
         val drawing = Drawing()
         val window = window(drawing) {
             var tick by remember { mutableLongStateOf(0L) }
             LaunchedEffect(Unit) { while (true) withFrameNanos { tick = it } }
             Canvas(Modifier.fillMaxSize()) { drawRect(if (tick / 100_000_000 % 2 == 0L) Color.Black else Color.White) }
         }
+        lateinit var way: ShortWay
+        SwingUtilities.invokeAndWait { way = checkNotNull(ShortWay.of(window)) { "Kurzer Bildweg geht nicht" }.apply { rate = DisplayRate.current(); enter() } }
         Thread.sleep(1_000)
         val seen = CopyOnWriteArrayList<Long>()
         val screen = WindowsScreen(window.x + 320, window.y + 210) { _, ns -> seen += ns }
         val from = drawing.given.size
         val pictures = screen.pictures
         Thread.sleep(3_000)
-        println("$name: ${(drawing.given.size - from) / 3} gezeichnet je Sekunde, ${(screen.pictures - pictures) / 3} zu sehen, eins braucht im Mittel ${drawing.took()}")
+        val perSecond = (drawing.given.size - from) / 3
+        println("$name: $perSecond gezeichnet je Sekunde, ${(screen.pictures - pictures) / 3} zu sehen, eins braucht im Mittel ${drawing.took()}")
         ScreenClock.beat()?.let { beat ->
             println("$name: Windows nennt einen Wechsel alle ${"%.2f".format(beat.periodNs / 1e6)} ms, der letzte vor ${"%.1f".format((System.nanoTime() - beat.atNs) / 1e6)} ms; " +
                 "gelesene Wechsel dagegen " + seen.takeLast(12).joinToString(" ") { "%.1f".format(Math.floorMod(it - beat.atNs, beat.periodNs) / 1e6) })
         } ?: println("$name: Windows nennt keinen Bildwechsel")
         screen.close()
+        val toScreen = seen.map { at -> (at - (drawing.given.lastOrNull { it <= at } ?: at)) / 1000 }.sorted()
+        println("$name: von der Übergabe bis zu sehen ${toScreen.joinToString(" ") { "%.1f".format(it / 1e3) }} ms")
+        SwingUtilities.invokeAndWait { way.leave() }
         closing.removeLast().invoke()
+        assertTrue("$perSecond Bilder je Sekunde bei ${way.rate} Hz", perSecond <= way.rate * 1.1)
+        return toScreen[toScreen.size / 2]
     }
 
-    private fun screen(name: String): Double {
+    private fun screen(name: String, fixedScreenUs: Long): Double {
         recorder; reference
         waitFor(10_000, "Vergleichston fehlt") { recorder.left.size > 2 }
         val before = recorder.right.size
@@ -397,6 +411,7 @@ class WindowsSoundTest {
         // Der Weg eines Bildes: abgegeben, gezeichnet, an Windows übergeben, zu sehen.
         val drawn = CopyOnWriteArrayList<Pair<Long, Long>>()
         player.delay.trace = { from, to -> drawn += from to to }
+        player.delay.fixedScreenUs = fixedScreenUs
         val drawing = Drawing()
         val window = window(drawing) { VideoView(player, Modifier.fillMaxSize()) }
         Thread.sleep(1_000)

@@ -62,7 +62,7 @@ object Tour {
                     app.remote.window = awt
                     onDispose { }
                 }
-                App(app)
+                androidx.compose.runtime.CompositionLocalProvider(de.ayutv.desktop.player.LocalVideoWindow provides awt) { App(app) }
                 LaunchedEffect(Unit) {
                     try {
                         suspend fun shot(name: String, wait: Long = 1_400) {

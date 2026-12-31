@@ -104,7 +104,7 @@ class DesktopEngine(
     /** Ton später (positiv) bzw. früher, ms. */
     @Volatile var audioDelayMs = 0L
     /** So lange (µs) braucht ein Bild nach [Output.onFrame] noch bis auf den Bildschirm, siehe [PictureDelay]. */
-    @Volatile var pictureDelayUs: () -> Long = { 0 }
+    @Volatile var pictureDelayUs: (untilUs: Long) -> Long = { 0 }
     /** Klangregelung je Band (dB, 10 Bänder 31 Hz … 16 kHz), null = aus. */
     @Volatile var equalizer: FloatArray? = null
     /** Nachtmodus/Dialoge: Dynamik zusammendrücken. */
@@ -673,7 +673,8 @@ class DesktopEngine(
                     continue
                 }
                 // Zu seinem Ton soll es auf dem Bildschirm sein, nicht erst auf dem Weg dorthin.
-                val early = frame.timeUs - clock.nowUs() - if (clock.audio != null) pictureDelayUs() else 0
+                var early = frame.timeUs - clock.nowUs()
+                if (clock.audio != null) early -= pictureDelayUs(early)
                 if (early <= SHOW_EARLY_US) break
                 // Nie genau 10 oder 20 ms: Dann schläft Java unter Windows in groben Schritten von 15 ms, sonst auf die Millisekunde genau.
                 Thread.sleep(((early - SHOW_EARLY_US) / 1000).coerceIn(1, 19).let { if (it == 10L) 9 else it })

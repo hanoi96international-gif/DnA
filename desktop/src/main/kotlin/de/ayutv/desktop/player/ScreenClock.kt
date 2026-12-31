@@ -19,12 +19,19 @@ internal object ScreenClock {
     }
     private val javaAhead by lazy { Wasapi.aheadOfJava() }
 
+    /** DWM_TIMING_INFO, liegt ohne Lücken im Speicher. */
+    private fun info(): Memory? {
+        val lib = dwm ?: return null
+        val info = Memory(SIZE).apply { clear(); setInt(0, SIZE.toInt()) }
+        return info.takeIf { lib.DwmGetCompositionTimingInfo(null, it) >= 0 }
+    }
+
+    /** So viele Bilder setzte Windows bisher aus den Fenstern zusammen. Null = nicht zu sagen. */
+    fun composed(): Long? = info()?.getLong(56)
+
     /** Null = nicht zu sagen (kein Windows, kein Bildschirm). */
     fun beat(): Beat? {
-        val lib = dwm ?: return null
-        // DWM_TIMING_INFO liegt ohne Lücken im Speicher.
-        val info = Memory(SIZE).apply { clear(); setInt(0, SIZE.toInt()) }
-        if (lib.DwmGetCompositionTimingInfo(null, info) < 0) return null
+        val info = info() ?: return null
         val perSecond = Wasapi.ticksPerSecond
         val period = info.getLong(12) * 1_000_000_000 / perSecond
         val at = info.getLong(28)

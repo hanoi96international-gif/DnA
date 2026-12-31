@@ -336,7 +336,7 @@ class DesktopEngineTest {
     /** Braucht die Oberfläche danach noch 33 ms bis auf den Bildschirm, gibt die Engine jedes Bild um so viel früher ab. */
     @Test
     fun everyPictureLeavesInTimeForTheScreen() {
-        withSound.pictureDelayUs = { 33_000 }
+        withSound.pictureDelayUs = { 33_000L }
         picturesComeWithTheirSound(early = 33)
     }
 

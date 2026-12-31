@@ -933,6 +933,16 @@ fun nowOf(list: List<Programme>, at: Long = System.currentTimeMillis()): Program
 @Composable
 fun VideoView(player: de.ayutv.desktop.player.VideoPlayer, modifier: Modifier = Modifier, fit: de.ayutv.desktop.data.PictureFit = de.ayutv.desktop.data.PictureFit.FIT) {
     if (player.gpuVideo) {
+        val window = de.ayutv.desktop.player.LocalVideoWindow.current
+        androidx.compose.runtime.DisposableEffect(player, window) {
+            val way = window?.let { de.ayutv.desktop.player.ShortWay.of(it) }
+            way?.enter()
+            player.way = way
+            onDispose {
+                player.way = null
+                way?.leave()
+            }
+        }
         androidx.compose.foundation.Canvas(modifier) {
             player.frameTick // Neuzeichnen bei jedem Bild
             val frame = player.currentFrame() ?: return@Canvas

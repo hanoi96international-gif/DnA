@@ -102,7 +102,7 @@ class VideoPlayer(
 
     private val engine: DesktopEngine? = runCatching { DesktopEngine(de.ayutv.desktop.data.Network.http.let { if (aside) de.ayutv.data.net.ProviderTls.aside(it) else it }, Output(), alone = alone) }
         .onFailure { error = "DNA Engine startet nicht: ${it.message}" }.getOrNull()
-    internal val delay = PictureDelay().also { d -> engine?.pictureDelayUs = { d.us } }
+    internal val delay = PictureDelay().also { d -> engine?.pictureDelayUs = { d.leadUs(it) } }
 
     val available: Boolean get() = engine != null
 
@@ -118,7 +118,14 @@ class VideoPlayer(
 
     private fun tick() {
         val e = engine ?: return
-        if (playing && ticks++ % 20 == 0) delay.rate = DisplayRate.current()
+        // Windows danach zu fragen dauert manchmal länger, als ein Bild steht: nicht auf dem Thread, der zeichnet.
+        if (playing && ticks++ % 20 == 0) kotlin.concurrent.thread(name = "bildrate", isDaemon = true) {
+            delay.rate = DisplayRate.current()
+            val short = way
+            short?.rate = delay.rate
+            // Nennt Windows den Bildwechsel dieses Bildschirms, zielt jedes Bild auf den passenden.
+            delay.beat = if (short?.onMainScreen == true) ScreenClock::beat else ({ null })
+        }
         if (playing || paused) {
             positionMs = e.positionUs / 1000
             durationMs = if (e.durationUs > 0) e.durationUs / 1000 else durationMs
@@ -205,15 +212,22 @@ class VideoPlayer(
         override fun onFrame(frame: DesktopEngine.Frame) {
             delay.handed(frame.yuv)
             val old = yuv.getAndSet(frame.yuv)
+            val short = way
+            if (volume > 0 && !muted) short?.coming()
             framesRendered.incrementAndGet()
             val now = System.currentTimeMillis()
             lastFrameAt = now
             val of = session
             ui {
                 if (old != null) retire(old)
+                short?.arrived()
                 if (of != session) return@ui
                 frameTick++
                 if (!hasFrame) hasFrame = true
+                if (short != null && short === way && delay.wanted()) delay.handedAt(frame.yuv)?.let { from ->
+                    short.now()
+                    delay.given(from, frames = ScreenClock.composed())
+                }
                 if (startupMs == 0L && startedAt > 0) startupMs = (now - startedAt).coerceAtLeast(1)
                 if (!playing && !paused) playing = true
                 buffering = false
@@ -514,6 +528,8 @@ class VideoPlayer(
     fun currentFrame(): YuvFrame? = yuv.get()
     /** Die Oberfläche hat [frame] gezeichnet. */
     fun drawn(frame: YuvFrame) = delay.drawn(frame)
+    /** Der kurze Weg ins Fenster, solange es dieses Video zeigt. */
+    @Volatile internal var way: ShortWay? = null
     /** So viel früher gibt die Engine die Bilder ab, damit sie zu ihrem Ton auf dem Bildschirm sind (µs). */
     val pictureDelayUs: Long get() = delay.us
     /** Zählt jedes neue Bild (die Oberfläche zeichnet dann neu, ohne alles neu aufzubauen). */

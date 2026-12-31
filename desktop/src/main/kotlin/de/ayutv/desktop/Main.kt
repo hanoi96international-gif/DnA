@@ -92,7 +92,7 @@ fun main(args: Array<String>) {
             LaunchedEffect(tv) { TvMode.hideIdleCursor(awt, tv) }
             val look = app.store.user.collectAsState().value.let { it.uiTheme to it.accent }
             LaunchedEffect(look) { de.ayutv.desktop.ui.Palette.use(look.first, look.second) }
-            App(app)
+            androidx.compose.runtime.CompositionLocalProvider(de.ayutv.desktop.player.LocalVideoWindow provides awt) { App(app) }
         }
     }
 }
