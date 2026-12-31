@@ -65,7 +65,7 @@ data class ChannelLink(val key: String, val epgId: String?, val logo: String?)
 
 @Entity(
     tableName = "programmes",
-    indices = [Index(value = ["channelEpgId", "start"]), Index("playlistId"), Index("stop")],
+    indices = [Index(value = ["channelEpgId", "start"]), Index("playlistId")],
 )
 data class ProgrammeEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,

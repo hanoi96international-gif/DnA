@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 6,
-    "identityHash": "ac63222842b4b50ed95680273dd3f5c2",
+    "identityHash": "bf893f150d046d4d33e667e2e0165cc2",
     "entities": [
       {
         "tableName": "playlists",
@@ -296,15 +296,6 @@
             ],
             "orders": [],
             "createSql": "CREATE INDEX IF NOT EXISTS `index_programmes_playlistId` ON `${TABLE_NAME}` (`playlistId`)"
-          },
-          {
-            "name": "index_programmes_stop",
-            "unique": false,
-            "columnNames": [
-              "stop"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_programmes_stop` ON `${TABLE_NAME}` (`stop`)"
           }
         ]
       },
@@ -820,7 +811,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'ac63222842b4b50ed95680273dd3f5c2')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'bf893f150d046d4d33e667e2e0165cc2')"
     ]
   }
 }

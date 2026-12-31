@@ -67,6 +67,14 @@ class BigListTest {
 
     private fun say(text: String) = Log.i("AyuListe", text)
 
+    /**
+     * Was länger dauerte als erlaubt. Die Grenzen gelten für das gebremste Gerät und liegen beim Doppelten des Gemessenen, höchstens aber unter
+     * dem Stand, der dem Nutzer zu langsam war (72 s zum Aktualisieren, 37 s für die Länder, 240 bis 460 ms je Gruppe).
+     */
+    private val tooSlow = ArrayList<String>()
+
+    private fun within(most: Long, what: String, took: Long) = took.also { if (it > most) tooSlow += "$what: $it ms statt höchstens $most" }
+
     private suspend fun time(block: suspend () -> Unit): Long = SystemClock.elapsedRealtime().let { block(); SystemClock.elapsedRealtime() - it }
 
     /** [work] ausführen und nebenbei alle 200 ms nachsehen, wo der Lade-Faden steht. */
@@ -98,14 +106,14 @@ class BigListTest {
         val playlists = app.container.playlists
         val db = app.container.db
         playlist = playlists.add(PlaylistEntity(name = LIST, type = PlaylistType.M3U, url = "$BASE/liste.m3u", epgUrl = null))
-        watched("Playlist zum ersten Mal laden") { playlists.sync(playlist, withEpg = false) }
+        watched("Playlist zum ersten Mal laden") { playlists.sync(playlist, withEpg = false) }.also { within(26_000, "Playlist laden", it) }
         assertEquals("Sender", 17_831, db.channels().countFor(playlist))
         assertEquals("Filme", 60_000, db.vod().countFor(playlist))
-        watched("Playlist von Hand aktualisieren, nichts geändert") { playlists.sync(playlist, withEpg = false) }
-        watched("TV-Guide erstellen") { playlists.syncEpg(playlist) }
+        watched("Playlist von Hand aktualisieren, nichts geändert") { playlists.sync(playlist, withEpg = false) }.also { within(12_000, "Playlist aktualisieren", it) }
+        watched("TV-Guide erstellen") { playlists.syncEpg(playlist) }.also { within(65_000, "TV-Guide erstellen", it) }
         playlists.epgStatus(playlist)!!.let { s -> say("TV-Guide: ${s.withGuide} von ${s.total} Sendern, ${s.sources}, ${db.programmes().countFor(playlist)} Sendungen") }
 
-        groupsPage("in Ruhe")
+        groupsPage("in Ruhe", 150)
         countries()
 
         // Wer auf „Aktualisieren“ drückt und dabei weiter durch die Menüs geht.
@@ -117,17 +125,32 @@ class BigListTest {
         if (loading.isActive) say("Nach 240 s Bedienen noch nicht fertig")
         pressing = false
         user.join()
-        loading.await()
+        within(20_000, "Playlist aktualisieren, während jemand die App bedient", loading.await())
 
         val guide = async(Dispatchers.Default) { playlists.syncEpg(playlist) }
         delay(5_000)
-        groupsPage("während der TV-Guide lädt")
+        groupsPage("während der TV-Guide lädt", 400)
         guide.await()
 
-        // Einmal beim Update auf 0.81.0 (siehe AyuDatabase.MIGRATION_5_6).
+        // Einmal beim Update auf 0.81.0 (siehe AyuDatabase.MIGRATION_5_6), mit so vielen Einträgen wie beim Nutzer.
+        db.withTransaction { db.openHelper.writableDatabase.backToVersion5() }
         val update = time { db.withTransaction { AyuDatabase.MIGRATION_5_6.migrate(db.openHelper.writableDatabase) } }
         say("Umstellung der Datenbank: $update ms")
+        within(10_000, "Umstellung der Datenbank", update)
         withTheRemote()
+        assertEquals("Zu langsam", emptyList<String>(), tooSlow)
+    }
+
+    /** Vom Start bis zur Gruppenseite dieser Playlist. */
+    private fun openGroups(whenever: String) {
+        reached("Startseite") { inst.focusedText() == "Start" }
+        until(KeyEvent.KEYCODE_DPAD_DOWN, "Einstellungen", 14)
+        say("Einstellungen öffnen, $whenever: ${press(KeyEvent.KEYCODE_DPAD_CENTER) { "Playlists" in inst.focusedText() }} ms")
+        say("Playlists öffnen, $whenever: ${press(KeyEvent.KEYCODE_DPAD_CENTER) { "Aktiv" in inst.focusedText() }} ms")
+        press(KeyEvent.KEYCODE_DPAD_DOWN) { "Gruppen" in inst.focusedText() }
+        val page = press(KeyEvent.KEYCODE_DPAD_CENTER) { "Live TV (" in inst.focusedText() }
+        say("Gruppenseite öffnen, $whenever: $page ms")
+        within(4_000, "Gruppenseite öffnen, $whenever", page)
     }
 
     /** Dasselbe über die Seiten der App: Die Playlist lädt, und nebenbei blendet jemand Gruppen aus und löscht sie am Ende. */
@@ -136,15 +159,12 @@ class BigListTest {
         val db = app.container.db
         playlists.add(PlaylistEntity(name = OTHER, type = PlaylistType.M3U, url = "http://203.0.113.51/liste.m3u", epgUrl = null, enabled = false))
         inst.setInTouchMode(false)
+        ActivityScenario.launch(MainActivity::class.java).use { openGroups("in Ruhe") }
         ActivityScenario.launch(MainActivity::class.java).use {
             reached("Startseite") { inst.focusedText() == "Start" }
             Thread.sleep(2_000)
             val loading = app.container.scope.launch { playlists.sync(playlist) }
-            until(KeyEvent.KEYCODE_DPAD_DOWN, "Einstellungen", 14)
-            say("Einstellungen öffnen: ${press(KeyEvent.KEYCODE_DPAD_CENTER) { "Playlists" in inst.focusedText() }} ms")
-            say("Playlists öffnen: ${press(KeyEvent.KEYCODE_DPAD_CENTER) { "Aktiv" in inst.focusedText() }} ms")
-            press(KeyEvent.KEYCODE_DPAD_DOWN) { "Gruppen" in inst.focusedText() }
-            say("Gruppenseite öffnen, während die Playlist lädt: ${press(KeyEvent.KEYCODE_DPAD_CENTER) { "Live TV (" in inst.focusedText() }} ms")
+            openGroups("während die Playlist lädt")
             until(KeyEvent.KEYCODE_DPAD_DOWN, "DE| SPORT", 6)
             val total = content.groupToggles(playlist, GroupKind.LIVE).first().size
             val ticks = (1..6).map { count ->
@@ -154,8 +174,9 @@ class BigListTest {
                 took
             }
             say("Gruppen auf der Seite ausblenden, vom Tastendruck bis zum Häkchen: $ticks ms")
+            within(1_500, "Gruppen mit der Fernbedienung ausblenden", ticks.max())
             press(KeyEvent.KEYCODE_BACK) { "Einstellungen" in inst.focusedText() }
-            press(KeyEvent.KEYCODE_DPAD_CENTER) { "Playlists" in inst.focusedText() }
+            // Die Einstellungen stehen noch auf der Seite „Playlists“.
             press(KeyEvent.KEYCODE_DPAD_CENTER) { "Aktiv" in inst.focusedText() }
             press(KeyEvent.KEYCODE_DPAD_DOWN) { "Gruppen" in inst.focusedText() }
             until(KeyEvent.KEYCODE_DPAD_RIGHT, "Mehr", 4)
@@ -163,9 +184,12 @@ class BigListTest {
             press(KeyEvent.KEYCODE_DPAD_LEFT) { "Löschen" in inst.focusedText() }
             press(KeyEvent.KEYCODE_DPAD_CENTER) { "Wirklich" in inst.focusedText() }
             say("Playlist lädt noch: ${loading.isActive}")
-            say("Playlist löschen, bis sie weg ist: ${press(KeyEvent.KEYCODE_DPAD_CENTER) { !onScreen(LIST) && onScreen(OTHER) }} ms")
+            val gone = press(KeyEvent.KEYCODE_DPAD_CENTER) { !onScreen(LIST) && onScreen(OTHER) }
+            say("Playlist löschen, bis sie weg ist: $gone ms")
+            within(3_000, "Playlist löschen", gone)
             val rest = time { while (db.channels().countFor(playlist) + db.vod().countFor(playlist) + db.programmes().countFor(playlist) > 0) delay(100) }
             say("Danach aufgeräumt nach $rest ms")
+            within(60_000, "Aufräumen nach dem Löschen", rest)
             loading.join()
         }
     }
@@ -202,7 +226,7 @@ class BigListTest {
     }
 
     /** Wie die Seite „Gruppen“: alle drei Listen beobachten, dann eine Gruppe nach der anderen umschalten und warten, bis das Häkchen wechselt. */
-    private suspend fun groupsPage(whenever: String) {
+    private suspend fun groupsPage(whenever: String, most: Long) {
         val page = CoroutineScope(Dispatchers.Default + Job())
         val began = SystemClock.elapsedRealtime()
         val lists = GroupKind.entries.associateWith { kind -> content.groupToggles(playlist, kind).stateIn(page, SharingStarted.Eagerly, emptyList()) }
@@ -220,6 +244,8 @@ class BigListTest {
             }
         }
         say("Gruppe umschalten $whenever, bis das Häkchen wechselt: $toggled ms")
+        within(most, "Gruppe umschalten $whenever", toggled.max())
+        within(500, "Gruppen lesen $whenever", live)
         val names = lists.getValue(GroupKind.LIVE).value.filter { it.hidden }.map { it.name }
         content.setGroupsHidden(playlist, GroupKind.LIVE, names, hidden = false)
         page.cancel()
@@ -229,6 +255,7 @@ class BigListTest {
         var choices = content.countries.first()
         val read = time { choices = content.countries.first() }
         say("Länderseite: $read ms, ${choices.size} Einträge")
+        within(300, "Länderseite", read)
         // Wie „Nur Deutschland, Österreich, Schweiz“.
         val others = choices.filter { it.visible && it.code.isNotEmpty() && it.code !in setOf("DE", "AT", "CH") }
         val seen = time {
@@ -236,6 +263,7 @@ class BigListTest {
             content.countries.first { list -> list.none { c -> c.visible && c.code in others.map { it.code } } }
         }
         say("Nur Deutschland, Österreich, Schweiz: $seen ms für ${others.size} Länder")
+        within(1_000, "Länder wählen", seen)
         val shown = time { content.groups.first { list -> list.size < 200 } }
         say("Danach Senderliste neu: $shown ms")
         content.setGroupsHidden(playlist, GroupKind.LIVE, app.container.db.hiddenGroups().all().filter { it.kind == GroupKind.LIVE }.map { it.name }, hidden = false)

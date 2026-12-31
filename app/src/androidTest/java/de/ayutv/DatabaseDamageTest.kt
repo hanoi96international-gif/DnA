@@ -7,10 +7,15 @@ import de.ayutv.data.db.CustomGroupEntity
 import de.ayutv.data.db.CustomGroupItemEntity
 import de.ayutv.data.db.EncryptedOpenHelperFactory
 import de.ayutv.data.db.FavoriteEntity
+import de.ayutv.data.db.GroupKind
+import de.ayutv.data.db.HiddenGroupEntity
 import de.ayutv.data.db.HistoryEntity
 import de.ayutv.data.db.HistoryKind
 import de.ayutv.data.db.PlaylistEntity
 import de.ayutv.data.db.PlaylistType
+import de.ayutv.data.db.ProgrammeEntity
+import de.ayutv.data.db.SeriesEntity
+import de.ayutv.data.db.VodEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -148,6 +153,58 @@ class DatabaseDamageTest {
         check("abbruch", name)
         assertTrue("Markierung bleibt stehen", !File(file.path + ".beschaedigt").exists())
         app.deleteDatabase(name)
+    }
+
+    /**
+     * Update von 0.80.5: Die Datenbank bekommt andere Indizes. Alles, was der Nutzer angelegt hat, muss danach noch da sein, und der Aufbau
+     * derselbe wie bei einer neuen Installation (sonst startete die App nicht mehr). Der Rundgang prüft das Update seit der Verschlüsselung
+     * nur mit leerer Datenbank: In die der Vorversion kann er von außen nichts mehr eintragen.
+     */
+    @Test
+    fun updateFromVersion5KeepsEverything() = runBlocking<Unit> {
+        val name = "umstellung.db"
+        fill(name, copy = false)
+        val now = System.currentTimeMillis()
+        val hour = 3_600_000L
+        fun layout(db: AyuDatabase) = db.openHelper.readableDatabase.query("SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name").use { rows ->
+            buildList { while (rows.moveToNext()) add(rows.getString(0) to rows.getString(1)) }
+        }
+        val fresh: List<Pair<String, String>>
+        AyuDatabase.build(app, key, name = name).run {
+            hiddenGroups().hide(listOf(HiddenGroupEntity(7, GroupKind.LIVE, "G 3")))
+            vod().putAll(List(500) { VodEntity(key = "7:v:$it", playlistId = 7, name = "Film $it", category = "K ${it % 5}", poster = null, rating = null, url = "http://localhost/v$it", added = 1) })
+            series().putAll(List(50) { SeriesEntity(key = "7:s:$it", playlistId = 7, seriesId = "$it", name = "Serie $it", category = "S", cover = null, plot = null, rating = null, added = 1) })
+            // Zehn Sender mit je zehn Sendungen von je einer Stunde: fünf vorbei, fünf kommen noch.
+            programmes().insertAll(List(100) { n ->
+                val start = now + (n % 10 - 5) * hour
+                ProgrammeEntity(playlistId = 7, channelEpgId = "kennung ${n / 10}", start = start, stop = start + hour, title = "Sendung $n", description = null, category = null)
+            })
+            fresh = layout(this)
+            openHelper.writableDatabase.run { backToVersion5(); version = 5 }
+            assertTrue("Nicht der alte Aufbau", layout(this) != fresh)
+            close()
+        }
+        val db = AyuDatabase.build(app, key, name = name)
+        try {
+            assertEquals("Version", AyuDatabase.VERSION, db.openHelper.writableDatabase.version)
+            assertEquals("Aufbau wie bei einer neuen Installation", fresh, layout(db))
+            assertEquals(5L, db.playlists().all().single().lastSync)
+            assertEquals(listOf("7:c:1"), db.favorites().all().map { it.key })
+            assertEquals(listOf("7:c:3"), db.customGroups().allItems().map { it.key })
+            assertEquals("Sender 2", db.history().byKey("7:c:2")?.title)
+            assertEquals(listOf("G 3"), db.hiddenGroups().all().map { it.name })
+            assertEquals(listOf(4_000, 500, 50, 100), listOf(db.channels().countFor(7), db.vod().countFor(7), db.series().countFor(7), db.programmes().countFor(7)))
+            assertEquals("Gruppen", List(40) { 100 }, db.channels().groupSizes().map { it.count })
+            // Aufräumen ohne den alten Index: genau die beendeten Sendungen, in Schritten.
+            assertEquals(30, db.programmes().deleteEnded(now + hour / 2, 30))
+            assertEquals(20, db.programmes().deleteEnded(now + hour / 2, 30))
+            assertEquals(0, db.programmes().deleteEnded(now + hour / 2, 30))
+            assertEquals(50, db.programmes().countFor(7))
+            log("Umstellung von Version 5: alles da")
+        } finally {
+            db.close()
+            app.deleteDatabase(name)
+        }
     }
 
     /** Eine heile Datenbank bleibt, wie sie ist. */

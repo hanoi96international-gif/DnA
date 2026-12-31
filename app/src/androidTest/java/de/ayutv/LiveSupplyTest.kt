@@ -48,7 +48,8 @@ class LiveSupplyTest {
 
     private class Round(val name: String, val playedPercent: Int, val stops: Int, val explained: List<String>)
 
-    private fun play(name: String, round: Int): Round {
+    /** [beside]: läuft neben der Wiedergabe mit. */
+    private fun play(name: String, round: Int, beside: (() -> Unit)? = null): Round {
         val channel = runBlocking { app.container.content.zapList(null, false, merge = false) }.first { it.name == name }
         ActivityScenario.launch<PlayerActivity>(PlayerActivity.liveIntent(app, channel.key, null)).use { scenario ->
             val found = AtomicReference<PlayerActivity>()
@@ -61,6 +62,7 @@ class LiveSupplyTest {
             }
             val before = ThreadLoads.now()
             val from = SystemClock.elapsedRealtime()
+            val other = beside?.let { kotlin.concurrent.thread(name = "gegenmessung") { it() } }
             val journalAt = DnaEngineCore.journal().size
             val places = ThreadPlaces { it.name in SUPPLY }
             var looks = 0
@@ -77,6 +79,7 @@ class LiveSupplyTest {
             }
             val ms = SystemClock.elapsedRealtime() - from
             val after = ThreadLoads.now()
+            other?.join()
             val percent = playing * 100 / looks
             Log.i(TAG, "Runde $round $name: lief $percent % von $ms ms, $stops× angehalten")
             after.since(before, ms).forEach { Log.i(TAG, "  $it") }
@@ -109,15 +112,31 @@ class LiveSupplyTest {
         }
         connection.disconnect()
         val ms = (SystemClock.elapsedRealtime() - from).coerceAtLeast(1)
-        return "Leitung ohne Player, $whenever: ${bytes * 1000 / 1024 / ms} KB/s, längste Lücke $gap ms".also { Log.i(TAG, it) }
+        return "Leitung $whenever: ${bytes * 1000 / 1024 / ms} KB/s, längste Lücke $gap ms".also { Log.i(TAG, it) }
+    }
+
+    /** Was das ganze Gerät tut, auch der Decoder und die Bildausgabe außerhalb der App. */
+    private fun device() {
+        val out = android.os.ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand("top -b -d 5 -n 2 -m 10 -o %CPU,NAME")).bufferedReader().readText()
+        // Der erste Durchgang zählt seit dem Start des Geräts.
+        out.substringAfterLast("%cpu", "").let { Log.i(TAG, "Gerät: %cpu" + it.lines().filter(String::isNotBlank).joinToString(" | ") { line -> line.trim() }) }
     }
 
     @Test
     fun theReserveNeverRunsDry() {
         val rounds = ArrayList<Round>()
-        val lines = arrayListOf(line("vorher"))
+        val lines = arrayListOf(line("ohne Player, vorher"))
         for (round in 1..ROUNDS) for (name in listOf("HD Test 50fps", "Wackelige Leitung")) rounds += play(name, round)
-        lines += line("nachher")
+        lines += line("ohne Player, nachher")
+        // Und während der Wiedergabe: Bekommt eine zweite Verbindung dann mehr als die der App, bremst die App; bekommt auch sie kaum etwas, das
+        // Netz des Emulators. Diese Runden zählen nicht mit, denn die zweite Verbindung nimmt der ersten etwas weg.
+        repeat(2) {
+            play("HD Test 50fps", ROUNDS + 1 + it) {
+                Thread.sleep(3_000)
+                device()
+                repeat(3) { lines += line("während der Wiedergabe"); Thread.sleep(2_000) }
+            }
+        }
         Log.i(TAG, "fertig: ${rounds.joinToString { "${it.playedPercent} %/${it.stops}×" }}")
         val dry = rounds.filter { it.stops > 0 }
         assertTrue("Der Vorrat lief leer (${lines.joinToString("; ")}): " + dry.joinToString("\n") { "${it.name} ${it.stops}× (lief ${it.playedPercent} %) ${it.explained.joinToString("\n  ", "\n  ")}" }, dry.isEmpty())

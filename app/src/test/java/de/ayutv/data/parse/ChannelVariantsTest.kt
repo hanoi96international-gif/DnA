@@ -27,6 +27,19 @@ class ChannelVariantsTest {
         assertEquals(listOf(Hid.s("DCo="), "4K"), merge(Hid.s("DCo="), "4K"))
     }
 
+    /** Beim Einlesen des TV-Guides sind alle Namen schon zerlegt: Mit ihnen kommt dasselbe heraus wie ohne. */
+    @Test
+    fun namesAnalysedBeforeGiveTheSameKey() {
+        val names = EpgMatcher.Names()
+        // Jeder Name kommt nur hier vor (key merkt sich Ergebnisse); rechts derselbe Sender in anderer Schreibweise, ohne schon Zerlegtes gefragt.
+        val pairs = listOf("DE: KANAL OMEGA FHD" to "KANAL OMEGA RAW", "TR: KANAL OMEGA 4K" to "TR: KANAL OMEGA HD", "KANAL OMEGA 7 HD" to "DE: KANAL OMEGA 7", "4K" to "UHD")
+        for ((left, right) in pairs) {
+            names[left].key
+            assertEquals("$left / $right", ChannelVariants.key(right), ChannelVariants.key(left, names))
+        }
+        assertEquals(4, pairs.map { ChannelVariants.key(it.first) }.distinct().size)
+    }
+
     @Test
     fun otherLanguagesStaySeparate() {
         assertEquals(

@@ -43,26 +43,51 @@ class WordPattern(val regex: Regex) {
         fun mayMatch(text: String): Boolean = finder.mayMatch(text)
     }
 
+    /** Ein Wort, wie es [Finder] braucht: fertig ausgepackt, denn verglichen wird es an jeder Stelle jedes Namens. */
+    private class Needle(word: Word) {
+        @JvmField val text: CharArray = word.text.toCharArray()
+        @JvmField val start: Boolean = word.start
+        @JvmField val end: Boolean = word.end
+    }
+
     /** Sucht viele Wörter in einem Durchgang; [words] null = immer „vielleicht“. */
-    private class Finder(private val words: List<Word>?) {
-        private val byFirst: Array<Array<Word>?> = Array(ASCII) { c -> words?.filter { it.text[0].code == c }?.takeIf { it.isNotEmpty() }?.toTypedArray() }
-        private val others: Array<Word> = words.orEmpty().filter { it.text[0].code >= ASCII }.toTypedArray()
+    private class Finder(words: List<Word>?) {
+        private val any = words == null
+        private val byFirst: Array<Array<Needle>?> = Array(ASCII) { c -> words?.filter { it.text[0].code == c }?.takeIf { it.isNotEmpty() }?.map(::Needle)?.toTypedArray() }
+        private val others: Array<Needle> = words.orEmpty().filter { it.text[0].code >= ASCII }.map(::Needle).toTypedArray()
+        private val lower = CharArray(ASCII) { simple(it.toChar()) }
 
         fun mayMatch(text: String): Boolean {
-            if (words == null) return true
-            for (i in text.indices) {
-                val c = simple(text[i])
-                if (c in LIGATURES) return true
-                for (word in (if (c.code < ASCII) byFirst[c.code] else others) ?: continue) if (isAt(text, i, word)) return true
+            if (any) return true
+            val lower = lower
+            val byFirst = byFirst
+            val length = text.length
+            var i = 0
+            while (i < length) {
+                val raw = text[i]
+                val here: Array<Needle>? = if (raw.code < ASCII) byFirst[lower[raw.code].code] else {
+                    if (raw in LIGATURES) return true
+                    val c = simple(raw)
+                    if (c.code < ASCII) byFirst[c.code] else others
+                }
+                if (here != null) for (needle in here) if (isAt(text, i, length, needle, lower)) return true
+                i++
             }
             return false
         }
 
-        private fun isAt(text: String, at: Int, word: Word): Boolean {
-            val end = at + word.text.length
-            if (end > text.length) return false
-            for (k in word.text.indices) if (simple(text[at + k]) != word.text[k]) return false
-            return !(word.start && at > 0 && joined(text[at - 1], text[at])) && !(word.end && end < text.length && joined(text[end - 1], text[end]))
+        private fun isAt(text: String, at: Int, length: Int, needle: Needle, lower: CharArray): Boolean {
+            val wanted = needle.text
+            val end = at + wanted.size
+            if (end > length) return false
+            // Das erste Zeichen stimmt schon.
+            var k = 1
+            while (k < wanted.size) {
+                val c = text[at + k]
+                if ((if (c.code < ASCII) lower[c.code] else simple(c)) != wanted[k]) return false
+                k++
+            }
+            return !(needle.start && at > 0 && joined(text[at - 1], text[at])) && !(needle.end && end < length && joined(text[end - 1], text[end]))
         }
     }
 

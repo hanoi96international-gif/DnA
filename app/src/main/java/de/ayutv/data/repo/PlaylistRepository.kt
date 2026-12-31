@@ -315,7 +315,8 @@ class PlaylistRepository(
         // Programm ausgeschalteter Playlists entfernen (ältere Versionen ließen es liegen: doppelte Sendungen).
         for (playlist in db.playlists().all()) if (!playlist.enabled) withContext(Dispatchers.IO) { clear(playlist.id, db.programmes()::deleteSome) }
         val archiveDays = db.channels().maxCatchupDaysAll().coerceIn(0, MAX_ARCHIVE_DAYS)
-        db.programmes().deleteEndedBefore(now - maxOf(6 * HOUR, archiveDays * 24 * HOUR))
+        val ended = now - maxOf(6 * HOUR, archiveDays * 24 * HOUR)
+        withContext(Dispatchers.IO) { while (db.programmes().deleteEnded(ended, CLEAR_STEP) == CLEAR_STEP) Thread.yield() }
     }
 
     /** Was der letzte Abgleich dieser Playlist eingetragen hat (siehe [SparseSync]). */
@@ -974,6 +975,8 @@ class PlaylistRepository(
         val taken = HashSet<String>()
         // Jeden Namen einmal zerlegen, nicht je Quelle.
         val analysed = EpgMatcher.Names()
+        // Mit Archiv (Catch-up) auch vergangene Tage behalten, sonst nur die letzten 2 Stunden. Einmal fragen: Dafür liest die Datenbank alle Sender.
+        val keepBack = maxOf(2 * HOUR, db.channels().maxCatchupDays(playlist.id).coerceIn(0, MAX_ARCHIVE_DAYS) * 24 * HOUR)
         val landOf = if (extra.isEmpty()) emptyMap() else channels.associate { it.id to analysed[it.name].key.country }
         // Sender, deren TV-Guide eine spätere freie Quelle noch verbessern darf: falsche Kennung des Anbieters, Eintrag aus einem
         // anderen Land, falsche Sportart, tagelang nur „Sendepause“ (siehe [GuideChoice]).
@@ -1030,7 +1033,7 @@ class PlaylistRepository(
                 val storages = HashSet<String>()
                 val links = GuideLinks()
                 importEpgSource(
-                    playlist, source, open, shift, taken, found, storages, links, forced, guideIndex, EpgSources.label(url), idle = idle,
+                    playlist, source, open, shift, keepBack, taken, found, storages, links, forced, guideIndex, EpgSources.label(url), idle = idle,
                     // Nur freie Quellen (Standard): Jeder Sender hängt an der Kennung der Quelle, nie an einer übrig gebliebenen.
                     nameFirst = isPublic, guideIds = isPublic && own.isEmpty(), number = index, analysed = analysed,
                 )
@@ -1211,7 +1214,7 @@ class PlaylistRepository(
         val groups = all
             .groupBy { c ->
                 // Sport-Sender sind im deutschsprachigen Raum dieselben. Andere gleichnamige zeigen in jedem Land etwas Eigenes.
-                de.ayutv.data.parse.ChannelVariants.key(c.name)?.let { key ->
+                de.ayutv.data.parse.ChannelVariants.key(c.name, analysed)?.let { key ->
                     key to if (c.id in sporty) null else analysed[c.name].key.country ?: "de"
                 }
             }
@@ -1311,8 +1314,9 @@ class PlaylistRepository(
         // Sport-Sender außerhalb der Spieltage): Kurzbericht 04.12. – unter den 422 „ohne TV-Guide“ standen solche neben
         // Sendern, die sich wirklich nicht zuordnen ließen, und waren davon nicht zu unterscheiden.
         val visibleChannels = channels.filter { it.id in visible }
+        val groups = HashMap<String, de.ayutv.data.parse.EventNames.GroupHints>()
         val reasons = visibleChannels.filter { it.id !in covered }
-            .associate { it.id to (de.ayutv.data.parse.EventNames.noGuideReason(it.name, it.groupTitle) ?: IDLE_GUIDE.takeIf { _ -> it.id in idle }) }
+            .associate { it.id to (de.ayutv.data.parse.EventNames.noGuideReason(it.name, groups.getOrPut(it.groupTitle) { de.ayutv.data.parse.EventNames.GroupHints(it.groupTitle) }) ?: IDLE_GUIDE.takeIf { _ -> it.id in idle }) }
         val shown = visibleChannels.filter { reasons[it.id] == null }
         val excluded = reasons.values.filterNotNull().groupingBy { it }.eachCount()
         val missing = shown.filter { it.id !in covered }.distinctBy { it.groupTitle.trim() to it.name.trim() }
@@ -1337,6 +1341,8 @@ class PlaylistRepository(
         source: File,
         open: List<EpgChannel>,
         shift: Long,
+        /** So weit zurück (ms) werden vergangene Sendungen behalten. */
+        keepBack: Long,
         taken: Set<String>,
         found: MutableSet<Long>,
         used: MutableSet<String>,
@@ -1360,9 +1366,7 @@ class PlaylistRepository(
         analysed: EpgMatcher.Names = EpgMatcher.Names(),
     ) {
         val now = System.currentTimeMillis()
-        // Mit Archiv (Catch-up) auch vergangene Tage behalten, sonst nur die letzten 2 Stunden.
-        val archiveDays = db.channels().maxCatchupDays(playlist.id).coerceIn(0, MAX_ARCHIVE_DAYS)
-        val from = now - maxOf(2 * HOUR, archiveDays * 24 * HOUR)
+        val from = now - keepBack
         val until = now + EPG_DAYS * 24 * HOUR
         val parser = XmltvParser(Xml.newPullParser())
 
@@ -1524,7 +1528,7 @@ class PlaylistRepository(
             val retry = open.filter { it.id !in found && it.id !in forced && matchedGuide[it.id]?.let { g -> g !in withProgrammes } == true }
             if (retry.isNotEmpty() && withProgrammes.isNotEmpty()) {
                 importEpgSource(
-                    playlist, source, retry, shift, taken, found, used, links, forced, null, sourceLabel,
+                    playlist, source, retry, shift, keepBack, taken, found, used, links, forced, null, sourceLabel,
                     onlyGuides = withProgrammes.toHashSet(), nameFirst = nameFirst, guideIds = guideIds, number = number, stored = used.toHashSet(), analysed = analysed,
                 )
             }

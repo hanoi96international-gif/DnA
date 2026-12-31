@@ -73,6 +73,10 @@ if [ "$part" = tour ]; then
   run rundgang 9000 DeviceTourTest "AyuTour|AyuHaenger"
 elif [[ "$part" = vorrat* ]]; then
   run vorrat 1500 LiveSupplyTest "AyuVorrat|Vorrat leer|Nachschub in|Neuer Stream|Bild: im Mittel|Bild fiel gleich|Ton kurz angehalten|abgerissen|wieder Daten nach|wiederholte|Neu verbunden|Verbindung lieferte"
+  { set +x; } 2>/dev/null
+  echo "-- Abrufe beim Testserver"
+  grep -E "\.ts" http.log | tail -120
+  set -x
 elif [[ "$part" = liste* ]]; then
   python3 ci/make-big-list.py ci-media || exit 1
   run liste 5400 BigListTest "AyuListe|PlaylistRepository"

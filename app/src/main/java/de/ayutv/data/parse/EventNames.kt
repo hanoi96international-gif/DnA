@@ -77,11 +77,22 @@ object EventNames {
      * Warum ein Sender ohne TV-Guide gar keinen haben kann (für den Bericht, nicht als „fehlt“ gezählt), oder null,
      * wenn er wirklich fehlt: Dauerschleifen („24/7“), Event-Sender ohne laufendes oder angekündigtes Spiel.
      */
-    fun noGuideReason(name: String, group: String): String? = when {
+    fun noGuideReason(name: String, group: String): String? = noGuideReason(name, GroupHints(group))
+
+    /** Was der Name einer Gruppe über alle ihre Sender sagt: Wer viele Sender durchgeht, fragt je Gruppe nur einmal danach. */
+    class GroupHints(group: String) {
+        internal val loop = ROUND_THE_CLOCK.containsMatchIn(group)
+        internal val events = EVENT_ONLY.containsMatchIn(group)
+    }
+
+    private val HINTS = WordPattern.AnyOf(listOf(STATE, IDLE, ROUND_THE_CLOCK, EVENT_ONLY))
+
+    /** Wie oben, mit schon geprüfter Gruppe. */
+    fun noGuideReason(name: String, group: GroupHints): String? = if (!group.loop && !group.events && !isSeparator(name) && !HINTS.mayMatch(name)) null else when {
         isSeparator(name) -> Hid.s("EBwkQzoscjOvbCo=")
         STATE.containsMatchIn(name.trim()) || isIdle(name) -> Hid.s("ARgkQyB7RD+tbSEcYUI8OHJ6r2gxCCRDMDNkepB5LQst")
-        ROUND_THE_CLOCK.containsMatchIn(group) || ROUND_THE_CLOCK.containsMatchIn(name) -> Hid.s("dlpuGnkFcjSnbDZOaWk1I3IosGosAiREMjM+")
-        EVENT_ONLY.containsMatchIn(name) || EVENT_ONLY.containsMatchIn(group) -> Hid.s("ARgkQyB7RD+tbSEcYUI8OHJ6kHktCy1MOjF2OKY=")
+        group.loop || ROUND_THE_CLOCK.containsMatchIn(name) -> Hid.s("dlpuGnkFcjSnbDZOaWk1I3IosGosAiREMjM+")
+        group.events || EVENT_ONLY.containsMatchIn(name) -> Hid.s("ARgkQyB7RD+tbSEcYUI8OHJ6kHktCy1MOjF2OKY=")
         else -> null
     }
 

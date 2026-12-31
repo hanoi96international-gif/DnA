@@ -167,7 +167,8 @@ abstract class AyuDatabase : RoomDatabase() {
 
         /**
          * 5 → 6: Der Index der Gruppen enthält auch die Playlist. So zählt die App alle Gruppen, ohne einen Sender oder Film zu lesen –
-         * vorher las und entschlüsselte sie dafür jedes Mal die ganze Liste.
+         * vorher las und entschlüsselte sie dafür jedes Mal die ganze Liste. Und der Index nach dem Ende der Sendungen fällt weg
+         * (siehe ProgrammeDao.deleteEnded).
          */
         val MIGRATION_5_6 = object : Migration(5, 6) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -175,6 +176,7 @@ abstract class AyuDatabase : RoomDatabase() {
                     db.execSQL("DROP INDEX IF EXISTS `index_${table}_$column`")
                     db.execSQL("CREATE INDEX IF NOT EXISTS `index_${table}_${column}_playlistId` ON `$table` (`$column`, `playlistId`)")
                 }
+                db.execSQL("DROP INDEX IF EXISTS `index_programmes_stop`")
             }
         }
 

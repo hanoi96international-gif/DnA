@@ -262,8 +262,18 @@ interface ProgrammeDao {
     )
     fun headsFor(playlistId: Long, ids: List<String>, from: Long, to: Long): List<ProgrammeHead>
 
-    @Query("DELETE FROM programmes WHERE stop < :before")
-    suspend fun deleteEndedBefore(before: Long)
+    /**
+     * Höchstens [limit] Sendungen löschen, die vor [before] zu Ende waren; liefert, wie viele es waren. Springt im Index von Sender zu Sender
+     * (wie [epgIdsFrom]). Bis 0.80.5 gab es dafür einen eigenen Index nach dem Ende. Der machte das Einlesen langsam: Tausend neue Sendungen
+     * verteilen sich darin über die ganze Woche, und jede berührte Seite wird verschlüsselt neu geschrieben (70 % aller Seiten).
+     */
+    @Query(
+        """DELETE FROM programmes WHERE id IN (
+           WITH RECURSIVE ids(id) AS (SELECT MIN(channelEpgId) FROM programmes
+           UNION ALL SELECT (SELECT MIN(p.channelEpgId) FROM programmes p WHERE p.channelEpgId > ids.id) FROM ids WHERE ids.id IS NOT NULL)
+           SELECT p.id FROM ids JOIN programmes p ON p.channelEpgId = ids.id AND p.start < :before AND p.stop < :before LIMIT :limit)"""
+    )
+    fun deleteEnded(before: Long, limit: Int): Int
 
     /*
      * Das Programm liegt Sender für Sender in der Datei, und jede Seite davon wird beim Lesen entschlüsselt. Schnell ist deshalb nur der Weg

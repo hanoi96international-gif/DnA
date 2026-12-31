@@ -19,16 +19,15 @@ object ChannelVariants {
     /**
      * Namenskern oder null, wenn der Name zu wenig hergibt, um sicher zusammenzufassen. Sender aus anderen Sprachräumen tragen ihr Land
      * dahinter: Gleichnamige Sender senden dort in einer anderen Sprache – bis 0.74.8 erschienen sie als ein Sender, mal mit dem
-     * einen, mal mit dem anderen Bild, und teilten sich ein Programm.
+     * einen, mal mit dem anderen Bild, und teilten sich ein Programm. [names]: schon zerlegte Namen (beim Einlesen des TV-Guides sind es alle).
      */
-    fun key(name: String): String? {
+    fun key(name: String, names: EpgMatcher.Names? = null): String? {
         val cached = keys[name]
         if (cached != null) return cached.takeIf { it != NONE }
-        val bare = EpgMatcher.withoutPrefix(name).ifBlank { name }
-        val core = EpgMatcher.analyse(bare, isId = false)
-        val strong = core.strong
-        // Das Land steht meist im Vorsatz; ohne Vorsatz ist es schon bekannt.
-        val land = if (bare == name) core.country else EpgMatcher.analyse(name, isId = false).country
+        val known = (names ?: EpgMatcher.Names())[name]
+        val strong = known.core
+        // Das Land steht meist im Vorsatz.
+        val land = known.key.country
         val key = if (strong.length >= 2 && strong.any { it.isLetter() }) strong + (if (land in GERMAN) "" else "$LAND$land") else null
         if (keys.size < 200_000) keys[name] = key ?: NONE
         return key
