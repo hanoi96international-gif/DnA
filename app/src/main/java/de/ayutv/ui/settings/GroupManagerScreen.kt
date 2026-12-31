@@ -78,29 +78,27 @@ fun GroupManagerScreen(playlist: PlaylistEntity, onBack: () -> Unit) {
     val scope = de.ayutv.ui.components.rememberTaskScope()
     BackHandler(onBack = onBack)
 
-    val live by remember(playlist.id) { content.groupToggles(playlist.id, GroupKind.LIVE) }.collectAsStateWithLifecycle(emptyList())
-    val vod by remember(playlist.id) { content.groupToggles(playlist.id, GroupKind.VOD) }.collectAsStateWithLifecycle(emptyList())
-    val series by remember(playlist.id) { content.groupToggles(playlist.id, GroupKind.SERIES) }.collectAsStateWithLifecycle(emptyList())
+    // null: noch nicht gelesen.
+    val lists by remember(playlist.id) { content.groupToggles(playlist.id) }.collectAsStateWithLifecycle(null)
 
     // Ohne eigene Wahl der erste Bereich mit Gruppen: Bei einer Playlist nur mit Filmen stand hier sonst „Keine Gruppen“.
     var picked by remember { mutableStateOf<GroupKind?>(null) }
-    val kind = picked ?: GroupKind.entries.firstOrNull { it.hasGroups(live, vod, series) } ?: GroupKind.LIVE
-    val firstButton = remember { FocusRequester() }
-    // Beim Öffnen gleich auf den ersten Bereich, sobald die Gruppen geladen sind.
-    val anyLoaded = live.isNotEmpty() || vod.isNotEmpty() || series.isNotEmpty()
-    LaunchedEffect(anyLoaded) {
-        if (anyLoaded) repeat(20) {
-            if (firstButton.focusNow()) return@LaunchedEffect
+    val first = lists?.let { loaded -> GroupKind.entries.firstOrNull { loaded[it].orEmpty().isNotEmpty() } }
+    val kind = picked ?: first ?: GroupKind.LIVE
+    val kindButton = remember { FocusRequester() }
+    // Beim Öffnen gleich auf diesen Bereich, sobald die Gruppen gelesen sind. Er bleibt es auch, wenn ein laufender Abgleich danach noch einen
+    // anderen bringt: Sonst wechselte die Liste unter der Auswahl.
+    LaunchedEffect(first != null) {
+        if (first == null) return@LaunchedEffect
+        if (picked == null) picked = first
+        repeat(20) {
+            if (kindButton.focusNow()) return@LaunchedEffect
             delay(16)
         }
     }
     var filter by remember { mutableStateOf("") }
 
-    val all = when (kind) {
-        GroupKind.LIVE -> live
-        GroupKind.VOD -> vod
-        GroupKind.SERIES -> series
-    }
+    val all = lists?.get(kind).orEmpty()
     val shown = remember(all, filter) {
         val f = filter.trim()
         if (f.isEmpty()) all else all.filter { it.name.contains(f, ignoreCase = true) }
@@ -122,18 +120,14 @@ fun GroupManagerScreen(playlist: PlaylistEntity, onBack: () -> Unit) {
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             GroupKind.entries.forEach { k ->
-                val list = when (k) {
-                    GroupKind.LIVE -> live
-                    GroupKind.VOD -> vod
-                    GroupKind.SERIES -> series
-                }
+                val list = lists?.get(k).orEmpty()
                 if (list.isNotEmpty()) {
                     val label = "${k.label} (${list.count { !it.hidden }}/${list.size})"
                     // Immer derselbe Knopf-Typ (nur die Farbe wechselt): sonst würde der fokussierte Knopf ersetzt
                     // und der Fokus ginge beim Umschalten verloren.
                     OutlinedButton(
                         onClick = { picked = k },
-                        modifier = if (k == GroupKind.entries.first { kk -> kk.hasGroups(live, vod, series) }) Modifier.focusRequester(firstButton) else Modifier,
+                        modifier = if (k == kind) Modifier.focusRequester(kindButton) else Modifier,
                         colors = if (k == kind) {
                             OutlinedButtonDefaults.colors(containerColor = AyuColors.AccentSoft, contentColor = Color.White)
                         } else {
@@ -173,7 +167,7 @@ fun GroupManagerScreen(playlist: PlaylistEntity, onBack: () -> Unit) {
         )
         Spacer(Modifier.height(8.dp))
 
-        if (all.isEmpty()) {
+        if (lists != null && all.isEmpty()) {
             Text("Keine Gruppen. Bitte die Playlist zuerst aktualisieren.", color = AyuColors.TextSecondary)
         }
 
@@ -237,10 +231,4 @@ private fun GroupRow(group: GroupToggle, locked: Boolean, onLongToggleLock: () -
             Text("${group.count}", color = AyuColors.TextSecondary, fontSize = 13.sp)
         }
     }
-}
-
-private fun GroupKind.hasGroups(live: List<GroupToggle>, vod: List<GroupToggle>, series: List<GroupToggle>) = when (this) {
-    GroupKind.LIVE -> live.isNotEmpty()
-    GroupKind.VOD -> vod.isNotEmpty()
-    GroupKind.SERIES -> series.isNotEmpty()
 }

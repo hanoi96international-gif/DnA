@@ -37,6 +37,8 @@ class GroupBookTest {
     /** Schreibt gerade ein Abgleich, wartet das Speichern so lange. */
     @Volatile private var import: CompletableDeferred<Unit>? = null
     @Volatile private var broken = false
+    /** So lange dauert das Zählen der Sender. */
+    @Volatile private var countingChannels: CompletableDeferred<Unit>? = null
 
     private val lists = mapOf(
         GroupKind.LIVE to listOf(
@@ -48,7 +50,7 @@ class GroupBookTest {
     )
 
     private val book = GroupBook(object : GroupBook.Source {
-        override suspend fun sizes(kind: GroupKind) = lists.getValue(kind).also { counted.incrementAndGet() }
+        override suspend fun sizes(kind: GroupKind) = lists.getValue(kind).also { counted.incrementAndGet(); if (kind == GroupKind.LIVE) countingChannels?.await() }
         override suspend fun enabledPlaylists() = enabled
         override suspend fun hidden() = hidden
         override suspend fun locked() = locked
@@ -79,6 +81,17 @@ class GroupBookTest {
         assertEquals(listOf("DE| SPORT" to 30, "UK| NEWS" to 33, "Kinder" to 4, "FR| KINO" to 7), shownLive())
         locked = setOf(live(2, "DE| SPORT")); database.emit(setOf("locked_groups")); changes.touch("locked_groups")
         assertEquals("nur die Gruppe der einen Playlist ist gesperrt", "DE| SPORT" to 10, shownLive().first())
+    }
+
+    /** Sind die Filme zuerst gezählt, darf die Seite nicht mit „Filme“ aufgehen: Es gibt erst dann etwas, wenn auch die Sender da sind. */
+    @Test fun thePageGetsAllKindsAtOnce() = watched {
+        val counting = CompletableDeferred<Unit>().also { countingChannels = it }
+        val page = async { book.toggles(2).first() }
+        assertEquals("Filme", 2, book.toggles(2, GroupKind.VOD).first().size)
+        delay(200)
+        assertFalse("die Seite bekam die Filme schon ohne die Sender", page.isCompleted)
+        counting.complete(Unit)
+        assertEquals(mapOf(GroupKind.LIVE to 3, GroupKind.VOD to 2, GroupKind.SERIES to 0), page.await().mapValues { it.value.size })
     }
 
     @Test fun theTickChangesWhileAnImportStillWrites() = watched {

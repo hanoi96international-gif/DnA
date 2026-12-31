@@ -247,6 +247,16 @@ class Store(val dir: File) {
         return names.groupingBy { it }.eachCount().map { (name, count) -> Triple(name, count, "$playlistId|$name" in hidden) }
     }
 
+    /** Der erste Bereich, in dem diese Playlist etwas hat (Live TV, wenn nirgends etwas ist). */
+    fun firstKindOf(playlistId: Long): GroupKind = _content.value[playlistId]?.let { c ->
+        when {
+            c.channels.isNotEmpty() -> GroupKind.LIVE
+            c.movies.isNotEmpty() -> GroupKind.MOVIES
+            c.series.isNotEmpty() -> GroupKind.SERIES
+            else -> null
+        }
+    } ?: GroupKind.LIVE
+
     /** Gruppen ein- ([show]) oder ausblenden. */
     fun setGroupsHidden(playlistId: Long, kind: GroupKind, names: Collection<String>, hide: Boolean) = updateUser { u ->
         val keys = names.map { "$playlistId|$it" }.toSet()

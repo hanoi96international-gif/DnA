@@ -647,6 +647,9 @@ class ContentRepository(
 
     fun groupToggles(playlistId: Long, kind: GroupKind): Flow<List<GroupToggle>> = book.toggles(playlistId, kind)
 
+    /** Alle drei Bereiche zusammen, für die Seite „Gruppen“. */
+    fun groupToggles(playlistId: Long): Flow<Map<GroupKind, List<GroupToggle>>> = book.toggles(playlistId)
+
     suspend fun setGroupsHidden(playlistId: Long, kind: GroupKind, names: List<String>, hidden: Boolean) =
         book.set(names.associate { GroupKey(playlistId, kind, it) to hidden })
 

@@ -32,7 +32,9 @@ fun GroupsDialog(app: AppState, playlist: Playlist, onDismiss: () -> Unit) {
     val store = app.store
     val user by store.user.collectAsState()
     val content by store.content.collectAsState()
-    var kind by remember { mutableStateOf(GroupKind.LIVE) }
+    // Beim Öffnen der erste Bereich mit Gruppen: Bei einer Playlist nur mit Filmen stand hier sonst „Keine Gruppen“.
+    val opens = remember { store.firstKindOf(playlist.id) }
+    var kind by remember { mutableStateOf(opens) }
     var filter by remember { mutableStateOf("") }
     val groups = remember(kind, user, content) { store.groupsOf(playlist.id, kind) }
     val shown = remember(groups, filter) {
@@ -47,7 +49,7 @@ fun GroupsDialog(app: AppState, playlist: Playlist, onDismiss: () -> Unit) {
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 GroupKind.entries.forEach { k ->
-                    Selectable({ kind = k }, selected = kind == k, focusRequester = if (k == GroupKind.LIVE) first else null) { Label(k.label) }
+                    Selectable({ kind = k }, selected = kind == k, focusRequester = if (k == opens) first else null) { Label(k.label) }
                     Spacer(Modifier.width(6.dp))
                 }
             }

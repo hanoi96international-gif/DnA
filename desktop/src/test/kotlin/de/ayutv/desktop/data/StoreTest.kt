@@ -137,6 +137,8 @@ class StoreTest {
             movies = listOf(Movie("1:v:1", 1, Hid.s("AgctQHQX"), Hid.s("DwcvQg=="), url = "u"), Movie("1:v:2", 1, Hid.s("AgctQHQU"), Hid.s("DwclXg=="), url = "u")),
             series = listOf(Series("1:s:1", 1, "1", Hid.s("FwszRDE="), Hid.s("AAEqWA=="))),
         ))
+        assertEquals("ohne Sender geht das Fenster „Gruppen“ mit den Filmen auf", GroupKind.MOVIES, s.firstKindOf(1))
+        assertEquals("nichts geladen", GroupKind.LIVE, s.firstKindOf(2))
         s.hideMovieGroup(Hid.s("DwclXg=="), series = false)
         assertEquals(listOf(Hid.s("AgctQHQX")), s.movies().map { it.name })
         assertEquals(2, s.allMovies().size)

@@ -1,5 +1,7 @@
 package de.ayutv
 
+import android.os.Looper
+import android.os.SystemClock
 import java.io.File
 
 /** Wie lange jeder Faden der App bisher rechnete und auf einen Kern wartete (laut Kernel) – ausgewertet wird der Unterschied zweier Stände. */
@@ -43,5 +45,63 @@ class ThreadPlaces(which: (Thread) -> Boolean) {
 
     fun lines(most: Int = 4): List<String> = seen.flatMap { (thread, places) ->
         places.entries.sortedByDescending { it.value }.take(most).map { "${thread.name} ${it.value}×: ${it.key}" }
+    }
+}
+
+/**
+ * Womit der Hauptfaden zwischen [start] und [stop] beschäftigt war: wie lange insgesamt, der längste Schritt am Stück (so lange steht das Bild)
+ * und an welchen Stellen der App. Was der Test selbst dort auslöst – er liest den Bildschirm wie eine Bedienungshilfe –, steht getrennt.
+ */
+class MainThreadWork {
+    private val main = Looper.getMainLooper()
+    private val places = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    @Volatile private var since = 0L
+    @Volatile private var busy = 0L
+    @Volatile private var longest = 0L
+    @Volatile private var running = true
+    private val began = SystemClock.elapsedRealtime()
+    private var looks = 0
+
+    private val looking = kotlin.concurrent.thread(name = "hauptfaden-blick", start = false) {
+        while (running) {
+            if (since != 0L) {
+                val stack = main.thread.stackTrace
+                looks++
+                val test = stack.any { "ccessibility" in it.className }
+                val what = when {
+                    test -> "Test liest den Bildschirm"
+                    stack.any { it.methodName.startsWith("measure") || it.methodName == "onMeasure" } -> "Messen"
+                    stack.any { "ecompos" in it.methodName || "ompose" in it.methodName && "runtime" in it.className } -> "Aufbauen"
+                    stack.any { it.methodName == "draw" || it.methodName == "performDraw" } -> "Zeichnen"
+                    else -> "Sonst"
+                }
+                val own = if (test) "" else stack.firstOrNull { it.className.startsWith("de.ayutv") }
+                    ?.let { " " + it.className.substringAfterLast('.') + "." + it.methodName + ":" + it.lineNumber } ?: (" " + stack.firstOrNull()?.let { it.className.substringAfterLast('.') + "." + it.methodName })
+                places.merge(what + own, 1, Int::plus)
+            }
+            Thread.sleep(20)
+        }
+    }
+
+    fun start() = apply {
+        main.setMessageLogging { line ->
+            val now = SystemClock.elapsedRealtime()
+            if (line.startsWith(">")) since = now else if (since != 0L) {
+                val took = now - since
+                busy += took
+                longest = maxOf(longest, took)
+                since = 0L
+            }
+        }
+        looking.start()
+    }
+
+    fun stop(): List<String> {
+        running = false
+        main.setMessageLogging(null)
+        looking.join()
+        val all = looks.coerceAtLeast(1)
+        return listOf("Hauptfaden: $busy von ${SystemClock.elapsedRealtime() - began} ms beschäftigt, längster Schritt $longest ms") +
+            places.entries.sortedByDescending { it.value }.take(16).map { "${it.value * 100 / all} %: ${it.key}" }
     }
 }

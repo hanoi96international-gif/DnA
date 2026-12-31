@@ -95,6 +95,13 @@ class GroupBook(private val source: Source, private val changes: TableChanges) {
         all.filter { it.playlistId == playlistId }.map { GroupToggle(it.name, it.count, now.hides(GroupKey(playlistId, kind, it.name))) }
     }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
+    /**
+     * Sender-, Film- und Seriengruppen einer Playlist zusammen, erst wenn alle drei gezählt sind. Einzeln gelesen stand die Seite „Gruppen“ auf
+     * „Filme“, sobald die Filme vor den Sendern fertig waren, und die Auswahl blieb dort (Messung 31.12.2026).
+     */
+    fun toggles(playlistId: Long): Flow<Map<GroupKind, List<GroupToggle>>> =
+        combine(GroupKind.entries.map { toggles(playlistId, it) }) { lists -> GroupKind.entries.withIndex().associate { (i, kind) -> kind to lists[i] } }
+
     /** Die Gruppen, die in den Listen stehen: gleichnamige aus mehreren Playlists zusammen. */
     fun shown(kind: GroupKind): Kept<List<GroupCount>> = Kept(changes, TABLES.getValue(kind), *SWITCHES, WISHES) {
         withContext(Dispatchers.Default) {

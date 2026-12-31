@@ -34,6 +34,7 @@ class BigListTest {
     @Test
     fun groupsAndCountriesAnswerAtOnce() {
         val s = big()
+        assertEquals(GroupKind.LIVE, s.firstKindOf(1))
         val group = s.groupsOf(1, GroupKind.LIVE).first().first
         quick("Gruppen der Sender") { s.groupsOf(1, GroupKind.LIVE) }
         quick("Gruppen der Filme") { s.groupsOf(1, GroupKind.MOVIES) }

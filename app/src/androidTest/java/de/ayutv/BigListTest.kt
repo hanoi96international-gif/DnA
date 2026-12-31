@@ -145,12 +145,19 @@ class BigListTest {
     private fun openGroups(whenever: String) {
         reached("Startseite") { inst.focusedText() == "Start" }
         until(KeyEvent.KEYCODE_DPAD_DOWN, "Einstellungen", 14)
-        say("Einstellungen öffnen, $whenever: ${press(KeyEvent.KEYCODE_DPAD_CENTER) { "Playlists" in inst.focusedText() }} ms")
-        say("Playlists öffnen, $whenever: ${press(KeyEvent.KEYCODE_DPAD_CENTER) { "Aktiv" in inst.focusedText() }} ms")
+        opened("Einstellungen öffnen, $whenever") { "Playlists" in inst.focusedText() }
+        opened("Playlists öffnen, $whenever") { "Aktiv" in inst.focusedText() }
         press(KeyEvent.KEYCODE_DPAD_DOWN) { "Gruppen" in inst.focusedText() }
-        val page = press(KeyEvent.KEYCODE_DPAD_CENTER) { "Live TV (" in inst.focusedText() }
-        say("Gruppenseite öffnen, $whenever: $page ms")
-        within(4_000, "Gruppenseite öffnen, $whenever", page)
+        within(4_000, "Gruppenseite öffnen, $whenever", opened("Gruppenseite öffnen, $whenever") { "Live TV (" in inst.focusedText() })
+    }
+
+    /** OK drücken, bis [done] gilt, und mitschreiben, womit der Hauptfaden solange zu tun hatte. */
+    private fun opened(what: String, done: () -> Boolean): Long {
+        val work = MainThreadWork().start()
+        val took = press(KeyEvent.KEYCODE_DPAD_CENTER, done)
+        say("$what: $took ms")
+        work.stop().forEach { say("  $it") }
+        return took
     }
 
     /** Dasselbe über die Seiten der App: Die Playlist lädt, und nebenbei blendet jemand Gruppen aus und löscht sie am Ende. */
@@ -266,8 +273,9 @@ class BigListTest {
         within(1_000, "Länder wählen", seen)
         val shown = time { content.groups.first { list -> list.size < 200 } }
         say("Danach Senderliste neu: $shown ms")
-        content.setGroupsHidden(playlist, GroupKind.LIVE, app.container.db.hiddenGroups().all().filter { it.kind == GroupKind.LIVE }.map { it.name }, hidden = false)
-        content.setGroupsHidden(playlist, GroupKind.VOD, app.container.db.hiddenGroups().all().filter { it.kind == GroupKind.VOD }.map { it.name }, hidden = false)
+        // Alles wieder zeigen. Gefragt wird die App, nicht die Datenbank: Gespeichert ist die Wahl hier manchmal noch nicht.
+        content.groupToggles(playlist).first().forEach { (kind, groups) -> content.setGroupsHidden(playlist, kind, groups.filter { it.hidden }.map { it.name }, hidden = false) }
+        assertEquals("noch ausgeblendet", 0, content.groupToggles(playlist).first().values.sumOf { all -> all.count { it.hidden } })
     }
 
     private companion object {
