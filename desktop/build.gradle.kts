@@ -148,6 +148,7 @@ sourceSets {
             // Sender, der nicht anläuft: wie lange warten, wann eine andere Fassung nehmen, wann es von selbst weitergeht.
             "de/ayutv/player/dna/engine/LiveStart.kt",
             "de/ayutv/player/LiveRetry.kt",
+            "de/ayutv/player/RecordVersions.kt",
             "de/ayutv/player/dna/engine/SenderCheck.kt",
             "de/ayutv/player/dna/engine/VpnRefusal.kt",
             "de/ayutv/player/dna/engine/NetworkPrefetch.kt",

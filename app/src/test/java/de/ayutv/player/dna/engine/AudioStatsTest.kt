@@ -95,4 +95,31 @@ class AudioStatsTest {
         assertNull(stats().since(a0, 5_000))
         assertNull(stats().since(stats(), 0))
     }
+
+    /** Tonausgabe, auf [set] gestellt, die in 10 s [played] der echten Zeit spielt. */
+    private fun output(set: Double, played: Double, follows: Boolean = true, setBefore: Double = set): AudioWindow {
+        fun at(frames: Double, nanos: Long, speed: Double) = AudioStats(rate, frames.toLong(), frames.toLong(), nanos, 0, 0, 0, 0, follows, 1f, 9_000, speed)
+        return at(played * 10 * rate, 11_000_000_000L, set).since(at(0.0, 1_000_000_000L, setBefore), 10_000)!!
+    }
+
+    /** Rundgang im Tempo eines Sticks, 31.12.: Film auf 104,2 % gestellt, die Tonausgabe des Emulators holte auf und spielte 117 %. */
+    @Test
+    fun anOutputThatCatchesUpIsNotTheFilmsFault() {
+        val w = output(set = 1.0417, played = 1.17)
+        assertEquals(1.123, w.ownRate!!, 0.001)
+        assertEquals(1.033, w.paceWithoutCatchUp(1.160), 0.001)
+    }
+
+    @Test
+    fun aFilmThatRunsAwayStaysAnError() {
+        // Die Ausgabe ist selbst falsch gestellt.
+        assertEquals(1.17, output(set = 1.17, played = 1.17).paceWithoutCatchUp(1.17), 0.001)
+        // Der Film läuft schneller als sein Ton, oder die Uhr folgt dem Ton gar nicht.
+        assertEquals(1.30, output(set = 1.0417, played = 1.17).paceWithoutCatchUp(1.30), 0.001)
+        assertEquals(1.17, output(set = 1.0417, played = 1.17, follows = false).paceWithoutCatchUp(1.17), 0.001)
+        // In der Zeit umgestellt: nicht messbar.
+        assertEquals(1.17, output(set = 1.0417, played = 1.17, setBefore = 1.0).paceWithoutCatchUp(1.17), 0.001)
+        // Zu langsam wird nichts entschuldigt.
+        assertEquals(0.70, output(set = 1.0417, played = 0.70).paceWithoutCatchUp(0.70), 0.001)
+    }
 }

@@ -33,6 +33,8 @@ class AudioStats(
     val speed: Float,
     /** Ton-Vorrat (Eingang) über die Uhr hinaus, ms. */
     val inputAheadMs: Long,
+    /** Tempo, auf das die Tonausgabe selbst gestellt ist (von ihr erfragt, nicht von der Engine). */
+    val outputSpeed: Double = 1.0,
 ) {
     /** Was zwischen [earlier] und diesem Stand geschah; [wallMs] = echte Zeit dazwischen. Null, wenn nicht vergleichbar. */
     fun since(earlier: AudioStats, wallMs: Long): AudioWindow? {
@@ -51,6 +53,7 @@ class AudioStats(
             normalSpeed = earlier.speed == 1f && speed == 1f,
             inputAheadMs = inputAheadMs,
             wallMs = wallMs,
+            ownRate = played?.takeIf { outputSpeed > 0 && earlier.outputSpeed == outputSpeed }?.let { it / outputSpeed },
         )
     }
 }
@@ -71,6 +74,8 @@ class AudioWindow(
     val normalSpeed: Boolean,
     val inputAheadMs: Long,
     val wallMs: Long,
+    /** Takt der Tonausgabe selbst: 1.0 = sie spielt so schnell, wie sie gestellt ist. Null = nicht messbar oder in der Zeit umgestellt. */
+    val ownRate: Double? = null,
 ) {
     /** Die Engine bremste die Uhr nicht: folgte durchgehend dem Ton, lief nie leer, hielt nicht an, normales Tempo. */
     val engineClean: Boolean get() = followsAudio && underruns == 0 && heldMs == 0L && normalSpeed
@@ -85,14 +90,25 @@ class AudioWindow(
     fun clockFollowsSlowOutput(advancedMs: Long, windowMs: Long): Boolean =
         slowOutput?.let { abs(advancedMs - it * windowMs) <= FOLLOW_TOLERANCE_MS } == true
 
+    /**
+     * Tempo des Films ([measured], Anteil der echten Zeit), wenn die Tonausgabe genau so schnell spielte, wie sie gestellt ist. Nach einem Hänger holt
+     * die des Emulators auf und spielt zu schnell; der Film folgt ihr dann zu Recht. Nur dafür: Läuft er anders als sie oder ist sie selbst falsch
+     * gestellt, bleibt es bei [measured].
+     */
+    fun paceWithoutCatchUp(measured: Double): Double {
+        val own = ownRate ?: return measured
+        return if (followsAudio && own > 1.0 && abs(measured - (played ?: return measured)) <= PACE_TOLERANCE) measured / own else measured
+    }
+
     override fun toString(): String =
         "played=${played?.let { "${(it * 100).toInt()}%" } ?: "?"} written=${(written * 100).toInt()}% " +
             "underruns=${underruns?.let { "+$it" } ?: "?"} sink_full=${sinkFullMs}ms decoder_wait=${decoderWaitMs}ms " +
-            "held=${heldMs}ms follows_audio=$followsAudio normal_speed=$normalSpeed input_ahead=${inputAheadMs}ms window=${wallMs}ms"
+            "held=${heldMs}ms follows_audio=$followsAudio normal_speed=$normalSpeed input_ahead=${inputAheadMs}ms window=${wallMs}ms own_rate=${ownRate?.let { "${(it * 100).toInt()}%" } ?: "?"}"
 
     companion object {
         private const val SLOW_MIN = 0.5
         private const val SLOW_MAX = 0.9
         private const val FOLLOW_TOLERANCE_MS = 400.0
+        private const val PACE_TOLERANCE = 0.05
     }
 }

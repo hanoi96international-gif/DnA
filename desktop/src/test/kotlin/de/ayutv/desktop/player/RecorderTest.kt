@@ -46,8 +46,8 @@ class RecorderTest {
     private fun recording(stop: Long, file: File = File(dir, "a.ts")) =
         Recording(id = 7, channelKey = "1:c:1", channelName = "Kanal", title = "Sendung", start = 0, stop = stop, file = file.absolutePath)
 
-    private fun waitFor(what: String, check: () -> Boolean) {
-        val until = System.currentTimeMillis() + 8_000
+    private fun waitFor(what: String, ms: Long = 8_000, check: () -> Boolean) {
+        val until = System.currentTimeMillis() + ms
         while (!check()) {
             assertTrue(what, System.currentTimeMillis() < until)
             Thread.sleep(20)
@@ -76,8 +76,9 @@ class RecorderTest {
         waitFor("gilt als laufend") { !recorder.isRunning(7) }
     }
 
-    /** Bilder und Ton-Rahmen in der Datei. */
+    /** Bilder und Ton-Rahmen in der Datei (die Aufnahme legt sie erst nach dem Start an). */
     private fun content(file: File): Pair<List<Long>, List<Long>> {
+        if (!file.isFile) return emptyList<Long>() to emptyList()
         val pictures = ArrayList<Long>()
         val sound = ArrayList<Long>()
         TsDemuxer(object : TsDemuxer.Output {
@@ -105,7 +106,7 @@ class RecorderTest {
         serve("/teile/") { name, _ -> File(data, name).takeIf { it.isFile }?.readBytes() }
         val r = recording(stop = System.currentTimeMillis() + 60_000)
         recorder.start(r, url.replace("kanal.ts", "teile/master.m3u8"), "test")
-        waitFor("nimmt nicht auf") { File(r.file).isFile && content(File(r.file)).first.size == 300 }
+        waitFor("nimmt nicht auf") { content(File(r.file)).first.size == 300 }
         recorder.stop(7)
         val (pictures, sound) = content(File(r.file))
         assertEquals(300, pictures.toSet().size)
@@ -126,6 +127,41 @@ class RecorderTest {
         val pictures = content(File(r.file)).first
         assertEquals("doppelte Bilder", pictures.toSet().size, pictures.size)
         assertTrue("${pictures.size} Bilder", pictures.size >= 298)
+    }
+
+    private fun other(name: String) = de.ayutv.player.RecordVersions.Version(name, url.replace("kanal.ts", "$name/2.ts"), "test")
+
+    /** Den gewählten Sender gibt es gerade nicht: Bis 0.80.5 fragte die Aufnahme bis zum Ende der Sendung nur ihn, und die Datei blieb leer. */
+    @Test
+    fun takesTheOtherVersionWhenNothingComes() {
+        val part = File("../app/src/test/resources/dna/hls/ts/bild_0.ts").readBytes()
+        val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
+        serve("/weg/") { name, _ -> asked += name; null }
+        serve("/leer/") { name, _ -> asked += name; ByteArray(0) }
+        serve("/gut/") { name, n -> asked += name; part.takeIf { n == 1 } }
+        val r = recording(stop = System.currentTimeMillis() + 60_000)
+        recorder.start(r, url.replace("kanal.ts", "weg/1.ts"), "test") { listOf(other("leer"), other("gut")) }
+        waitFor("bleibt leer: $asked", 12_000) { content(File(r.file)).first.size >= 99 }
+        recorder.stop(7)
+        assertTrue("$asked", asked.count { it == "1.ts" } == 2)
+    }
+
+    /** Fällt er mitten in der Sendung länger aus, geht es mit der anderen Fassung weiter, und die Uhr der Datei läuft durch. */
+    @Test
+    fun goesOnWithTheOtherVersion() {
+        val parts = (0..2).map { File("../app/src/test/resources/dna/hls/ts/bild_$it.ts").readBytes() }
+        serve("/kurz/") { _, n -> (parts[1] + parts[2]).takeIf { n == 1 } }
+        serve("/lang/") { _, n -> (parts[0] + parts[1]).takeIf { n == 1 } }
+        val r = recording(stop = System.currentTimeMillis() + 60_000)
+        recorder.start(r, url.replace("kanal.ts", "kurz/1.ts"), "test") { listOf(other("lang")) }
+        waitFor("nimmt nicht auf") { content(File(r.file)).first.size >= 195 }
+        waitFor("wechselt nicht", 20_000) { content(File(r.file)).first.size >= 390 }
+        recorder.stop(7)
+        val pictures = content(File(r.file)).first
+        assertEquals("Die Uhr springt zurück", pictures.size, pictures.toSet().size)
+        // 25 Bilder je Sekunde: An der Nahtstelle fehlt nichts, und es entsteht keine Lücke.
+        val steps = pictures.sorted().zipWithNext { x, y -> y - x }
+        assertTrue("größter Schritt ${steps.max()} µs", steps.max() <= 120_000)
     }
 
     /** Laufwerk voll: gar nicht erst anfangen, statt endlos neu zu verbinden (das kostet beim Anbieter eine Leitung). */

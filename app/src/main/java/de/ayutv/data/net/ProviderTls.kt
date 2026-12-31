@@ -971,6 +971,23 @@ object ProviderTls : Interceptor {
     fun carried(url: String): Boolean =
         pathEncrypted() || AppProxy.current.let { it.encrypted && it.streams } && parse(url)?.let { AppProxy.proxies(it.host) } == true
 
+    /**
+     * Steht fest, dass keiner der Server mit den Sendern und Filmen dieses Anbieters HTTPS kann? Dann spielt mit „Durchgehend“ nichts von ihm. Solange
+     * nur einer es kann oder noch nicht alles geprüft ist: false.
+     */
+    fun neverEncrypted(url: String, streams: Collection<String> = emptyList()): Boolean {
+        val address = parse(url) ?: return false
+        return streams.mapNotNull(::parse).distinctBy(::keyOf).ifEmpty { listOf(address) }.all { server ->
+            val key = keyOf(server)
+            val video = look(server, MEDIA)
+            video.how == How.NO && !video.part && when {
+                // Er schickt zu anderen Servern weiter: Gemerkt sind sie nur, solange keiner davon HTTPS hat.
+                proven["$key $MEDIA"]?.plainEnd != null -> fleets[key]?.active == true || surveys[key]?.let { it.encrypted == 0 && now() - it.at in 0 until 3 * DAY } == true
+                else -> video.plain == State.PLAIN || video.plain == State.NO_ANSWER
+            }
+        }
+    }
+
     /** Fand die letzte Suche bei diesem Anbieter keinen einzigen ganz verschlüsselten Sender? Dann hilft auch keine andere Fassung von dort. */
     fun hopeless(url: String): Boolean = keyOf(url)?.let(surveys::get)?.let { it.encrypted == 0 && now() - it.at in 0 until 3 * DAY } == true
 

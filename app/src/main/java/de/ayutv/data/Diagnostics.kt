@@ -107,11 +107,13 @@ object Diagnostics {
         out.append("Namensauflösung: ${if (de.ayutv.data.net.SecureDns.active) "verschlüsselt (DNS über HTTPS)" else "normal"}, zuletzt ${de.ayutv.data.net.SecureDns.lastPath}\n")
 
         out.append("VPN des Geräts: ${de.ayutv.data.net.DeviceVpn.describe()} (nur mit VPN senden: ${container.settings.current().vpnGuard.label})\n")
+        out.append("Nur verschlüsselt: ${container.settings.current().encryption.label}\n")
         out.append("VPN-Tunnel: ${de.ayutv.data.net.SecureTunnel.describe()}\n")
         runCatching {
             for (p in container.db.playlists().all()) {
                 val streams = container.db.channels().originsOf(p.id) + container.db.vod().originsOf(p.id)
-                out.append("Verbindung zum Anbieter ${p.id}: ${de.ayutv.data.net.ProviderTls.status(p.url, streams)}" + (de.ayutv.data.net.OpenStretch.report(p.url)?.let { ", $it" } ?: "") + "\n")
+                out.append("Verbindung zum Anbieter ${p.id}: ${de.ayutv.data.net.ProviderTls.status(p.url, streams)}" + (de.ayutv.data.net.OpenStretch.report(p.url)?.let { ", $it" } ?: "") +
+                    (if (de.ayutv.data.net.ProviderTls.neverEncrypted(p.url, streams)) ", mit „Durchgehend“ spielte dort nichts" else "") + "\n")
             }
         }
         de.ayutv.data.net.NetInfo.sample(context).let { out.append("Verbindung jetzt: ${it.label}" + (if (it.rssi < 0) ", Signal ${it.rssi} dBm" else "") + "\n") }

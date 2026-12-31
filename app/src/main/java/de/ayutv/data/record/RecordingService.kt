@@ -16,6 +16,7 @@ import android.os.PowerManager
 import de.ayutv.Log
 import de.ayutv.AyuApp
 import de.ayutv.R
+import de.ayutv.player.RecordVersions
 import de.ayutv.player.TsContinuity
 import de.ayutv.player.TsReplayFilter
 import de.ayutv.player.dna.engine.HlsCopy
@@ -146,13 +147,33 @@ class RecordingService : Service() {
         val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
         fun wanted() = job?.isActive != false && System.currentTimeMillis() < (recordings.all.value.firstOrNull { it.id == r.id }?.until ?: 0L)
         fun clocked(b: ByteArray, o: Int, l: Int, write: (ByteArray, Int, Int) -> Unit) = if (replay.isTs) continuity.process(b, o, l, write) else write(b, o, l)
-        fun newHls() = HlsCopy(http, r.userAgent, continuity, running = ::wanted)
+        val content = (application as AyuApp).container.content
+        val versions = RecordVersions(RecordVersions.Version(r.subtitle ?: r.title, r.url, r.userAgent)) {
+            kotlinx.coroutines.runBlocking { r.channelKey?.let { content.channel(it) }?.let { content.variantsOf(it) }.orEmpty() }
+                .map { RecordVersions.Version(it.name, it.url, it.userAgent ?: r.userAgent) }
+        }
+        var version = versions.current
+        fun newHls() = HlsCopy(http, version.userAgent, continuity, running = ::wanted)
         // Kommt der Sender nur als HLS ganz verschlüsselt, wird er auch so aufgenommen.
-        var source = de.ayutv.data.net.ProviderTls.playable(r.url)
+        var source = de.ayutv.data.net.ProviderTls.playable(version.url)
         var hls = if (Recordings.isHls(source)) newHls() else null
+        var askedAt = 0L
+        var substitutes = 0
+        /** Von dieser Fassung kommt nichts: gleich mit der nächsten weiter, wenn es eine gibt. */
+        fun switched(times: Int, why: String?): Boolean {
+            val other = versions.next(times, android.os.SystemClock.elapsedRealtime() - askedAt, SealedMedia.length(file) == 0L)
+            if (versions.current === version) return false
+            Log.w(TAG, "Aufnahme ${r.title}: $why, ${if (other) "weiter" else "wieder"} mit ${versions.current.name}")
+            version = versions.current
+            source = de.ayutv.data.net.ProviderTls.playable(version.url)
+            hls = if (Recordings.isHls(source)) newHls() else null
+            substitutes = 0
+            return other
+        }
         while (scope.isActive && wanted()) {
             if (recordings.freeBytes() < MIN_FREE) throw StorageFull()
             replay.reconnected()
+            askedAt = android.os.SystemClock.elapsedRealtime()
             try {
                 SealedMedia.writer(file).use { out ->
                     val before = out.length
@@ -163,7 +184,11 @@ class RecordingService : Service() {
                         written += l
                     }
                     suspend fun report() {
-                        if (written > before) failures = 0
+                        if (written > before) {
+                            failures = 0
+                            substitutes = 0
+                            versions.works()
+                        }
                         if (written - reported > REPORT_EVERY) {
                             reported = written
                             recordings.update(r.id) { it.copy(bytes = written) }
@@ -179,7 +204,7 @@ class RecordingService : Service() {
                             parts.close()
                         }
                     } else {
-                        val request = Request.Builder().url(source).header("User-Agent", r.userAgent).build()
+                        val request = Request.Builder().url(source).header("User-Agent", version.userAgent).build()
                         http.newCall(request).execute().use { response ->
                             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
                             // Aufgenommen wird nur der Sender, nie der Ersatzfilm des Anbieters.
@@ -211,23 +236,26 @@ class RecordingService : Service() {
             } catch (e: SenderCheck.Substitute) {
                 // Der Sender ist in Ordnung, nur die Verbindung ist noch belegt: Das zählt nicht als Ausfall.
                 Log.w(TAG, "Aufnahme ${r.title}: ${e.message}")
-                delay(SenderCheck.rejected(source, http, r.userAgent, alive = ::wanted))
+                val pause = SenderCheck.rejected(source, http, version.userAgent, alive = ::wanted)
+                // Kommt er immer wieder, obwohl der Zugang frei ist, gibt es den Sender in dieser Fassung gerade nicht.
+                if (++substitutes < SUBSTITUTES || !switched(Int.MAX_VALUE, e.message)) delay(pause)
             } catch (e: IOException) {
                 // Kam noch nie etwas, ist der Fehler echt. Läuft die Aufnahme schon, nach langem Ausfall jede Minute weiter
                 // versuchen: Bisher endete eine Aufnahme nach gut vier Minuten Störung, der Rest der Sendung fehlte.
-                if (waitedForGate(r.url, ::wanted)) {
+                if (waitedForGate(version.url, ::wanted)) {
                     if (!wanted() && SealedMedia.length(file) == 0L) throw e
                     continue
                 }
                 // Zweimal nichts: Vielleicht gibt es ihn doch nicht als HLS.
-                if (source != r.url && failures > 0 && SealedMedia.length(file) == 0L) {
-                    de.ayutv.data.net.ProviderTls.noHls(r.url)
-                    source = r.url
+                if (source != version.url && failures > 0 && SealedMedia.length(file) == 0L) {
+                    de.ayutv.data.net.ProviderTls.noHls(version.url)
+                    source = version.url
                     hls = null
                     continue
                 }
                 failures++
                 if (Recordings.givesUp(failures, SealedMedia.length(file) == 0L, r.start, System.currentTimeMillis())) throw e
+                if (switched(failures, e.message)) continue
                 Log.w(TAG, "Aufnahme ${r.title}: ${e.message}, neuer Versuch")
                 // Vor der ersten Minute Bild höchstens 20 s Pause, sonst fehlt der Anfang eines spät beginnenden Senders.
                 val pause = if (failures > MAX_FAILURES) (if (SealedMedia.length(file) == 0L) 20_000L else 60_000L) else minOf(1_000L * failures, 10_000L)
@@ -418,6 +446,8 @@ class RecordingService : Service() {
         private const val MIN_USEFUL = 5L * 1024 * 1024
         private const val REPORT_EVERY = 4L * 1024 * 1024
         private const val MAX_FAILURES = Recordings.MAX_FAILURES
+        /** So oft nacheinander ein Ersatzfilm statt des Senders, dann ist eine andere Fassung dran. */
+        private const val SUBSTITUTES = 3
 
         fun start(context: Context) {
             val intent = Intent(context, RecordingService::class.java).setAction(ACTION_CHECK)

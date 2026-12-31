@@ -2,6 +2,7 @@ package de.ayutv.desktop.player
 
 import de.ayutv.desktop.Log
 import de.ayutv.desktop.data.Network
+import de.ayutv.player.RecordVersions
 import de.ayutv.player.TsContinuity
 import de.ayutv.player.TsReplayFilter
 import de.ayutv.player.dna.engine.HlsCopy
@@ -48,9 +49,9 @@ class Recorder(val folder: File = defaultFolder(), private val minFreeBytes: Lon
         return folder.totalSpace > 0 && folder.usableSpace < minFreeBytes
     }
 
-    /** False: kein Platz mehr auf dem Laufwerk. */
+    /** [others]: andere Fassungen des Senders, falls von dieser nichts kommt. False: kein Platz mehr auf dem Laufwerk. */
     @Synchronized
-    fun start(recording: de.ayutv.desktop.data.Recording, url: String, userAgent: String): Boolean {
+    fun start(recording: de.ayutv.desktop.data.Recording, url: String, userAgent: String, others: () -> List<RecordVersions.Version> = { emptyList() }): Boolean {
         if (recording.id in running) return true
         val file = File(recording.file)
         file.parentFile?.mkdirs()
@@ -59,7 +60,7 @@ class Recorder(val folder: File = defaultFolder(), private val minFreeBytes: Lon
         running[recording.id] = job
         job.thread = Thread({
             try {
-                record(job, url, userAgent, file)
+                record(job, RecordVersions(RecordVersions.Version(recording.channelName, url, userAgent), others), file)
             } catch (e: Exception) {
                 // Ordner nicht beschreibbar: Beim nächsten Durchlauf noch einmal, statt „läuft“ ohne Datei.
                 Log.warn("Aufnahme: ${recording.title}", e)
@@ -71,20 +72,33 @@ class Recorder(val folder: File = defaultFolder(), private val minFreeBytes: Lon
         return true
     }
 
-    private fun record(job: Job, url: String, userAgent: String, file: File) {
-        val source = Source(job, url, userAgent)
+    private fun record(job: Job, versions: RecordVersions, file: File) {
+        val source = Source(job, versions.current)
         // Nach einem Neustart des Programms läuft die Uhr der Datei weiter, statt von vorn zu beginnen.
         runCatching { source.continuity.resume(file) }
         FileOutputStream(file, true).use { out ->
             var failures = 0
+            var substitutes = 0
+            /** Von dieser Fassung kommt nichts: gleich mit der nächsten weiter, wenn es eine gibt. */
+            fun switched(times: Int, tookMs: Long): Boolean {
+                val other = versions.next(times, tookMs, empty = file.length() == 0L)
+                if (versions.current === source.version) return false
+                source.version = versions.current
+                substitutes = 0
+                Log.info("Aufnahme: ${if (other) "weiter" else "wieder"} mit ${versions.current.name}")
+                return other
+            }
             while (job.running) {
                 val before = file.length()
+                val askedAt = System.nanoTime()
                 val failed = runCatching { source.copy(out) }.onFailure { if (job.running) Log.warn("Aufnahme: ${it.message}") }.exceptionOrNull()
                 val ok = file.length() > before
                 if (!job.running) break
                 if (failed is SenderCheck.Substitute) {
                     // Der Sender ist in Ordnung, nur die Verbindung ist noch belegt: Das zählt nicht als Ausfall.
-                    runCatching { Thread.sleep(SenderCheck.rejected(url, Network.http, userAgent) { job.running }) }
+                    val pause = source.version.let { v -> SenderCheck.rejected(v.url, Network.http, v.userAgent) { job.running } }
+                    // Kommt er immer wieder, obwohl der Zugang frei ist, gibt es den Sender in dieser Fassung gerade nicht.
+                    if (++substitutes < SUBSTITUTES || !switched(Int.MAX_VALUE, 0)) runCatching { Thread.sleep(pause) }
                     continue
                 }
                 // Laufwerk voll: Neu verbinden hilft nicht, es hielte nur die Leitung beim Anbieter besetzt.
@@ -93,6 +107,10 @@ class Recorder(val folder: File = defaultFolder(), private val minFreeBytes: Lon
                     break
                 }
                 failures = if (ok) 0 else failures + 1
+                if (ok) {
+                    substitutes = 0
+                    versions.works()
+                } else if (switched(failures, (System.nanoTime() - askedAt) / 1_000_000)) continue
                 // Leitung weg oder Ende: kurz warten und neu verbinden (Live läuft weiter).
                 runCatching { Thread.sleep(minOf(1_000L * (failures + 1), 10_000L)) }
             }
@@ -101,12 +119,18 @@ class Recorder(val folder: File = defaultFolder(), private val minFreeBytes: Lon
     }
 
     /** Ein Sender über alle Verbindungen einer Aufnahme hinweg: nichts doppelt, und die Uhr der Datei läuft durch. */
-    private class Source(private val job: Job, private val url: String, private val userAgent: String) {
+    private class Source(private val job: Job, version: RecordVersions.Version) {
         val continuity = TsContinuity()
         private val replay = TsReplayFilter()
-        private var parts: HlsCopy? = if (isHls(url)) newParts() else null
+        /** Die Fassung, aus der gerade aufgenommen wird. */
+        var version = version
+            set(value) {
+                field = value
+                parts = if (isHls(value.url)) newParts() else null
+            }
+        private var parts: HlsCopy? = if (isHls(version.url)) newParts() else null
 
-        private fun newParts() = HlsCopy(Network.http, userAgent, continuity) { job.running }
+        private fun newParts() = HlsCopy(Network.http, version.userAgent, continuity) { job.running }
 
         private fun clocked(b: ByteArray, o: Int, l: Int, write: (ByteArray, Int, Int) -> Unit) =
             if (replay.isTs) continuity.process(b, o, l, write) else write(b, o, l)
@@ -122,13 +146,13 @@ class Recorder(val folder: File = defaultFolder(), private val minFreeBytes: Lon
         fun copy(out: FileOutputStream) {
             val write: (ByteArray, Int, Int) -> Unit = { b, o, l -> out.write(b, o, l) }
             parts?.let { return copyParts(it, write) }
-            val call = Network.http.newCall(Request.Builder().url(url).header("User-Agent", userAgent).build())
+            val call = Network.http.newCall(Request.Builder().url(version.url).header("User-Agent", version.userAgent).build())
             job.call = call
             replay.reconnected()
             call.execute().use { r ->
                 if (!r.isSuccessful) throw java.io.IOException("HTTP ${r.code}")
                 // Aufgenommen wird nur der Sender, nie der Ersatzfilm des Anbieters.
-                val input = SenderCheck.admit(url, r.body.byteStream())
+                val input = SenderCheck.admit(version.url, r.body.byteStream())
                 val buffer = ByteArray(256 * 1024)
                 var first = true
                 while (job.running) {
@@ -150,7 +174,7 @@ class Recorder(val folder: File = defaultFolder(), private val minFreeBytes: Lon
         private fun copyParts(parts: HlsCopy, write: (ByteArray, Int, Int) -> Unit) {
             job.parts = parts
             try {
-                parts.open(url, write)
+                parts.open(version.url, write)
                 while (parts.step()) Unit
             } finally {
                 parts.close()
@@ -189,6 +213,8 @@ class Recorder(val folder: File = defaultFolder(), private val minFreeBytes: Lon
         const val AFTER_END_MS = 120_000L
         /** Mit weniger freiem Platz wird nicht aufgenommen: Windows selbst braucht auch noch welchen. */
         const val MIN_FREE_BYTES = 200L * 1024 * 1024
+        /** So oft nacheinander ein Ersatzfilm statt des Senders, dann ist eine andere Fassung dran. */
+        private const val SUBSTITUTES = 3
         private val NAME_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm").withZone(ZoneId.systemDefault())
 
         /** Videos\DnA-TV im Benutzerordner. */

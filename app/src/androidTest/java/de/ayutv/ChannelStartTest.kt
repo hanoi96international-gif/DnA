@@ -11,6 +11,7 @@ import de.ayutv.data.db.PlaylistEntity
 import de.ayutv.data.db.PlaylistType
 import de.ayutv.data.net.AppProxy
 import de.ayutv.data.net.OnlyEncrypted
+import de.ayutv.data.net.ProviderTls
 import de.ayutv.data.net.ProxyMode
 import de.ayutv.data.net.ProxyRoute
 import de.ayutv.data.net.ProxyType
@@ -48,6 +49,10 @@ class ChannelStartTest {
     private val asked: MutableList<String> = Collections.synchronizedList(ArrayList())
     /** Was der Anbieter auf die Adresse eines Senders antwortet. */
     @Volatile private var provider: (String) -> String = { "404 Not Found" }
+    /** Ohne Port 80 kommt nie eine Antwort (sonst sofort eine Absage). */
+    @Volatile private var silentTls = false
+    private val vpn = ProviderTls.pathEncrypted
+    private val gate = AppProxy.gate
     private var playlist = 0L
 
     @Before
@@ -67,7 +72,9 @@ class ChannelStartTest {
 
     @After
     fun tearDown(): Unit = runBlocking {
-        app.container.settings.update { it.copy(proxyMode = ProxyMode.OFF, proxyHost = "", proxyPort = 0, liveTimeshift = true) }
+        app.container.settings.update { it.copy(proxyMode = ProxyMode.OFF, proxyHost = "", proxyPort = 0, liveTimeshift = true).withEncryption(OnlyEncrypted.OFF) }
+        ProviderTls.pathEncrypted = vpn
+        AppProxy.gate = gate
         app.container.playlists.delete(playlist)
         closing.forEach { runCatching { it.close() } }
     }
@@ -90,6 +97,33 @@ class ChannelStartTest {
             val entry = opened()
             assertTrue("Im Kurzbericht fehlt er: $entry", entry != null && entry.opened && entry.channel == "Testkanal HD" && entry.via == "Testkanal SD")
             assertTrue("$entry", entry!!.reasons.keys.any { "antwortet nicht" in it })
+        }
+    }
+
+    /**
+     * „‚An‘ funktioniert nicht“ (31.12.): Die Video-Server des Anbieters können kein HTTPS, dort kommt nie eine Antwort. Mit „An“ läuft das Bild trotzdem von
+     * selbst, über den Proxy im VPN, und auf jedem weiteren Video-Server ohne neue Wartezeit.
+     */
+    @Test
+    fun onlyEncryptedOpensChannelsByItself() {
+        silentTls = true
+        ProviderTls.pathEncrypted = { true }
+        AppProxy.gate = object : AppProxy.Gate {
+            override val required = true
+            override fun isUp() = true
+            override fun awaitUp(timeoutMs: Long) = true
+            override fun covers(local: InetAddress?) = true
+            override fun source(target: InetAddress): InetAddress? = null
+            override val problem = "VPN ist aus"
+        }
+        runBlocking { app.container.settings.update { it.withEncryption(OnlyEncrypted.ON) } }
+        assertTrue("Einstellung kommt nicht an", waitFor(10_000) { ProviderTls.onlyEncrypted && !ProviderTls.throughout && !AppProxy.resting })
+        provider = { path -> to("video${path.substring(1, 2)}.example") }
+        for (name in listOf("Testkanal HD", "Testkanal SD", "Einzelsender")) watch(name) { read, state, start ->
+            assertTrue("Mit „An“ kein Bild: ${state()}", waitFor(45_000) { read { (it.player as? DnaEnginePlayer)?.renderedFrames ?: 0 } > 10 })
+            Log.i(TAG, "Mit „An“: Bild nach ${SystemClock.elapsedRealtime() - start} ms")
+            assertEquals(name, read { it.current?.name })
+            assertEquals(null, read { it.message })
         }
     }
 
@@ -173,12 +207,12 @@ class ChannelStartTest {
         else ByteArray(4).also(input::readFully).joinToString(".") { (it.toInt() and 0xFF).toString() }
         val port = input.readUnsignedShort()
         asked += "$host:$port"
-        if (host == SILENT) return
+        if (host == SILENT || silentTls && port != 80) return
         client.use {
             // Kein HTTPS, und sonst gibt es hier niemanden.
-            if (port != 80 || host != PROVIDER && host != VIDEO) return output.write(byteArrayOf(5, 5, 0, 1, 0, 0, 0, 0, 0, 0))
+            if (port != 80 || host != PROVIDER && !host.startsWith("video")) return output.write(byteArrayOf(5, 5, 0, 1, 0, 0, 0, 0, 0, 0))
             output.write(byteArrayOf(5, 0, 0, 1, 0, 0, 0, 0, 0, 0))
-            if (host == VIDEO) return Socket(TEST_SERVER, 8000).use { far ->
+            if (host != PROVIDER) return Socket(TEST_SERVER, 8000).use { far ->
                 thread(isDaemon = true) { runCatching { input.copyTo(far.getOutputStream()) }; runCatching { far.close() } }
                 far.getInputStream().copyTo(output)
             }

@@ -41,7 +41,7 @@ DnA-TV ist ein reiner Player. Sender, Filme und Serien kommen aus deinem eigenen
 - **Filme und Serien:** Kategorien, Poster-Raster, Staffeln und Episoden (Xtream), Fortsetzen an der letzten Position
 - **Automatische Aktualisierung:** Playlists alle 12 Stunden, EPG alle 8 Stunden
 - **Catch-up und Timeshift:** vergangene Sendungen aus dem Archiv des Anbieters (Xtream `tv_archive`, M3U `catchup`), laufende Sendung von Anfang, Live anhalten und zeitversetzt weiterschauen
-- **Aufnahmen und Downloads:** Sendungen aus dem TV-Guide aufnehmen, Filme herunterladen; läuft im Hintergrund weiter, auch wenn die App zu ist. Das geht auch bei HLS, verschlüsselt oder mit dem Ton in eigenen Teilen. Bricht der Sender kurz ab, ist in der Aufnahme danach nichts doppelt
+- **Aufnahmen und Downloads:** Sendungen aus dem TV-Guide aufnehmen, Filme herunterladen; läuft im Hintergrund weiter, auch wenn die App zu ist. Das geht auch bei HLS, verschlüsselt oder mit dem Ton in eigenen Teilen. Bricht der Sender kurz ab, ist in der Aufnahme danach nichts doppelt. Kommt vom gewählten Sender nichts, nimmt DnA-TV von selbst eine andere Fassung auf (HD statt UHD)
 - **Repariert sich selbst:** Wird die Datenbank beschädigt (Stecker gezogen, Speicherfehler), legt DnA-TV sie beim nächsten Start neu an. Playlists, Favoriten, eigene Gruppen und Verlauf kommen aus einer zweiten, verschlüsselten Fassung zurück, Sender, Filme und TV-Guide werden neu geladen. Ist der Speicher des Geräts voll, läuft das Bild weiter, und die App räumt auf.
 - **Erinnerungen:** an Sendungen und an Spiele gefolgter Vereine, mit Umschalten auf Knopfdruck
 - **Profile und Kindersicherung:** eigene Favoriten und Verlauf je Profil, Gruppen mit PIN sperren

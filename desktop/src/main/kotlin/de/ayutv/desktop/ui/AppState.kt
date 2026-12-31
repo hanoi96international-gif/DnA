@@ -1276,6 +1276,11 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
     /** Aufnahmen, zu denen „kein Platz mehr“ schon gemeldet wurde. */
     private val toldFull = HashSet<Long>()
 
+    /** Kommt vom Sender nichts, nimmt die Aufnahme eine andere Fassung, wie der Player. */
+    private fun startRecording(r: de.ayutv.desktop.data.Recording, channel: Channel): Boolean = recorder.start(r, sync.liveUrl(channel), sync.userAgent) {
+        store.alternatives(channel).map { de.ayutv.player.RecordVersions.Version(it.name, sync.liveUrl(it), sync.userAgent) }
+    }
+
     /** Fällige Aufnahmen starten (1 Minute vorher) und beenden (2 Minuten nach Ende). */
     private fun runRecordings(now: Long) = synchronized(recorder) {
         val list = store.user.value.recordings
@@ -1285,7 +1290,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
             when (r.state) {
                 de.ayutv.desktop.data.Recording.PLANNED -> if (r.start - 60_000 <= now && now < r.stop) {
                     val channel = store.channel(r.channelKey)
-                    val ok = channel != null && recorder.start(r, sync.liveUrl(channel), sync.userAgent)
+                    val ok = channel != null && startRecording(r, channel)
                     changes[r.id] = if (ok) de.ayutv.desktop.data.Recording.RUNNING else de.ayutv.desktop.data.Recording.FAILED
                     if (!ok) toast("Aufnahme „${r.title}“ ließ sich nicht starten" + if (recorder.full(java.io.File(r.file))) ": kein Platz auf dem Laufwerk" else "")
                 } else if (now >= r.stop) changes[r.id] = de.ayutv.desktop.data.Recording.FAILED
@@ -1299,7 +1304,7 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                         // Nach einem Neustart von DnA-TV weiter aufnehmen, in dieselbe Datei (der Recorder hängt an). Eine
                         // zweite Datei stand nirgends in der Liste, und „fertig“ richtete sich nach der ersten.
                         val channel = store.channel(r.channelKey)
-                        if (channel != null && !recorder.start(r, sync.liveUrl(channel), sync.userAgent) && toldFull.add(r.id)) {
+                        if (channel != null && !startRecording(r, channel) && toldFull.add(r.id)) {
                             toast("Aufnahme „${r.title}“ angehalten: kein Platz mehr auf dem Laufwerk")
                         }
                     }

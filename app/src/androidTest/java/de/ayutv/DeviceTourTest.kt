@@ -2120,15 +2120,19 @@ class DeviceTourTest {
                     Thread.sleep(2_000)
                     val a1 = dnaAudio()
                     val normal = measured(6_000)
+                    val normalAudio = a1?.let { dnaAudio()?.since(it, 6_000) }
                     // Kommt der Film nicht mit: Lief die Tonausgabe leer, nahm sie nichts an, oder hielt die Engine an?
-                    log("film_pace $title: Ton angepasst ${fastAudio ?: "nicht messbar"}, danach ${a1?.let { dnaAudio()?.since(it, 6_000) } ?: "nicht messbar"}")
+                    log("film_pace $title: Ton angepasst ${fastAudio ?: "nicht messbar"}, danach ${normalAudio ?: "nicht messbar"}")
                     log("film_pace $title: ${channels}ch angepasst=$adapted gemessen=${"%.3f".format(fast)} zurück=$back danach=${"%.3f".format(normal)} ${engineInfo()} ${dnaInfo()}")
                     de.ayutv.player.dna.engine.DnaEngineCore.journal().filter { "Film: " in it || "fürs Tempo" in it || "Tonausgabe" in it || "Ton-Uhr" in it }.takeLast(8).forEach { log("film_pace: $it") }
                     assertTrue("Tempo nicht angepasst", adapted)
                     assertTrue("Tempo nicht zurückgenommen", back)
                     // Der Emulator hinkt unter Last hinterher; stehen bleiben oder davonlaufen darf der Film nicht.
-                    assertTrue("Film läuft mit $fast", fast in 0.75..1.15)
-                    assertTrue("Film läuft danach mit $normal", normal in 0.7..1.12)
+                    // Spielt seine Tonausgabe nach einem Hänger selbst zu schnell, zählt das Tempo, auf das sie gestellt ist.
+                    val own = fastAudio?.paceWithoutCatchUp(fast) ?: fast
+                    val after = normalAudio?.paceWithoutCatchUp(normal) ?: normal
+                    assertTrue("Film läuft mit $fast, ohne das Aufholen der Tonausgabe $own", own in 0.75..1.15)
+                    assertTrue("Film läuft danach mit $normal, ohne das Aufholen der Tonausgabe $after", after in 0.7..1.12)
                 } finally {
                     pace.testDisplayHz = 0f
                     runCatching { scenario.close() }

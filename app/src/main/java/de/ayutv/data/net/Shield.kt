@@ -11,25 +11,36 @@ object Shield {
         val proxy: Boolean, val proxyAll: Boolean, val proxyStreams: Boolean, val proxySubtitles: Boolean,
     )
 
-    /** Eine Playlist: [status], und ob mit „Nur verschlüsselt“ jeder ihrer Sender weiterliefe ([playsOn]). */
-    class Way(val name: String, val status: ProviderTls.Status, val playsOn: Boolean) {
+    /**
+     * Eine Playlist: [status], ob mit „Nur verschlüsselt“ jeder ihrer Sender weiterliefe ([playsOn]), und ob feststeht, dass mit „Durchgehend“ keiner
+     * mehr spielte ([never]).
+     */
+    class Way(val name: String, val status: ProviderTls.Status, val playsOn: Boolean, val never: Boolean = false) {
         val closed: Boolean get() = status.state in WHOLE && status.detail.isEmpty()
     }
 
-    /** Eine Zeile. [fix]: was OK daran ändert (null: gut so, oder die App kann es nicht ändern). */
-    class Part(val title: String, val value: String, val text: String, val good: Boolean, val fix: ((Choice) -> Choice)? = null)
+    /** Eine Zeile. [fix]: was OK daran ändert (null: gut so, oder die App kann es nicht ändern). [more]: Damit schützt sie mehr als vorher. */
+    class Part(val title: String, val value: String, val text: String, val good: Boolean, val fix: ((Choice) -> Choice)? = null, private val more: Boolean = true) {
+        /** Schutz, der noch aus ist: Ihn schaltet die Taste für alles mit ein. */
+        val missing: Boolean get() = fix != null && more
+    }
 
     private val WHOLE = setOf(ProviderTls.State.ENCRYPTED, ProviderTls.State.SELF_SIGNED)
 
     fun way(name: String, url: String, streams: Collection<String>): Way {
         val status = ProviderTls.status(url, streams)
-        return Way(name, status, ProviderTls.carried(url) || status.state in WHOLE && status.detail.isEmpty())
+        return Way(name, status, ProviderTls.carried(url) || status.state in WHOLE && status.detail.isEmpty(), ProviderTls.neverEncrypted(url, streams))
     }
 
     fun parts(now: Choice, ways: List<Way>): List<Part> = buildList {
         val stops = ways.filter { !it.playsOn }
         val forced = now.encryption != OnlyEncrypted.OFF
-        add(Part(
+        val never = ways.filter { it.never }
+        // „Durchgehend“ bei einem Anbieter ohne HTTPS: Da ist nichts sicherer, da spielt nur nichts.
+        if (now.encryption == OnlyEncrypted.THROUGHOUT && never.isNotEmpty()) add(Part(
+            "Unverschlüsseltes sperren", "Sperrt Sender", "${OnlyEncrypted.silence(never)} OK stellt auf ${if (stops.isEmpty()) "„An“" else "„Aus“"}: Dann läuft alles wieder.",
+            good = false, fix = { c -> c.copy(encryption = if (stops.isEmpty()) OnlyEncrypted.ON else OnlyEncrypted.OFF) }, more = false,
+        )) else add(Part(
             "Unverschlüsseltes sperren", now.encryption.label,
             when {
                 forced -> "„Nur verschlüsselt“ ist an: Die App schickt nichts lesbar los."
@@ -82,7 +93,7 @@ object Shield {
         else " Bis kurz vor den Anbieter verschlüsselt ein letzter Proxy der Art „HTTPS (verschlüsselt)“: Trägst du so einen ein, nimmt die App ihn sofort."
 
     /** Alles eingeschaltet, was [parts] anbietet; null: Da ist nichts mehr. */
-    fun raised(now: Choice, parts: List<Part>): Choice? = parts.mapNotNull { it.fix }.takeIf { it.isNotEmpty() }?.fold(now) { c, fix -> fix(c) }
+    fun raised(now: Choice, parts: List<Part>): Choice? = parts.filter { it.missing }.mapNotNull { it.fix }.takeIf { it.isNotEmpty() }?.fold(now) { c, fix -> fix(c) }
 
     fun label(parts: List<Part>): String = parts.count { it.good }.let { if (it == parts.size) "Vollständig" else "$it von ${parts.size}" }
 
@@ -92,5 +103,5 @@ object Shield {
         "Adressen noch Passwörter."
 
     private fun onOff(on: Boolean) = if (on) "An" else "Aus"
-    private fun names(ways: List<Way>) = ways.joinToString(" und ") { "„${it.name}“" }.let { if (ways.size > 3) "${ways.size} Playlists" else it }
+    internal fun names(ways: List<Way>) = ways.joinToString(" und ") { "„${it.name}“" }.let { if (ways.size > 3) "${ways.size} Playlists" else it }
 }

@@ -361,6 +361,7 @@ class DnaEngineCore(
             rate, audioWrittenFrames, if (hasStamp) stamp.framePosition else -1L, if (hasStamp) stamp.nanoTime else 0L,
             underruns, audioSinkFullMs, audioDecoderWaitMs, heldMs(), clock.followsAudio, playSpeed,
             synchronized(lock) { audioAheadLocked() } / 1000,
+            runCatching { t.playbackParams.speed.toDouble() * t.playbackRate / t.sampleRate }.getOrDefault(1.0),
         )
     }
 

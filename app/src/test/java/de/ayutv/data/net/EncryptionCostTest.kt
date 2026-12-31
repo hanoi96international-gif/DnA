@@ -200,6 +200,9 @@ class EncryptionCostTest {
         assertEquals(ProviderTls.State.LISTS_ONLY, ProviderTls.state(LIST))
         val text = ProviderTls.status(LIST).detail
         assertTrue(text, "Dort geht es nicht: Port " in text && "443/8443/25463: keine Antwort" in text)
+        // Damit steht auch fest, dass mit „Durchgehend“ nichts von ihm spielte (Einstellungen, Schutzschild, Kurzbericht).
+        assertTrue(ProviderTls.neverEncrypted(LIST))
+        assertTrue(Shield.way("A", LIST, emptyList()).never)
         // Nach ein paar Tagen fragt sie wieder: Anbieter stellen um.
         ProviderTls.clock = { System.currentTimeMillis() + 5 * 24 * 3_600_000L }
         assertTrue(open(16) >= 0)

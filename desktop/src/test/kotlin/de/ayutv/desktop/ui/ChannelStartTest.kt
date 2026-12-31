@@ -1,11 +1,15 @@
 package de.ayutv.desktop.ui
 
 import de.ayutv.data.net.AppProxy
+import de.ayutv.data.net.OnlyEncrypted
+import de.ayutv.data.net.ProviderTls
 import de.ayutv.data.net.ProxyConfig
 import de.ayutv.desktop.data.Channel
+import de.ayutv.desktop.data.Network
 import de.ayutv.desktop.data.ProxySettings
 import de.ayutv.desktop.data.Store
 import de.ayutv.desktop.data.Sync
+import de.ayutv.desktop.data.withEncryption
 import de.ayutv.player.dna.engine.SenderCheck
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,7 +27,10 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.file.Files
+import java.security.KeyStore
 import java.util.concurrent.CopyOnWriteArrayList
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
 import javax.swing.SwingUtilities
 import kotlin.concurrent.thread
 
@@ -41,6 +48,12 @@ class ChannelStartTest {
     private val sd = Channel("1:c:2", 1, "Testkanal SD", "Gruppe", url = "http://anbieter.example/live/a/b/2.ts")
     /** Was der Anbieter auf die Adresse eines Senders antwortet. */
     @Volatile private var provider: (String) -> String = { "404 Not Found" }
+    /** Hier antwortet er über HTTPS (null = er kann es nicht). */
+    @Volatile private var secureProvider: Int? = null
+    /** Verbindungen, die der Proxy aufbauen sollte: „server:port“. */
+    private val asked = CopyOnWriteArrayList<String>()
+    private val vpn = ProviderTls.pathEncrypted
+    private val carries = ProviderTls.insideVpn
 
     private fun <T> onUi(block: () -> T): T {
         var value: Result<T>? = null
@@ -57,8 +70,9 @@ class ChannelStartTest {
         return onUi(condition)
     }
 
-    private fun listen(serve: (Socket) -> Unit): Int {
-        val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+    private fun listen(tls: SSLContext? = null, serve: (Socket) -> Unit): Int {
+        val local = InetAddress.getByName("127.0.0.1")
+        val server = tls?.serverSocketFactory?.createServerSocket(0, 50, local) ?: ServerSocket(0, 50, local)
         closing += AutoCloseable { server.close() }
         thread(isDaemon = true) {
             while (true) {
@@ -80,19 +94,49 @@ class ChannelStartTest {
         input.readFully(ByteArray(3))
         val host = if (input.readUnsignedByte() == 3) String(ByteArray(input.readUnsignedByte()).also(input::readFully))
         else ByteArray(4).also(input::readFully).joinToString(".") { (it.toInt() and 0xFF).toString() }
-        input.readUnsignedShort()
-        if (host == SILENT) return@listen
+        val port = input.readUnsignedShort()
+        asked += "$host:$port"
+        // Wie beim Nutzer: Der Anbieter selbst kann HTTPS, von seinen Video-Servern kommt dort nie eine Antwort.
+        val secure = secureProvider
+        if (host == SILENT || secure != null && host != PROVIDER && port != 80) return@listen
         output.write(byteArrayOf(5, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+        if (secure != null && port == 443) Socket("127.0.0.1", secure).use { far ->
+            closing += AutoCloseable { far.close() }
+            thread(isDaemon = true) { runCatching { input.copyTo(far.getOutputStream()) }; runCatching { far.close() } }
+            runCatching { far.getInputStream().copyTo(output) }
+            return@listen client.close()
+        }
         // Ein Versuch mit TLS: Beide können kein HTTPS.
         val first = input.read()
         if (first != 'G'.code) return@listen client.close()
         val path = input.bufferedReader().readLine().split(' ')[1]
-        if (host == VIDEO) {
+        if (host.startsWith("video")) {
             output.write("HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\n\r\n".toByteArray())
             while (true) { output.write(stream); Thread.sleep(50) }
         }
         output.write("HTTP/1.1 ${provider(path)}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
         client.close()
+    }
+
+    /** Der Anbieter über HTTPS: Er leitet weiter wie ohne, und auf die Frage, ob er ein Video selbst schickt, schweigt er. */
+    private fun secureProvider(): Int {
+        val file = File.createTempFile("tls", ".p12").also { it.delete() }
+        val made = ProcessBuilder(File(System.getProperty("java.home"), "bin/keytool").path, "-genkeypair", "-alias", "a", "-keyalg", "EC", "-dname", "CN=$PROVIDER",
+            "-ext", "SAN=dns:$PROVIDER", "-storetype", "PKCS12", "-keystore", file.path, "-storepass", "nurfuertests").redirectErrorStream(true).start()
+        val text = made.inputStream.bufferedReader().readText()
+        check(made.waitFor() == 0) { text }
+        val store = KeyStore.getInstance("PKCS12").apply { file.inputStream().use { load(it, "nurfuertests".toCharArray()) } }
+        file.delete()
+        val keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(store, "nurfuertests".toCharArray()) }
+        val tls = SSLContext.getInstance("TLS").apply { init(keys.keyManagers, null, null) }
+        return listen(tls) { client ->
+            val lines = client.getInputStream().bufferedReader()
+            val path = lines.readLine().split(' ')[1]
+            while (lines.readLine().isNotEmpty()) Unit
+            val answer = if (path.startsWith("/live/a/b/")) provider(path) else if (path == "/") "404 Not Found" else return@listen
+            client.getOutputStream().write("HTTP/1.1 $answer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+            client.close()
+        }
     }
 
     private fun to(host: String) = "302 Found\r\nLocation: http://$host/v.ts"
@@ -106,6 +150,8 @@ class ChannelStartTest {
         onUi {
             app = AppState(store, Sync(store), scope)
             app.applyProxy()
+            // Die Leitung der App: Ein anderer Test im selben Lauf hat ihr vielleicht seine eigene gegeben, und die kennt keinen Proxy.
+            ProviderTls.start(Network.http, Network.Learned(File(store.dir, "verbindungen.txt")))
             app.player.muted = true
         }
     }
@@ -114,6 +160,10 @@ class ChannelStartTest {
     fun close() {
         onUi { app.close() }
         scope.cancel()
+        ProviderTls.pathEncrypted = vpn
+        ProviderTls.insideVpn = carries
+        ProviderTls.onlyEncrypted = false
+        ProviderTls.forget()
         AppProxy.configure(ProxyConfig(), emptySet())
         SenderCheck.forget()
         closing.forEach { runCatching { it.close() } }
@@ -155,7 +205,40 @@ class ChannelStartTest {
         assertTrue("Kein Bild im zweiten Feld: ${onUi { app.multiview?.tiles?.get(1)?.player?.error }}", waitFor(15_000) { app.multiview?.tiles?.get(1)?.player?.hasFrame == true })
     }
 
+    /**
+     * „Der Fehler ist erst seit der ganzen Verschlüsselung dazugekommen“, „‚An‘ funktioniert nicht“ (31.12.): Acht Sender nacheinander, jeder auf einem
+     * anderen Video-Server. Mit „An“ gehen sie genauso auf wie mit „Aus“. Bis 0.80.5 fragte die App bei jedem neuen Server erst den Anbieter, ob er das
+     * Video auch selbst verschlüsselt schickt, und wartete auf die Antwort, die nie kam.
+     */
+    @Test
+    fun onlyEncryptedOpensChannelsLikeOff() {
+        secureProvider = secureProvider()
+        provider = { path -> to("video${path.substringAfterLast('/').substringBefore('.')}.example") }
+        val channels = (1..8).map { Channel("1:c:$it", 1, "Kanal $it", "Gruppe", url = "http://$PROVIDER/live/a/b/$it.ts") }
+        store.setContent(1, Store.Content(channels))
+        ProviderTls.pathEncrypted = { true }
+        ProviderTls.insideVpn = { true }
+        fun times(mode: OnlyEncrypted): List<Long> {
+            ProviderTls.forget()
+            store.updateUser { it.withEncryption(mode) }
+            onUi { app.applyProxy() }
+            asked.clear()
+            return channels.map { channel ->
+                val began = System.nanoTime()
+                onUi { app.play(Playback.Live(channel, channels)) }
+                assertTrue("„${mode.label}“, kein Bild: ${state()}\n$asked", waitFor(20_000) { (app.playing as? Playback.Live)?.channel == channel && app.player.hasFrame })
+                (System.nanoTime() - began) / 1_000_000
+            }
+        }
+        val off = times(OnlyEncrypted.OFF)
+        val on = times(OnlyEncrypted.ON)
+        println("Aus: $off ms, An: $on ms")
+        // Nur der allererste Video-Server darf einen Augenblick kosten: Erst dort zeigt sich, dass sie kein HTTPS können.
+        assertTrue("Aus: $off ms, An: $on ms\n$asked", on.drop(1).max() < off.max() + 1_500 && on.first() < off.first() + 5_000)
+    }
+
     private companion object {
+        const val PROVIDER = "anbieter.example"
         const val SILENT = "203.0.113.9"
         const val VIDEO = "video2.example"
     }

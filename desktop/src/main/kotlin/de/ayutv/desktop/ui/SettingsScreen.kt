@@ -270,14 +270,15 @@ internal fun <T> LazyListScope.choice(
     label: (T) -> String,
     description: String,
     first: FocusRequester? = null,
+    next: (T) -> T = { options[(options.indexOf(it) + 1).mod(options.size)] },
     onPick: (T) -> Unit,
 ) = row(
     title, label(current), description, first,
     onMenu = { c.menu(title, options.map { o -> MenuItem((if (o == current) "✓  " else "") + label(o)) { onPick(o) } }) },
-) { onPick(options[(options.indexOf(current) + 1).mod(options.size)]) }
+) { onPick(next(current)) }
 
 internal fun <T : Choice> LazyListScope.choice(c: SettingsContext, title: String, options: List<T>, current: T, description: String, first: FocusRequester? = null, onPick: (T) -> Unit) =
-    choice(c, title, options, current, { it.label }, description, first, onPick)
+    choice(c, title, options, current, { it.label }, description, first, onPick = onPick)
 
 /** Zwei Felder nebeneinander. */
 internal fun LazyListScope.fields(content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) =

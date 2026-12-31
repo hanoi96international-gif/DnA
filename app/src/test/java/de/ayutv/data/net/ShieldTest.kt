@@ -59,6 +59,37 @@ class ShieldTest {
         assertNull("das kann die App nicht einschalten", way.fix)
     }
 
+    /**
+     * Rückmeldung vom 31.12.: „An und durchgehend funktionieren nicht“. Kann kein Video-Server HTTPS, spielt mit „Durchgehend“ nichts. Dann kommt man beim
+     * Weiterschalten nicht mehr dorthin, die Zeile sagt warum, und wer schon dort steht, kommt mit einem Druck auf „An“.
+     */
+    @Test
+    fun nobodyLandsOnASettingThatPlaysNothing() {
+        val never = Shield.Way("Anbieter", Status(State.LISTS_ONLY, "kann kein HTTPS"), playsOn = true, never = true)
+        val all = listOf(never)
+        assertEquals(OnlyEncrypted.ON, OnlyEncrypted.OFF.next(all))
+        assertEquals(OnlyEncrypted.OFF, OnlyEncrypted.ON.next(all))
+        assertEquals(OnlyEncrypted.ON, OnlyEncrypted.THROUGHOUT.next(all))
+        assertTrue(OnlyEncrypted.ON.text(all), "bei „Anbieter“ nicht" in OnlyEncrypted.ON.text(all) && "lässt OK es aus" in OnlyEncrypted.ON.text(all))
+        assertTrue(OnlyEncrypted.THROUGHOUT.text(all), "kein einziger Sender" in OnlyEncrypted.THROUGHOUT.text(all) && "OK stellt auf „An“" in OnlyEncrypted.THROUGHOUT.text(all))
+        // Spielt bei einer anderen Playlist noch etwas, oder ist noch nichts geprüft: alle drei Stufen wie bisher.
+        for (ways in listOf(listOf(never, closed), listOf(open), emptyList())) {
+            assertEquals(OnlyEncrypted.THROUGHOUT, OnlyEncrypted.ON.next(ways))
+            assertEquals(OnlyEncrypted.OFF, OnlyEncrypted.THROUGHOUT.next(ways))
+        }
+        assertTrue("„Anbieter“ kein Sender mehr" in OnlyEncrypted.ON.text(listOf(never, closed)))
+        assertFalse("kein einziger" in OnlyEncrypted.THROUGHOUT.text(listOf(open)))
+        // Im Schutzschild ist das keine gute Zeile. OK stellt sie auf „An“, die Taste für alles schaltet aber nie etwas zurück.
+        val strict = nothing.withEncryption(OnlyEncrypted.THROUGHOUT)
+        val parts = Shield.parts(strict.shield, all)
+        assertFalse(parts.first().good)
+        assertEquals(OnlyEncrypted.ON, parts.first().fix!!(strict.shield).encryption)
+        assertEquals(OnlyEncrypted.THROUGHOUT, Shield.raised(strict.shield, parts)!!.encryption)
+        // Ohne VPN sperrte auch „An“.
+        val bare = Shield.Way("Anbieter", never.status, playsOn = false, never = true)
+        assertEquals(OnlyEncrypted.OFF, Shield.parts(strict.shield, listOf(bare)).first().fix!!(strict.shield).encryption)
+    }
+
     /** Ohne Proxy gibt es dazu keine Zeile, und die Taste schaltet auch keinen ein. */
     @Test
     fun withoutProxyNothingIsClaimed() {

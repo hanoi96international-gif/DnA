@@ -947,7 +947,7 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                     section(sections, "shield") {
                         shield.raised(settings.shield, parts)?.let { full ->
                             item {
-                                SettingRow("Alles einschalten", "${parts.count { it.fix != null }} noch aus", parts.filter { it.fix != null }.joinToString(", ", postfix = ". Kein Sender hört dadurch auf.") { it.title }) {
+                                SettingRow("Alles einschalten", "${parts.count { it.missing }} noch aus", parts.filter { it.missing }.joinToString(", ", postfix = ". Kein Sender hört dadurch auf.") { it.title }) {
                                     update { it.withShield(full) }
                                 }
                             }
@@ -990,14 +990,8 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                             SettingRow(
                                 "Nur verschlüsselt",
                                 settings.encryption.label,
-                                when (settings.encryption) {
-                                    de.ayutv.data.net.OnlyEncrypted.OFF -> "Aus: HTTPS, wo es geht, sonst wie bisher."
-                                    de.ayutv.data.net.OnlyEncrypted.ON -> "An: Unverschlüsselt geht nichts mehr hinaus. Läuft ein VPN, spielt auch ein Anbieter ohne HTTPS weiter: " +
-                                        "bis zum VPN-Server verschlüsselt, danach lesbar. Wie kurz dieses Stück wird, bestimmt der Standort deines VPNs (siehe „Offenes Stück“)."
-                                    de.ayutv.data.net.OnlyEncrypted.THROUGHOUT -> "Durchgehend: Auch hinter dem VPN geht nichts ohne HTTPS hinaus. Das sperrt nur, es verschlüsselt nicht mehr als „An“: Kann der Server " +
-                                        "eines Senders oder Films kein HTTPS und findet die App keinen anderen Weg zu ihm, spielt er nicht."
-                                } + settings.proxyConfig.openSignIn?.takeIf { settings.onlyEncrypted && !de.ayutv.data.net.AppProxy.rests(settings.proxyConfig, settings.encryption) }?.let { " $it" }.orEmpty(),
-                            ) { update { it.withEncryption(it.encryption.next()) } }
+                                settings.encryption.text(ways) + settings.proxyConfig.openSignIn?.takeIf { settings.onlyEncrypted && !de.ayutv.data.net.AppProxy.rests(settings.proxyConfig, settings.encryption) }?.let { " $it" }.orEmpty(),
+                            ) { update { it.withEncryption(it.encryption.next(ways)) } }
                         }
                     }
                     val proxyRests = de.ayutv.data.net.AppProxy.rests(settings.proxyConfig, settings.encryption)

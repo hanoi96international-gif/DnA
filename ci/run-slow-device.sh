@@ -20,6 +20,11 @@ case "$part" in
     ;;
 esac
 adb logcat -G 32M
+# Der Testserver ist über adb zu erreichen, nicht über das nachgebildete Netz des Emulators: Während ein Video läuft, schafft das nur 0,4 bis 4 MB/s,
+# adb auf denselben vier Rechnern 22 bis 80 (Lauf 53001795270). Der Sender braucht 1; gemessen wäre sonst der Emulator und nicht die App.
+adb root; sleep 3; adb wait-for-device
+adb reverse tcp:8000 tcp:8000 && adb shell iptables -t nat -A OUTPUT -p tcp -d 10.0.2.2 --dport 8000 -j REDIRECT --to-ports 8000 &&
+  adb shell iptables -t nat -C OUTPUT -p tcp -d 10.0.2.2 --dport 8000 -j REDIRECT --to-ports 8000 || { echo "::error::Kein Weg über adb zum Testserver"; exit 1; }
 ci/slow-device.sh "${LANGSAM:-2300}" || exit 1
 status=0
 app_log() { # Alles, was die App selbst meldete, je einmal
@@ -76,39 +81,6 @@ elif [[ "$part" = vorrat* ]]; then
   { set +x; } 2>/dev/null
   echo "-- Abrufe beim Testserver"
   grep -E "\.ts" http.log | tail -120
-  # Während der Wiedergabe kommt im Emulator auch über eine zweite, unabhängige Leitung viel weniger an: 2 bis 3 statt 14 bis 25 MB/s, auf
-  # manchen Testrechnern 0,5. Die Bremse ist es nicht: Ganz ohne sie sind es ebenfalls 2,3 (Lauf 52988592317). Der Decoder auf anderen Kernen
-  # hilft nur wenig (52996296054). Vermutung: Beim Dekodieren hält der Emulator seine große Sperre, und an der steht auch sein Netz an. Gemessen
-  # wird deshalb die Laufzeit der Pakete, worauf seine Fäden warten, und derselbe Abruf auf drei Wegen: wie immer, durch die Leitung von adb
-  # und ohne das nachgebildete WLAN. Zählt nicht mit.
-  adb root; sleep 3; adb wait-for-device
-  echo "-- Gegenmessung"
-  adb shell ip route get 10.0.2.2
-  sudo python3 ci/emulator-locks.py 5
-  adb shell ping -i 0.2 -c 15 10.0.2.2 | tail -2
-  for way in wie adb wlan wie adb wlan; do
-    adb shell iptables -t nat -D OUTPUT -p tcp -d 10.0.2.2 --dport 8000 -j REDIRECT --to-ports 8000 2> /dev/null
-    adb shell svc wifi enable
-    case "$way" in
-      adb)
-        adb reverse tcp:8000 tcp:8000
-        adb shell iptables -t nat -A OUTPUT -p tcp -d 10.0.2.2 --dport 8000 -j REDIRECT --to-ports 8000
-        ;;
-      wlan) adb shell svc wifi disable ;;
-    esac
-    sleep 8
-    adb shell am force-stop de.ayutv
-    adb logcat -c
-    (sleep 14; sudo python3 ci/emulator-locks.py 5 > /tmp/sperre.txt 2>&1; adb shell ping -i 0.2 -c 25 10.0.2.2 > /tmp/laufzeit.txt 2>&1) & load=$!
-    timeout 240 adb shell am instrument -w -e class de.ayutv.LiveSupplyTest -e messen 1 de.ayutv.test/de.ayutv.TvRunner > /tmp/messen.txt
-    wait "$load"
-    echo "== Weg $way: $(adb shell ip route get 10.0.2.2 | head -1)"
-    adb shell iptables -t nat -L OUTPUT -v -n | grep 8000
-    adb logcat -d -v time -s AyuVorrat | grep -E "Leitung|Runde" | cut -c1-200
-    grep -q "^OK (" /tmp/messen.txt || tail -5 /tmp/messen.txt
-    tail -2 /tmp/laufzeit.txt
-    cut -c1-200 /tmp/sperre.txt
-  done
   set -x
 elif [[ "$part" = liste* ]]; then
   python3 ci/make-big-list.py ci-media || exit 1

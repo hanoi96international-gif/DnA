@@ -1097,6 +1097,7 @@ class ProviderTlsTest {
         val job = launch { search.run() }
         kotlinx.coroutines.withTimeout(20_000) { while (ProviderTls.worthSearching(list(panel.plain))) kotlinx.coroutines.delay(50) }
         job.cancel()
+        assertFalse("Ein Server kann es: „Durchgehend“ hat hier Sinn", ProviderTls.neverEncrypted(list(panel.plain)))
         assertTrue("Erst warten, dann die Playlists lesen: ${source.steps}", source.steps.first() == "ruhig" && "gelesen" in source.steps)
         assertEquals("GGG", get(video(panel.plain, number = 5)).second)
         assertEquals("lesbar: ${panel.end.seen}", before, panel.readable)

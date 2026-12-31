@@ -110,8 +110,8 @@ private fun LazyListScope.shieldGroup(c: SettingsContext) {
     section(c.sections, "shield") {
         Shield.raised(c.user.shield, parts)?.let { full ->
             row(
-                "Alles einschalten", "${parts.count { it.fix != null }} noch aus",
-                parts.filter { it.fix != null }.joinToString(", ", postfix = ". Kein Sender hört dadurch auf.") { it.title },
+                "Alles einschalten", "${parts.count { it.missing }} noch aus",
+                parts.filter { it.missing }.joinToString(", ", postfix = ". Kein Sender hört dadurch auf.") { it.title },
             ) { set { full } }
         }
         items(parts, key = { "shield-${it.title}" }) { part ->
@@ -162,11 +162,8 @@ private fun LazyListScope.tunnelGroup(c: SettingsContext) {
         items(c.playlists, key = { "tls-${it.id}" }) { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { ProviderRow(app, it) } }
         choice(
             c, "Nur verschlüsselt", OnlyEncrypted.entries, user.encryption, { it.label },
-            when (user.encryption) {
-                OnlyEncrypted.OFF -> "Aus: HTTPS, wo es geht, sonst wie bisher."
-                OnlyEncrypted.ON -> "An: Unverschlüsselt geht nichts mehr hinaus. Läuft ein VPN, spielt auch ein Anbieter ohne HTTPS weiter: bis zum VPN-Server verschlüsselt, danach lesbar. Wie kurz dieses Stück wird, bestimmt der Standort deines VPNs (siehe „Offenes Stück“)."
-                OnlyEncrypted.THROUGHOUT -> "Durchgehend: Auch hinter dem VPN geht nichts ohne HTTPS hinaus. Das sperrt nur, es verschlüsselt nicht mehr als „An“: Kann der Server eines Senders oder Films kein HTTPS und findet die App keinen anderen Weg zu ihm, spielt er nicht."
-            } + user.proxy.config().openSignIn?.takeIf { user.onlyEncrypted && !AppProxy.rests(user.proxy.config(), user.encryption) }?.let { " $it" }.orEmpty(),
+            user.encryption.text(c.ways) + user.proxy.config().openSignIn?.takeIf { user.onlyEncrypted && !AppProxy.rests(user.proxy.config(), user.encryption) }?.let { " $it" }.orEmpty(),
+            next = { it.next(c.ways) },
         ) { v -> c.update { it.withEncryption(v) }; app.applyProxy() }
     }
 }
