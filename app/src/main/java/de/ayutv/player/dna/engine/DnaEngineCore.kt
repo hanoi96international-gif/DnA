@@ -327,6 +327,19 @@ class DnaEngineCore(
     @Volatile private var audioOutRate = 0
     /** So weit (µs) ist der Ton seiner Zeit im Strom gerade voraus (−: hinterher), siehe [AudioDrift.meanUs]. */
     @Volatile private var audioOffUs = 0L
+    /** Uhr und verbrauchter Ton gegen die echte Zeit, seit dem Start des Stroms. */
+    private val clockPace = RealTimePace()
+    private val outputPace = RealTimePace()
+
+    /** Beide nachmessen, fürs Protokoll. */
+    private fun paceText(): String {
+        val real = clock.runningUs()
+        val sound = clock.audio
+        clockPace.note(clock.epoch.takeIf { clock.started }, clock.nowUs(), real)
+        outputPace.note(sound, sound?.playedUs(), real)
+        fun ms(us: Long) = "%+d ms".format(us / 1000)
+        return "gegen die echte Zeit: Uhr ${ms(clockPace.aheadUs)}" + (if (sound?.playedUs() != null) ", Ton ${ms(outputPace.aheadUs)}" else "")
+    }
     private val heldLock = Any()
     private var heldTotalMs = 0L
     private var heldSinceMs = 0L
@@ -393,6 +406,8 @@ class DnaEngineCore(
         filmPace = 1f
         earlyFrameRate = 0f
         clock.setSpeed(playSpeed)
+        clockPace.reset()
+        outputPace.reset()
         source.open(url, userAgent, reconnectUrl, live)
         this.live = live
         if (live) SupplyTrace.begin()
@@ -844,7 +859,7 @@ class DnaEngineCore(
         stalls = (stalls + 1).coerceAtMost(MAX_STALL_LEVEL)
         lastStallMs = SystemClock.elapsedRealtime()
         streamKey?.let { key -> synchronized(stallMemory) { stallMemory[key] = stalls } }
-        DnaLog.i(TAG, "Live: Vorrat leer – Stufe $stalls (Start ${startBufferUs() / 1000} ms, weiter ab ${resumeBufferUs() / 1000} ms)")
+        DnaLog.i(TAG, "Live: Vorrat leer – Stufe $stalls (Start ${startBufferUs() / 1000} ms, weiter ab ${resumeBufferUs() / 1000} ms), ${paceText()}")
         SupplyTrace.ranDry { DnaLog.routine(TAG, it) }
     }
 
@@ -3266,6 +3281,7 @@ class DnaEngineCore(
                     (if (droppedLate + skippedToKey > 0) " (zu spät $droppedLate, bis Schlüsselbild $skippedToKey, am weitesten zurück ${maxBehindUs / 1000} ms)" else "") +
                     (if (droppedNonRef > 0) ", ohne Bezug ausgelassen $droppedNonRef" else "") +
                     ", Decoder ${(decodeSpeed * 100).toInt()} % Echtzeit, Vorrat ${synchronized(lock) { videoQueue.size }} Bilder" +
+                    (if (live) ", ${synchronized(lock) { audioAheadLocked() } / 1000} ms Ton, ${paceText()}" else "") +
                     (if (seconds > 0) ", je Sekunde ${perSecond(windowIn, seconds)} hinein, ${perSecond(windowOut, seconds)} heraus" else "") +
                     (interlace?.let { flow ->
                         val twice = flow.duplicates - windowDuplicates
@@ -4295,6 +4311,12 @@ class DnaEngineCore(
             return now?.let { firstPtsUs + frames * 1_000_000L / rate - it }
         }
 
+        /** Ton, den die Tonausgabe laut ihrem Abspielkopf geholt hat (µs); null = unbekannt (Durchreichen, schon geschlossen). */
+        fun playedUs(): Long? {
+            if (written() < 0 || rate <= 0) return null
+            return runCatching { (track.playbackHeadPosition.toLong() and 0xFFFFFFFFL) * 1_000_000L / rate }.getOrNull()
+        }
+
         /** Geschriebener Ton, den die Tonausgabe noch nicht geholt hat (ms); null = unbekannt. */
         fun leftMs(): Long? {
             val frames = written()
@@ -4427,6 +4449,8 @@ class DnaEngineCore(
         private var anchorUs = 0L
         private var anchorRealtime = 0L
         @Volatile private var pausedAt = 0L
+        /** So lange stand die Uhr bisher (angehalten, gepuffert). */
+        private var stoodUs = 0L
         @Volatile private var speed = 1f
         /** Zuletzt berechnete Uhrzeit (die Bild-/Ton-Threads fragen ständig): für den Hauptthread, ohne Sperre und ohne Systemaufruf. */
         private val last = LastPosition()
@@ -4440,6 +4464,9 @@ class DnaEngineCore(
         }
 
         private fun realtimeUs() = SystemClock.elapsedRealtimeNanos() / 1000
+
+        /** Echte Zeit ohne die, in der die Uhr stand (beliebiger Nullpunkt). */
+        @Synchronized fun runningUs(): Long = (if (pausedAt > 0) pausedAt else realtimeUs()) - stoodUs
 
         @Synchronized fun startFromVideo(ptsUs: Long, hasAudio: Boolean) {
             last.clear()
@@ -4474,6 +4501,7 @@ class DnaEngineCore(
                 }
             } else if (pausedAt > 0) {
                 anchorRealtime += now - pausedAt
+                stoodUs += now - pausedAt
                 pausedAt = 0
                 last.go(nanos)
             }

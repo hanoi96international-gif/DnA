@@ -10,6 +10,7 @@ import de.ayutv.data.db.PlaylistEntity
 import de.ayutv.data.db.PlaylistType
 import de.ayutv.player.PlayerActivity
 import de.ayutv.player.dna.engine.DnaEngineCore
+import de.ayutv.player.dna.engine.DnaEnginePlayer
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertTrue
@@ -63,7 +64,8 @@ class LiveSupplyTest {
             val before = ThreadLoads.now()
             val from = SystemClock.elapsedRealtime()
             val other = beside?.let { kotlin.concurrent.thread(name = "gegenmessung") { it() } }
-            val journalAt = DnaEngineCore.journal().size
+            fun sound() = (activity.player as? DnaEnginePlayer)?.audioStats()
+            val soundBefore = onMain { sound() }
             val places = ThreadPlaces { it.name in SUPPLY }
             var looks = 0
             var playing = 0
@@ -80,11 +82,16 @@ class LiveSupplyTest {
             val ms = SystemClock.elapsedRealtime() - from
             val after = ThreadLoads.now()
             other?.join()
+            // Spielte die Tonausgabe schneller als in Echtzeit? Der Sender kommt nur in Echtzeit herein.
+            val pace = soundBefore?.let { b -> onMain { sound() }?.since(b, ms) }
             val percent = playing * 100 / looks
             Log.i(TAG, "Runde $round $name: lief $percent % von $ms ms, $stops× angehalten")
+            Log.i(TAG, "  Tonausgabe: ${pace ?: "nicht messbar"}")
             after.since(before, ms).forEach { Log.i(TAG, "  $it") }
             if (stops > 0) places.lines().forEach { Log.i(TAG, "  $it") }
-            return Round(name, percent, stops, DnaEngineCore.journal().drop(journalAt).filter { "Nachschub in" in it })
+            // Das Protokoll hat eine feste Länge: Nach Zeilen gezählt fand sich hier nichts mehr, sobald es voll war.
+            val explained = DnaEngineCore.journal().takeLastWhile { "Neuer Stream" !in it }.filter { "Nachschub in" in it || "Vorrat leer" in it }
+            return Round(name, percent, stops, explained + "Tonausgabe: $pace")
         }
     }
 
