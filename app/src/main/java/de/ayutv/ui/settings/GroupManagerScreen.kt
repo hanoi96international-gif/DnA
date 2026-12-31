@@ -84,7 +84,8 @@ fun GroupManagerScreen(playlist: PlaylistEntity, onBack: () -> Unit) {
     // Ohne eigene Wahl der erste Bereich mit Gruppen: Bei einer Playlist nur mit Filmen stand hier sonst „Keine Gruppen“.
     var picked by remember { mutableStateOf<GroupKind?>(null) }
     val first = lists?.let { loaded -> GroupKind.entries.firstOrNull { loaded[it].orEmpty().isNotEmpty() } }
-    val kind = picked ?: first ?: GroupKind.LIVE
+    // Hat der Anbieter den gewählten Bereich inzwischen geleert, gibt es auch seinen Knopf nicht mehr: dann wieder der erste.
+    val kind = picked?.takeIf { lists?.get(it).orEmpty().isNotEmpty() } ?: first ?: GroupKind.LIVE
     val kindButton = remember { FocusRequester() }
     // Beim Öffnen gleich auf diesen Bereich, sobald die Gruppen gelesen sind. Er bleibt es auch, wenn ein laufender Abgleich danach noch einen
     // anderen bringt: Sonst wechselte die Liste unter der Auswahl.
