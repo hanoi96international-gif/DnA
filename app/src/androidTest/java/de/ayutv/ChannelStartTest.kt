@@ -121,12 +121,27 @@ class ChannelStartTest {
         runBlocking { app.container.settings.update { it.withEncryption(OnlyEncrypted.ON) } }
         assertTrue("Einstellung kommt nicht an", waitFor(10_000) { ProviderTls.onlyEncrypted && !ProviderTls.throughout && !AppProxy.resting })
         provider = { path -> to("video${path.substring(1, 2)}.example") }
-        for (name in listOf("Testkanal HD", "Testkanal SD", "Einzelsender")) watch(name) { read, state, start ->
-            assertTrue("Mit „An“ kein Bild: ${state()}", waitFor(45_000) { read { (it.player as? DnaEnginePlayer)?.renderedFrames ?: 0 } > 10 })
-            Log.i(TAG, "Mit „An“: Bild nach ${SystemClock.elapsedRealtime() - start} ms")
+        val on = openings("An")
+        runBlocking { app.container.settings.update { it.withEncryption(OnlyEncrypted.OFF) } }
+        assertTrue("Einstellung kommt nicht an", waitFor(10_000) { !ProviderTls.onlyEncrypted })
+        val off = openings("Aus")
+        // Nur beim ersten Mal darf die App nachsehen, ob es dort doch HTTPS gibt.
+        assertTrue("„An“ $on ms, „Aus“ $off ms", on.first() < off.max() + 4_000 && on.drop(1).max() < off.max() + 1_500)
+    }
+
+    /** Alle drei Sender nacheinander öffnen: wie lange bis zum Bild. Jeder kommt von einem anderen Video-Server. */
+    private fun openings(mode: String): List<Long> = listOf("Testkanal HD", "Testkanal SD", "Einzelsender").map { name ->
+        var took = 0L
+        val before = DnaEngineCore.journal().toHashSet()
+        watch(name) { read, state, start ->
+            assertTrue("Mit „$mode“ kein Bild: ${state()}", waitFor(45_000) { read { (it.player as? DnaEnginePlayer)?.renderedFrames ?: 0 } > 10 })
+            took = SystemClock.elapsedRealtime() - start
+            Log.i(TAG, "Mit „$mode“: Bild nach $took ms")
             assertEquals(name, read { it.current?.name })
             assertEquals(null, read { it.message })
         }
+        DnaEngineCore.journal().filter { it !in before }.forEach { Log.i(TAG, "  $it") }
+        took
     }
 
     /**
@@ -232,6 +247,7 @@ class ChannelStartTest {
         else ByteArray(4).also(input::readFully).joinToString(".") { (it.toInt() and 0xFF).toString() }
         val port = input.readUnsignedShort()
         asked += "$host:$port"
+        Log.i(TAG, "  Am Proxy: $host:$port")
         if (host == SILENT || silentTls && port != 80) return
         client.use {
             // Kein HTTPS, und sonst gibt es hier niemanden.

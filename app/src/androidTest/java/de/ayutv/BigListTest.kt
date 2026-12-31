@@ -170,7 +170,7 @@ class BigListTest {
         playlists.add(PlaylistEntity(name = OTHER, type = PlaylistType.M3U, url = "http://203.0.113.51/liste.m3u", epgUrl = null, enabled = false))
         inst.setInTouchMode(false)
         ActivityScenario.launch(MainActivity::class.java).use { openGroups("in Ruhe") }
-        ActivityScenario.launch(MainActivity::class.java).use {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             reached("Startseite") { inst.focusedText() == "Start" }
             Thread.sleep(2_000)
             val loading = app.container.scope.launch { playlists.sync(playlist) }
@@ -197,10 +197,15 @@ class BigListTest {
             press(KeyEvent.KEYCODE_DPAD_CENTER) { "Wirklich" in inst.focusedText() }
             say("Playlist lädt noch: ${loading.isActive}")
             // Bis 0.80.5 stand ihr Name oben noch, bis das Laden zu Ende war („Große Liste: … wird geladen“).
+            lateinit var picture: DrawnWithout
+            scenario.onActivity { picture = DrawnWithout(it, LIST) }
             val pressed = SystemClock.elapsedRealtime()
             loading.invokeOnCompletion { say("Laden zu Ende ${SystemClock.elapsedRealtime() - pressed} ms nach dem Löschen") }
-            val gone = opened("Playlist löschen, bis sie weg ist") { !onScreen(LIST) && onScreen(OTHER) }
-            within(3_000, "Playlist löschen", gone)
+            opened("Playlist löschen, bis die Bedienungshilfe sie nicht mehr sieht") { !onScreen(LIST) && onScreen(OTHER) }
+            reached("Bild ohne die gelöschte Playlist") { picture.since > 0 }
+            val gone = picture.since - pressed
+            say("Playlist löschen, bis sie aus dem Bild ist: $gone ms (${picture.pictures} Bilder gezeichnet)")
+            within(2_000, "Playlist löschen", gone)
             val rest = time { while (db.channels().countFor(playlist) + db.vod().countFor(playlist) + db.programmes().countFor(playlist) > 0) delay(100) }
             say("Danach aufgeräumt nach $rest ms")
             within(60_000, "Aufräumen nach dem Löschen", rest)
@@ -249,16 +254,21 @@ class BigListTest {
         lists.getValue(GroupKind.VOD).first { it.isNotEmpty() }
         say("Gruppenseite $whenever: Sender nach $live ms, Filme nach ${SystemClock.elapsedRealtime() - began} ms (${lists.values.map { it.value.size }} Gruppen)")
         val toggled = ArrayList<Long>()
+        val saved = ArrayList<Long>()
         for (at in listOf(3, 40, 90, 150, 200)) {
             val list = lists.getValue(GroupKind.LIVE)
             val group: GroupToggle = list.value[at]
-            toggled += time {
-                content.setGroupsHidden(playlist, GroupKind.LIVE, listOf(group.name), hidden = true)
-                list.first { all -> all.first { it.name == group.name }.hidden }
-            }
+            // Wie auf der Seite: Das Häkchen wechselt sofort, gespeichert wird daneben – und das wartet, solange der TV-Guide gerade schreibt.
+            val began = SystemClock.elapsedRealtime()
+            val saving = page.launch { content.setGroupsHidden(playlist, GroupKind.LIVE, listOf(group.name), hidden = true) }
+            list.first { all -> all.first { it.name == group.name }.hidden }
+            toggled += SystemClock.elapsedRealtime() - began
+            saving.join()
+            saved += SystemClock.elapsedRealtime() - began
         }
-        say("Gruppe umschalten $whenever, bis das Häkchen wechselt: $toggled ms")
+        say("Gruppe umschalten $whenever, bis das Häkchen wechselt: $toggled ms, bis es gespeichert ist: $saved ms")
         within(most, "Gruppe umschalten $whenever", toggled.max())
+        within(2_000, "Gruppe umschalten $whenever, bis es gespeichert ist", saved.max())
         within(500, "Gruppen lesen $whenever", live)
         val names = lists.getValue(GroupKind.LIVE).value.filter { it.hidden }.map { it.name }
         content.setGroupsHidden(playlist, GroupKind.LIVE, names, hidden = false)

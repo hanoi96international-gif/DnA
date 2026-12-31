@@ -1,8 +1,17 @@
 package de.ayutv
 
+import android.app.Activity
 import android.app.Instrumentation
 import android.graphics.Rect
+import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
 
 /** Beschriftung dessen, was gerade ausgewählt ist (Fokus der Fernbedienung), leer = nichts. Lange Texte enden nach [most] Zeichen. */
 internal fun Instrumentation.focusedText(most: Int = 80): String {
@@ -28,4 +37,30 @@ internal fun Instrumentation.focusedText(most: Int = 80): String {
     val root = uiAutomation.rootInActiveWindow ?: return ""
     val node = focused(root) ?: return ""
     return LinkedHashSet<String>().also { texts(node, it) }.joinToString(" ").take(most)
+}
+
+/**
+ * Ab welchem Bild der App [text] nirgends mehr steht. Nachgesehen wird in der App selbst, bei jedem gezeichneten Bild. [focusedText] und
+ * Ähnliches fragen dagegen wie eine Bedienungshilfe, Element für Element, und jede Frage wartet, bis der Hauptfaden zwischen zwei Bildern
+ * Zeit hat: Auf dem gebremsten Emulator, der ohne Grafikchip zeichnet, misst das vor allem die Frage. Auf dem Hauptfaden anlegen.
+ */
+internal class DrawnWithout(activity: Activity, private val text: String) {
+    private val window: View = activity.window.decorView
+    /** Gezeichnete Bilder seit dem Anlegen. */
+    @Volatile var pictures = 0; private set
+    /** Wann das erste Bild ohne [text] fertig war (elapsedRealtime), 0 = noch zu sehen. */
+    @Volatile var since = 0L; private set
+
+    init {
+        check(shows(window)) { "„$text“ steht gar nicht im Bild" }
+        window.viewTreeObserver.addOnDrawListener(ViewTreeObserver.OnDrawListener {
+            pictures++
+            // Hier beginnt das Zeichnen erst; was danach auf dem Hauptfaden an der Reihe ist, kommt nach dem Bild.
+            if (since == 0L && !shows(window)) window.post { if (since == 0L) since = SystemClock.elapsedRealtime() }
+        })
+    }
+
+    private fun shows(view: View): Boolean =
+        view is RootForTest && view.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false).any { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { text in it.text } == true } ||
+            view is ViewGroup && (0 until view.childCount).any { shows(view.getChildAt(it)) }
 }
