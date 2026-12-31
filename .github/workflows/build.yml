@@ -117,6 +117,35 @@ jobs:
           name: remux-libs
           path: remux-libs/
 
+  # Filme und Sender für alle Gerätetests, einmal je Lauf. Früher lud jeder Auftrag ffmpeg selbst und erzeugte dasselbe noch einmal:
+  # 6 bis 7 Minuten je Auftrag, und war der Paketserver zäh, fiel die Prüfung aus, bevor sie begann (29.12., 31.12.).
+  media:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Cache
+        id: cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ci-media
+          key: test-media-${{ hashFiles('ci/make-test-media.sh', 'ci/make-spoken.py', 'ci/make-pgs.py', 'app/src/test/resources/dna/dolby5.mkv') }}
+
+      - name: Testfilme erzeugen
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          ci/install-tools.sh ffmpeg espeak-ng
+          ci/make-test-media.sh ci-media
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: test-media
+          path: ci-media/
+          # Filme sind schon gepackt.
+          compression-level: 0
+          retention-days: 3
+
   # Debug-App, Test-APK und Unit-Tests. Läuft parallel zur Release-App (jede in einem eigenen Runner:
   # zwei Kotlin-Übersetzungen auf einem Runner bremsten sich gegenseitig auf fast eine Stunde aus).
   # Auf main kommt der Build aus dem PR mit genau diesem Quellstand (Git-Tree), statt neu zu bauen.
@@ -385,7 +414,7 @@ jobs:
 
   # Ergebnisse landen im Branch ci-results (Screenshots, results.txt, gfxinfo, logcat).
   device:
-    needs: [build, release]
+    needs: [build, release, media]
     permissions:
       contents: write
       actions: read
@@ -412,10 +441,15 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Testinhalte erzeugen und bereitstellen
+      - name: Testfilme holen
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: test-media
+          path: ci-media
+
+      - name: Testinhalte bereitstellen
         run: |
-          command -v ffmpeg || ci/install-tools.sh ffmpeg
-          ci/make-test-media.sh ci-media
+          ci/make-test-lists.sh ci-media
           nohup python3 ci/test_server.py ci-media > http.log 2>&1 &
 
       - name: APKs aus dem Build übernehmen
@@ -480,7 +514,7 @@ jobs:
 
   # Fernseher: zufällige Tasten der Fernbedienung, sucht Abstürze und Hänger abseits des geplanten Rundgangs.
   keys:
-    needs: build
+    needs: [build, media]
     runs-on: ubuntu-latest
     timeout-minutes: 70
     steps:
@@ -492,10 +526,15 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Testinhalte erzeugen und bereitstellen
+      - name: Testfilme holen
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: test-media
+          path: ci-media
+
+      - name: Testinhalte bereitstellen
         run: |
-          ci/install-tools.sh ffmpeg espeak-ng
-          ci/make-test-media.sh ci-media
+          ci/make-test-lists.sh ci-media
           nohup python3 ci/test_server.py ci-media > http.log 2>&1 &
 
       - name: APKs aus dem Build übernehmen
@@ -598,7 +637,7 @@ jobs:
   # Seltener Hänger: viele Läufe mit zufälligen Tasten nebeneinander, jeder mit eigenem Anfang.
   hangs:
     if: github.event_name == 'workflow_dispatch' && inputs.haenger
-    needs: build
+    needs: [build, media]
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
@@ -614,10 +653,15 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Testinhalte erzeugen und bereitstellen
+      - name: Testfilme holen
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: test-media
+          path: ci-media
+
+      - name: Testinhalte bereitstellen
         run: |
-          ci/install-tools.sh ffmpeg espeak-ng
-          ci/make-test-media.sh ci-media
+          ci/make-test-lists.sh ci-media
           nohup python3 ci/test_server.py ci-media > http.log 2>&1 &
 
       - name: APKs aus dem Build übernehmen
@@ -649,7 +693,7 @@ jobs:
   # So langsam wie ein Fire TV Stick: findet Warten und Wettläufe, die auf dem schnellen Emulator nie auffallen.
   slow:
     if: github.event_name == 'workflow_dispatch' && inputs.langsam
-    needs: build
+    needs: [build, media]
     runs-on: ubuntu-latest
     timeout-minutes: 200
     strategy:
@@ -665,10 +709,15 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Testinhalte erzeugen und bereitstellen
+      - name: Testfilme holen
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: test-media
+          path: ci-media
+
+      - name: Testinhalte bereitstellen
         run: |
-          ci/install-tools.sh ffmpeg espeak-ng
-          ci/make-test-media.sh ci-media
+          ci/make-test-lists.sh ci-media
           nohup python3 ci/test_server.py ci-media > http.log 2>&1 &
 
       - name: APKs aus dem Build übernehmen
@@ -692,7 +741,7 @@ jobs:
 
   # Handy mit Touchscreen: tippen statt Fernbedienung, Hoch- und Querformat, Player.
   phone:
-    needs: build
+    needs: [build, media]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -704,10 +753,15 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Testinhalte erzeugen und bereitstellen
+      - name: Testfilme holen
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: test-media
+          path: ci-media
+
+      - name: Testinhalte bereitstellen
         run: |
-          command -v ffmpeg || ci/install-tools.sh ffmpeg
-          ci/make-test-media.sh ci-media
+          ci/make-test-lists.sh ci-media
           nohup python3 ci/test_server.py ci-media > http.log 2>&1 &
 
       - name: APKs aus dem Build übernehmen
