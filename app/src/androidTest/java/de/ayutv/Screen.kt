@@ -9,9 +9,7 @@ import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.compose.ui.node.RootForTest
-import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
-import androidx.compose.ui.semantics.getOrNull
 
 /** Beschriftung dessen, was gerade ausgewählt ist (Fokus der Fernbedienung), leer = nichts. Lange Texte enden nach [most] Zeichen. */
 internal fun Instrumentation.focusedText(most: Int = 80): String {
@@ -61,6 +59,16 @@ internal class DrawnWithout(activity: Activity, private val text: String) {
     }
 
     private fun shows(view: View): Boolean =
-        view is RootForTest && view.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false).any { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { text in it.text } == true } ||
+        view is RootForTest && view.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false).any { node -> node.config.any { says(it.value) } } ||
             view is ViewGroup && (0 until view.childCount).any { shows(view.getChildAt(it)) }
+
+    /**
+     * Durchgesehen werden alle Angaben eines Elements, nicht nur „Text“: Den Namen dieser Angabe (SemanticsProperties.Text) wirft R8 aus der
+     * App, und der Gerätetest baute damit nicht mehr (31.12.). Beschriftungen sind Texte oder Listen von Texten.
+     */
+    private fun says(value: Any?): Boolean = when (value) {
+        is CharSequence -> text in value
+        is List<*> -> value.any(::says)
+        else -> false
+    }
 }
