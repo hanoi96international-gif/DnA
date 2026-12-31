@@ -41,15 +41,12 @@ import org.bytedeco.javacpp.BytePointer
 import okhttp3.OkHttpClient
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
-import javax.sound.sampled.AudioFormat
-import javax.sound.sampled.AudioSystem
-import javax.sound.sampled.SourceDataLine
 import kotlin.concurrent.thread
 
 /**
  * DNA Engine für Windows: dieselben eigenen Leser wie auf Android ([DnaReader]: Live-TS mit Neuverbinden, MKV, MP4, HLS,
  * TS-Dateien), dekodiert mit FFmpeg – Bild auf der Grafikkarte (D3D11VA, sonst auf dem Prozessor mit mehreren Kernen),
- * Halbbilder (1080i/576i) mit voller Bildrate entflochten, Ton über Java Sound. Der Ton ist der Taktgeber, jedes Bild
+ * Halbbilder (1080i/576i) mit voller Bildrate entflochten, Ton über [SoundLine]. Der Ton ist der Taktgeber, jedes Bild
  * kommt zu seiner Zeit. Dekodiert wird auf Vorrat, gezeigt auf einem eigenen Thread ([Pictures]): Ein aufwendiges Bild hält so
  * nicht das nächste auf. Reicht der Rechner nicht, fallen Bilder weg, auf die sich kein anderes bezieht ([LateSkip]).
  *
@@ -61,7 +58,7 @@ class DesktopEngine(
     /** Siehe [DnaReader.Config.alone]. */
     alone: Boolean = true,
     /** Tonausgang für eine Abtastrate (null = der des Systems; Tests geben einen eigenen). */
-    private val audioOutput: ((rate: Int) -> SourceDataLine?)? = null,
+    private val audioOutput: ((rate: Int) -> SoundLine?)? = null,
 ) {
     interface Output {
         fun onPrepared(durationMs: Long, seekable: Boolean, live: Boolean)
@@ -986,7 +983,7 @@ class DesktopEngine(
 
     private fun audioLoop(gen: Int) {
         var decoder: AudioDecoder? = null
-        var line: SourceDataLine? = null
+        var line: SoundLine? = null
         var lineRate = 0
         /** Der Ton hat angesetzt (auf diesem Tonausgang). */
         var begun = false
@@ -1010,7 +1007,7 @@ class DesktopEngine(
                 drainPosition = -1L
                 return
             }
-            val position = l.longFramePosition
+            val position = l.position
             if (position != drainPosition) {
                 drainPosition = position
                 drainSince = System.nanoTime()
@@ -1024,7 +1021,7 @@ class DesktopEngine(
          */
         fun followPause() {
             val l = line ?: return
-            if (paused) { if (l.isRunning) l.stop() } else if (begun && !l.isRunning) l.start()
+            if (paused) { if (l.running) l.stop() } else if (begun && !l.running) l.start()
         }
         val eq = Equalizer()
         val dynamics = Dynamics()
@@ -1044,15 +1041,15 @@ class DesktopEngine(
         val stretcher = PcmStretch()
         var stretching = false
         /** Stille schreiben (Lücke im Ton), damit Ton und Bild danach wieder zusammenpassen. */
-        fun writeSilence(l: SourceDataLine, us: Long) {
+        fun writeSilence(l: SoundLine, us: Long) {
             var frames = us * lineRate / 1_000_000
             val zeros = ByteArray(lineRate / 20 * 4)
             while (frames > 0 && alive(gen)) {
                 while (paused && alive(gen)) {
-                    if (l.isRunning) l.stop()
+                    if (l.running) l.stop()
                     Thread.sleep(20)
                 }
-                if (!l.isRunning) l.start()
+                if (!l.running) l.start()
                 val n = minOf(frames, zeros.size / 4L).toInt()
                 l.write(zeros, 0, n * 4)
                 frames -= n
@@ -1153,10 +1150,10 @@ class DesktopEngine(
                     if (compressor || normalize) dynamics.apply(pcm.data, pcm.frames, compressor, normalize)
                     applyGain(pcm.data, if (muted) 0f else volume)
                     while (paused && alive(gen)) {
-                        if (l.isRunning) l.stop()
+                        if (l.running) l.stop()
                         Thread.sleep(20)
                     }
-                    if (!l.isRunning) l.start()
+                    if (!l.running) l.start()
                     var sound = ByteBuffer.wrap(pcm.data, played * 4, (pcm.frames - played) * 4)
                     // Läuft der Ton langsam weg, wird er unhörbar ein paar Tausendstel länger oder kürzer.
                     val factor = if (attached()) drift.stretch() else 1.0
@@ -1183,7 +1180,7 @@ class DesktopEngine(
      * Schreibt [data] in den Tonausgang. False: Er nimmt seit einer halben Sekunde nichts mehr an (Gerät abgezogen oder
      * abgeschaltet). Java Sound meldet das nur mit „0 geschrieben“, und zwar sofort – ohne Grenze drehte sich der Ton im Kreis.
      */
-    private fun write(l: SourceDataLine, data: ByteBuffer, gen: Int): Boolean {
+    private fun write(l: SoundLine, data: ByteBuffer, gen: Int): Boolean {
         var off = data.arrayOffset() + data.position()
         val end = off + data.remaining()
         var progress = System.nanoTime()
@@ -1193,20 +1190,15 @@ class DesktopEngine(
                 off += n
                 progress = System.nanoTime()
             } else {
-                if (System.nanoTime() - progress > DEAD_LINE_NS) return false
+                if (l.gone || System.nanoTime() - progress > DEAD_LINE_NS) return false
                 Thread.sleep(5)
             }
         }
         return true
     }
 
-    private fun openLine(rate: Int, quiet: Boolean): SourceDataLine? = if (audioOutput != null) audioOutput.invoke(rate) else runCatching {
-        val format = AudioFormat(rate.toFloat(), 16, 2, true, false)
-        AudioSystem.getSourceDataLine(format).apply {
-            open(format, rate * 4 / 5) // ~200 ms
-            start()
-        }
-    }.onFailure { if (!quiet) output.onInfo("Kein Tonausgang: ${it.message}") }.getOrNull()
+    private fun openLine(rate: Int, quiet: Boolean): SoundLine? = if (audioOutput != null) audioOutput.invoke(rate) else runCatching { SoundLine.open(rate) }
+        .onFailure { if (!quiet) output.onInfo("Kein Tonausgang: ${it.message}") }.getOrNull()
 
     private fun applyGain(data: ByteArray, gain: Float) {
         if (gain == 1f) return
@@ -1303,7 +1295,7 @@ class DesktopEngine(
 
     /** Zeit nach dem Tonausgang: Der Ton ab [firstFrame] (gezählt seit dem Öffnen) gehört zur Medienzeit [firstPtsUs]. */
     private class AudioClock(
-        private val line: SourceDataLine,
+        private val line: SoundLine,
         private val rate: Int,
         private val firstFrame: Long,
         private val firstPtsUs: Long,
@@ -1314,7 +1306,7 @@ class DesktopEngine(
 
         // Ton später: Bei gleichem Ton ist das Bild schon weiter (wie avSyncUs auf dem Fire TV; hier war es bis 0.72 verkehrt herum).
         /** Wie der Ausgang es meldet, in seinen Schritten (geglättet: [Clock]). */
-        fun reportedUs(): Long = mediaUs(line.longFramePosition) + delayUs()
+        fun reportedUs(): Long = mediaUs(line.position) + delayUs()
     }
 
     private class Clock {

@@ -257,6 +257,6 @@ tasks.test {
     useJUnit()
     // So viel wie die App selbst (jvmArgs oben): Reicht es hier nicht, reicht es dort auch nicht.
     maxHeapSize = "1g"
-    // Mit echten Modellen: zeigen, was übersetzt wurde und wie schnell.
-    if (System.getenv("DNA_MODELLE") != null) testLogging.showStandardStreams = true
+    // Mit echten Modellen und mit Tonkarte: zeigen, was übersetzt bzw. gemessen wurde.
+    if (System.getenv("DNA_MODELLE") != null || System.getenv("DNA_TONKARTE") != null) testLogging.showStandardStreams = true
 }

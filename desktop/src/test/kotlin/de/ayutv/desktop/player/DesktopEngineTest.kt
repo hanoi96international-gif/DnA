@@ -214,13 +214,14 @@ class DesktopEngineTest {
     }
 
     /** Tonausgang, der wie ein echter spielt: 200 ms Puffer, Position nur, solange er läuft und etwas zu spielen hat. */
-    private class FakeLine(private val rate: Int, /** So grob (Samples) zählt er seine Stelle, wie die Tonausgänge von Windows. */ private val step: Int = 1) {
+    private class FakeLine(private val rate: Int, /** So grob (Samples) zählt er seine Stelle, wie die Tonausgänge von Windows. */ private val step: Int = 1) : SoundLine {
         private var written = 0L
         private var played = 0.0
         private var last = System.nanoTime()
-        private var running = false
-        /** Gerät abgezogen: nimmt nichts mehr an und meldet das wie Java Sound mit „0 geschrieben“. */
-        @Volatile var gone = false
+        @Volatile override var running = false
+            private set
+        /** Gerät abgezogen: nimmt nichts mehr an und meldet das wie Java Sound nur mit „0 geschrieben“. */
+        @Volatile var unplugged = false
         /** Wo der Ton wirklich ist, ohne die groben Schritte. */
         val exact: Double @Synchronized get() { advance(); return played }
         /** Bisher geschriebene Samples (auch Stille). */
@@ -232,7 +233,7 @@ class DesktopEngineTest {
             last = now
         }
 
-        @Synchronized private fun position(): Long { advance(); return played.toLong() }
+        override val position: Long @Synchronized get() { advance(); return played.toLong() / step * step }
         @Synchronized private fun run(on: Boolean) { advance(); running = on }
         @Synchronized private fun offer(frames: Int): Int {
             advance()
@@ -241,32 +242,23 @@ class DesktopEngineTest {
             return n
         }
 
-        val line: javax.sound.sampled.SourceDataLine = java.lang.reflect.Proxy.newProxyInstance(
-            javaClass.classLoader, arrayOf(javax.sound.sampled.SourceDataLine::class.java),
-        ) { _, method, args ->
-            when (method.name) {
-                "getLongFramePosition" -> position() / step * step
-                "isRunning" -> synchronized(this) { running }
-                "start" -> run(true)
-                "stop" -> run(false)
-                "write" -> {
-                    var left = (args[2] as Int) / 4
-                    while (left > 0 && !gone) {
-                        val n = offer(left)
-                        left -= n
-                        if (n == 0) Thread.sleep(5)
-                    }
-                    args[2] as Int - left * 4
-                }
-                "close" -> Unit
-                else -> error(method.name)
+        override fun start() = run(true)
+        override fun stop() = run(false)
+        override fun close() = Unit
+        override fun write(data: ByteArray, offset: Int, length: Int): Int {
+            var left = length / 4
+            while (left > 0 && !unplugged) {
+                val n = offer(left)
+                left -= n
+                if (n == 0) Thread.sleep(5)
             }
-        } as javax.sound.sampled.SourceDataLine
+            return length - left * 4
+        }
     }
 
     private val lines = CopyOnWriteArrayList<FakeLine>()
     @Volatile private var lineStep = 1
-    private val withSound = DesktopEngine(OkHttpClient(), out) { rate -> FakeLine(rate, lineStep).also { lines += it }.line }
+    private val withSound = DesktopEngine(OkHttpClient(), out) { rate -> FakeLine(rate, lineStep).also { lines += it } }
 
     @After
     fun releaseWithSound() = withSound.release()
@@ -288,7 +280,7 @@ class DesktopEngineTest {
     fun soundOutputThatDisappearsIsOpenedAgain() {
         withSound.open(resource("/selftest/audio_hole.mkv"), null, live = false, startUs = 0)
         assertTrue(waitFor(8_000) { lines.isNotEmpty() && lines[0].frames > 5_000 })
-        lines[0].gone = true
+        lines[0].unplugged = true
         assertTrue("Tonausgänge: ${lines.size}", waitFor(5_000) { lines.size == 2 })
         assertTrue("Ton im neuen Ausgang: ${lines[1].frames}", waitFor(8_000) { lines[1].frames > 48_000 })
         assertTrue("Ende fehlt, Stelle ${withSound.positionUs}", waitFor(15_000) { out.ended })
@@ -405,8 +397,8 @@ class DesktopEngineTest {
     fun soundLaterMeansPictureEarlier() {
         withSound.audioDelayMs = 1_000
         withSound.open(resource("/selftest/audio_hole.mkv"), null, live = false, startUs = 0)
-        assertTrue(waitFor(10_000) { lines.isNotEmpty() && lines[0].line.longFramePosition > 24_000 })
-        val sound = lines[0].line.longFramePosition * 1_000_000 / 48_000
+        assertTrue(waitFor(10_000) { lines.isNotEmpty() && lines[0].position > 24_000 })
+        val sound = lines[0].position * 1_000_000 / 48_000
         val ahead = withSound.positionUs - sound
         assertTrue("Bild $ahead µs vor dem Ton", ahead in 900_000..1_150_000)
     }
