@@ -1,8 +1,10 @@
 package de.ayutv
 
 import android.os.Bundle
+import android.util.Log
 import androidx.test.runner.AndroidJUnitRunner
 import de.ayutv.ui.components.touchForTest
+import java.io.File
 
 /**
  * Startet die Tests auf einem „Fernseher“: ohne Touchscreen, wie Fire TV und Android TV. Der Emulator meldet immer einen. Bis 0.80.5 liefen die
@@ -18,6 +20,9 @@ class TvRunner : AndroidJUnitRunner() {
         } catch (_: NoSuchMethodError) {
             // Beim Prüfen des Updates legt dieselbe Test-App erst Daten in der Vorversion an, und die kennt den Schalter nicht.
         }
+        // Nach jedem Lauf beendet das Testskript die App hart, manchmal mitten in der Wiedergabe. Sie meldet das beim nächsten Start – zu Recht,
+        // aber der Hinweis läge vor dem, was der nächste Test sehen will. Ob er kommt, prüft [UncleanEndTest]. Hier läuft die App noch nicht.
+        if (File(targetContext.filesDir, "playback_beacon.txt").delete()) Log.i("AyuStart", "Der vorige Lauf endete mitten in der Wiedergabe")
         super.onCreate(arguments)
     }
 }

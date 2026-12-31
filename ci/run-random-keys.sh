@@ -21,6 +21,11 @@ timeout 300 adb shell am instrument -w -e class de.ayutv.DatabaseDamageTest,de.a
 adb logcat -d -v time > ci-keys/logcat_schaden.txt 2>&1 || true
 grep -E "AyuSchaden" ci-keys/logcat_schaden.txt | cut -c1-500
 grep -q "^OK (" ci-keys/schaden.txt || { echo "::error::Beschädigte Datenbank: App erholt sich nicht"; tail -30 ci-keys/schaden.txt; status=1; }
+# Endete die App mitten in der Wiedergabe, sagt sie es beim nächsten Start: einmal, und OK schließt den Hinweis (UncleanEndTest).
+adb shell am force-stop de.ayutv
+timeout 200 adb shell am instrument -w -e class de.ayutv.UncleanEndTest de.ayutv.test/de.ayutv.TvRunner > ci-keys/hinweis.txt
+grep -q "^OK (" ci-keys/hinweis.txt || { echo "::error::Hinweis nach einem harten Ende der App"; tail -30 ci-keys/hinweis.txt; status=1; }
+adb shell am force-stop de.ayutv
 # Untertitel aus dem Internet: suchen, laden, an der Spur des Films bzw. am gesprochenen Ton ausrichten (SubtitleSearchTest).
 adb logcat -c
 timeout 1200 adb shell am instrument -w -e class de.ayutv.SubtitleSearchTest de.ayutv.test/de.ayutv.TvRunner > ci-keys/untertitel.txt
@@ -112,7 +117,7 @@ for run in "${runs[@]}"; do
   fi
   { set +x; } 2>/dev/null
   echo "== Lauf $seed"
-  grep -E "AyuKeys" "ci-keys/logcat_$seed.txt" | cut -c1-400 | tail -140
+  grep -E "AyuKeys|AyuStart" "ci-keys/logcat_$seed.txt" | cut -c1-400 | tail -140
   if grep -q "accessed on the wrong thread" "ci-keys/logcat_$seed.txt"; then
     echo "::error::Zufällige Tasten, Lauf $seed: Player im falschen Thread gefragt"
     grep -B1 -A12 "accessed on the wrong thread" "ci-keys/logcat_$seed.txt" | cut -c1-220 | head -40
