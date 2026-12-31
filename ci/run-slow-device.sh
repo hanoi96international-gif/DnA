@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Läuft im gestarteten Emulator, gebremst auf das Tempo eines Sticks (slow-device.sh). $1: keys = Tasten, tour = ganzer Rundgang, vorrat = Live-Vorrat, filmton = Filmton.
+# Läuft im gestarteten Emulator, gebremst auf das Tempo eines Sticks (slow-device.sh). $1: keys = Tasten, tour = ganzer Rundgang, vorrat = Live-Vorrat, filmton = Filmton, liste = Playlist mit 17.831 Sendern.
 set -x
 part=${1:-keys}
 adb wait-for-device
@@ -66,6 +66,9 @@ if [ "$part" = tour ]; then
   run rundgang 9000 DeviceTourTest "AyuTour|AyuHaenger"
 elif [[ "$part" = vorrat* ]]; then
   run vorrat 1500 LiveSupplyTest "AyuVorrat|Vorrat leer|Nachschub in|Neuer Stream|Bild: im Mittel|Bild fiel gleich|Ton kurz angehalten|abgerissen|wieder Daten nach|wiederholte|Neu verbunden|Verbindung lieferte"
+elif [[ "$part" = liste* ]]; then
+  python3 ci/make-big-list.py ci-media || exit 1
+  run liste 5400 BigListTest "AyuListe|PlaylistRepository"
 elif [[ "$part" = filmton* ]]; then
   sound="AyuFilmton|Neuer Stream|Bild: im Mittel|Ton: |Ton-Uhr|hinter der Uhr"
   run filmton 1500 FilmSoundTest "$sound"
