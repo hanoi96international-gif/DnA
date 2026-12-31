@@ -1,4 +1,4 @@
-# Übergabe und To-do (Stand 31.12.2026, 20:52 Uhr MEZ, pausiert)
+# Übergabe und To-do (Stand 31.12.2026, 21:25 Uhr MEZ, pausiert)
 
 Veröffentlicht ist **0.80.5**. In Arbeit ist **0.81.0** (versionCode 220) auf dem Zweig `claude/intelligent-clarke-lwja2w`, alles eingecheckt und
 hochgeladen. **0.81.0 ist nicht veröffentlicht.** Zusammenführen und veröffentlichen nur, wenn der Nutzer es für diese Version ausdrücklich sagt.
@@ -25,11 +25,14 @@ Es gelten die Regeln in `CLAUDE.md`.
      (`DnaEngineCore`, `AudioClock`/`Clock`) oder die Tonausgabe des Emulators.
    - Nächster Schritt: In die Statuszeile alle 5 s zusätzlich schreiben, wie weit die Uhr gegenüber der echten Zeit lief und wie viel Ton im Vorrat
      liegt. Dann `langsam_teil=vorrat` neu starten. Die Grenze im Test nicht lockern.
-2. **Große Playlists:** Lauf 53027474335 (`liste`, Stand 79b8771) auswerten. Der Lauf davor war nur rot, weil der Test beim Umschalten einer Gruppe
-   das Speichern mitzählte (627 statt höchstens 400 ms). Jetzt misst er Häkchen und Speichern getrennt.
-3. **„An“ auf dem Fire TV:** In den Gerätetests kam das Bild erst nach 8,5 bis 9,2 s. Ob das an der App oder am langsamen Emulator liegt, ist offen.
-   Der neue Vergleich „An“ gegen „Aus“ (`ChannelStartTest.onlyEncryptedOpensChannelsByItself`, Auftrag `keys`) läuft in 53027474335 zum ersten Mal.
-4. Übrige Aufträge `device` und `keys` in 53022863432 ansehen.
+2. **Große Playlists:** Der Beleg fehlt weiter. Lauf 53027474335 (`liste`, Stand 79b8771) brach schon beim Bauen ab, kein Gerätetest lief. Ursache ist
+   der neue Testhelfer `DrawnWithout` (`app/src/androidTest/…/Screen.kt`): Er braucht `SemanticsProperties` und `SemanticsConfigurationKt` von
+   Compose, und die hat R8 aus der App entfernt (`check-apk.py`: „3 Lücken“). Die App selbst ist nicht betroffen. Den Helfer ohne diese Klassen
+   schreiben, dann `langsam_teil=liste` neu starten. Der Lauf davor war rot, weil der Test beim Umschalten einer Gruppe das Speichern mitzählte.
+3. **„An“ auf dem Fire TV:** In den Gerätetests kommt das Bild erst nach 9 bis 13 s (zuletzt 13,4 / 8,9 / 9,2 s auf 9e20541). Ob das an der App oder am
+   langsamen Emulator liegt, ist offen. Der Vergleich „An“ gegen „Aus“ (`ChannelStartTest.onlyEncryptedOpensChannelsByItself`, Auftrag `keys`) lief
+   wegen 2. noch nie und kommt mit dem nächsten Lauf.
+4. Erledigt: `device`, `keys`, `security`, `phone` und `arm32` in 53022863432 (Stand 9e20541) sind grün, ebenso der Windows-Lauf 53027695383 (d331e7d).
 5. Ist alles grün: den Nutzer fragen, ob 0.81.0 veröffentlicht werden soll. Vor dem Zusammenführen diese Datei löschen.
 
 ## Danach
