@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Läuft im gestarteten Emulator, gebremst auf das Tempo eines Sticks (slow-device.sh). $1: keys = Tasten, tour = ganzer Rundgang, vorrat = Live-Vorrat.
+# Läuft im gestarteten Emulator, gebremst auf das Tempo eines Sticks (slow-device.sh). $1: keys = Tasten, tour = ganzer Rundgang, vorrat = Live-Vorrat, filmton = Filmton.
 set -x
 part=${1:-keys}
 adb wait-for-device
@@ -22,7 +22,7 @@ run() { # Name, Zeitgrenze, Klasse, Merkmale im Protokoll, weitere Angaben
   adb logcat -d -v time > "/tmp/log_$name.txt" 2>&1 || true
   { set +x; } 2>/dev/null
   echo "== $name"
-  grep -E "$tags" "/tmp/log_$name.txt" | cut -c1-420 | tail -400
+  grep -E "$tags" "/tmp/log_$name.txt" | cut -c1-420 | tail -600
   # Was tat der Player vor jedem Fehler? (Der Auszug oben zeigt nur das Ende.)
   if grep -q "FEHLER in" "/tmp/log_$name.txt"; then
     echo "-- Vor jedem Fehler"
@@ -54,6 +54,8 @@ if [ "$part" = tour ]; then
   run rundgang 9000 DeviceTourTest "AyuTour|AyuHaenger"
 elif [[ "$part" = vorrat* ]]; then
   run vorrat 1500 LiveSupplyTest "AyuVorrat|Vorrat leer|Nachschub in|Neuer Stream|Bild: im Mittel|Bild fiel gleich|Ton kurz angehalten|abgerissen|wieder Daten nach|wiederholte|Neu verbunden|Verbindung lieferte"
+elif [[ "$part" = filmton* ]]; then
+  run filmton 1500 FilmSoundTest "AyuFilmton|Neuer Stream|Bild: im Mittel|Ton: |Ton-Uhr|hinter der Uhr"
 else
   run warten 1200 ImportWaitTest "AyuWarten|unable to grant|EPG-Quelle"
   adb shell am force-stop de.ayutv

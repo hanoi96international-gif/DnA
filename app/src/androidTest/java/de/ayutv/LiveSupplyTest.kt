@@ -16,7 +16,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -41,16 +40,6 @@ class LiveSupplyTest {
     @After
     fun tearDown(): Unit = runBlocking { app.container.playlists.delete(playlist) }
 
-    /** Ein Faden der App: so lange gerechnet, so lange auf einen Kern gewartet (ns, laut Kernel). */
-    private class Load(val name: String, val ranNs: Long, val waitedNs: Long)
-
-    private fun loads(): Map<Int, Load> = File("/proc/self/task").list().orEmpty().mapNotNull { id ->
-        runCatching {
-            val (ran, waited) = File("/proc/self/task/$id/schedstat").readText().trim().split(' ')
-            id.toInt() to Load(File("/proc/self/task/$id/comm").readText().trim(), ran.toLong(), waited.toLong())
-        }.getOrNull()
-    }.toMap()
-
     private fun <T> onMain(read: () -> T): T {
         val result = AtomicReference<T>()
         inst.runOnMainSync { result.set(read()) }
@@ -70,11 +59,10 @@ class LiveSupplyTest {
                 assertTrue("$name läuft nicht an", SystemClock.elapsedRealtime() - start < 40_000)
                 Thread.sleep(100)
             }
-            val before = loads()
+            val before = ThreadLoads.now()
             val from = SystemClock.elapsedRealtime()
             val journalAt = DnaEngineCore.journal().size
-            val threads = Thread.getAllStackTraces().keys.filter { it.name in SUPPLY }
-            val places = threads.associateWith { HashMap<String, Int>() }
+            val places = ThreadPlaces { it.name in SUPPLY }
             var looks = 0
             var playing = 0
             var stops = 0
@@ -84,26 +72,15 @@ class LiveSupplyTest {
                 looks++
                 if (now) playing++ else if (ran) stops++
                 ran = now
-                if (now) for ((thread, seen) in places) {
-                    val at = thread.stackTrace.take(6).joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
-                    seen.merge("${thread.state} $at", 1, Int::plus)
-                }
+                if (now) places.look()
                 Thread.sleep(200)
             }
             val ms = SystemClock.elapsedRealtime() - from
-            val after = loads()
-            fun line(id: Int, load: Load): String {
-                val old = before[id]
-                val ranMs = (load.ranNs - (old?.ranNs ?: 0L)) / 1_000_000
-                val waitedMs = (load.waitedNs - (old?.waitedNs ?: 0L)) / 1_000_000
-                return "${load.name} rechnet $ranMs, wartet auf Kern $waitedMs, sonst ${ms - ranMs - waitedMs} ms"
-            }
+            val after = ThreadLoads.now()
             val percent = playing * 100 / looks
             Log.i(TAG, "Runde $round $name: lief $percent % von $ms ms, $stops× angehalten")
-            after.entries.sortedByDescending { (id, load) -> load.ranNs - (before[id]?.ranNs ?: 0L) }
-                .filterIndexed { index, (_, load) -> index < 8 || load.name.startsWith("dna-") }.forEach { (id, load) -> Log.i(TAG, "  ${line(id, load)}") }
-            if (stops > 0) for ((thread, seen) in places)
-                seen.entries.sortedByDescending { it.value }.take(4).forEach { Log.i(TAG, "  ${thread.name} ${it.value}×: ${it.key}") }
+            after.since(before, ms).forEach { Log.i(TAG, "  $it") }
+            if (stops > 0) places.lines().forEach { Log.i(TAG, "  $it") }
             return Round(name, percent, stops, DnaEngineCore.journal().drop(journalAt).filter { "Nachschub in" in it })
         }
     }

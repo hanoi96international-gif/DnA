@@ -14,7 +14,7 @@ on:
       langsam_teil:
         description: Auf dem gebremsten Gerät nur diesen Teil
         type: choice
-        options: [alle, keys, tour, vorrat]
+        options: [alle, keys, tour, vorrat, filmton]
         default: alle
       haenger:
         description: Zusätzlich viele Läufe mit zufälligen Tasten nebeneinander (einen seltenen Hänger einfangen)
@@ -707,8 +707,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Der Live-Vorrat allein: vier Geräte nebeneinander, denn leer lief er nur auf manchen Testrechnern.
-        teil: ${{ fromJSON(inputs.langsam_teil == 'alle' && '["keys", "tour", "vorrat1"]' || inputs.langsam_teil == 'vorrat' && '["vorrat1", "vorrat2", "vorrat3", "vorrat4"]' || format('["{0}"]', inputs.langsam_teil)) }}
+        # Live-Vorrat bzw. Filmton allein: vier Geräte nebeneinander, denn leer liefen sie nur auf manchen Testrechnern.
+        teil: ${{ fromJSON(inputs.langsam_teil == 'alle' && '["keys", "tour", "vorrat1", "filmton1"]' || inputs.langsam_teil == 'vorrat' && '["vorrat1", "vorrat2", "vorrat3", "vorrat4"]' || inputs.langsam_teil == 'filmton' && '["filmton1", "filmton2", "filmton3", "filmton4"]' || format('["{0}"]', inputs.langsam_teil)) }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
