@@ -179,7 +179,8 @@ class SoundPlaceTest {
 
     @Test
     fun theOwnDecoderTakesOverWithoutAGap() {
-        val bad = listOfNotNull(takeOver(0), takeOver(3_000))
+        // Mehrere Stellen: MKV rundet die Zeiten auf Millisekunden, und ob es knackte, hing am einzelnen Paket (01.01.: bei 182 ms Vorrat nicht, bei 280 ms schon).
+        val bad = listOf(0L, 700L, 1_510L, 3_000L).mapNotNull(::takeOver)
         assertTrue(bad.joinToString("\n"), bad.isEmpty())
     }
 

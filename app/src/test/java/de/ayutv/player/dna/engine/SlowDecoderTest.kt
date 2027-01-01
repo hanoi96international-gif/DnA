@@ -58,7 +58,7 @@ class SlowDecoderTest {
         brake: Boolean = !roomy, depth: Int = 1, parallel: Int = 1, aheadUs: Long = Long.MAX_VALUE, empties: Boolean = true, flushUs: Long = 0,
         coldStart: Int = 1, seamless: Boolean = true, stream: List<Pair<Int, Char>>? = null, surface: Int = 0, early: Boolean = true, reorder: Int = 0, passing: Boolean = true,
         latchUs: Long = 0, worksOn: Boolean = false, hard: IntRange = IntRange.EMPTY, hardBy: Double = 1.0, stumbles: Int = 0,
-        showUs: Long = 0, stumbleUs: Int = 60_000, meanwhile: Boolean = false,
+        showUs: Long = 0, stumbleUs: Int = 60_000, meanwhile: Boolean = false, runUpUs: Long? = null,
     ): Result {
         val skip = LateSkip(Codec.H264.mime)
         if (roomy) skip.keeper.parallel = parallel
@@ -88,7 +88,7 @@ class SlowDecoderTest {
             while (kept.isNotEmpty()) {
                 val due = kept.first()
                 while (true) {
-                    val wait = if (early && skip.keeper.tooSlow(if (keptAt < paceFrom * intervalUs) 1f else pace)) handover.holdUs(keptAt, due - keptAt, 0, 80_000) else due - 80_000 - keptAt
+                    val wait = if (early && skip.keeper.tooSlow(if (keptAt < paceFrom * intervalUs) 1f else pace) || (runUpUs ?: 0) > 0 && skip.keeper.costUs <= 0) handover.holdUs(keptAt, due - keptAt, 0, 80_000) else due - 80_000 - keptAt
                     if (wait <= 0) break
                     if (keptAt + wait > until) return keptAt + wait
                     keptAt += wait
@@ -114,7 +114,7 @@ class SlowDecoderTest {
         val dear = if (share == 1.0) 1.0 else 1.25
         val cheap = if (share == 1.0) 1.0 else (1 - 1.25 * share) / (1 - share)
         // Die Uhr läuft mit dem ersten fertigen Bild los. Mit Threads dauert das, und dann sind gleich mehrere fertig.
-        var now = if (parallel == 1) -250_000L else -(meanCost * parallel * dear * coldStart).toLong()
+        var now = if (runUpUs != null) -runUpUs else if (parallel == 1) -250_000L else -(meanCost * parallel * dear * coldStart).toLong()
         var drains = false
         /** Ein Bild, das auf die Bildfläche geht, hält ihn so lange auf. */
         var showing = 0L
@@ -192,7 +192,9 @@ class SlowDecoderTest {
             if (!worksOn) awaitPlace()
             if (parallel > 1) now = maxOf(now, doneAt.getValue(n))
             else {
-                val costUs = (meanCost * (if (isRef(n)) dear else cheap) * (if (n in hard) hardBy else 1.0) * (0.75 + random.nextDouble() * 0.5)).toLong()
+                // Vor dem Ton war Zeit genug für zwei Bilder: Das erste ist zu sehen, das zweite hält die App zurück, und er steht.
+                val ready2 = runUpUs != null && decoded.size - inside.size <= 2 + reorder
+                val costUs = if (ready2) 0L else (meanCost * (if (isRef(n)) dear else cheap) * (if (n in hard) hardBy else 1.0) * (0.75 + random.nextDouble() * 0.5)).toLong()
                 val sooner = minOf(owedUs, costUs * 6 / 10)
                 owedUs -= sooner
                 var ready = now + costUs - sooner + showing
@@ -753,6 +755,27 @@ class SlowDecoderTest {
             println(name)
             if (share(now) <= share(before) - if (speed < 0.9) 0.05 else 0.005) bad += name
             if (speed > 0.9 && now.maxOf { it.standUs } > before.maxOf { it.standUs } + 20_000) bad += "$name, Halt ${now.maxOf { it.standUs }}"
+        }
+        assertTrue(bad.joinToString("\n"), bad.isEmpty())
+    }
+
+    /**
+     * Gerade geöffnet, und der Decoder arbeitet erst weiter, wenn die App ihm das fertige Bild abnimmt: Er liegt nur ein Bild voraus, wenn der Ton beginnt. Ohne die
+     * Stille davor ([PictureLead]) kam die erste Sekunde fast ganz zu spät (Gerätetest 01.01.: 3 von 50 Bildern).
+     */
+    @Test
+    fun theFirstSecondRunsToo() {
+        val bad = ArrayList<String>()
+        for ((what, stream) in listOf("Film" to film, "Gerätetest" to deviceTest)) for ((speed, least) in listOf(0.9 to 20, 1.05 to 30, 1.2 to 40, 1.6 to 47)) {
+            fun shown(runUpUs: Long) = (1L..30L).map {
+                play(speed, gop = 50, from = 0, frames = 100, slots = 11, outputs = 1, seed = it, aheadUs = 3_000_000, screenUs = 24_000, stream = stream, surface = 3, reorder = 2,
+                    latchUs = 30_000, worksOn = true, runUpUs = runUpUs)
+            }.let { runs -> runs.sumOf { it.shown } / runs.size to runs.sumOf { it.lateOnes } }
+            val (without, _) = shown(0)
+            val (with, late) = shown(PictureLead.RUN_UP_US)
+            val name = "$what, Decoder $speed: $with von 50 in der ersten Sekunde, ohne die Stille $without, $late zu spät"
+            println(name)
+            if (with < least || with < without || late > 0) bad += name
         }
         assertTrue(bad.joinToString("\n"), bad.isEmpty())
     }

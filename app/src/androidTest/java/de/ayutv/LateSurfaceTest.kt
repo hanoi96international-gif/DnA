@@ -78,7 +78,8 @@ class LateSurfaceTest {
     @Test
     fun withoutASurfaceTheSoundComesAlone() = open { player ->
         val from = SystemClock.elapsedRealtime()
-        val runs = waitFor(15_000) { onMain { player.isPlaying && player.playbackState == Player.STATE_READY } }
+        // Zweimal 4 s: bis der Vorrat reicht, und noch einmal für das erste Bild. Bis 0.80.5 galt das zweite je Tonpaket, und es waren 16 s.
+        val runs = waitFor(10_000) { onMain { player.isPlaying && player.playbackState == Player.STATE_READY } }
         Log.i(TAG, "ohne Fläche: Ton $runs nach ${SystemClock.elapsedRealtime() - from} ms")
         assertTrue("ohne Bildfläche kein Ton: ${onMain { player.engineState() }}", runs)
     }

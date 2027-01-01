@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Ein Sender mit 50 Bildern je Sekunde, und der Decoder kommt nicht nach: Zu sehen sein muss das meiste dessen, was er schafft, beim Decoder des Geräts
- * und beim eigenen. Am 01.01. waren es auf GitHub 39 Bilder in 5 s, obwohl er 130 geschafft hätte, und beim eigenen 16 in einer halben Minute. Dazu jede
+ * und beim eigenen, und zwar vom Öffnen an. Am 01.01. waren es auf GitHub 39 Bilder in 5 s, obwohl er 130 geschafft hätte, und beim eigenen 16 in einer halben Minute. Dazu jede
  * Entscheidung mit ihrer Zeit ([LateSkip.notes]): In den Nachbildungen ([de.ayutv.player.dna.engine]) war davon nichts zu sehen.
  */
 @RunWith(AndroidJUnit4::class)
@@ -84,7 +84,11 @@ class SlowPictureTest {
                 assertTrue("$name: läuft nicht an", waitFor(40_000) {
                     onMain { player()?.let { it.isPlaying && it.playbackState == Player.STATE_READY && it.renderedFrames > 0 } == true }
                 })
-                Thread.sleep(1_000)
+                // Die erste Sekunde, von der Uhr her: Am 01.01. waren darin 3 von 50 Bildern zu sehen.
+                val opened = onMain { player()?.let { intArrayOf(it.renderedFrames, it.currentPosition.toInt()) } } ?: error("kein Player")
+                waitFor(5_000) { onMain { player()?.let { it.currentPosition >= opened[1] + FIRST_MS } != false } }
+                val first = onMain { player()?.let { it.renderedFrames - opened[0] } } ?: error("kein Player")
+                notes.add("| erste Sekunde zu Ende")
                 for (part in 1..PARTS) {
                     val before = onMain { player()?.let { intArrayOf(it.renderedFrames, it.decodedFrames, it.droppedFrames, it.currentPosition.toInt()) } } ?: error("kein Player")
                     // Sein Tempo im Mittel über die Messung: Es schwankt darin zwischen 40 und 70 %. Erst galt der letzte Wert für die ganzen fünf Sekunden.
@@ -104,6 +108,13 @@ class SlowPictureTest {
                     val text = "$name, Teil $part: gezeigt $shown, aus dem Decoder $decoded, verworfen $dropped, $speed % Echtzeit, Anzeige $display %, erwartet ≥ $expected, Uhr $ran ms in $PART_MS ms, ${onMain { player()?.videoDecoderName }}"
                     Log.i(TAG, text)
                     notes.add("| Teil $part zu Ende")
+                    if (part == 1) {
+                        // Sein Tempo ist darin noch nicht bekannt: Es gilt das gleich danach.
+                        val least = (FIRST_MS / 20).toInt() * minOf(speed, display, 100) / 100 * 6 / 10
+                        val start = "$name, erste Sekunde: gezeigt $first, danach $speed % Echtzeit, Anzeige $display %, erwartet ≥ $least"
+                        Log.i(TAG, start)
+                        windows += Window("$name, erste Sekunde", first, least, start)
+                    }
                     windows += Window("$name, Teil $part", shown, expected, text)
                 }
                 Log.i(TAG, "$name: ${onMain { player()?.engineState() }}")
@@ -127,6 +138,7 @@ class SlowPictureTest {
         const val TAG = "AyuBild"
         const val TAG_NOTES = "AyuBildNotiz"
         const val PARTS = 2
+        const val FIRST_MS = 1_000L
         const val PART_MS = 5_000L
         /** Eine Zeile im Protokoll fasst rund 4000 Zeichen. */
         const val NOTES_IN_LINE = 50
