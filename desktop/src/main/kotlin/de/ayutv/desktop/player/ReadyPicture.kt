@@ -1,16 +1,19 @@
 package de.ayutv.desktop.player
 
 import com.sun.jna.Pointer
-import de.ayutv.player.dna.engine.DvColor
 import org.bytedeco.ffmpeg.avutil.AVFrame
 import org.bytedeco.ffmpeg.global.avutil.AV_PIX_FMT_BGR0
+import org.bytedeco.ffmpeg.global.avutil.AV_PIX_FMT_NV12
+import org.bytedeco.ffmpeg.global.avutil.AV_PIX_FMT_P010LE
+import org.bytedeco.ffmpeg.global.avutil.AV_PIX_FMT_YUV420P
+import org.bytedeco.ffmpeg.global.avutil.AV_PIX_FMT_YUV420P10LE
 import org.bytedeco.ffmpeg.global.avutil.AV_PIX_FMT_YUV444P10LE
+import org.bytedeco.ffmpeg.global.avutil.av_buffer_alloc
 import org.bytedeco.ffmpeg.global.avutil.av_frame_alloc
 import org.bytedeco.ffmpeg.global.avutil.av_frame_free
 import org.bytedeco.ffmpeg.global.avutil.av_frame_get_buffer
 import org.bytedeco.ffmpeg.global.avutil.av_frame_unref
 import org.bytedeco.ffmpeg.global.avutil.av_opt_set_int
-import org.bytedeco.ffmpeg.global.avutil.av_pix_fmt_desc_get
 import org.bytedeco.ffmpeg.global.swscale.SWS_BILINEAR
 import org.bytedeco.ffmpeg.global.swscale.SWS_CS_BT2020
 import org.bytedeco.ffmpeg.global.swscale.SWS_CS_ITU601
@@ -22,6 +25,7 @@ import org.bytedeco.ffmpeg.global.swscale.sws_init_context
 import org.bytedeco.ffmpeg.global.swscale.sws_scale_frame
 import org.bytedeco.ffmpeg.global.swscale.sws_setColorspaceDetails
 import org.bytedeco.ffmpeg.swscale.SwsContext
+import org.bytedeco.javacpp.BytePointer
 import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
@@ -29,6 +33,7 @@ import org.jetbrains.skia.Image
 import org.jetbrains.skia.ImageInfo
 import org.jetbrains.skiko.SkiaLayer
 import java.awt.Component
+import kotlin.math.roundToInt
 
 /** Wie groß die Oberfläche das Bild gerade zeigt (Bildschirmpunkte). [fit] wie in [YuvFrame.draw]. */
 internal data class ShownArea(val width: Int, val height: Int, val fit: Int)
@@ -59,24 +64,33 @@ internal object DrawnByProcessor {
  * Nicht für mehrere Threads zugleich.
  */
 internal class ReadyPicture : AutoCloseable {
+    private val source: AVFrame = av_frame_alloc()
     private val target: AVFrame = av_frame_alloc()
     private var sws: SwsContext? = null
     private var key: Any? = null
     private var colours: ScreenColours? = null
     private var coloursKey: Any? = null
 
-    /**
-     * [f] in [width] × [height]; null = geht nicht, dann zeichnet der Shader. [dolbyVision]: Farben dieses Bildes in Profil 5.
-     */
-    fun make(f: AVFrame, width: Int, height: Int, matrix: YuvVideo.Matrix, fullRange: Boolean, transfer: YuvVideo.Transfer = YuvVideo.Transfer.SDR, dolbyVision: DvColor? = null): Image? {
-        if (width !in 1..MOST || height !in 1..MOST || f.width() < 1 || f.height() < 1) return null
+    /** [yuv], wie es in [area] zu sehen ist; null = geht nicht, dann zeichnet der Shader. */
+    fun make(yuv: YuvFrame, area: ShownArea): Image? {
+        if (area.width < 1 || area.height < 1) return null
+        val (shownWidth, shownHeight) = YuvVideo.shownSize(area.width.toFloat(), area.height.toFloat(), yuv.aspect, area.fit)
+        val width = shownWidth.roundToInt()
+        val height = shownHeight.roundToInt()
+        if (width !in 1..MOST || height !in 1..MOST || yuv.width < 1 || yuv.height < 1) return null
         // HDR und Dolby Vision: erst nur die Größe, dann die Farben.
-        val colours = if (transfer == YuvVideo.Transfer.SDR && dolbyVision == null) null else colours(transfer, matrix, fullRange, dolbyVision, av_pix_fmt_desc_get(f.format()).comp(0).depth())
+        val colours = if (yuv.transfer == YuvVideo.Transfer.SDR && yuv.dolbyVision == null) null else colours(yuv)
         val format = if (colours == null) AV_PIX_FMT_BGR0 else AV_PIX_FMT_YUV444P10LE
-        val wanted = listOf(f.width(), f.height(), f.format(), width, height, matrix, fullRange, format)
+        val from = when (yuv.layout) {
+            YuvVideo.Layout.I420 -> AV_PIX_FMT_YUV420P
+            YuvVideo.Layout.NV12 -> AV_PIX_FMT_NV12
+            YuvVideo.Layout.P010 -> AV_PIX_FMT_P010LE
+            YuvVideo.Layout.I010 -> AV_PIX_FMT_YUV420P10LE
+        }
+        val wanted = listOf(yuv.width, yuv.height, from, width, height, yuv.matrix, yuv.fullRange, format)
         if (wanted != key) {
             sws?.let { sws_freeContext(it) }
-            sws = context(f, width, height, format, matrix, fullRange)
+            sws = context(yuv, from, width, height, format)
             av_frame_unref(target)
             target.format(format)
             target.width(width)
@@ -84,7 +98,17 @@ internal class ReadyPicture : AutoCloseable {
             if (sws != null && av_frame_get_buffer(target, 64) < 0) error("kein Speicher")
             key = wanted
         }
-        if (sws_scale_frame(sws ?: return null, target, f) < 0) return null
+        // Die Ebenen, wie sie sind, ohne Kopie. FFmpeg nimmt fremden Speicher nur ohne zu kopieren, wenn auch ein Puffer dabei ist.
+        source.format(from)
+        source.width(yuv.width)
+        source.height(yuv.height)
+        if (source.buf(0) == null) source.buf(0, av_buffer_alloc(1))
+        for (i in 0..2) {
+            val plane = listOf(yuv.y, yuv.u, yuv.v).getOrNull(i)?.let { it.peekPixels() ?: error("Pixel nicht erreichbar") }
+            source.data(i, plane?.let { p -> object : BytePointer() { init { address = p.addr } } })
+            source.linesize(i, plane?.rowBytes ?: 0)
+        }
+        if (sws_scale_frame(sws ?: return null, target, source) < 0) return null
         val bitmap = Bitmap()
         if (!bitmap.allocPixels(ImageInfo(width, height, ColorType.BGRA_8888, ColorAlphaType.OPAQUE), width * 4)) error("kein Speicher für ${width}×$height")
         val pixels = Pointer(bitmap.peekPixels()?.addr ?: error("Pixel nicht erreichbar"))
@@ -117,23 +141,24 @@ internal class ReadyPicture : AutoCloseable {
     }
 
     /** Bei Dolby Vision kann jede Szene andere Farben haben, meist gelten sie aber lange. */
-    private fun colours(transfer: YuvVideo.Transfer, matrix: YuvVideo.Matrix, fullRange: Boolean, dolbyVision: DvColor?, bits: Int): ScreenColours {
-        val wanted = listOf(transfer, matrix, fullRange, bits, dolbyVision?.run { listOf(luma, chroma, low, high, ycc, offset, rgb).map { it.toList() } + peakNits })
+    private fun colours(yuv: YuvFrame): ScreenColours {
+        val wanted = listOf(yuv.transfer, yuv.matrix, yuv.fullRange, yuv.layout.deep, yuv.peakNits,
+            yuv.dolbyVision?.run { listOf(luma, chroma, low, high, ycc, offset, rgb).map { it.toList() } + peakNits })
         colours?.takeIf { wanted == coloursKey }?.let { return it }
-        return ScreenColours(transfer, matrix, fullRange, dolbyVision, top = if (bits == 8) 1020f else 1023f).also {
+        return ScreenColours(yuv.transfer, yuv.matrix, yuv.fullRange, yuv.dolbyVision, yuv.peakNits, top = if (yuv.layout.deep) 1023f else 1020f).also {
             colours = it
             coloursKey = wanted
         }
     }
 
-    private fun context(f: AVFrame, width: Int, height: Int, format: Int, matrix: YuvVideo.Matrix, fullRange: Boolean): SwsContext? {
+    private fun context(yuv: YuvFrame, from: Int, width: Int, height: Int, format: Int): SwsContext? {
         val made = sws_alloc_context() ?: error("kein Speicher")
         for ((name, value) in listOf(
-            "srcw" to f.width(), "srch" to f.height(), "src_format" to f.format(), "dstw" to width, "dsth" to height, "dst_format" to format,
+            "srcw" to yuv.width, "srch" to yuv.height, "src_format" to from, "dstw" to width, "dsth" to height, "dst_format" to format,
             "sws_flags" to SWS_BILINEAR, "threads" to Runtime.getRuntime().availableProcessors().coerceIn(1, 4),
         )) av_opt_set_int(made, name, value.toLong(), 0)
         val colours = sws_getCoefficients(
-            when (matrix) {
+            when (yuv.matrix) {
                 YuvVideo.Matrix.BT601 -> SWS_CS_ITU601
                 YuvVideo.Matrix.BT709 -> SWS_CS_ITU709
                 YuvVideo.Matrix.BT2020 -> SWS_CS_BT2020
@@ -141,7 +166,7 @@ internal class ReadyPicture : AutoCloseable {
         )
         // Bleibt es YUV, bleiben auch die Werte, wie sie sind.
         val works = sws_init_context(made, null, null) >= 0 && (format != AV_PIX_FMT_BGR0 ||
-            sws_setColorspaceDetails(made, colours, if (fullRange) 1 else 0, sws_getCoefficients(SWS_CS_ITU709), 1, 0, 1 shl 16, 1 shl 16) >= 0)
+            sws_setColorspaceDetails(made, colours, if (yuv.fullRange) 1 else 0, sws_getCoefficients(SWS_CS_ITU709), 1, 0, 1 shl 16, 1 shl 16) >= 0)
         if (!works) sws_freeContext(made)
         return made.takeIf { works }
     }
@@ -150,6 +175,7 @@ internal class ReadyPicture : AutoCloseable {
         sws?.let { sws_freeContext(it) }
         sws = null
         key = null
+        av_frame_free(source)
         av_frame_free(target)
     }
 

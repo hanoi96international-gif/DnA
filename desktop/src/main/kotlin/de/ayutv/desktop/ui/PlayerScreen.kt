@@ -414,9 +414,9 @@ fun PlayerScreen(app: AppState, playback: Playback) {
             },
     ) {
         val hasFrame = player.hasFrame
-        if (hasFrame) {
-            VideoView(player, Modifier.fillMaxSize(), user.pictureFit)
-        } else if (live != null && !player.hasVideo) {
+        // Auch schon vor dem ersten Bild: Dann steht fest, wie groß es zu sehen ist und wer es zeichnet.
+        VideoView(player, Modifier.fillMaxSize(), user.pictureFit)
+        if (!hasFrame && live != null && !player.hasVideo) {
             Box(Modifier.align(Alignment.Center)) { Logo(live.channel.logo, 160) }
         }
 

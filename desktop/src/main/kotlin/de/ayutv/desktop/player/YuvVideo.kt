@@ -354,9 +354,21 @@ class YuvFrame(
     val layout: YuvVideo.Layout = YuvVideo.Layout.I420,
     /** Dolby Vision Profil 5: Farben dieses Bildes; null = normales Bild. */
     val dolbyVision: DvColor? = null,
-    /** Dasselbe Bild, schon fertig in der Größe, in der es zuletzt zu sehen war ([ReadyPicture]); null = die Grafikkarte rechnet. */
-    val ready: Image? = null,
 ) : AutoCloseable {
+    /** Dasselbe Bild, schon fertig in der Größe, in der es zu sehen ist ([ReadyPicture]); null = die Grafikkarte rechnet. */
+    @Volatile internal var ready: Image? = null
+        private set
+    /** Für diese Fläche wurde es fertig gemacht (oder es ging nicht). */
+    @Volatile internal var readyFor: ShownArea? = null
+        private set
+
+    /** Nur solange es auf Vorrat liegt und niemand es zeichnet. */
+    internal fun prepare(area: ShownArea, image: Image?) {
+        ready?.close()
+        ready = image
+        readyFor = area
+    }
+
     val matrix: YuvVideo.Matrix = YuvVideo.matrixFor(height, transfer)
 
     /** Die Werte für Schwarz und Grau und dann Rot, Grün und Blau aus den drei gelesenen Werten (Y, U, V), für den Shader: einmal je Bild statt je Bildpunkt gerechnet. */
@@ -382,6 +394,7 @@ class YuvFrame(
     fun draw(canvas: Canvas, dstWidth: Float, dstHeight: Float, fit: Int = 0) {
         if (dstWidth <= 0f || dstHeight <= 0f) return
         val (shownWidth, shownHeight) = YuvVideo.shownSize(dstWidth, dstHeight, aspect, fit)
+        val ready = ready
         if (ready != null && ready.width == shownWidth.roundToInt() && ready.height == shownHeight.roundToInt()) return copy(ready, canvas, dstWidth, dstHeight)
         val dv = dolbyVision?.takeIf { YuvVideo.effect(layout, transfer, dolbyVision = true) != null }
         val effect = YuvVideo.effect(layout, transfer, dolbyVision = dv != null) ?: return

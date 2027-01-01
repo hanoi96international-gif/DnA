@@ -544,17 +544,21 @@ class VideoPlayer(
     @Volatile private var shownArea: ShownArea? = null
     /** Nur Oberflächen-Thread; null = noch nicht bekannt. */
     private var drawnByProcessor: Boolean? = null
+    private var asked = 0
 
     /** Die Oberfläche zeichnet das Bild jetzt in [window], in [width] × [height]. */
     fun shownIn(window: java.awt.Window?, width: Int, height: Int, fit: Int) {
         if (drawnByProcessor == null && window != null) drawnByProcessor = DrawnByProcessor.at(window)?.also {
             if (it) de.ayutv.desktop.Log.info("Ohne Grafikkarte: Die App rechnet die Bilder selbst fertig")
         }
+        // Ein ganz neues Fenster hat noch nichts gezeichnet, dann weiß es auch nicht, womit. Gleich noch einmal fragen, damit es vor dem ersten Bild feststeht.
+        if (drawnByProcessor == null && window != null && asked++ < MOST_ASKED) ui { frameTick++ }
         if (drawnByProcessor == true) shownArea.let { if (it?.width != width || it.height != height || it.fit != fit) shownArea = ShownArea(width, height, fit) }
     }
     /** Das Bild zieht in ein anderes Fenster um. */
     fun moved() {
         drawnByProcessor = null
+        asked = 0
         shownArea = null
     }
     /** Die Oberfläche hat [frame] gezeichnet. */
@@ -654,6 +658,7 @@ class VideoPlayer(
         /** Kennung der geladenen Untertitel-Datei in [subtitleTracks]. */
         const val EXTERNAL = 1_000_000
         private const val RETIRED_FRAMES = 3
+        private const val MOST_ASKED = 50
 
         /** Platzhalter mancher Umverpacker („Service01“, „FFmpeg“): sagt nichts über den Sender. */
         private val PLACEHOLDER_SERVICE = Regex("""(?i)(service\s*0*\d+|ffmpeg|mpeg ?ts|unknown|no ?name|-+)""")

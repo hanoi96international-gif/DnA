@@ -538,6 +538,7 @@ class DesktopEngine(
             }
         } finally {
             decoder?.release()
+            pictures.release()
         }
     }
 
@@ -669,23 +670,85 @@ class DesktopEngine(
             return false
         }
 
+        private val readyPicture = ReadyPicture()
+        /** Dieses Bild auf Vorrat wird gerade neu fertig gemacht: So lange zeigt und schließt es niemand (nur unter [monitor]). */
+        private var fitting: Frame? = null
+
+        /** Zeichnet der Prozessor: das Bild so fertig rechnen, wie es zu sehen sein wird. null = geht nicht. */
+        private fun make(frame: Frame, area: ShownArea): org.jetbrains.skia.Image? = try {
+            readyPicture.make(frame.yuv, area)
+        } catch (e: Exception) {
+            de.ayutv.desktop.Log.warn("Fertiges Bild: $e")
+            null
+        }
+
+        /**
+         * Passen die Bilder auf Vorrat noch in das Fenster? Ist es jetzt größer oder kleiner oder steht erst jetzt fest, wer zeichnet, werden sie neu fertig gemacht.
+         * Sonst kämen sie so spät, wie das Zeichnen länger dauert: das zweite Bild eines Films bis 8 ms (Windows-Prüfrechner 01.01.). Das letzte zuerst: Bis es
+         * dran ist, bleibt am meisten Zeit. Liefert, ob es etwas zu tun gab.
+         */
+        private fun refit(): Boolean {
+            var any = false
+            while (true) {
+                val area = shownArea() ?: return any
+                val frame = synchronized(monitor) { ready.lastOrNull { it.yuv.readyFor != area }.also { fitting = it } } ?: return any
+                any = true
+                val image = make(frame, area)
+                synchronized(monitor) {
+                    fitting = null
+                    if (frame in ready) frame.yuv.prepare(area, image)
+                    else {
+                        image?.close()
+                        frame.yuv.close()
+                    }
+                    monitor.notifyAll()
+                }
+            }
+        }
+
+        private fun fits(): Boolean {
+            val area = shownArea() ?: return true
+            return synchronized(monitor) { ready.all { it.yuv.readyFor == area } }
+        }
+
+        /** Nur unter [monitor]. */
+        private fun clear() {
+            ready.forEach { if (it !== fitting) it.yuv.close() }
+            ready.clear()
+        }
+
+        /** Der Thread des Decoders ist zu Ende. */
+        fun release() = readyPicture.close()
+
         /** Ein fertiges Bild; wartet, solange genug bereitliegen (der Decoder ist voraus – genau richtig). */
         fun add(frame: Frame) {
+            shownArea()?.let { frame.yuv.prepare(it, make(frame, it)) }
             handover.add((System.nanoTime() - takenNs) / 1000)
             synchronized(monitor) {
                 val pixels = frame.yuv.width.toLong() * frame.yuv.height
                 most = skip.room(if (pixels > 1920L * 1088) READY_4K else READY, (AHEAD_BYTES / (pixels * (if (frame.yuv.layout == YuvVideo.Layout.P010) 3 else 2) + (frame.yuv.ready?.let { it.width * 4L * it.height } ?: 0))).toInt(), 1f)
-                if (ready.size >= most) {
-                    val from = System.nanoTime()
-                    try {
-                        while (alive(gen) && !closed && ready.size >= most) monitor.wait(20)
-                    } catch (e: InterruptedException) {
-                        frame.yuv.close()
-                        throw e
+            }
+            val from = System.nanoTime()
+            // Warten und Nachholen sind keine Arbeit des Decoders.
+            var idle = false
+            try {
+                while (true) {
+                    if (refit()) idle = true
+                    val full = synchronized(monitor) {
+                        (alive(gen) && !closed && ready.size >= most).also { if (it) monitor.wait(20) }
                     }
-                    val now = System.nanoTime()
-                    skip.keeper.held((now - from) / 1000, now / 1000)
+                    if (!full) break
+                    idle = true
                 }
+            } catch (e: InterruptedException) {
+                frame.yuv.close()
+                throw e
+            }
+            if (idle) {
+                val now = System.nanoTime()
+                skip.keeper.held((now - from) / 1000, now / 1000)
+            }
+            synchronized(monitor) {
                 if (alive(gen) && !closed) {
                     ready.addLast(frame)
                     monitor.notifyAll()
@@ -701,8 +764,7 @@ class DesktopEngine(
             skip.keeper.reset(sameDecoder = true)
             synchronized(monitor) {
                 dropped.addAndGet(ready.size.toLong())
-                ready.forEach { it.yuv.close() }
-                ready.clear()
+                clear()
                 monitor.notifyAll()
             }
         }
@@ -721,8 +783,9 @@ class DesktopEngine(
                 while (alive(gen)) {
                     val frame = synchronized(monitor) {
                         showing = false
-                        while (alive(gen) && ready.isEmpty()) monitor.wait(50)
-                        ready.removeFirstOrNull()?.also {
+                        while (alive(gen) && (ready.isEmpty() || ready.first() === fitting)) monitor.wait(50)
+                        ready.firstOrNull()?.takeIf { it !== fitting }?.also {
+                            ready.removeFirst()
                             showing = true
                             monitor.notifyAll()
                         }
@@ -738,8 +801,7 @@ class DesktopEngine(
                 synchronized(monitor) {
                     closed = true
                     showing = false
-                    ready.forEach { it.yuv.close() }
-                    ready.clear()
+                    clear()
                     monitor.notifyAll()
                 }
             }
@@ -812,7 +874,7 @@ class DesktopEngine(
                 val waitedUs = (System.nanoTime() - from) / 1000
                 val seen = !awaitsPicture || waitedUs >= SEEN_WAIT_US
                 val ahead = waitedUs >= LateSkip.START_WAIT_US || synchronized(lock) { videoQueue.isEmpty() } || synchronized(monitor) { ready.size >= most }
-                if (seen && ahead) break
+                if (seen && ahead && (fits() || waitedUs >= SEEN_WAIT_US + LateSkip.START_WAIT_US)) break
                 synchronized(monitor) { monitor.wait(5) }
             }
             awaitsPicture = false
@@ -852,7 +914,6 @@ class DesktopEngine(
         private val converted: AVFrame = av_frame_alloc()
         private val filtered: AVFrame = av_frame_alloc()
         private var hwDevice: AVBufferRef? = null
-        private val readyPicture = ReadyPicture()
         private var sws: SwsContext? = null
         private var swsKey = ""
         private var graph: AVFilterGraph? = null
@@ -1142,20 +1203,14 @@ class DesktopEngine(
             layout = wanted
             val full = f.color_range() == AVCOL_RANGE_JPEG || format == AV_PIX_FMT_YUVJ420P
             val dolby = if (dvReader == null) null else (dvColors.remove(pts) ?: dvLast).also { dvLast = it }
-            // Zeichnet der Prozessor, gleich so fertig rechnen, wie es zu sehen sein wird.
-            val ready = shownArea()?.takeIf { it.width > 0 && it.height > 0 }?.let { area ->
-                val (shownW, shownH) = YuvVideo.shownSize(area.width.toFloat(), area.height.toFloat(), aspect, area.fit)
-                readyPicture.make(f, shownW.roundToInt(), shownH.roundToInt(), YuvVideo.matrixFor(h, hdr), full, hdr, dolby)
-            }
             // Eine Kopie je Ebene in den Speicher des Bildes (der Puffer gehört FFmpeg und wird gleich wiederverwendet).
             val yuv = YuvFrame(plane(0), plane(1), if (wanted == YuvVideo.Layout.I420 || wanted == YuvVideo.Layout.I010) plane(2) else null, w, h, aspect, hdr, fullRange = full, layout = wanted,
-                dolbyVision = dolby, ready = ready)
+                dolbyVision = dolby)
             return Frame(yuv, pts)
         }
 
         fun release() {
             dropGraph()
-            readyPicture.close()
             sws?.let { sws_freeContext(it) }
             av_frame_free(frame)
             av_frame_free(swFrame)

@@ -129,6 +129,28 @@ class DesktopEngineTest {
         assertEquals("$sizes", setOf("640×360", "320×180", "keins"), sizes.toSet())
     }
 
+    /**
+     * Wie groß das Bild zu sehen ist, steht manchmal erst fest, wenn das erste schon gezeichnet wird, und mit einem neuen Fenster ändert es sich mitten im Film. Was dann
+     * schon auf Vorrat liegt, wird neu fertig gemacht: Sonst kam das zweite Bild eines Films bis 8 ms zu spät (Windows-Prüfrechner 01.01.).
+     */
+    @Test
+    fun theReserveFitsTheWindow() {
+        val area = java.util.concurrent.atomic.AtomicReference<ShownArea?>(null)
+        val sizes = CopyOnWriteArrayList<String>()
+        out.onYuv = {
+            sizes += it.ready?.let { r -> "${r.width}×${r.height}" } ?: "keins"
+            if (sizes.size == 1) area.set(ShownArea(640, 400, 0))
+            if (sizes.size == 20) area.set(ShownArea(1280, 720, 0))
+        }
+        engine.shownArea = { area.get() }
+        engine.open(resource("/selftest/blue.ts"), null, live = false, startUs = 0)
+        assertTrue("$sizes ${out.error}", waitFor(20_000) { sizes.size >= 30 })
+        assertEquals("$sizes", "keins", sizes[0])
+        assertEquals("$sizes", setOf("640×360"), sizes.subList(1, 20).toSet())
+        // Das nächste ist vielleicht schon dran, ehe es fertig ist.
+        assertEquals("$sizes", setOf("1280×720"), sizes.subList(22, 30).toSet())
+    }
+
     @Test
     fun playsHevc10Ac3InP010() {
         engine.config = DesktopEngine.Config(layout = "P010")

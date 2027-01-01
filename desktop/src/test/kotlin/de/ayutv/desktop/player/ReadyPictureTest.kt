@@ -75,13 +75,21 @@ class ReadyPictureTest {
         return f
     }
 
-    private fun frame(f: AVFrame, layout: YuvVideo.Layout, aspect: Float, full: Boolean, ready: org.jetbrains.skia.Image?, transfer: YuvVideo.Transfer = YuvVideo.Transfer.SDR): YuvFrame {
+    private fun frame(f: AVFrame, layout: YuvVideo.Layout, aspect: Float, full: Boolean, transfer: YuvVideo.Transfer = YuvVideo.Transfer.SDR, dolby: DvColor? = null): YuvFrame {
         val w = f.width()
         val h = f.height()
         fun plane(i: Int) = (if (i == 0) h else h / 2).let { rows ->
             YuvVideo.copyPlane(f.data(i).capacity(f.linesize(i).toLong() * rows).asByteBuffer(), f.linesize(i), YuvVideo.byteWidth(layout, i, w), rows)
         }
-        return YuvFrame(plane(0), plane(1), if (layout.planes == 3) plane(2) else null, w, h, aspect, transfer, fullRange = full, layout = layout, ready = ready)
+        return YuvFrame(plane(0), plane(1), if (layout.planes == 3) plane(2) else null, w, h, aspect, transfer, fullRange = full, layout = layout, dolbyVision = dolby)
+    }
+
+    /** Dasselbe Bild, für [area] fertig gemacht. */
+    private fun YuvFrame.fitted(area: ShownArea): YuvFrame {
+        val image = picture.make(this, area)
+        assertNotNull("$layout $transfer $width×$height in $area", image)
+        prepare(area, image)
+        return this
     }
 
     private fun drawn(w: Int, h: Int, draw: (Canvas) -> Unit): ByteArray {
@@ -109,11 +117,8 @@ class ReadyPictureTest {
             // Auch SD in 16:9 (Bildpunkte nicht quadratisch), kleiner, größer und so groß, wie es ist.
             val aspect = 16f / 9f
             for ((dstW, dstH) in listOf(640 to 381, 1000 to 400, 320 to 180, 1280 to 720)) for (fit in 0..2) {
-                val (shownW, shownH) = YuvVideo.shownSize(dstW.toFloat(), dstH.toFloat(), aspect, fit)
-                val ready = picture.make(f, shownW.roundToInt(), shownH.roundToInt(), YuvVideo.matrixFor(h, YuvVideo.Transfer.SDR), full)
-                assertNotNull("$layout $w×$h", ready)
-                val expected = frame(f, layout, aspect, full, null).use { drawn(dstW, dstH) { c -> it.draw(c, dstW.toFloat(), dstH.toFloat(), fit) } }
-                val actual = frame(f, layout, aspect, full, ready).use { drawn(dstW, dstH) { c -> it.draw(c, dstW.toFloat(), dstH.toFloat(), fit) } }
+                val expected = frame(f, layout, aspect, full).use { drawn(dstW, dstH) { c -> it.draw(c, dstW.toFloat(), dstH.toFloat(), fit) } }
+                val actual = frame(f, layout, aspect, full).fitted(ShownArea(dstW, dstH, fit)).use { drawn(dstW, dstH) { c -> it.draw(c, dstW.toFloat(), dstH.toFloat(), fit) } }
                 val (mean, most) = apart(expected, actual)
                 if (mean > 1.5) bad += "$layout $w×$h in $dstW×$dstH, Einpassung $fit, voller Bereich $full: im Mittel %.2f, höchstens %d daneben".format(mean, most)
             }
@@ -213,10 +218,8 @@ class ReadyPictureTest {
         for (transfer in listOf(YuvVideo.Transfer.PQ, YuvVideo.Transfer.HLG)) for (layout in listOf(YuvVideo.Layout.P010, YuvVideo.Layout.I010, YuvVideo.Layout.I420)) for (full in listOf(false, true)) {
             val f = source(layout, 1280, 720)
             for ((w, h) in listOf(640 to 360, 1280 to 720)) {
-                val ready = picture.make(f, w, h, YuvVideo.Matrix.BT2020, full, transfer)
-                assertNotNull("$transfer $layout", ready)
-                val expected = frame(f, layout, 16f / 9f, full, null, transfer).use { drawn(w, h) { c -> it.draw(c, w.toFloat(), h.toFloat()) } }
-                val actual = frame(f, layout, 16f / 9f, full, ready, transfer).use { drawn(w, h) { c -> it.draw(c, w.toFloat(), h.toFloat()) } }
+                val expected = frame(f, layout, 16f / 9f, full, transfer).use { drawn(w, h) { c -> it.draw(c, w.toFloat(), h.toFloat()) } }
+                val actual = frame(f, layout, 16f / 9f, full, transfer).fitted(ShownArea(w, h, 0)).use { drawn(w, h) { c -> it.draw(c, w.toFloat(), h.toFloat()) } }
                 val (mean, most) = apart(expected, actual)
                 val line = "$transfer $layout in $w×$h, voller Bereich $full: im Mittel %.2f, höchstens %d daneben".format(mean, most)
                 println(line)
@@ -230,9 +233,8 @@ class ReadyPictureTest {
     @Test
     fun inAnotherSizeTheShaderDraws() {
         val f = source(YuvVideo.Layout.I420, 320, 180)
-        val old = picture.make(f, 320, 180, YuvVideo.Matrix.BT601, false)
-        val expected = frame(f, YuvVideo.Layout.I420, 16f / 9f, false, null).use { drawn(960, 540) { c -> it.draw(c, 960f, 540f) } }
-        val actual = frame(f, YuvVideo.Layout.I420, 16f / 9f, false, old).use { drawn(960, 540) { c -> it.draw(c, 960f, 540f) } }
+        val expected = frame(f, YuvVideo.Layout.I420, 16f / 9f, false).use { drawn(960, 540) { c -> it.draw(c, 960f, 540f) } }
+        val actual = frame(f, YuvVideo.Layout.I420, 16f / 9f, false).fitted(ShownArea(320, 180, 0)).use { drawn(960, 540) { c -> it.draw(c, 960f, 540f) } }
         assertEquals(0, apart(expected, actual).second)
     }
 
@@ -240,24 +242,25 @@ class ReadyPictureTest {
     @Test
     fun drawingItIsOnlyACopy() {
         val f = source(YuvVideo.Layout.I420, 1280, 720)
-        val ready = picture.make(f, 1280, 720, YuvVideo.Matrix.BT709, false)
-        fun cost(image: org.jetbrains.skia.Image?): Double = frame(f, YuvVideo.Layout.I420, 16f / 9f, false, image).use { picture ->
+        fun cost(picture: YuvFrame): Double = picture.use {
             Surface.makeRaster(ImageInfo(1280, 720, ColorType.BGRA_8888, ColorAlphaType.PREMUL)).use { surface ->
                 (1..8).minOf { val from = System.nanoTime(); picture.draw(surface.canvas, 1280f, 720f); (System.nanoTime() - from) / 1e6 }
             }
         }
-        val from = System.nanoTime()
-        repeat(20) { picture.make(f, 1280, 720, YuvVideo.Matrix.BT709, false)!!.close() }
-        val made = (System.nanoTime() - from) / 20e6
-        val shader = cost(null)
-        val copy = cost(ready)
+        /** So lange dauert es, [yuv] fertig zu machen, wenn es schon oft geschah (ms). */
+        fun made(yuv: YuvFrame, area: ShownArea) = yuv.use {
+            repeat(30) { picture.make(yuv, area)!!.close() }
+            (1..10).minOf { val from = System.nanoTime(); picture.make(yuv, area)!!.close(); (System.nanoTime() - from) / 1e6 }
+        }
+        val small = ShownArea(1280, 720, 0)
+        val made = made(frame(f, YuvVideo.Layout.I420, 16f / 9f, false), small)
+        val shader = cost(frame(f, YuvVideo.Layout.I420, 16f / 9f, false))
+        val copy = cost(frame(f, YuvVideo.Layout.I420, 16f / 9f, false).fitted(small))
         println("1280×720 auf einem Kern gezeichnet: Shader %.1f ms, fertiges Bild %.1f ms, es fertig zu machen %.1f ms".format(shader, copy, made))
         assertTrue("Shader $shader ms, fertiges Bild $copy ms", copy < shader / 5)
         val hdr = source(YuvVideo.Layout.P010, 3840, 2160)
-        repeat(30) { picture.make(hdr, 1920, 1080, YuvVideo.Matrix.BT2020, false, YuvVideo.Transfer.PQ)!!.close() }
-        val hdrMade = (1..10).minOf { val at = System.nanoTime(); picture.make(hdr, 1920, 1080, YuvVideo.Matrix.BT2020, false, YuvVideo.Transfer.PQ)!!.close(); (System.nanoTime() - at) / 1e6 }
-        repeat(30) { picture.make(hdr, 1920, 1080, YuvVideo.Matrix.BT2020, true, YuvVideo.Transfer.PQ, DvColor.DEFAULT)!!.close() }
-        val dolbyMade = (1..10).minOf { val at = System.nanoTime(); picture.make(hdr, 1920, 1080, YuvVideo.Matrix.BT2020, true, YuvVideo.Transfer.PQ, DvColor.DEFAULT)!!.close(); (System.nanoTime() - at) / 1e6 }
+        val hdrMade = made(frame(hdr, YuvVideo.Layout.P010, 16f / 9f, false, YuvVideo.Transfer.PQ), ShownArea(1920, 1080, 0))
+        val dolbyMade = made(frame(hdr, YuvVideo.Layout.P010, 16f / 9f, true, YuvVideo.Transfer.PQ, DvColor.DEFAULT), ShownArea(1920, 1080, 0))
         println("4K für 1920×1080 fertig zu machen: HDR %.1f ms, Dolby Vision %.1f ms".format(hdrMade, dolbyMade))
     }
 
