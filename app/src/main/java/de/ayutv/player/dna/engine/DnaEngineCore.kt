@@ -105,6 +105,13 @@ class DnaEngineCore(
     }
 
     @Volatile private var surface: Surface? = null
+    /**
+     * Die Bildfläche kommt noch: Die Seite mit dem Bild geht gerade erst auf, auf einem langsamen Gerät dauert das über eine Sekunde. So lange galt „ohne Bild“,
+     * und der Ton lief allein los. Das erste Bild kam dann bis 1,1 s zu spät, und es stand bis zum übernächsten Schlüsselbild (Gerätetest 01.01.).
+     */
+    @Volatile var surfaceDue = false
+    /** Zu sehen ist etwas, oder gleich: Uhr und Ton warten auf das erste Bild, höchstens [VIDEO_START_WAIT_MS]. */
+    private val showsPicture: Boolean get() = videoTrack != null && videoEnabled && (surface != null || surfaceDue)
     private val running = AtomicBoolean(false)
     @Volatile private var paused = false
     @Volatile private var buffering = false
@@ -543,6 +550,7 @@ class DnaEngineCore(
     /** [after]: läuft, wenn kein Decoder mehr in die vorige Bildfläche schreibt (dann darf sie freigegeben werden). */
     fun setSurface(surface: Surface?, after: (() -> Unit)? = null) {
         this.surface = surface
+        surfaceDue = false
         val posted = videoHandler?.post {
             // Neue Bildfläche: Decoder neu (ein Wechsel per setOutputSurface ist auf manchen Geräten unzuverlässig).
             releaseVideo()
@@ -566,6 +574,7 @@ class DnaEngineCore(
      */
     fun letGoOfPicture() {
         surface = null
+        surfaceDue = false
         videoHandler?.post { releaseVideo() }
     }
 
@@ -577,6 +586,7 @@ class DnaEngineCore(
      */
     fun detachSurface() {
         surface = null
+        surfaceDue = false
         val start = SystemClock.elapsedRealtime()
         val released = java.util.concurrent.CountDownLatch(1)
         val posted = videoHandler?.post {
@@ -1520,7 +1530,7 @@ class DnaEngineCore(
         // Mit Bild: Der Vorrat zählt erst ab dem ersten gezeigten Bild (davor liegende Bilder bis zum Schlüsselbild und
         // der Ton dazu werden ohnehin verworfen). Sonst war der Vorrat beim Start nur scheinbar da – gleich danach
         // „Vorrat leer“ (Kurzbericht Fire TV 11.11., 18:25). Kommt kein Bild, nach [VIDEO_START_WAIT_MS] wie bisher.
-        val withVideo = forAudio && videoTrack != null && videoEnabled && surface != null
+        val withVideo = forAudio && showsPicture
         if (withVideo && videoStartUs == Long.MIN_VALUE && SystemClock.elapsedRealtime() - openedAtMs < VIDEO_START_WAIT_MS) return false
         val from = maxOf(first, seekTargetUs, if (withVideo) videoStartUs else Long.MIN_VALUE)
         // Live mit Bild: erst starten, wenn die Datenrate gemessen ist (4K braucht mehr Vorlauf als die schnelle Vorgabe).
@@ -3932,8 +3942,17 @@ class DnaEngineCore(
         var skipping = false
         /** Liefert der Ton-Decoder des Geräts genug (siehe [AudioDecoderWatch])? */
         val decoderWatch = AudioDecoderWatch()
+        /** Womit der Decoder eingerichtet ist; der eigene, der ihn ablöst, braucht dasselbe. */
+        var decoderConfig: ByteArray? = null
+        var decoderLayer = 3
+        /** Was der Decoder des Geräts bekam und noch nicht herausgab, und [PRIMING] davor: Damit löst ihn der eigene ab ([ownDecoderTakesOver]). */
+        val inside = ArrayDeque<Sample>()
+        /** Bis hierhin (µs) ist sein Ton geschrieben. */
+        var writtenUntilUs = Long.MIN_VALUE
         fun releaseAll(park: Boolean = false) {
             decoderWatch.reset()
+            inside.clear()
+            writtenUntilUs = Long.MIN_VALUE
             // Erst die Uhr lösen, dann freigeben (sonst fragt die Anzeige eine freigegebene Tonausgabe ab). Läuft schon der
             // nächste Strom, gehören Uhr und Tonausgabe ihm.
             owned(gen) {
@@ -4095,31 +4114,6 @@ class DnaEngineCore(
         }
         fun mix(pcm: ByteBuffer): ByteBuffer = if (downmixFrom > 2) downmix.toStereo(pcm, downmixFrom) else pcm
         /**
-         * Ton-Decoder des Geräts beobachten: Liefert er dauerhaft zu wenig Ton (Tonausgabe läuft leer, obwohl Ton im Vorrat
-         * liegt und auf den Decoder gewartet wird), auf den eigenen Decoder wechseln. Die Uhr folgt dem Ton – das Bild lief
-         * sonst in Zeitlupe (Rundgang 03.12.: AAC-Decoder des Geräts neben 1080p50 bei 71 %, Uhr 3,7 s in 5 s).
-         */
-        fun watchDecoder() {
-            val t = track
-            val now = SystemClock.elapsedRealtime()
-            if (t == null || !started || paused || buffering || catchUpHold || t.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                decoderWatch.reset()
-                return
-            }
-            val underruns = if (android.os.Build.VERSION.SDK_INT >= 24) runCatching { t.underrunCount }.getOrDefault(-1) else -1
-            if (!decoderWatch.measuring) {
-                decoderWatch.start(now, audioWrittenFrames, audioDecoderWaitMs, audioSinkFullMs, underruns)
-                return
-            }
-            if (!decoderWatch.due(now)) return
-            val ahead = synchronized(lock) { audioAheadLocked() } / 1000
-            val pace = decoderWatch.evaluate(now, audioWrittenFrames, outRate, playSpeed, audioDecoderWaitMs, audioSinkFullMs, underruns, ahead)
-                ?: return
-            // Nur wechseln, wenn der eigene Decoder das Format kann – sonst bliebe gar kein Ton.
-            if (codecTrack?.codec?.let { NativeAudio.supports(it) } != true) return
-            throw AudioPathFailed("Decoder schafft nur ${(pace * 100).toInt()} % Echtzeit")
-        }
-        /**
          * Durchreichen: Soundbar/Receiver brauchen zum Umschalten auf Dolby (DD+) oft ein paar Sekunden. Umgekehrt genauso:
          * Am Fernseher/Stick schaltet HDMI auch von Dolby zurück auf normalen Ton um – bis die Tonausgabe das erste Mal
          * spielt, dieselbe Frist (früher 3 s: der Tonweg galt als kaputt, der Senderwechsel wurde langsam und unsauber).
@@ -4223,6 +4217,7 @@ class DnaEngineCore(
                         break
                     }
                 }
+                decoderWatch.reset()
                 Thread.sleep(20)
             }
             if (!alive(gen)) return
@@ -4308,12 +4303,78 @@ class DnaEngineCore(
                 val pcm = d.getOutputBuffer(out)!!
                 pcm.position(info.offset)
                 pcm.limit(info.offset + info.size)
+                val untilUs = info.presentationTimeUs + info.size / (2 * outChannels.coerceAtLeast(1)) * 1_000_000L / outRate.coerceAtLeast(1)
                 try {
                     write(t, processPcm(mix(pcm), info.presentationTimeUs), info.presentationTimeUs, outRate)
                 } finally {
                     runCatching { d.releaseOutputBuffer(out, false) }
                 }
+                writtenUntilUs = untilUs
+                while (inside.size > PRIMING && inside[PRIMING].timeUs < untilUs) inside.removeFirst()
             }
+        }
+        /** Ein Paket ([data]) mit dem eigenen Decoder. Ton vor [fromUs] ist schon geschrieben und zählt nicht noch einmal. */
+        fun decodeOwn(nd: NativeAudio.Decoder, data: ByteArray, timeUs: Long, fromUs: Long = Long.MIN_VALUE): Boolean {
+            if (!nd.decode(data, timeUs, nativePcm)) return false
+            ahead.earlyUs = nativePcm.earlyUs
+            val rate = nd.sampleRate
+            val channels = nd.channels
+            if (track == null || rate != outRate || channels != outChannels) {
+                owned(gen) { clock.audio = null; currentAudioTrack = null }
+                runCatching { track?.stop(); track?.release() }
+                track = null
+                outRate = rate
+                outChannels = channels
+                openPcm(outRate, outChannels)
+                firstPtsUs = Long.MIN_VALUE
+            }
+            var atUs = nativePcm.timeUs
+            val pcm = ByteBuffer.wrap(nativePcm.bytes, 0, nativePcm.length)
+            if (fromUs > atUs) {
+                val known = ((fromUs - atUs) * rate + 500_000) / 1_000_000 * 2 * channels
+                if (known >= pcm.remaining()) return true
+                pcm.position(known.toInt())
+                atUs = fromUs
+            }
+            write(track!!, processPcm(mix(pcm), atUs), atUs, outRate)
+            return true
+        }
+        /**
+         * Der Decoder des Geräts kommt nicht nach ([pace]: Anteil der Echtzeit): Der eigene macht an derselben Stelle weiter, in derselben Tonausgabe. Was
+         * der andere noch hatte, dekodiert er noch einmal, und zwei Pakete davor zum Einschwingen.
+         */
+        fun ownDecoderTakesOver(pace: Double, leftMs: Long) {
+            val codec = codecTrack?.codec ?: return
+            val f = format ?: return
+            val old = decoder ?: return
+            val own = NativeAudio.open(codec, f.sampleRate, f.channels, decoderConfig, decoderLayer) ?: return
+            DnaLog.w(TAG, "Ton: $audioDecoderName schafft nur ${(pace * 100).toInt()} % Echtzeit – eigener Decoder übernimmt, noch $leftMs ms Ton bereit")
+            avoidDevice = true
+            brokenDeviceDecoders += codec
+            decoder = null
+            native = own
+            audioDecoderName = "DNA-Decoder (${NativeAudio.decoderFor(codec, decoderLayer)})"
+            listener.onInfo("Ton: eigener Decoder für $codec")
+            // Abseits: Er kommt gerade nicht an die Reihe, und darauf soll der Ton nicht warten.
+            kotlin.concurrent.thread(name = "dna-audio-release", isDaemon = true) {
+                runCatching { old.stop() }
+                runCatching { old.release() }
+            }
+            val fromUs = writtenUntilUs
+            val waiting = inside.toList()
+            inside.clear()
+            for (s in waiting) if (alive(gen)) decodeOwn(own, s.data, s.timeUs, fromUs)
+        }
+        /** Nach jedem Paket: Hält der Decoder des Geräts mit (siehe [AudioDecoderWatch])? */
+        fun watchDecoder() {
+            val t = track
+            if (t == null || !started || paused || buffering || catchUpHold || t.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                decoderWatch.reset()
+                return
+            }
+            val leftMs = clock.audio?.leftMs() ?: 0L
+            val pace = decoderWatch.check(SystemClock.elapsedRealtime(), audioWrittenFrames, outRate, playSpeed, audioDecoderWaitMs, audioSinkFullMs, leftMs) ?: return
+            ownDecoderTakesOver(pace, leftMs)
         }
         /** Kein Ton möglich: Bild läuft allein weiter (die Uhr läuft dann ohne Ton). */
         fun giveUp(message: String) {
@@ -4451,7 +4512,7 @@ class DnaEngineCore(
                 if (sample.timeUs + durUs < seekTargetUs) continue
                 // Start mit Bild: Ton erst ab dem ersten gezeigten Bild (davor liegt Ton ohne Bild, bis zum ersten
                 // Schlüsselbild). Kommt kein Bild (Decoder gestört, Bild aus), nach kurzer Zeit ohne warten.
-                if (!started && videoTrack != null && videoEnabled && surface != null) {
+                if (!started && showsPicture) {
                     if (videoStartUs == Long.MIN_VALUE) audioPhase = "wartet auf das erste Bild"
                     val waitUntil = SystemClock.elapsedRealtime() + VIDEO_START_WAIT_MS
                     while (videoStartUs == Long.MIN_VALUE && alive(gen) && SystemClock.elapsedRealtime() < waitUntil) Thread.sleep(10)
@@ -4519,6 +4580,8 @@ class DnaEngineCore(
                 if (epoch != clock.epoch) {
                     epoch = clock.epoch
                     firstPtsUs = Long.MIN_VALUE
+                    inside.clear()
+                    writtenUntilUs = Long.MIN_VALUE
                     track?.let { t -> runCatching { t.pause(); t.flush() }; shrinkOutput(t) }
                     playingSinceMs = 0L
                 }
@@ -4574,7 +4637,11 @@ class DnaEngineCore(
                                 // Erst der Decoder des Geräts; hat es keinen (DTS, TrueHD …) oder versagt er, der eigene.
                                 // Wie bis 0.58.1: Durchreichen, sonst der Decoder des Geräts, sonst der eigene – unabhängig davon,
                                 // wie viel Speicher gerade frei ist. Das hing davon ab und gab „mal Ton, mal keinen“ (Fire TV).
-                                val useDevice = !avoidDevice && codec !in brokenDeviceDecoders
+                                // MP3 und MP2 immer der eigene: Androids Decoder lässt am Anfang 529 Werte weg, der Ton läge dem Bild 11 ms voraus.
+                                val useDevice = !avoidDevice && codec !in brokenDeviceDecoders && (codec != Codec.MPEG_AUDIO || !NativeAudio.supports(codec))
+                                decoderConfig = csd.firstOrNull()
+                                decoderLayer = layer
+                                ahead.earlyUs = 0
                                 decoder = decoderName(mime, mf)?.takeIf { useDevice }?.let { name ->
                                     runCatching {
                                         MediaCodec.createByCodecName(name).apply {
@@ -4610,23 +4677,9 @@ class DnaEngineCore(
                         // Winzige Pakete (TrueHD in MKV: 1200 je Sekunde) gesammelt dekodieren: Der Parser im Decoder
                         // trennt die Rahmen wieder, aber JNI, Ton-Verarbeitung und Tonausgabe laufen nur einmal je ~20 ms.
                         val data = if (NativeAudio.parsesFrames(sample.track.codec)) gatherSmall(sample) else sample.data
-                        val decoded = nd.decode(data, sample.timeUs, nativePcm)
+                        val decoded = decodeOwn(nd, data, sample.timeUs)
                         pathInputs++
-                        if (decoded) {
-                            val rate = nd.sampleRate
-                            val channels = nd.channels
-                            if (track == null || rate != outRate || channels != outChannels) {
-                                owned(gen) { clock.audio = null; currentAudioTrack = null }
-                                runCatching { track?.stop(); track?.release() }
-                                track = null
-                                outRate = rate
-                                outChannels = channels
-                                openPcm(outRate, outChannels)
-                                firstPtsUs = Long.MIN_VALUE
-                            }
-                            val atUs = nativePcm.timeUs
-                            write(track!!, processPcm(mix(ByteBuffer.wrap(nativePcm.bytes, 0, nativePcm.length)), atUs), atUs, outRate)
-                        } else if (pathOutputs == 0 && pathInputs >= SILENT_AUDIO_INPUTS && SystemClock.elapsedRealtime() - pathSinceMs > SILENT_AUDIO_MS) {
+                        if (!decoded && pathOutputs == 0 && pathInputs >= SILENT_AUDIO_INPUTS && SystemClock.elapsedRealtime() - pathSinceMs > SILENT_AUDIO_MS) {
                             throw AudioPathFailed("eigener Decoder liefert nichts")
                         }
                         continue
@@ -4644,6 +4697,10 @@ class DnaEngineCore(
                     // langsam: 3 s in 5 s.) Nimmt der Decoder gar nichts mehr an, ist er hängen geblieben.
                     var queued = false
                     var waitSince = SystemClock.elapsedRealtime()
+                    if (slowSoundDecoderMs > 0) {
+                        Thread.sleep(slowSoundDecoderMs)
+                        audioDecoderWaitMs += slowSoundDecoderMs
+                    }
                     while (!queued && alive(gen)) {
                         val askedMs = SystemClock.elapsedRealtime()
                         val inIndex = d.dequeueInputBuffer(5_000)
@@ -4665,6 +4722,7 @@ class DnaEngineCore(
                         }
                     }
                     pathInputs++
+                    inside.addLast(sample)
                     // Alles Fertige ausgeben.
                     drainAudio(d)
                     watchDecoder()
@@ -5144,6 +5202,20 @@ class DnaEngineCore(
         @Volatile private var paceRefused = false
         /** Nur für den Rundgang: den Emulator und seine Decoder behandeln wie einen Fire TV. */
         @Volatile internal var emulatorCounts = false
+
+        /** Nur für Tests: So viel (ms) langsamer nimmt der Ton-Decoder des Geräts jedes Paket an. */
+        @Volatile internal var slowSoundDecoderMs = 0L
+
+        /** Nur für Tests: wieder alle Ton-Decoder des Geräts benutzen. */
+        internal fun forgetSoundDecoders() = brokenDeviceDecoders.clear()
+
+        /** Nur für Tests: den eigenen Ton-Decoder nehmen, wo er das Format kann. */
+        internal fun useOwnSoundDecoder() {
+            brokenDeviceDecoders += Codec.entries.filter(NativeAudio::supports)
+        }
+
+        /** So viele Pakete braucht ein frisch geöffneter Ton-Decoder zum Einschwingen (HE-AAC: der Rahmen davor und dessen Höhen). */
+        private const val PRIMING = 2
         /** So lange läuft die Freigabe des vorigen Bild-Decoders schon (ms), 0 = keine (Rundgang, Bericht). */
         fun decoderReleaseMs(): Long = decoderReleases.oldestMs()
         /** So lange höchstens auf die Freigabe warten, ehe der neue Decoder trotzdem angelegt wird. */
@@ -5480,7 +5552,7 @@ class DnaEngineCore(
         private const val PHASE_OPENING = "öffnet die Tonausgabe"
         private const val STUCK_LOG_MS = 6_000L
 
-        /** Formate, bei denen der Decoder des Geräts in dieser Sitzung versagt hat (dann gleich der eigene). */
+        /** Formate, bei denen der Decoder des Geräts in dieser Sitzung versagte oder nicht nachkam (dann gleich der eigene). */
         private val brokenDeviceDecoders: MutableSet<Codec> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
         private val ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()

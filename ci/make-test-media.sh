@@ -132,8 +132,15 @@ ffprobe -v error -show_entries stream=codec_name,profile,channels:format=duratio
 # Film mit gesprochener Sprache für den Untertitel-Test (SubtitleSearchTest). espeak-ng installiert der Aufrufer, wenn er ihn braucht.
 if command -v espeak-ng > /dev/null; then python3 "$here/make-spoken.py" 600; fi
 
+# Tonlage (SoundPlaceTest): kurze Töne an bekannten Stellen in AAC und HE-AAC, und sechs Tonformate, bei denen die Datei den Anlauf des Encoders nennt.
+dna="$here/../app/src/test/resources/dna"
+cp "$dna"/aac_*.mkv .
+for i in 0 1 2 3 4 5; do ffmpeg -loglevel error -y -copyts -i "$dna/encoder_delay.mkv" -map 0:v -map "0:a:$i" -c copy -avoid_negative_ts disabled "encoder_delay_$i.mkv"; done
+ffmpeg -loglevel error -y -f lavfi -i "sine=frequency=440:sample_rate=48000" -t 60 -c:a aac -b:a 128k sinus.mkv
+
 # Alles da? Fehlt ein Film, prüfte der Rundgang das Falsche. Auch ein Lauf, der ihn aus dem Zwischenspeicher bekommt, hätte ihn dann nie.
-want="hd50.ts flaky.ts uhd.ts dolby5.mkv hls/index.m3u8 hls_ton/master.m3u8 dts.mkv eac3.ts atmos.ts dvbsub.ts tongap.ts tonspur.ts subs.en.srt"
+want="hd50.ts flaky.ts uhd.ts dolby5.mkv hls/index.m3u8 hls_ton/master.m3u8 dts.mkv eac3.ts atmos.ts dvbsub.ts tongap.ts tonspur.ts subs.en.srt sinus.mkv"
+for name in aac_lc aac_he aac_he32 aac_hev2 encoder_delay_0 encoder_delay_1 encoder_delay_2 encoder_delay_3 encoder_delay_4 encoder_delay_5; do want="$want $name.mkv"; done
 for film in 1001 1002 1003 1004 2001 2002 2003; do want="$want movie/test/test/$film.mkv"; done
 for film in 3001 3002 3003 3004; do want="$want movie/test/test/$film.avi"; done
 if command -v espeak-ng > /dev/null; then

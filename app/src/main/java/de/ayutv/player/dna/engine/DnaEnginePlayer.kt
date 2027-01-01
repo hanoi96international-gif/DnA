@@ -234,6 +234,8 @@ class DnaEnginePlayer(
     init {
         DnaLog.sink = { tag, text -> de.ayutv.Log.i(tag, text) }
         SupplyTrace.cpuMs = android.os.Process::getElapsedCpuTime
+        // Jeder Player hier gehört zu einem Bild auf dem Schirm, und das Öffnen beginnt, bevor die Seite steht.
+        core.surfaceDue = true
     }
 
     private var audioOnlyNoted = false

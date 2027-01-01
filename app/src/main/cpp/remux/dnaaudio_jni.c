@@ -11,7 +11,7 @@
 JNIEXPORT jint JNICALL Java_de_ayutv_player_dna_engine_NativeAudio_nativeVersion(JNIEnv *env, jclass cls) {
     (void)env;
     (void)cls;
-    return 2;
+    return 3;
 }
 
 JNIEXPORT jlong JNICALL Java_de_ayutv_player_dna_engine_NativeAudio_nativeOpen(JNIEnv *env, jclass cls, jstring codec, jint rate,
@@ -49,6 +49,13 @@ JNIEXPORT jlong JNICALL Java_de_ayutv_player_dna_engine_NativeAudio_nativeTime(J
     (void)env;
     (void)cls;
     return dna_audio_time((DnaAudio *)(intptr_t)handle);
+}
+
+/** So viel früher als sein Paket beginnt dieser Ton (µs, siehe dna_audio_early). */
+JNIEXPORT jlong JNICALL Java_de_ayutv_player_dna_engine_NativeAudio_nativeEarly(JNIEnv *env, jclass cls, jlong handle) {
+    (void)env;
+    (void)cls;
+    return dna_audio_early((DnaAudio *)(intptr_t)handle);
 }
 
 /** Den Ton des letzten nativeDecodeLength abholen (len: dessen Rückgabe). */

@@ -1271,7 +1271,9 @@ class DesktopEngine(
                     while (!clock.started && alive(gen) && System.currentTimeMillis() < until) Thread.sleep(10)
                     if (clock.started && sample.timeUs + 30_000 < clock.firstUs) continue
                 }
-                for (pcm in d.decode(sample)) {
+                val sounds = d.decode(sample)
+                ahead.earlyUs = d.earlyUs
+                for (pcm in sounds) {
                     if (!alive(gen)) break
                     if (lineRate != pcm.rate || line == null && System.nanoTime() > retryLineAt) {
                         val again = lineRate == pcm.rate
@@ -1400,6 +1402,20 @@ class DesktopEngine(
         private var swr: SwrContext? = null
         private var swrKey = ""
         val name: String
+        /** So viel (µs) früher als sein Paket beginnt der Ton, in den Zeiten von [decode] schon abgezogen. */
+        var earlyUs = 0L
+            private set
+
+        /**
+         * HE-AAC baut die Höhen aus den Tiefen nach und liefert deshalb 962 Werte später, als das Paket sagt. Nach der Norm rechnet das der Decoder heraus,
+         * FFmpeg nicht (wie dnaaudio.c): Bis 0.80.5 lag der Ton solcher Sender fest 20 ms hinter dem Bild, bei 32 kHz 30 ms.
+         */
+        private fun early(frame: AVFrame): Long = when {
+            ctx.codec_id() != AV_CODEC_ID_AAC || frame.sample_rate() <= 0 -> 0
+            frame.nb_samples() > 1024 -> 962_000_000L / frame.sample_rate()
+            ctx.profile() == AVCodecContext.FF_PROFILE_AAC_HE || ctx.profile() == AVCodecContext.FF_PROFILE_AAC_HE_V2 -> 481_000_000L / frame.sample_rate()
+            else -> 0
+        }
 
         init {
             // MPEG-Audio: Layer aus dem ersten Rahmen (Layer II ist bei Radio und SD-Sendern üblich).
@@ -1420,6 +1436,8 @@ class DesktopEngine(
                 ctx.extradata(p)
                 ctx.extradata_size(extra.size)
             }
+            // Opus: Der Anlauf am Anfang gehört dazu, die Zeiten rechnen mit ihm (wie dnaaudio.c).
+            ctx.flags2(ctx.flags2() or AV_CODEC_FLAG2_SKIP_MANUAL)
             val r = avcodec_open2(ctx, codec, null as org.bytedeco.ffmpeg.avutil.AVDictionary?)
             if (r < 0) error(errorText(r))
             name = "FFmpeg ${codec.name().string}"
@@ -1436,6 +1454,7 @@ class DesktopEngine(
             while (avcodec_receive_frame(ctx, frame) == 0) {
                 val pts = frame.best_effort_timestamp().takeIf { it != AV_NOPTS_VALUE } ?: t
                 val rate = frame.sample_rate()
+                earlyUs = early(frame)
                 val key = "${frame.format()}:$rate:${frame.ch_layout().nb_channels()}"
                 if (swr == null || key != swrKey) {
                     swr?.let { swr_free(it) }
@@ -1450,7 +1469,7 @@ class DesktopEngine(
                     val n = out.nb_samples()
                     val bytes = ByteArray(n * 4)
                     out.data(0).get(bytes)
-                    result += Pcm(bytes, n, rate, pts)
+                    result += Pcm(bytes, n, rate, pts - earlyUs)
                     t = pts + n * 1_000_000L / rate.coerceAtLeast(1)
                 }
                 av_frame_unref(frame)

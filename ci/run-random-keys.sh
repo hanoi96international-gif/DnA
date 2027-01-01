@@ -54,6 +54,20 @@ adb logcat -d -v time > ci-keys/logcat_spulen.txt 2>&1 || true
 grep -E "AyuSpulen|Freigabe des vorigen|Hängt seit" ci-keys/logcat_spulen.txt | cut -c1-500
 grep -q "^OK (" ci-keys/spulen.txt || { echo "::error::Nach dem Spulen kommt kein Bild"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/spulen.txt | tail -40; grep -E "AyuSpulen|DnaEngine" ci-keys/logcat_spulen.txt | cut -c1-420 | tail -120; status=1; }
 adb shell am force-stop de.ayutv
+# Die Seite geht langsam auf, der Sender ist schon da: Der Ton wartet auf das Bild (LateSurfaceTest).
+adb logcat -c
+timeout 200 adb shell am instrument -w -e class de.ayutv.LateSurfaceTest de.ayutv.test/de.ayutv.TvRunner > ci-keys/flaeche.txt
+adb logcat -d -v time > ci-keys/logcat_flaeche.txt 2>&1 || true
+grep -E "AyuFlaeche" ci-keys/logcat_flaeche.txt | cut -c1-500
+grep -q "^OK (" ci-keys/flaeche.txt || { echo "::error::Der Ton beginnt ohne das Bild"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/flaeche.txt | tail -40; grep -E "AyuFlaeche|DnaEngine" ci-keys/logcat_flaeche.txt | cut -c1-420 | tail -80; status=1; }
+adb shell am force-stop de.ayutv
+# Jeder Ton liegt auf die Millisekunde dort, wo er hingehört, und ein zu langsamer Ton-Decoder wird ohne Lücke abgelöst (SoundPlaceTest).
+adb logcat -c
+timeout 500 adb shell am instrument -w -e class de.ayutv.SoundPlaceTest de.ayutv.test/de.ayutv.TvRunner > ci-keys/tonlage.txt
+adb logcat -d -v time > ci-keys/logcat_tonlage.txt 2>&1 || true
+grep -E "AyuTonlage" ci-keys/logcat_tonlage.txt | cut -c1-500
+grep -q "^OK (" ci-keys/tonlage.txt || { echo "::error::Der Ton liegt falsch oder reißt ab"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/tonlage.txt | tail -40; grep -E "AyuTonlage|DnaEngine" ci-keys/logcat_tonlage.txt | cut -c1-420 | tail -120; status=1; }
+adb shell am force-stop de.ayutv
 # „Durchgehend“ sperrt den Sender: Der Player bietet den Weg über das VPN an, nach OK läuft er. Und die Einstellungen vergleichen die Standorte
 # des VPNs. Lehnt der Anbieter den VPN-Server ab, bietet der Player die Proxys an (alles EncryptOfferTest). Wo der Videoserver steht, sagen öffentliche Verzeichnisse (PlaceDirectoryTest, nur fürs Protokoll).
 adb logcat -c

@@ -15,6 +15,8 @@ DnaAudio *dna_audio_open(const char *codec, int sample_rate, int channels, const
 int dna_audio_decode(DnaAudio *a, const uint8_t *data, int len, int64_t time_us);
 /** Zeit (µs), zu der die letzte Ausgabe beginnt: nicht immer die des letzten Pakets, der Parser hält einen Rahmen zurück. */
 int64_t dna_audio_time(DnaAudio *a);
+/** So viel früher (µs) als sein Paket beginnt der Ton (HE-AAC), in dna_audio_time schon abgezogen. */
+int64_t dna_audio_early(DnaAudio *a);
 
 const uint8_t *dna_audio_output(DnaAudio *a);
 /** Tonformat der Ausgabe (nach dem ersten dekodierten Rahmen). */

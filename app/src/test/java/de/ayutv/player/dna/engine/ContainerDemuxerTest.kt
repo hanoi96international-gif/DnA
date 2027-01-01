@@ -198,6 +198,18 @@ class ContainerDemuxerTest {
     }
 
     /** Einblendungen der Spur, wie sie beim Lesen kommen (Proben bis [minBytes] sind Pausen). */
+    /** Die Anlaufzeit des Encoders (CodecDelay) gehört abgezogen, sonst läuft der Ton dem Bild nach. Das Bild hat keine. */
+    @Test
+    fun mkvSoundStartsAfterTheEncodersRunUp() {
+        val film = read("encoder_delay.mkv")
+        val first = film.info.tracks.associateWith { t -> film.samples.first { it.track.id == t.id }.timeUs }
+        val expected = mapOf(Codec.H264 to 0L, Codec.AAC to -21_333L, Codec.AC3 to -5_333L, Codec.EAC3 to -5_333L, Codec.OPUS to -6_500L)
+        for ((codec, us) in expected) assertEquals("$codec", us.toDouble(), first.entries.single { it.key.codec == codec }.value.toDouble(), 1.0)
+        assertEquals("MP3 und MP2", listOf(-23_020L, -10_020L), first.filterKeys { it.codec == Codec.MPEG_AUDIO }.values.toList())
+        // Opus: Der Anlauf steckt in den Zeiten. Ließe der Decoder ihn zusätzlich weg, käme der Ton zu früh.
+        assertEquals("Anlauf für den Decoder", List(8) { 0.toByte() }, film.info.tracks.single { it.codec == Codec.OPUS }.csd[1].toList())
+    }
+
     private fun Result.shown(track: Track, minBytes: Int) = samples.filter { it.track.id == track.id && it.data.size > minBytes }.map { it.timeUs }
 
     @Test

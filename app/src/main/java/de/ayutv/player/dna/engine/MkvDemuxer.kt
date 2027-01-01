@@ -19,6 +19,11 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         val defaultDurationNs: Long,
         /** Bild aus AVI übernommen: Anzeigezeiten selbst ausrechnen. */
         val vfw: VfwFrames? = null,
+        /**
+         * Anlaufzeit des Encoders (µs, CodecDelay): So viel später, als der Ton gehört, stehen die Zeiten in der Datei. ffmpeg schreibt sie bei AAC (21 ms),
+         * MP3 (23 ms), MP2 (10 ms), Opus (6,5 ms) und AC-3 (5 ms). Bis 0.80.5 blieb sie stehen, und der Ton lief dem Bild um so viel nach.
+         */
+        val delayUs: Long = 0,
     ) {
         val crumbs = if (track.codec == Codec.TRUEHD) Crumbs(track) else null
     }
@@ -420,18 +425,18 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         val lang = normalizeLanguage(bcp47 ?: language) ?: languageFromName(name) ?: "en".takeIf { bcp47 == null && language == null }
         val track = buildTrack(
             number, type, codecId, private, lang, name, isDefault, forced, width, height, rate.toInt(), channels, bitDepth,
-            hdr, codecDelayNs, seekPreRollNs, if (defaultDurationNs > 0) 1e9f / defaultDurationNs else 0f,
+            hdr, seekPreRollNs, if (defaultDurationNs > 0) 1e9f / defaultDurationNs else 0f,
             // Anzeigegröße (Bildpunkte oder Verhältnis): Daraus folgt, wie breit ein Bildpunkt ist.
             if (displayWidth <= 0 || displayHeight <= 0 || width <= 0 || height <= 0) 0f
             else (displayWidth.toDouble() * height / (displayHeight.toDouble() * width)).toFloat(),
         ) ?: return null
         val vfw = if (codecId == ID_VFW && track.codec == Codec.MPEG4_VIDEO) VfwFrames(track) else null
-        return TrackState(track, stripPrefix, zlib, defaultDurationNs, vfw)
+        return TrackState(track, stripPrefix, zlib, defaultDurationNs, vfw, if (track.codec.kind == Kind.AUDIO) codecDelayNs / 1000 else 0)
     }
 
     private fun buildTrack(
         number: Int, type: Int, codecId: String, private: ByteArray?, language: String?, name: String?, isDefault: Boolean,
-        forced: Boolean, width: Int, height: Int, rate: Int, channels: Int, bitDepth: Int, hdr: Boolean, codecDelayNs: Long,
+        forced: Boolean, width: Int, height: Int, rate: Int, channels: Int, bitDepth: Int, hdr: Boolean,
         seekPreRollNs: Long, frameRate: Float, pixelAspect: Float,
     ): Track? {
         fun video(codec: Codec, csd: List<ByteArray> = emptyList(), nal: Int = 0, w: Int = width, h: Int = height) =
@@ -463,7 +468,7 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
             codecId.startsWith("A_DTS") -> audio(Codec.DTS)
             codecId == "A_TRUEHD" -> audio(Codec.TRUEHD)
             codecId == "A_MPEG/L3" || codecId == "A_MPEG/L2" || codecId == "A_MPEG/L1" -> audio(Codec.MPEG_AUDIO)
-            codecId == "A_OPUS" -> audio(Codec.OPUS, listOfNotNull(private, le64(codecDelayNs), le64(seekPreRollNs)))
+            codecId == "A_OPUS" -> audio(Codec.OPUS, listOfNotNull(private, le64(0), le64(seekPreRollNs))) // Anlaufzeit: schon in den Zeiten (delayUs)
             codecId == "A_VORBIS" -> private?.let(::vorbisHeaders)?.let { audio(Codec.VORBIS, it) }
             codecId == "A_FLAC" -> audio(Codec.FLAC, listOfNotNull(private))
             codecId == "A_PCM/INT/LIT" && (bitDepth == 16 || bitDepth == 0) -> audio(Codec.PCM)
@@ -592,7 +597,7 @@ class MkvDemuxer(private val reader: SourceReader) : ContainerDemuxer {
         }
         val relative = (reader.u16().toShort()).toLong()
         val flags = reader.u8()
-        val timeUs = (clusterTimecode + relative) * timecodeScale / 1000
+        val timeUs = (clusterTimecode + relative) * timecodeScale / 1000 - state.delayUs
         val lacing = (flags shr 1) and 3
         val headerLength = (reader.position - start).toInt()
         val payload = size - headerLength

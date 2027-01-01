@@ -33,6 +33,9 @@ internal class SoundAhead {
     var noiseUs = 0L
         private set
 
+    /** So viel (µs) früher als sein Paket beginnt der Ton, den der Decoder liefert (HE-AAC). Sonst gälte leicht das Paket davor als seines. */
+    var earlyUs = 0L
+
     private var track: Track? = null
 
     /** [taken] geht jetzt an den Decoder, [waiting] liegt dahinter im Vorrat. */
@@ -74,7 +77,7 @@ internal class SoundAhead {
         var own = -1
         var bestUs = Long.MAX_VALUE
         for (i in took - 1 downTo maxOf(0, took - TAKEN)) {
-            val apartUs = kotlin.math.abs(tookUs[i % TAKEN] - ptsUs)
+            val apartUs = kotlin.math.abs(tookUs[i % TAKEN] - earlyUs - ptsUs)
             if (apartUs > tookDurUs[i % TAKEN] / 2 + LENGTH_US || apartUs >= bestUs - SAME_US) continue
             own = i
             bestUs = apartUs

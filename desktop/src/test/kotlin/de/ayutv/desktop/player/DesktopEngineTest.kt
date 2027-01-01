@@ -58,6 +58,7 @@ class DesktopEngineTest {
             // Tonhöhe an den Nulldurchgängen (16 Bit, zwei Kanäle).
             val left = IntArray(frames) { (data[it * 4 + 1].toInt() shl 8) or (data[it * 4].toInt() and 0xFF) }
             onSound(timeUs)
+            onWave(left, rate, timeUs)
             pitch = (1 until frames).count { left[it - 1] < 0 && left[it] >= 0 } * rate / frames
         }
         @Volatile var pitch = 0
@@ -66,6 +67,8 @@ class DesktopEngineTest {
         @Volatile var onYuv: (YuvFrame) -> Unit = {}
         /** Läuft auf dem Ton-Thread, unmittelbar bevor der Block in den Ausgang geht. */
         @Volatile var onSound: (Long) -> Unit = {}
+        /** Der linke Kanal dieses Blocks, seine Abtastrate und die Zeit seines ersten Werts (µs). */
+        @Volatile var onWave: (IntArray, Int, Long) -> Unit = { _, _, _ -> }
     }
 
     private val out = Collect()
@@ -118,6 +121,62 @@ class DesktopEngineTest {
         assertNull(out.error)
         assertEquals(YuvVideo.Layout.P010, engine.layout)
         assertTrue("Ton (AC-3): ${out.pcmFrames.get()}", waitFor(5_000) { out.pcmFrames.get() > 24_000 })
+    }
+
+    /**
+     * Jeder Ton liegt auf die Millisekunde dort, wo er im Film hingehört. Alle Testtöne sind gleich: jede halbe Sekunde 60 ms, Mitte bei 0,25 s + n/2. Bis 0.80.5
+     * lag HE-AAC 20 bis 30 ms daneben (Anlauf des Decoders) und Ton, den ffmpeg umgerechnet hat, 5 bis 23 ms (Anlauf des Encoders, in MKV angegeben).
+     */
+    @Test
+    fun everySoundLiesWhereItBelongs() {
+        // Die AAC-Dateien tragen den Vorlauf des Encoders nicht in sich: Er steht hier dabei (ms).
+        val files = listOf("aac_lc.mkv" to 2048 / 48.0, "aac_he.mkv" to 4096 / 48.0, "aac_he32.mkv" to 4096 / 32.0, "aac_hev2.mkv" to 6144 / 48.0, "encoder_delay.mkv" to 0.0)
+        val bad = ArrayList<String>()
+        for ((name, leadMs) in files) {
+            var tracks = 1
+            var index = 0
+            while (index < tracks) {
+                val collect = Collect()
+                val sum = DoubleArray(4)
+                val place = DoubleArray(4)
+                var before = Long.MIN_VALUE
+                collect.onWave = { wave, rate, timeUs ->
+                    // Wieder von vorn (andere Spur gewählt): neu messen.
+                    if (timeUs < before) { sum.fill(0.0); place.fill(0.0) }
+                    before = timeUs
+                    for (i in wave.indices) {
+                        val at = (timeUs / 1000.0 + i * 1000.0 / rate - leadMs) / 500
+                        val tone = kotlin.math.floor(at).toInt()
+                        if (tone in sum.indices) {
+                            val power = wave[i].toDouble() * wave[i]
+                            sum[tone] += power
+                            place[tone] += power * (at - tone - 0.5) * 500
+                        }
+                    }
+                }
+                val player = DesktopEngine(OkHttpClient(), collect, audioOutput = { null }).apply { muted = true }
+                try {
+                    player.open(appMedia(name), null, live = false, startUs = 0)
+                    assertTrue("$name: keine Spur", waitFor(10_000) { collect.audio.isNotEmpty() })
+                    tracks = collect.audio.size
+                    val codec = collect.audio[index].codec
+                    if (index > 0) {
+                        player.selectAudio(collect.audio[index])
+                        player.seekTo(0)
+                    }
+                    waitFor(10_000) { collect.ended }
+                    val off = sum.indices.map { if (sum[it] > 0) place[it] / sum[it] else Double.NaN }
+                    val worst = off.maxByOrNull { if (it.isNaN()) 1e9 else kotlin.math.abs(it) }!!
+                    println("$name $codec: höchstens ${"%.2f".format(worst)} ms daneben (${off.joinToString(" ") { "%.2f".format(it) }})")
+                    // MKV nennt nur ganze Millisekunden. Bei Opus (6,5 ms Anlauf) rundet ffmpeg zweimal auf, die Datei selbst liegt 1,03 ms daneben.
+                    if (worst.isNaN() || kotlin.math.abs(worst) > 1.1) bad += "$name $codec: $worst ms"
+                } finally {
+                    player.release()
+                }
+                index++
+            }
+        }
+        assertTrue(bad.joinToString(), bad.isEmpty())
     }
 
     /** Film in Dolby Vision Profil 5 (Farben in IPT): Ohne Umrechnung wäre Weiß grün und Rot lila. */
@@ -343,12 +402,19 @@ class DesktopEngineTest {
     private fun picturesComeWithTheirSound(early: Int) {
         lineStep = 48_000 * 22 / 1000
         val apart = java.util.Collections.synchronizedList(ArrayList<Pair<Long, Double>>())
-        out.onPicture = { us -> lines.singleOrNull()?.let { apart += us to us / 1000.0 - it.exact / 48 - early } }
+        // Der Ausgang zählt ab dem ersten Ton. Der beginnt vor dem Film: Die Datei nennt 21 ms Anlauf des Encoders, und der liegt vor der Null.
+        val firstSoundUs = AtomicLong(Long.MIN_VALUE)
+        out.onSound = { us -> firstSoundUs.compareAndSet(Long.MIN_VALUE, us) }
+        out.onPicture = { us ->
+            val startUs = firstSoundUs.get()
+            if (startUs != Long.MIN_VALUE) lines.singleOrNull()?.let { apart += us to (us - startUs) / 1000.0 - it.exact / 48 - early }
+        }
         withSound.open(resource("/selftest/audio_hole.mkv"), null, live = false, startUs = 0)
         assertTrue("Bilder: ${apart.size}", waitFor(15_000) { out.ended })
         val seen = apart.toList().filter { it.first in 1_000_000..5_600_000 }
         assertTrue("Bilder: ${seen.size}", seen.size >= 110)
         val worst = seen.maxByOrNull { kotlin.math.abs(it.second) }!!
+        assertEquals("Anlauf vor der Null", -21_333.0, firstSoundUs.get().toDouble(), 500.0)
         println("Bild gegen Ton: höchstens ${"%.1f".format(worst.second)} ms bei ${worst.first / 1000} ms")
         assertTrue("Bild ${worst.first / 1000} ms: ${worst.second} ms neben dem Ton ($seen)", kotlin.math.abs(worst.second) < 10)
     }

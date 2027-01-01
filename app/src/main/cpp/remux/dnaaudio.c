@@ -34,6 +34,8 @@ struct DnaAudio {
     /** Beginn der letzten Ausgabe und Ende des bisher dekodierten Tons (µs), AV_NOPTS_VALUE = unbekannt. */
     int64_t out_time;
     int64_t next_time;
+    /** So viel früher (µs) als das Paket beginnt sein Ton, siehe early_us. */
+    int64_t early;
 };
 
 /** Weiter auseinander als das (µs) liegen Rahmen nur, wenn die Zeit im Strom gesprungen ist (Live: neu verbunden). */
@@ -71,6 +73,8 @@ DnaAudio *dna_audio_open(const char *codec_name, int sample_rate, int channels, 
         memcpy(a->ctx->extradata, extra, extra_len);
         a->ctx->extradata_size = extra_len;
     }
+    // Opus ließ den Anlauf am Anfang weg, ohne es zu sagen: Der Rest trug seine Zeit und kam 6,5 ms zu früh. Er gehört dazu, die Zeiten rechnen mit ihm.
+    a->ctx->flags2 |= AV_CODEC_FLAG2_SKIP_MANUAL;
     if (avcodec_open2(a->ctx, codec, NULL) < 0) goto fail;
     // Parser nur, wo ein Paket mehrere Rahmen tragen kann (PES im MPEG-TS, gesammelte TrueHD-Pakete: DTS, AC-3,
     // E-AC-3, MPEG-Audio, TrueHD). FLAC, Opus und Vorbis kommen nur aus MKV/MP4/WebM (ein Rahmen je Paket; der
@@ -152,6 +156,18 @@ static int convert(DnaAudio *a, AVFrame *f) {
     return 0;
 }
 
+/*
+ * HE-AAC baut die Höhen aus den Tiefen nach, und das braucht Vorlauf: Der Ton kommt 962 Werte später heraus, als sein Paket sagt. Nach der Norm
+ * (ISO 14496-3) rechnet das der Decoder heraus, Androids eigener tut es. FFmpeg nicht: Bis 0.80.5 lag der Ton dadurch fest 20 ms hinter dem Bild, bei
+ * 32 kHz 30 ms – unter Windows bei jedem Sender mit HE-AAC. Ohne Verdoppeln der Abtastrate ist es halb so viel.
+ */
+static int64_t early_us(const DnaAudio *a, const AVFrame *f) {
+    if (a->ctx->codec_id != AV_CODEC_ID_AAC || f->sample_rate <= 0) return 0;
+    if (f->nb_samples > 1024) return av_rescale(962, 1000000, f->sample_rate);
+    if (a->ctx->profile == FF_PROFILE_AAC_HE || a->ctx->profile == FF_PROFILE_AAC_HE_V2) return av_rescale(481, 1000000, f->sample_rate);
+    return 0;
+}
+
 /** time_us: Beginn dieses Rahmens, AV_NOPTS_VALUE = schließt an den vorigen an. */
 static void decode_packet(DnaAudio *a, uint8_t *data, int size, int64_t time_us) {
     if (time_us != AV_NOPTS_VALUE) {
@@ -168,7 +184,8 @@ static void decode_packet(DnaAudio *a, uint8_t *data, int size, int64_t time_us)
     while (avcodec_receive_frame(a->ctx, a->frame) == 0) {
         int before = a->out_len;
         convert(a, a->frame);
-        if (before == 0 && a->out_len > 0) a->out_time = a->next_time;
+        a->early = early_us(a, a->frame);
+        if (before == 0 && a->out_len > 0) a->out_time = a->next_time == AV_NOPTS_VALUE ? AV_NOPTS_VALUE : a->next_time - a->early;
         if (a->next_time != AV_NOPTS_VALUE && a->frame->sample_rate > 0)
             a->next_time += av_rescale(a->frame->nb_samples, 1000000, a->frame->sample_rate);
         av_frame_unref(a->frame);
@@ -225,5 +242,6 @@ int dna_audio_decode(DnaAudio *a, const uint8_t *data, int len, int64_t time_us)
 
 const uint8_t *dna_audio_output(DnaAudio *a) { return a ? a->out : NULL; }
 int64_t dna_audio_time(DnaAudio *a) { return a ? a->out_time : AV_NOPTS_VALUE; }
+int64_t dna_audio_early(DnaAudio *a) { return a ? a->early : 0; }
 int dna_audio_rate(DnaAudio *a) { return a ? a->out_rate : 0; }
 int dna_audio_channels(DnaAudio *a) { return a ? a->out_channels : 0; }

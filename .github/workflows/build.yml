@@ -135,7 +135,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ci-media
-          key: test-media-${{ hashFiles('ci/make-test-media.sh', 'ci/make-spoken.py', 'ci/make-pgs.py', 'app/src/test/resources/dna/dolby5.mkv') }}
+          key: test-media-${{ hashFiles('ci/make-test-media.sh', 'ci/make-spoken.py', 'ci/make-pgs.py', 'app/src/test/resources/dna/dolby5.mkv', 'app/src/test/resources/dna/aac_*.mkv', 'app/src/test/resources/dna/encoder_delay.mkv') }}
 
       - name: Testfilme erzeugen
         if: steps.cache.outputs.cache-hit != 'true'

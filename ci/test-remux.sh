@@ -122,6 +122,10 @@ for n in 1 3 7; do ./audio_test media/hevc_dts.mkv dca 6 $n || fail=1; done
 for n in 1 3 7; do ./audio_test media/h264_ac3.mkv ac3 6 $n || fail=1; done
 ./audio_test media/h264_open_flac.mkv flac 1 || fail=1
 ./audio_test media/h264_mp2.ts mp2 2 || fail=1
+# AAC, HE-AAC und HE-AAC v2 liegen auf die Millisekunde dort, wo sie hingehören (aac_test.c).
+gcc -O1 -Wall -Werror -o aac_test "$ROOT/app/src/test/native/aac_test.c" "$ROOT/app/src/main/cpp/remux/dnaaudio.c" \
+  -I"$ROOT/app/src/main/cpp/remux" -Ihost/include -Lhost/lib -lavformat -lavcodec -lswresample -lavutil -lm -lpthread
+for f in "lc 2048" "he 4096" "he32 4096" "hev2 6144"; do ./aac_test "$ROOT/app/src/test/resources/dna/aac_${f% *}.mkv" "${f#* }" || fail=1; done
 # Bild-Decoder der DNA Engine (dnavideo.c) für H.264, HEVC und die alten Formate aus AVI: jedes Bild gleich dem, was ffmpeg daraus macht.
 gcc -O1 -Wall -Werror -o video_test "$ROOT/app/src/test/native/video_test.c" "$ROOT/app/src/main/cpp/remux/dnavideo.c" \
   -I"$ROOT/app/src/main/cpp/remux" -Ihost/include -Lhost/lib -lavformat -lavcodec -lswscale -lswresample -lavutil -lm -lpthread
