@@ -73,6 +73,15 @@ internal class GlDeinterlacer(
     private val wanted = ConcurrentHashMap<Long, Long>()
     /** Abstand der Bilder aus dem Decoder (µs), siehe [InterlaceFlow]. */
     @Volatile private var intervalUs = InterlaceFlow.DEFAULT_US
+    @Volatile private var playSpeed = 1f
+    /** Wie viel schafft die Grafik? */
+    private val pace = DisplayPace()
+    /** Wann zuletzt ein Bild an die Anzeige ging (System.nanoTime, nur GL-Thread). */
+    private var presentedNs = 0L
+    /** Für Tests: gleich nach jedem übergebenen Bild, auf dem GL-Thread. */
+    @Volatile var presented: (() -> Unit)? = null
+    /** Hierher gegebene Bilder, die nie zu sehen waren, seit der letzten Abfrage. */
+    private val skipped = java.util.concurrent.atomic.AtomicInteger()
     /** Auf die Bildfläche gezeichnete Bilder und das längste Zeichnen (ms) seit der letzten Abfrage (Protokoll). */
     private val drawn = java.util.concurrent.atomic.AtomicInteger()
     private val slowestMs = java.util.concurrent.atomic.AtomicLong()
@@ -133,9 +142,10 @@ internal class GlDeinterlacer(
         checkGl("Einrichtung")
     }
 
-    /** Die Engine gibt gleich das Bild mit [ptsUs] frei; es soll zu [wantedNs] erscheinen. [intervalUs]: Abstand der Bilder aus dem Decoder. */
-    fun expect(ptsUs: Long, wantedNs: Long, intervalUs: Long) {
+    /** Die Engine gibt gleich das Bild mit [ptsUs] frei; es soll zu [wantedNs] erscheinen ([AT_ONCE] = sofort). [intervalUs]: Abstand der Bilder aus dem Decoder. */
+    fun expect(ptsUs: Long, wantedNs: Long, intervalUs: Long, playSpeed: Float = 1f) {
         this.intervalUs = intervalUs
+        this.playSpeed = playSpeed
         wanted[ptsUs] = wantedNs
         if (wanted.size > 64) wanted.keys.filter { it < ptsUs - 5_000_000 }.forEach { wanted.remove(it) }
     }
@@ -156,6 +166,21 @@ internal class GlDeinterlacer(
         }
     }
 
+    /** Das Umrechnen und Zeichnen eines Bildes dauert so lange (µs). */
+    val paintUs: Long get() = pace.paintUs
+
+    /**
+     * So lange vor seiner Zeit muss ein Bild hier sein, um pünktlich zu sehen zu sein (µs). Bis 0.80.5 waren es feste 8 ms: Bis es gezeichnet war, hatte Android den
+     * passenden Bildwechsel meist schon vorbereitet, und es kam einen später – ohne dass das jemand mitrechnete.
+     */
+    val aheadUs: Long get() = pace.aheadUs(DRAW_AHEAD_US, VsyncSampler.toScreenUs, intervalUs, playSpeed)
+
+    /** So viel der Bilder schafft die Grafik (%). */
+    val speedPercent: Int get() = pace.percent(intervalUs, playSpeed)
+
+    /** Hierher gegebene Bilder, die seit der letzten Abfrage ausfielen, weil die Grafik nicht nachkam. */
+    fun takeSkipped(): Int = skipped.getAndSet(0)
+
     /** Gezeichnete Bilder und das längste Zeichnen (ms) seit der letzten Abfrage. */
     fun takeStats(): Pair<Int, Long> = drawn.getAndSet(0) to slowestMs.getAndSet(0)
 
@@ -164,28 +189,45 @@ internal class GlDeinterlacer(
         surfaceTexture.updateTexImage()
         surfaceTexture.getTransformMatrix(transform)
         val ptsUs = surfaceTexture.timestamp / 1000
-        val at = wanted.remove(ptsUs) ?: System.nanoTime()
+        val planned = wanted.remove(ptsUs)?.takeIf { it != AT_ONCE }
+        // Solange hier gezeichnet wird, wartet nur ein Bild: Kommt noch eins, ersetzt es das. Was davor lag, kommt nicht mehr.
+        for (before in wanted.keys) if (before < ptsUs && wanted.remove(before) != null) skipped.incrementAndGet()
         if (dolbyVision) dvColors.remove(ptsUs)?.let { dvLast = it }
+        val interval = intervalUs
+        val speed = playSpeed
+        fun lateUs(atNs: Long) = VsyncSampler.toScreenUs + pace.paintUs - (atNs - System.nanoTime()) / 1000
+        // Kommt die Grafik nicht nach, fällt aus, was ohnehin zu spät käme. Sonst wäre auch alles danach zu spät.
+        if (planned != null && pace.skips(lateUs(planned), (started - presentedNs) / 1000, interval, speed)) {
+            skipped.incrementAndGet()
+            return
+        }
+        val at = planned ?: System.nanoTime()
+        val finish = pace.finish(interval, speed)
+        val paintUs: Long
         val w = IntArray(1)
         val h = IntArray(1)
         EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_WIDTH, w, 0)
         EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_HEIGHT, h, 0)
         GLES20.glViewport(0, 0, w[0], h[0])
         // Kommen schon ~50 Bilder/s (Decoder deinterlact selbst): unverändert. Sonst zwei Halbbilder je Vollbild.
-        val interval = intervalUs
         if (!deinterlace || interval < InterlaceFlow.DOUBLE_BELOW_US) {
-            present(-1f, at)
+            paintUs = present(-1f, at, started, finish)
         } else {
-            present(if (topFirst) 0f else 1f, at)
+            paintUs = present(if (topFirst) 0f else 1f, at, started, finish)
             // Schon vorbei: auslassen. Sonst staut sich hier alles, und der Decoder steht, bis eine Fläche frei wird.
-            val second = at + interval * 1000 / 2
-            if (InterlaceFlow.drawSecondField(interval, second, System.nanoTime())) present(if (topFirst) 1f else 0f, second)
+            val second = InterlaceFlow.secondAtNs(at, interval, speed)
+            if (InterlaceFlow.drawSecondField(interval, second, System.nanoTime()) && !(pace.tooSlow(interval, speed) && pace.tooLate(lateUs(second), interval, speed))) {
+                present(if (topFirst) 1f else 0f, second, started, finish = false)
+            }
         }
-        val ms = (System.nanoTime() - started) / 1_000_000
-        if (ms > slowestMs.get()) slowestMs.set(ms)
+        val tookUs = (System.nanoTime() - started) / 1000
+        pace.shown(0, paintUs, tookUs)
+        LateSkip.notes?.invoke("Y${ptsUs / 1000} t${started / 1_000_000} f${(at - started) / 1_000_000} p${paintUs / 1000} d${tookUs / 1000}")
+        if (tookUs / 1000 > slowestMs.get()) slowestMs.set(tookUs / 1000)
     }
 
-    private fun present(parity: Float, atNs: Long) {
+    /** Liefert, wie lange es seit [from] dauerte, bis das Bild fertig gezeichnet war (µs), wenn es mit [finish] darauf wartet, sonst 0. */
+    private fun present(parity: Float, atNs: Long, from: Long, finish: Boolean): Long {
         GLES20.glUseProgram(program)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texture)
@@ -198,8 +240,14 @@ internal class GlDeinterlacer(
         GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, quad)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         EGLExt.eglPresentationTimeANDROID(display, eglSurface, VsyncSampler.adjust(atNs))
+        // Bis hier ist nur der Auftrag erteilt (siehe [DisplayPace.finish]).
+        if (finish) GLES20.glFinish()
+        val paintUs = if (finish) ((System.nanoTime() - from) / 1000).coerceAtLeast(1) else 0L
         EGL14.eglSwapBuffers(display, eglSurface)
+        presentedNs = System.nanoTime()
         drawn.incrementAndGet()
+        presented?.invoke()
+        return paintUs
     }
 
     fun release() {
@@ -241,10 +289,14 @@ internal class GlDeinterlacer(
         check(e == GLES20.GL_NO_ERROR) { "$what: GL-Fehler $e" }
     }
 
-    private companion object {
-        const val TAG = "DnaDeinterlace"
+    companion object {
+        /** Für [expect]: sofort zeigen, auch zu spät. */
+        const val AT_ONCE = 0L
+        /** So früh vor seiner Zeit wird gezeichnet, wenn das nicht länger dauert als üblich: wie beim eigenen Decoder. */
+        private const val DRAW_AHEAD_US = 24_000L
+        private const val TAG = "DnaDeinterlace"
 
-        const val VERTEX = """
+        private const val VERTEX = """
 attribute vec2 aPos;
 varying vec2 vPos;
 void main() {
@@ -258,7 +310,7 @@ void main() {
          * zwischen zwei Zeilen dieses Halbbilds und wird aus beiden gemischt – so entsteht ein volles Bild ohne Kammeffekt.
          * Gelesen wird immer genau in Zeilenmitte (keine Mischung mit dem anderen Halbbild). uParity < 0: unverändert.
          */
-        const val FRAGMENT = """
+        private const val FRAGMENT = """
 #extension GL_OES_EGL_image_external : require
 #ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;

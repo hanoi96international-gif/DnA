@@ -30,6 +30,7 @@ class SlowDecoderTest {
      * noch nicht da, geben sie erst alles heraus, was noch in ihnen steckt, und fangen dann neu an.
      * Mit [surface] genau wie auf dem Gerät: Er beginnt ein Bild erst, wenn einer seiner [outputs] Ausgabepuffer frei ist. Was die App weitergibt ([EarlyHandover],
      * ohne [early] erst 80 ms vorher), wartet auf der Bildfläche; fasst sie mehr als [surface] nicht, fehlen die ihm auch.
+     * [reorder] = so viele hält er für die Reihenfolge zurück: Er gibt erst eins heraus, wenn ein weiteres fertig ist. 0 = er weiß, was als Nächstes dran ist.
      * Im Vorrat liegt, was bis [aheadUs] nach der Uhr dran ist (bei Sendern wenig: Das nächste Schlüsselbild ist oft noch nicht da).
      */
     private fun play(
@@ -37,7 +38,7 @@ class SlowDecoderTest {
         from: Int = 150, stallAt: Int = -1, stallUs: Long = 0, roomy: Boolean = false, screenUs: Long = 0, freeUs: Long = 80_000,
         pace: Float = 1f, paceFrom: Int = 0, oddAt: IntRange = IntRange.EMPTY, seed: Long = 11,
         brake: Boolean = !roomy, depth: Int = 1, parallel: Int = 1, aheadUs: Long = Long.MAX_VALUE, empties: Boolean = true, flushUs: Long = 0,
-        coldStart: Int = 1, seamless: Boolean = true, stream: List<Pair<Int, Char>>? = null, surface: Int = 0, early: Boolean = true,
+        coldStart: Int = 1, seamless: Boolean = true, stream: List<Pair<Int, Char>>? = null, surface: Int = 0, early: Boolean = true, reorder: Int = 0,
     ): Result {
         val skip = LateSkip(Codec.H264.mime)
         if (roomy) skip.keeper.parallel = parallel
@@ -157,7 +158,7 @@ class SlowDecoderTest {
             else now += (meanCost * (if (isRef(n)) dear else cheap) * (0.75 + random.nextDouble() * 0.5)).toLong()
             if (n == stallAt) now += stallUs
             waiting += n
-            while (waiting.isNotEmpty() && (inside.isEmpty() || waiting.peek()!! < inside.min())) {
+            while (waiting.isNotEmpty() && if (reorder > 0 && next < order.size) waiting.size > reorder else inside.isEmpty() || waiting.peek()!! < inside.min()) {
                 val done = waiting.poll()!!
                 while (held.isNotEmpty() && held.first() <= now) held.removeFirst()
                 val room = if (roomy) skip.room(outputs, 100, paceAt(now)) else outputs
@@ -469,6 +470,32 @@ class SlowDecoderTest {
             shown(outputs = 1, surface = 4, early = true, share = 0.4)
             shown(outputs = 4, surface = 4, early = true, share = 0.6)
             if (speed <= 0.6 && now < 2 * kept) bad += "Decoder $speed: $now statt $kept"
+        }
+        assertTrue(bad.joinToString("\n"), bad.isEmpty())
+    }
+
+    /**
+     * Und wie der Decoder des Testgeräts wirklich: Was für die Reihenfolge noch warten muss, gibt er erst heraus, wenn das nächste fertig ist. Mit dem war er längst
+     * fertig, und die Zeit davor ging verloren: Von 29 ms je Bild blieben 14, er galt als doppelt so schnell wie nötig, und 47 von 171 fertigen Bildern kamen
+     * zu spät (Gerätetest 01.01., Aufnahme nachgerechnet).
+     */
+    @Test
+    fun aDecoderThatKeepsTheOrderIsNotFaster() {
+        val film = (0 until 32).flatMap { group ->
+            val key = group * 50
+            listOf(key to 'K', key + 2 to 'R', key + 1 to 'f', key + 4 to 'R', key + 3 to 'f') +
+                (key + 8..key + 48 step 4).flatMap { listOf(it to 'R', it - 2 to 'R', it - 3 to 'f', it - 1 to 'f') } + (key + 49 to 'R')
+        }
+        val bad = ArrayList<String>()
+        for ((stream, reorder) in listOf(film to 2, null to 1)) for (speed in listOf(0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.1, 1.5)) {
+            val runs = (1L..30L).map { play(speed, gop = 50, from = 150, frames = 1_600, slots = 11, outputs = 4, seed = it, aheadUs = 3_000_000, screenUs = 24_000, stream = stream, surface = 4, reorder = reorder) }
+            val shown = runs.sumOf { it.shown } * 250 / runs.sumOf { it.of }
+            val late = runs.sumOf { it.lateOnes }
+            val name = "Decoder $speed, hält $reorder zurück, Bilder ${if (stream == null) "einzeln" else "paarweise"}: $shown von 250, $late zu spät, Halt höchstens ${runs.maxOf { it.standUs } / 1000} ms"
+            println(name)
+            // Ein Schlüsselbild gibt er erst heraus, wenn [reorder] weitere fertig sind: So viel länger steht das Bild nach einem Sprung.
+            val stand = 1_100_000 + (reorder * 20_000 * 1.25 / speed).toLong()
+            if (late > 0 || shown < 250 * minOf(speed, 1.0) * (if (speed > 1) 0.98 else if (speed < 0.7) 0.7 else 0.8) || runs.maxOf { it.standUs } > stand) bad += name
         }
         assertTrue(bad.joinToString("\n"), bad.isEmpty())
     }

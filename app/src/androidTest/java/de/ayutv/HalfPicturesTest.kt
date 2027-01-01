@@ -115,6 +115,11 @@ class HalfPicturesTest {
             // Geprüft wird, was zu sehen ist, nicht wann: Käme das zweite Halbbild zu spät, ließe er es weg, und beim ersten Bild dauert das Zeichnen ohne Grafikchip
             // (Emulator) länger als die üblichen 20 ms dazwischen.
             deinterlacer.expect(0, 0, intervalUs = 20_000_000)
+            // Jedes gleich abholen, bevor das nächste kommt: Liegt eins noch da, wirft Android es für das neue weg (Erzeuger und Abnehmer gehören beide der App). Auf
+            // einem schnellen Rechner fehlte so das erste Halbbild.
+            val seen = java.util.concurrent.LinkedBlockingQueue<Result<List<Triple<Int, Int, Int>>>>()
+            deinterlacer.presented = { seen.add(runCatching { reader.nextRows() }) }
+            fun next() = (seen.poll(20, java.util.concurrent.TimeUnit.SECONDS) ?: throw AssertionError("kein Bild")).getOrThrow()
             for (upperFirst in listOf(true, false)) {
                 deinterlacer.topFirst = upperFirst
                 val canvas = surface.lockCanvas(null)
@@ -122,7 +127,7 @@ class HalfPicturesTest {
                 surface.unlockCanvasAndPost(canvas)
                 repeat(2) { n ->
                     val what = "oberes zuerst $upperFirst, Halbbild ${n + 1}"
-                    if (upperFirst == (n == 0)) assertRows(what, reader.nextRows(), 200, 180, 160) else assertRows(what, reader.nextRows(), 40, 60, 80)
+                    if (upperFirst == (n == 0)) assertRows(what, next(), 200, 180, 160) else assertRows(what, next(), 40, 60, 80)
                 }
             }
             assertEquals(4, deinterlacer.takeStats().first)

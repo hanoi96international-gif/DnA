@@ -234,6 +234,38 @@ class LeadKeeperTest {
     }
 
     /**
+     * Was für die Reihenfolge noch warten muss, gibt mancher Decoder erst heraus, wenn das nächste fertig ist. Mit dem war er schon fertig, aber die Zeit davor
+     * gehört zum nächsten: Alle 30 ms kommt eins, also braucht er 30 ms je Bild und nicht 20.
+     */
+    @Test
+    fun aPictureKeptForTheOrderTakesNoTimeAway() {
+        for (stands in listOf(false, true)) {
+            val keeper = LeadKeeper()
+            var now = 0L
+            fun feed(n: Int) {
+                keeper.offer(n * 20_000L)
+                keeper.kind(n % 2 == 0)
+                keeper.fed(n * 20_000L, now, n % 2 == 0)
+            }
+            // R2 f1 R4 f3 R6 f5: Ist f1 fertig, kommt f1 heraus, ist R4 fertig, kommt R2.
+            feed(2)
+            feed(1)
+            for (n in 1..120) {
+                feed(if (n % 2 == 0) n + 1 else n + 3)
+                now += 30_000
+                if (stands && n % 10 == 0) {
+                    // Zwischendurch stand er 50 ms, weil kein Platz war.
+                    now += 50_000
+                    keeper.held(50_000, now)
+                }
+                keeper.out(n * 20_000L, now, waiting = false)
+            }
+            assertEquals("$stands", 30_000.0, keeper.costUs.toDouble(), if (stands) 2_000.0 else 1.0)
+            assertEquals("$stands", 20 / 30.0, keeper.speed!!, 0.05)
+        }
+    }
+
+    /**
      * Galten Bezugsbilder einmal für zu teuer, sprang das Bild immer ein Schlüsselbild zu weit. Danach wartete der Decoder auf uns, und solange zählte nichts: Es
      * blieb dabei, jede zweite Sekunde stand das Bild. Auch wer wartet, braucht höchstens so lange, wie zwischen zwei Bildern vergeht.
      */

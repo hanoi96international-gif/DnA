@@ -357,7 +357,7 @@ class WindowsSoundTest {
         @Volatile private var on = true
         private val listener = NotificationListener { n, _ ->
             if (n.type == GarbageCollectionNotificationInfo.GARBAGE_COLLECTION_NOTIFICATION) GarbageCollectionNotificationInfo.from(n.userData as CompositeData).let {
-                found += Triple(zeroNs + it.gcInfo.startTime * 1_000_000, zeroNs + it.gcInfo.endTime * 1_000_000, "${it.gcName} ${it.gcInfo.duration} ms")
+                found += Triple(zeroNs + it.gcInfo.startTime * 1_000_000, zeroNs + it.gcInfo.endTime * 1_000_000, "${it.gcName} (${it.gcCause}) ${it.gcInfo.duration} ms")
             }
         }
         private val beans = ManagementFactory.getGarbageCollectorMXBeans().filterIsInstance<NotificationEmitter>().onEach { it.addNotificationListener(listener, null, null) }
@@ -458,7 +458,7 @@ class WindowsSoundTest {
         Thread.sleep(3_000)
         val perSecond = (drawing.given.size - from) / 3
         println("$name: $perSecond gezeichnet je Sekunde, ${(screen.pictures - pictures) / 3} zu sehen, eins braucht im Mittel ${drawing.took()}")
-        println("$name: Zähler von Windows, alle 2 ms und dazwischen gleich noch einmal: " + (1..6).joinToString("  ") { Thread.sleep(2); "${ScreenClock.raw()} ${ScreenClock.raw()}" })
+        println("$name: Zähler von Windows, alle 2 ms und dazwischen gleich noch einmal: " + (1..6).joinToString("  ") { Thread.sleep(2); "${ScreenClock.raw()} ${ScreenClock.raw()}" } + "; brauchbar: ${ScreenClock.composed() ?: "nein"}")
         ScreenClock.beat()?.let { beat ->
             println("$name: Windows nennt einen Wechsel alle ${"%.2f".format(beat.periodNs / 1e6)} ms, der letzte vor ${"%.1f".format((System.nanoTime() - beat.atNs) / 1e6)} ms; " +
                 "gelesene Wechsel dagegen " + seen.takeLast(12).joinToString(" ") { "%.1f".format(Math.floorMod(it - beat.atNs, beat.periodNs) / 1e6) })

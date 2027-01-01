@@ -8414,7 +8414,7 @@ class PlayerActivity : ComponentActivity() {
                 // Decoder, Zähler und Zustand ausdrücklich: Im Protokoll darunter stehen sie nur am Anfang der Wiedergabe.
                 listOfNotNull((player as? de.ayutv.player.dna.engine.DnaEnginePlayer)?.let {
                     (if (it.displayPace != 1f) "Film an 50 Hz angepasst: Tempo ${"%.1f".format(java.util.Locale.GERMANY, it.displayPace * 100)} % · " else "") +
-                        "Bild: Decoder ${it.videoDecoderName ?: "?"}, gezeigt ${it.renderedFrames}, verworfen ${it.droppedFrames}, Decoder ${it.decoderSpeedPercent} % Echtzeit, " +
+                        "Bild: Decoder ${it.videoDecoderName ?: "?"}, gezeigt ${it.renderedFrames}, verworfen ${it.droppedFrames}, Decoder ${it.decoderSpeedPercent} % Echtzeit, ${if (it.displaySpeedPercent < 100) "Anzeige schafft ${it.displaySpeedPercent} %, " else ""}" +
                         "Display $playbackHz Hz · ${runCatching { it.engineState() }.getOrDefault("")}" +
                         (if (probeSummary.isNotEmpty()) " · Bild-Probe: $probeSummary" else "")
                 }) +

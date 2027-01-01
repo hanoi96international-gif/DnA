@@ -38,6 +38,9 @@ internal class GlYuvRenderer(
     private var texW = 0
     private var texH = 0
     private var texHalf = false
+    /** So lange dauerte beim letzten Bild das Hochladen. */
+    var uploadUs = 0L
+        private set
     private var aPos = 0
     private var uMatrix = 0
     private var uOffset = 0
@@ -101,9 +104,9 @@ internal class GlYuvRenderer(
 
     /**
      * Bild zeigen (sofort; [presentNs]: gewünschter Zeitpunkt, System.nanoTime), bei [halves] nur das erste seiner beiden Halbbilder. Liefert, wie lange
-     * die Arbeit daran dauerte (µs).
+     * das Hochladen und Zeichnen dauerte (µs), wenn es mit [finish] darauf wartet, sonst 0.
      */
-    fun draw(frame: NativeVideo.Frame, presentNs: Long, halves: Boolean): Long {
+    fun draw(frame: NativeVideo.Frame, presentNs: Long, halves: Boolean, finish: Boolean = false): Long {
         if (released) return 0L
         val from = System.nanoTime()
         val w = frame.width
@@ -128,16 +131,17 @@ internal class GlYuvRenderer(
         texW = w
         texH = h
         texHalf = frame.half
-        return present(frame, presentNs, from, if (!halves || frame.fields == 0) -1 else frame.fields - 1)
+        uploadUs = (System.nanoTime() - from) / 1000
+        return present(frame, presentNs, from, if (!halves || frame.fields == 0) -1 else frame.fields - 1, finish)
     }
 
     /** Das zweite Halbbild von [frame], das gerade gezeigt wurde. */
     fun drawSecond(frame: NativeVideo.Frame, presentNs: Long) {
-        if (!released) present(frame, presentNs, System.nanoTime(), 2 - frame.fields)
+        if (!released) present(frame, presentNs, System.nanoTime(), 2 - frame.fields, finish = false)
     }
 
     /** [field]: 0 = nur die Zeilen des oberen Halbbilds, 1 = des unteren, -1 = alle. */
-    private fun present(frame: NativeVideo.Frame, presentNs: Long, from: Long, field: Int): Long {
+    private fun present(frame: NativeVideo.Frame, presentNs: Long, from: Long, field: Int, finish: Boolean): Long {
         val sw = IntArray(1)
         val sh = IntArray(1)
         EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_WIDTH, sw, 0)
@@ -151,8 +155,10 @@ internal class GlYuvRenderer(
         GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, quad)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         EGLExt.eglPresentationTimeANDROID(display, eglSurface, VsyncSampler.adjust(presentNs))
+        // Bis hier ist nur der Auftrag erteilt, zu sehen ist das Bild erst fertig gezeichnet (siehe [DisplayPace.finish]).
+        if (finish) GLES20.glFinish()
         // Das Übergeben wartet, solange die Anzeige keine Fläche frei hat. Das ist keine Arbeit am Bild.
-        val tookUs = (System.nanoTime() - from) / 1000
+        val tookUs = if (finish) ((System.nanoTime() - from) / 1000).coerceAtLeast(1) else 0L
         EGL14.eglSwapBuffers(display, eglSurface)
         return tookUs
     }

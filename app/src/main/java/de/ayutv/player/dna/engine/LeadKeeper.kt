@@ -60,6 +60,8 @@ internal class LeadKeeper(
     private var longest = 0L
     private var second = 0L
     private var lastOutUs = NONE
+    /** Seitdem arbeitet er an dem, was noch nicht herauskam: Da kam zuletzt eins heraus, das er gerade erst fertig hatte. */
+    private var workFromUs = NONE
     private var starved = true
 
     // Abstand der Bilder im Strom.
@@ -90,6 +92,8 @@ internal class LeadKeeper(
     /** Das letzte Bild kam noch mit fast vollem Vorlauf. */
     private var brimful = false
     private var brimfulRun = 0
+    /** So viele kamen heraus, seit zuletzt eins weggelassen wurde. */
+    private var sinceDrop = 0
     /** [most] steht fest: Der Vorlauf blieb eine Weile so (er kommt mit, mehr fasst er nur nicht), oder die Zahl der Plätze ist bekannt. */
     private var settled = false
     /** So viel Vorlauf ist gewünscht, solange der Decoder nicht nachkommt. Bei Filmen zählt ein Bild 40 ms: Dort muss er für gut zwei reichen. */
@@ -117,6 +121,8 @@ internal class LeadKeeper(
     private var mostKept = 0
     private var mostReady = 0
     private var blocked = false
+    /** Bis dahin steht er dann: Da ist eins der fertigen zu sehen, und sein Platz wird frei. */
+    private var freeUs = NONE
     /** Was zuletzt auf einen Schlag fertig wurde: Zeit, Bilder, davon mit Bezug. */
     private var strokeUs = 0L
     private var strokeDone = 0
@@ -175,6 +181,7 @@ internal class LeadKeeper(
         newestUs = NONE
         seenCount = 0
         lastOutUs = NONE
+        workFromUs = NONE
         lastShownUs = NONE
         lastFedUs = NONE
         starved = true
@@ -197,6 +204,7 @@ internal class LeadKeeper(
             outs = 0
             brimful = false
             brimfulRun = 0
+            sinceDrop = 0
             settled = false
             mostInside = BRAKE
             braking = false
@@ -286,6 +294,7 @@ internal class LeadKeeper(
     /** Angehalten oder Puffern: Die Zeit bis zum nächsten Bild ist keine Decoder-Zeit. */
     fun interrupt() {
         lastOutUs = NONE
+        workFromUs = NONE
         countFrom = feeds
     }
 
@@ -368,6 +377,7 @@ internal class LeadKeeper(
         inside.clear()
         newestUs = NONE
         lastOutUs = NONE
+        workFromUs = NONE
         countFrom = feeds
         starved = true
         blocked = false
@@ -455,9 +465,7 @@ internal class LeadKeeper(
     /** Das zuletzt angebotene Bild fiel wirklich weg. */
     fun dropped() {
         droppedLast = true
-        // Ein gleichbleibend knapper Vorlauf sieht aus wie volle Ausgabepuffer. Muss aber etwas wegfallen und liegt kaum ein fertiges bereit, ist er
-        // einfach so langsam. Sonst gälte seine Arbeitszeit als Warten, er sähe mit jedem Bild schneller aus, bekäme wieder Entbehrliches und fiele zurück.
-        if (ready < READY && lastEarlyUs < TARGET_US) brimfulRun = 0
+        sinceDrop = 0
     }
 
     /** Wann ein jetzt übergebenes Bild fertig wäre. */
@@ -549,7 +557,10 @@ internal class LeadKeeper(
             earlies[outs % earlies.size] = ready
             // Nicht das größte: Einzelne liegen weit daneben, wenn die Uhr neu gestellt wird.
             if (++outs >= earlies.size) most = maxOf(most, earlies.sortedArray()[earlies.size - 3])
-            brimful = most > 0 && ready * 4 >= most * 3
+            // Gleich bleibt der Vorlauf auch, weil immer wieder Bilder wegfallen: Solange zählt nur, wenn wirklich alle Plätze belegt sind, und nicht nur die ein, zwei,
+            // die ein langsamer gerade schafft. Sonst gälte seine Arbeit als Warten, er sähe mit jedem Bild schneller aus, bekäme wieder Entbehrliches und fiele zurück.
+            sinceDrop++
+            brimful = most > 0 && if (sinceDrop > LEARN) ready * 4 >= most * 3 else ready >= most && (ready >= READY || earlyUs >= TARGET_US)
             brimfulRun = if (brimful) brimfulRun + 1 else 0
             if (brimfulRun > LEARN && !settled) {
                 settled = true
@@ -563,7 +574,10 @@ internal class LeadKeeper(
         mostKept = maxOf(mostKept, kept)
         // Auch ohne dass die App etwas zurückhält, steht er, wenn die Bildfläche voll ist. Das zweite eines Paars sagt nicht, wie viel sie fasst: Es war schon fertig.
         if (through > before) mostReady = maxOf(mostReady, ready)
-        blocked = kept > 0 && kept >= mostKept || earlyUs != NONE && ready > 1 && ready >= mostReady
+        val allKept = kept > 0 && kept >= mostKept
+        blocked = allKept || earlyUs != NONE && ready > 1 && ready >= mostReady
+        // Was die App zurückhält, gibt sie früher weiter, als es zu sehen ist. Wann, weiß hier niemand.
+        freeUs = if (allKept) Long.MAX_VALUE else heldUntil.firstOrNull() ?: nowUs
     }
 
     private fun done(ptsUs: Long, nowUs: Long, waiting: Boolean, full: Boolean) {
@@ -589,8 +603,22 @@ internal class LeadKeeper(
         if (done == 0) return
         val first = through + 1
         through = last
-        val from = lastOutUs
+        val before = lastOutUs
         lastOutUs = nowUs
+        // Mit diesem war er schon fertig, es wartete nur auf die Reihenfolge: Seit dem letzten Mal arbeitet er am nächsten, und dessen Zeit läuft weiter. Begann sie hier
+        // neu, fehlte sie: Von 29 ms je Bild blieben 14, ein zu langsamer Decoder galt als doppelt so schnell wie nötig, und das Bild lief immer wieder zu spät
+        // (Gerätetest 01.01.).
+        if (parallel == 1 && last < first && workFromUs != NONE && !starved) {
+            // Waren aber alle Plätze belegt, wartete es auf einen: Solange stand er.
+            if (blocked) workFromUs += (minOf(nowUs, freeUs) - before).coerceAtLeast(0)
+            // Kam es gleich mit dem vorigen, ist das nächste noch in Arbeit. Kam es später, gibt er es erst heraus, wenn das nächste fertig ist.
+            val usual = if (costUs > 0) costUs else (intervalUs / pace).toLong()
+            if (nowUs - workFromUs < maxOf(usual / 4, 1_000) || inside.none { it.number == first }) return
+            through = first
+            last = first
+        }
+        val from = workFromUs
+        workFromUs = nowUs
         val held = heldUs - outHeldUs
         outHeldUs = heldUs
         outHeldUntilUs = heldUntilUs
@@ -629,7 +657,6 @@ internal class LeadKeeper(
         // er keine Arbeit mehr, und im Abstand zum nächsten stecken zwei. Nach den herauskommenden gerechnet blieben von 49 ms je Bezugsbild 12 übrig. Der
         // Decoder galt als schnell genug, und das Bild stand bis zu 1,8 s (Gerätetest 01.01.).
         val worked = minOf(last - first + 1, FEEDS.toLong()).toInt()
-        if (worked <= 0) return
         val needed = (last downTo last - worked + 1).count { fedNeeded[(it % FEEDS).toInt()] }
         // Kam es erst heraus, als eines fertig war, das nach ihm hineinging, sagt es nichts über die Vorhersage.
         if (measured((nowUs - from) / worked, held / worked, worked, needed, waiting, full) && own == last) learnError(due, nowUs, waiting)

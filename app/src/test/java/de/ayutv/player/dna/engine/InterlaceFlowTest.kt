@@ -125,6 +125,10 @@ class InterlaceFlowTest {
         assertTrue(InterlaceFlow.drawSecondField(40_000L, secondAtNs = 100, nowNs = 99))
         assertFalse("schon vorbei", InterlaceFlow.drawSecondField(40_000L, secondAtNs = 100, nowNs = 100))
         assertFalse("Decoder rechnet selbst um", InterlaceFlow.drawSecondField(20_000L, secondAtNs = 100, nowNs = 0))
+        // Das zweite liegt in der Mitte zum nächsten Bild, auch wenn der Film schneller oder langsamer läuft.
+        assertEquals(20_000_100L, InterlaceFlow.secondAtNs(100, 40_000L, 1f))
+        assertEquals(10_000_100L, InterlaceFlow.secondAtNs(100, 40_000L, 2f))
+        assertEquals(40_000_100L, InterlaceFlow.secondAtNs(100, 40_000L, 0.5f))
     }
 
     // ---------------------------------------------------------------- Halbbild-Paare

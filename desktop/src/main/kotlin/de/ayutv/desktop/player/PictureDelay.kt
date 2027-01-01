@@ -107,7 +107,7 @@ internal class PictureDelay {
         toDrawn.add((ns - handedNs) / 1000)
     }
 
-    /** Das Bild, das um [handedNs] abging, ist an Windows übergeben. [frames] = so viele Bilder setzte Windows bisher zusammen. */
+    /** Das Bild, das um [handedNs] abging, ist an Windows übergeben. [frames] = so viele Bilder setzte Windows bisher zusammen, null = nicht zu sagen. */
     @Synchronized fun given(handedNs: Long, ns: Long = System.nanoTime(), frames: Long? = null) {
         toWindows.add((ns - handedNs) / 1000)
         if (frames == null || frames == 0L) return

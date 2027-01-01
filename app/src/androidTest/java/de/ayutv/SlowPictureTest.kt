@@ -84,12 +84,14 @@ class SlowPictureTest {
                 for (part in 1..PARTS) {
                     val before = onMain { player()?.let { intArrayOf(it.renderedFrames, it.decodedFrames, it.droppedFrames, it.currentPosition.toInt()) } } ?: error("kein Player")
                     Thread.sleep(PART_MS)
-                    val after = onMain { player()?.let { intArrayOf(it.renderedFrames, it.decodedFrames, it.droppedFrames, it.currentPosition.toInt(), it.decoderSpeedPercent) } } ?: error("kein Player")
+                    val after = onMain { player()?.let { intArrayOf(it.renderedFrames, it.decodedFrames, it.droppedFrames, it.currentPosition.toInt(), it.decoderSpeedPercent, it.displaySpeedPercent) } } ?: error("kein Player")
                     val (shown, decoded, dropped, ran) = List(4) { after[it] - before[it] }
                     val speed = after[4]
-                    // Wie im Rundgang (dna_engine): 60 % dessen, was er gerade schafft.
-                    val expected = if (speed < 20) decoded * 6 / 10 else 250 * minOf(speed, 100) / 100 * 6 / 10
-                    val text = "$name, Teil $part: gezeigt $shown, aus dem Decoder $decoded, verworfen $dropped, $speed % Echtzeit, erwartet ≥ $expected, Uhr $ran ms in $PART_MS ms, ${onMain { player()?.videoDecoderName }}"
+                    val display = after[5]
+                    // Wie im Rundgang (dna_engine): 60 % dessen, was er gerade schafft. Zeichnet die App selbst, auch nicht mehr, als die Grafik schafft: Hier rechnet sie
+                    // der Prozessor, und ein Bild zu zeichnen dauert bis zu Sekunden.
+                    val expected = minOf(if (speed < 20) decoded * 6 / 10 else 250 * minOf(speed, 100) / 100 * 6 / 10, 250 * display / 100 * 6 / 10)
+                    val text = "$name, Teil $part: gezeigt $shown, aus dem Decoder $decoded, verworfen $dropped, $speed % Echtzeit, Anzeige $display %, erwartet ≥ $expected, Uhr $ran ms in $PART_MS ms, ${onMain { player()?.videoDecoderName }}"
                     Log.i(TAG, text)
                     notes.add("| Teil $part zu Ende")
                     windows += Window("$name, Teil $part", shown, expected, text)

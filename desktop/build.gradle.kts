@@ -147,6 +147,7 @@ sourceSets {
             "de/ayutv/player/dna/engine/SteadyClock.kt",
             "de/ayutv/player/dna/engine/LateSkip.kt",
             "de/ayutv/player/dna/engine/HandoverTime.kt",
+            "de/ayutv/player/dna/engine/DisplayPace.kt",
             "de/ayutv/player/dna/engine/LeadKeeper.kt",
             "de/ayutv/player/dna/engine/SparePictures.kt",
             "de/ayutv/player/dna/engine/Splice.kt",
@@ -230,10 +231,16 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
 }
 
+/**
+ * So läuft Java in der App und in den Tests. Aufgeräumt wird nebenher: Die Zeichenbibliothek verlangt es alle 30 s, sobald Bilder laufen (Skiko, FrameWatcher),
+ * und sonst stand dabei jedes Mal alles 15 bis 20 ms – das Bild kam bis 14 ms nach seinem Ton (Messung 01.01.).
+ */
+val speicher = listOf("-Xmx1g", "-XX:+UseG1GC", "-XX:+ExplicitGCInvokesConcurrent")
+
 compose.desktop {
     application {
         mainClass = "de.ayutv.desktop.MainKt"
-        jvmArgs += listOf("-Xmx1g", "-Dfile.encoding=UTF-8")
+        jvmArgs += speicher + "-Dfile.encoding=UTF-8"
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "DnA-TV"
@@ -257,8 +264,8 @@ compose.desktop {
 
 tasks.test {
     useJUnit()
-    // So viel wie die App selbst (jvmArgs oben): Reicht es hier nicht, reicht es dort auch nicht.
-    maxHeapSize = "1g"
+    // Genau wie die App selbst: Reicht der Speicher hier nicht, reicht er dort auch nicht.
+    jvmArgs(speicher)
     // Mit echten Modellen und mit Tonkarte: zeigen, was übersetzt bzw. gemessen wurde.
     if (System.getenv("DNA_MODELLE") != null || System.getenv("DNA_TONKARTE") != null) testLogging.showStandardStreams = true
 }

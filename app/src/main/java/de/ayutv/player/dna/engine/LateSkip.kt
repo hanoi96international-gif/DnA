@@ -12,6 +12,11 @@ package de.ayutv.player.dna.engine
  */
 internal class LateSkip(mime: String) {
     val keeper = LeadKeeper()
+    /** Der eigene Decoder zeichnet selbst: Was seine Anzeige nicht schafft, fällt auch weg. */
+    var display: DisplayPace? = null
+    /** Die letzte Probe fiel nur ihretwegen weg, der Decoder käme nach. */
+    var forDisplay = false
+        private set
     private val spare = SparePictures(mime)
     private var firstFieldSkipped = false
     private var inVain = 0
@@ -104,8 +109,9 @@ internal class LateSkip(mime: String) {
             if (timeUs > landedUs) landedUs = NONE
         }
         val late = if (whole) possible && !useless && !keyframe && keeper.shouldDrop(timeUs, clockUs, nowUs, playSpeed) else firstFieldSkipped
+        if (whole) forDisplay = (!late || needed) && display?.worth(timeUs, needed, keeper.intervalUs, playSpeed) == false && possible
         firstFieldSkipped = false
-        if (late && !needed) {
+        if ((late || forDisplay) && !needed) {
             if (part == FieldPairs.Part.FIRST) firstFieldSkipped = true
             if (whole) keeper.dropped()
             inVain = 0

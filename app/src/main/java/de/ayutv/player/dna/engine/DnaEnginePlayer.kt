@@ -287,6 +287,7 @@ class DnaEnginePlayer(
     /** Medienzeit (ms) des zuletzt gezeigten Bildes, -1 = seit dem Start oder Spulen noch keins. */
     val shownMs: Long get() = core.shownUs.let { if (it == Long.MIN_VALUE) -1L else it / 1_000 }
     val decoderSpeedPercent: Int get() = core.decoderSpeedPercent
+    val displaySpeedPercent: Int get() = core.displaySpeedPercent
     /** Bildrate des Stroms aus den Zeitstempeln (0 = noch unbekannt). */
     val streamFrameRate: Float get() = core.streamFrameRate
     /** Film mit 24 Bildern/s an 50 Hz: Tempo, mit dem er läuft (1 = unverändert), siehe [FilmPace]. */

@@ -113,6 +113,9 @@ internal class InterlaceFlow {
          */
         fun drawSecondField(intervalUs: Long, secondAtNs: Long, nowNs: Long): Boolean =
             intervalUs >= DOUBLE_BELOW_US && secondAtNs > nowNs
+
+        /** Wann das zweite Halbbild zu sehen sein soll: einen halben Bildabstand nach dem ersten, bei anderem Tempo entsprechend früher oder später. */
+        fun secondAtNs(firstAtNs: Long, intervalUs: Long, playSpeed: Float): Long = firstAtNs + (intervalUs * 500 / playSpeed).toLong()
     }
 }
 

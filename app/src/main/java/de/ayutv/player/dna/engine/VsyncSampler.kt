@@ -64,6 +64,12 @@ internal object VsyncSampler : Choreographer.FrameCallback {
         return if (rate in 20f..250f) (1_000_000_000.0 / rate).toLong() else 0L
     }
 
+    /**
+     * So lange dauert es von der Freigabe eines Bildes, bis es zu sehen ist (µs): Android setzt es zum nächsten Bildwechsel mit den anderen Flächen zusammen und
+     * zeigt es beim übernächsten, im Mittel sind das anderthalb. Knapper fertig heißt später zu sehen.
+     */
+    val toScreenUs: Long get() = periodNs.let { if (it > 0) it * 3 / 2_000 else 25_000L }
+
     /** Lage von [timeNs] zwischen zwei Bildwechseln: −0,5 … 0,5 (0 = genau auf einem); null ohne Vsync-Daten. */
     fun phase(timeNs: Long): Double? {
         val vsync = lastVsyncNs

@@ -140,4 +140,27 @@ class PictureDelayTest {
         }
         assertEquals(emptyList<String>(), bad)
     }
+
+    /** Windows zählte auf dem Prüfrechner nicht Bilder, sondern Abfragen: Auf einem zweiten Bildschirm, wo nur selten gefragt wird, kam so jedes Bild einen Bildwechsel zu spät. */
+    @Test
+    fun aCounterOfQueriesSaysNothing() {
+        var queries = 100L
+        assertEquals(null, ScreenClock.counted { queries++ })
+        assertEquals(null, ScreenClock.counted { null })
+        assertEquals(7L, ScreenClock.counted { 7 })
+        // Ein echter Zähler, und genau zwischen den beiden Fragen fiel ein Bild.
+        val real = ArrayDeque(listOf(7L, 8L, 8L, 8L))
+        assertEquals(8L, ScreenClock.counted { real.removeFirst() })
+
+        delay.rate = 60
+        repeat(200) { i ->
+            val picture = Any()
+            delay.handed(picture, now)
+            if (i % 25 == 0) delay.given(now, now + 4_000_000, ScreenClock.counted { queries++ })
+            now += 20_000_000
+        }
+        assertTrue(delay.composed)
+        // Zeichnen und anderthalb Bildwechsel.
+        assertEquals(29_000.0, delay.us.toDouble(), 100.0)
+    }
 }

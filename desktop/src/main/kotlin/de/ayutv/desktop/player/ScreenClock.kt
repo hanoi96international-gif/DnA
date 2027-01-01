@@ -27,7 +27,19 @@ internal object ScreenClock {
     }
 
     /** So viele Bilder setzte Windows bisher aus den Fenstern zusammen. Null = nicht zu sagen. */
-    fun composed(): Long? = info()?.getLong(56)
+    fun composed(): Long? = counted { info()?.getLong(56) }
+
+    /**
+     * Ein Zähler von Windows, falls er wirklich etwas zählt: Auf dem Prüfrechner geht er mit jeder Abfrage um eins weiter (Messung 01.01.), dann sagt er nichts über
+     * den Bildschirm. Zweimal gleich hintereinander gefragt muss dasselbe herauskommen; dass genau dazwischen ein Bild fiel, passiert nicht dreimal nacheinander.
+     */
+    internal fun counted(read: () -> Long?): Long? {
+        repeat(3) {
+            val first = read() ?: return null
+            if (read() == first) return first
+        }
+        return null
+    }
 
     /** Für Messungen: was Windows nennt, ohne Deutung (Wechsel gezählt, zusammengesetzt gezählt, beides am Schirm bestätigt). */
     internal fun raw(): List<Long> = info()?.let { listOf(it.getLong(36), it.getLong(56), it.getLong(68), it.getLong(76), it.getLong(88)) }.orEmpty()
