@@ -209,6 +209,45 @@ class LiveTimeshiftTest {
     }
 
     /**
+     * Viele Sender schicken nur alle paar Sekunden ein Schlüsselbild. Lag in der letzten Sekunde keins, wartete der Player nach „Live“ auf das nächste, und es blieb so lange
+     * schwarz (gemessen 2,6 s bei einem alle 4 s). Ebenso, wenn die Engine selbst neu ansetzt.
+     */
+    @Test
+    fun liveDoesNotWaitForTheNextKeyPicture() {
+        val keyAt = 205_484 // das letzte Schlüsselbild vor einem langen Stück ohne
+        val nothing = ByteArray(3_500 * 188).also { for (o in it.indices step 188) { it[o] = 0x47; it[o + 1] = 0x1F; it[o + 2] = 0xFF.toByte(); it[o + 3] = 0x10 } }
+        Provider { _, socket ->
+            socket.answer()
+            val out = socket.getOutputStream()
+            var at = keyAt + 20 * 188
+            out.write(stream, 0, at)
+            out.write(nothing)
+            repeat(150) { out.write(stream, at, 188); at += 188; Thread.sleep(20) }
+            Thread.sleep(20_000)
+        }.use { provider ->
+            val dir = Files.createTempDirectory("shift").toFile()
+            val clock = { System.nanoTime() / 1_000_000 }
+            LiveTimeshift(provider.url, OkHttpClient(), null, dir, capacity = 64L * 1024 * 1024, maxBackMs = 60_000, clock = clock).use { shift ->
+                val end = clock() + 5_000
+                while (shift.liveOffset() < keyAt && clock() < end) Thread.sleep(20)
+                assertTrue("beginnt nicht am Anfang", read(shift.liveUrl, 1_000 * 188).copyOf(188 * 10).contentEquals(stream.copyOf(188 * 10)))
+                Thread.sleep(1_500)
+                val (offset, at) = shift.startAt(clock() - 1_000)
+                assertTrue("vor ${clock() - at} ms empfangen", clock() - at in 1_400..3_000)
+                for ((name, url) in listOf("Live" to shift.urlAt(offset), "neu angesetzt" to shift.liveUrl)) {
+                    var key = false
+                    TsDemuxer(object : TsDemuxer.Output {
+                        override fun onTracks(tracks: List<Track>) = Unit
+                        override fun onSample(sample: Sample) { key = key || sample.track.codec.kind == Kind.VIDEO && sample.keyframe }
+                    }, quiet = true).run { feed(read(url, 1_000 * 188).also { assertTrue("$name: ${it.size} Bytes", it.size > 100 * 188) }, 0, 100 * 188); flush() }
+                    assertTrue("$name: kein Schlüsselbild am Anfang", key)
+                }
+            }
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
      * „Nur verschlüsselt“ sperrt den Sender. Bis 0.80.2 versuchte es die Aufzeichnung für immer weiter und sagte dem Player nichts davon: Dort stand
      * „lädt …“, dann „Stream hängt“, nie der Grund, und nach einem anderen Weg suchte auch niemand.
      */

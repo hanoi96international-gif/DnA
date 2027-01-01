@@ -112,9 +112,9 @@ class SeekWhileBusyTest {
 
     @Test
     fun theChannelGoesOnAfterRewinding() {
-        // Ein Sender, der wirklich weiterläuft (dauer.ts). Bis zum 01.01. war es hd50.ts, eine Datei von 90 s: Las der Zeitpuffer sie auf einem schnellen Rechner in unter 3 s aus,
-        // hielt die App den Sender zu Recht für einen Ersatzfilm und holte ihn neu. Das Bild kam dann erst nach über 5 s (zweimal am 01.01., erste Daten nach 750 und 2016 ms: die
-        // Wartezeiten von SenderCheck, 700 und 1200 ms).
+        // Ein Sender, der wirklich weiterläuft (dauer.ts). Bis zum 01.01. war es hd50.ts, eine Datei von 90 s. Las die Aufzeichnung sie auf einem schnellen Rechner in unter 3 s
+        // aus und begann von vorn, hielt die App den Film zu Recht für einen Ersatzfilm, auch beim Sprung hier. Nach 0,7 bis 2 s Wartezeit ging es an der Aufzeichnung weiter, und
+        // die hatte nur noch die letzte halbe Sekunde, ohne Schlüsselbild: erstes Bild nach über 6 s. Zweimal in der CI, am Rechner nachgestellt in drei von drei Läufen.
         val channel = runBlocking { app.container.content.zapList(null, false, merge = false) }.first { it.playlistId == playlists.last() }
         play(PlayerActivity.liveIntent(app, channel.key, null)) { player ->
             // Der Zeitpuffer liefert so schnell, wie die App liest – wie diese Datei.

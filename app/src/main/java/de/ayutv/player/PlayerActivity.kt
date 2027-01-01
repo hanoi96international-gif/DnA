@@ -926,7 +926,7 @@ class PlayerActivity : ComponentActivity() {
             }
             return
         }
-        val (offset, at) = ts.offsetAt(SystemClock.elapsedRealtime() - 1_000)
+        val (offset, at) = ts.startAt(SystemClock.elapsedRealtime() - 1_000)
         dnaShiftOpenedAt = at
         p.openUrl(ts.urlAt(offset))
         p.playWhenReady = true
@@ -936,7 +936,7 @@ class PlayerActivity : ComponentActivity() {
 
     private fun dnaReopenAt(p: de.ayutv.player.dna.engine.DnaEnginePlayer, realtime: Long) {
         val ts = dnaTimeshift ?: return
-        val (offset, at) = ts.offsetAt(realtime)
+        val (offset, at) = ts.startAt(realtime)
         dnaShiftOpenedAt = at
         p.openUrl(ts.urlAt(offset))
         p.playWhenReady = true

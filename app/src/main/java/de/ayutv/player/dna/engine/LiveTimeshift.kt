@@ -82,6 +82,10 @@ class LiveTimeshift(
     @Volatile private var readUpTo = 0L
     /** Marken: Empfangszeit (elapsedRealtime) und Stelle im Strom. */
     private val marks = ArrayDeque<LongArray>()
+    /** Nur der Faden, der aufzeichnet. */
+    private val pictures = KeyPictures()
+    /** Der letzte Einstieg, der schon aufgezeichnet ist: wann er kam, wo er beginnt, wo sein Schlüsselbild steht. Nur unter [lock]. */
+    private var entry: LongArray? = null
     @Volatile var lastError: String? = null; private set
     /** Verbindung zum Anbieter abgerissen (die Aufzeichnung verbindet selbst neu). */
     @Volatile var onDrop: ((reason: String) -> Unit)? = null
@@ -112,7 +116,18 @@ class LiveTimeshift(
      * Neuesten. Auf einem langsamen Gerät lag der Startschub dann schon in der Aufzeichnung und wurde übersprungen – 1,7 MB in einer Messung
      * vom 31.12., danach lief der Vorrat beim ersten Abriss leer.
      */
-    private fun startOffset(): Long = if (readUpTo == 0L) offsetAt(clock() - FIRST_BACK_MS).first else liveOffset()
+    private fun startOffset(): Long = if (readUpTo == 0L) offsetAt(clock() - FIRST_BACK_MS).first else entryFor(liveOffset())?.first ?: liveOffset()
+
+    /**
+     * Wo es nach einem Sprung zu [atRealtime] (elapsedRealtime) weitergeht, und wann das empfangen wurde. Bis zum 01.01. war das immer genau diese Stelle. Kam danach noch
+     * kein Schlüsselbild, wartete der Player auf das nächste: Bei einem alle 4 s blieb es nach „Live“ bis zu 2,6 s schwarz, obwohl ein Einstieg schon in der Aufzeichnung lag.
+     */
+    fun startAt(atRealtime: Long): Pair<Long, Long> = offsetAt(atRealtime).let { near -> entryFor(near.first) ?: near }
+
+    /** Kommt ab [offset] bisher kein Schlüsselbild, dann der letzte Einstieg davor. null = dort geht es ohne Warten los, oder er liegt zu weit zurück. */
+    private fun entryFor(offset: Long): Pair<Long, Long>? = synchronized(lock) {
+        entry?.takeIf { (at, from, picture) -> picture < offset && from >= oldest && clock() - at <= ENTRY_BACK_MS }?.let { (at, from) -> align(from) to at }
+    }
 
     /** Wie weit sich zurückspulen lässt (ms). */
     val rewindableMs: Long
@@ -125,7 +140,7 @@ class LiveTimeshift(
     val hasData: Boolean get() = written > 0
 
     /** Stelle im Strom, die um [atRealtime] (elapsedRealtime) empfangen wurde, und deren genaue Empfangszeit. */
-    fun offsetAt(atRealtime: Long): Pair<Long, Long> = synchronized(lock) {
+    private fun offsetAt(atRealtime: Long): Pair<Long, Long> = synchronized(lock) {
         val usable = marks.filter { it[1] >= oldest }
         if (usable.isEmpty()) return liveOffset() to clock()
         val mark = usable.lastOrNull { it[0] <= atRealtime } ?: usable.first()
@@ -211,6 +226,7 @@ class LiveTimeshift(
                         if (n == 0) continue
                         refusals = 0
                         if (connectionBytes == 0L) {
+                            pictures.connected()
                             VpnRefusal.delivered(source)
                             start.received()
                         }
@@ -314,6 +330,8 @@ class LiveTimeshift(
             spaceCheckedAt = written
             if (freeBytes() < KEEP_DISK) shrink()
         }
+        // Vor dem Verschlüsseln, danach ist nichts mehr zu erkennen.
+        val found = pictures.feed(data, length, written)
         seal.apply(data, 0, length, written)
         var off = 0
         while (off < length) {
@@ -339,6 +357,7 @@ class LiveTimeshift(
                 }
             }
         }
+        if (found) synchronized(lock) { entry = longArrayOf(clock(), pictures.entry, pictures.picture) }
     }
 
     private fun serve() {
@@ -449,6 +468,8 @@ class LiveTimeshift(
         private const val MIN_RING = 32L * 1024 * 1024
         /** Beim Sprung zu Live etwas vor dem Neuesten beginnen (die Engine braucht ein Schlüsselbild). */
         private const val LIVE_LEAD_BYTES = 512L * 1024
+        /** So weit darf der letzte Einstieg zurückliegen. Sonst ist Warten besser, als so weit hinter Live zu sein. */
+        private const val ENTRY_BACK_MS = 10_000L
         /** Öffnet der Player die Aufzeichnung erst spät: höchstens so weit zurück beginnen, sonst liefe der Sender weit hinter Live. */
         private const val FIRST_BACK_MS = 5_000L
 
