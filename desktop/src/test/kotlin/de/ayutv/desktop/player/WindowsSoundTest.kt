@@ -377,7 +377,15 @@ class WindowsSoundTest {
     fun theScreenChangesWhenTheSoundIsHeard() {
         val fixed = box("Fläche")
         // Der erste Film der App braucht am längsten bis zum ersten Bild, die folgenden zeigen, wie gleichmäßig es läuft.
-        val bad = (1..ROUNDS).mapNotNull { screen("Bildschirm $it", fixed) }
+        val bad = (1..ROUNDS).mapNotNull { n ->
+            // Abwechselnd: Was sonst auf dem Rechner los ist, trifft beide gleich.
+            if (COMPARE) {
+                Precedence.composerOff = true
+                println("Vergleich $n: " + (runCatching { screen("Vergleich $n", fixed) }.getOrElse { it.toString() } ?: "alles pünktlich"))
+                Precedence.composerOff = false
+            }
+            screen("Bildschirm $n", fixed)
+        }
         assertTrue(bad.joinToString("\n"), bad.isEmpty())
     }
 
@@ -629,6 +637,13 @@ class WindowsSoundTest {
                 println("$name: %.1f ms daneben; gezeichnet ".format(off) + drawing.all().filter { near(it.first) }.joinToString(" ") { (from, to) -> "%.0f:%.1f(%.0f)".format((from - heard) / 1e6, (to - from) / 1e6, looks.waited(from, to)) } +
                     " (in Klammern davon gewartet); ausgegeben " + screen.shown.filter(::near).joinToString(" ") { "%.0f".format((it - heard) / 1e6) + screen.others[it]?.let { at -> "[fremd $at]" }.orEmpty() } + "; Rechner stand: " + stalls.during(heard.toLong() - 160_000_000, heard.toLong() + 60_000_000))
             }
+            // Wann Windows ein Bild nahm, das die App ihm übergeben hatte: sonst nach etwa 1 ms. Hält es das vorige fest, wartet das nächste Zeichnen so lange.
+            val shown = screen.shown.toList()
+            val taken = drawing.given.filter { it > first - 260_000_000 }.mapNotNull { at -> shown.firstOrNull { it >= at - 1_000_000 }?.let { at to (it - at) / 1e6 } }
+            val slow = drawing.all().filter { it.first > first - 260_000_000 && it.second - it.first > 5_000_000 }
+            println("$name: Windows nahm %d von %d Bildern erst nach über 5 ms, längstens %.1f ms; %d Zeichnungen länger als 5 ms; Vorrang fürs Zusammensetzen %s"
+                .format(taken.count { it.second > 5 }, taken.size, taken.maxOf { it.second }, slow.size, if (Precedence.composer) "an" else "aus"))
+            println("$name: die spätesten (ms nach dem ersten Klick, übergeben:dauerte) " + taken.sortedByDescending { it.second }.take(8).joinToString(" ") { "%.0f:%.1f".format((it.first - first) / 1e6, it.second) })
             println("$name: die ersten Zeichnungen (ms nach dem ersten Klick): " + drawing.all().dropWhile { it.second < drawn[0].first }.take(24)
                 .joinToString(" ") { (from, to) -> "%.0f:%.1f".format((from - first) / 1e6, (to - from) / 1e6) })
             // So lange steht das erste Bild, bis sein Ton kommt: Die Oberfläche meldet es, niemand wartet die Frist ab.
@@ -637,6 +652,11 @@ class WindowsSoundTest {
             // Das erste Bild steht schon, ab dem zweiten läuft der Ton. Hier wechselt noch nichts zu sehen, gerechnet ist es ab der Übergabe.
             val early = (1..12).map { n -> (drawing.given.first { it >= drawn[n].second } + fixedScreenUs * 1_000 - (first - 240e6 + n * 20e6)) / 1e6 }
             report("$name, zweites bis dreizehntes Bild", early)
+            if (early.any { abs(it) >= 8 }) {
+                fun near(ns: Long) = ns > first - 300e6 && ns < first + 60e6
+                println("$name: Anfang daneben (ms nach dem ersten Klick); gezeichnet " + drawing.all().filter { near(it.first) }.joinToString(" ") { (from, to) -> "%.0f:%.1f".format((from - first) / 1e6, (to - from) / 1e6) } +
+                    "; ausgegeben " + shown.filter(::near).joinToString(" ") { "%.0f".format((it - first) / 1e6) + screen.others[it]?.let { at -> "[fremd $at]" }.orEmpty() })
+            }
             val (_, worst) = report(name, recorder.right.drop(before).subList(0, 23).map { click ->
                 val heard = heard(click)
                 (changes.minBy { abs(it - heard) } - heard) / 1e6
@@ -663,5 +683,7 @@ class WindowsSoundTest {
         const val FIRST_MS = 100L
         /** So viele Filme nacheinander auf dem Bildschirm. */
         val ROUNDS = System.getenv("DNA_RUNDEN")?.toIntOrNull() ?: 3
+        /** Dazu noch einmal so viele ohne den Vorrang fürs Zusammensetzen, nur zum Vergleich. */
+        val COMPARE = System.getenv("DNA_VERGLEICH") == "true"
     }
 }

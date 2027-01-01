@@ -2,6 +2,8 @@ package de.ayutv.desktop.player
 
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
@@ -24,11 +26,14 @@ class PrecedenceTest {
             Precedence.set(start)
             Precedence.begin()
             assertEquals(Precedence.ABOVE_NORMAL, Precedence.level())
+            assertTrue("Vorrang fürs Zusammensetzen der Fenster", Precedence.composer)
             Precedence.begin()
             Precedence.end()
             assertEquals(Precedence.ABOVE_NORMAL, Precedence.level())
+            assertTrue(Precedence.composer)
             Precedence.end()
             assertEquals(start, Precedence.level())
+            assertFalse(Precedence.composer)
         }
     }
 
