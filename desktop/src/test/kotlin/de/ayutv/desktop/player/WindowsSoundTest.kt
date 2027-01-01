@@ -448,6 +448,8 @@ class WindowsSoundTest {
     /** Sieht jede Millisekunde nach, was der zeichnende Thread gerade tut: Wie viel von einem Zeichnen war nur Warten, bis Windows das vorige Bild nahm? */
     private class Looks : AutoCloseable {
         private val waiting = CopyOnWriteArrayList<Long>()
+        /** Wann der Thread wo war (ns, Methode). Nur der Blick-Thread schreibt, gelesen wird nach [close]. */
+        private val places = ArrayList<Pair<Long, String>>()
         @Volatile private var on = true
         private val thread = thread(name = "blick", priority = Thread.MAX_PRIORITY) {
             var painter: Thread? = null
@@ -455,13 +457,26 @@ class WindowsSoundTest {
             val from = ArrayList<Long>()
             while (on) {
                 Thread.sleep(1)
-                if (painter!!.stackTrace.take(4).any { it.methodName.startsWith("getBufferIndex") }) from += System.nanoTime()
+                val stack = painter!!.stackTrace
+                synchronized(places) { places += System.nanoTime() to (stack.firstOrNull()?.let { "${it.className.substringAfterLast('.')}.${it.methodName}" } ?: "?") }
+                if (stack.take(4).any { it.methodName.startsWith("getBufferIndex") }) from += System.nanoTime()
                 else if (from.isNotEmpty()) { waiting += from; from.clear() }
             }
         }
         /** So viele ms davon wurde gewartet, auf etwa eine genau. */
         fun waited(from: Long, to: Long): Double = waiting.filter { it in from..to }.let { if (it.isEmpty()) 0.0 else (it.last() - from) / 1e6 }
+        /** Wo er in dieser Zeit war, der Reihe nach mit der Zahl der Blicke (etwa ms). */
+        fun where(from: Long, to: Long): String = synchronized(places) { places.filter { it.first in from..to } }.fold(ArrayList<Pair<String, Int>>()) { all, (_, at) ->
+            all.apply { if (lastOrNull()?.first == at) add(removeLast().let { it.first to it.second + 1 }) else add(at to 1) }
+        }.joinToString(" ") { "${it.first}:${it.second}" }
         override fun close() { on = false; thread.join() }
+    }
+
+    /** Wie viel jedes andere Programm in einer Zeit rechnete. */
+    private class Others {
+        private fun now() = ProcessHandle.allProcesses().toList().associate { it.pid() to (it.info().command().orElse("?").substringAfterLast('\\') to it.info().totalCpuDuration().orElse(java.time.Duration.ZERO).toMillis()) }
+        private val before = now()
+        fun most(): String = now().mapNotNull { (id, now) -> (now.second - (before[id]?.second ?: 0)).takeIf { it > 50 }?.let { "${now.first} $it ms" to it } }.sortedByDescending { it.second }.take(6).joinToString(", ") { it.first }
     }
 
     /** Zählt, wie lange gerechnet wurde (ns): dieser Thread, die ganze App, und wie lange Rechenkerne frei waren. */
@@ -486,6 +501,7 @@ class WindowsSoundTest {
         private fun app() = LongByReference().also { native.QueryProcessCycleTime(native.GetCurrentProcess(), it) }.value
         private fun idle() = Memory(8L * cores).let { native.QueryIdleProcessorCycleTime(IntByReference(8 * cores), it); it.getLongArray(0, cores).sum() }
         fun now() = longArrayOf(thread(), app(), idle())
+        fun each(from: LongArray, to: LongArray) = List(3) { (to[it] - from[it]) / rate / 1e6 }
         fun between(from: LongArray, to: LongArray) = "selbst %.0f, App %.0f, frei %.0f ms".format(*Array(3) { (to[it] - from[it]) / rate / 1e6 })
     }
 
@@ -495,6 +511,9 @@ class WindowsSoundTest {
         val given = CopyOnWriteArrayList<Long>()
         private val load = Load()
         private val loads = java.util.concurrent.ConcurrentHashMap<Long, LongArray>()
+        /** Im Mittel aller Bilder: selbst, App, frei (ms). */
+        fun usual(): String = all().mapNotNull { (from, to) -> loads[from]?.let { a -> loads[to]?.let { load.each(a, it) } } }
+            .let { all -> List(3) { n -> all.map { it[n] }.sorted().let { it[it.size / 2] } } }.let { "selbst %.1f, App %.1f, frei %.1f ms".format(*it.toTypedArray()) }
         fun load(from: Long, to: Long) = loads[from]?.let { a -> loads[to]?.let { load.between(a, it) } } ?: "?"
         override fun device(skikoVersion: String, os: OS, api: GraphicsApi, deviceName: String?) = object : SkiaLayerAnalytics.DeviceAnalytics {
             override fun beforeFrameRender() { begun += System.nanoTime().also { loads[it] = load.now() } }
@@ -576,6 +595,7 @@ class WindowsSoundTest {
         val screen = WindowsScreen(((window.x + window.width / 2) * scale).toInt(), ((window.y + window.height / 2) * scale).toInt()) { _, ns -> changes += ns }
         val stalls = Stalls()
         val looks = Looks()
+        val others = Others()
         try {
             SwingUtilities.invokeAndWait { player.play(clickFilm().path, null, 0) }
             waitFor(30_000, "Klicks: ${recorder.right.size - before}, Fehler ${player.error}") { recorder.right.size >= before + 23 }
@@ -598,7 +618,8 @@ class WindowsSoundTest {
                 .format(waits[waits.size / 2], waits[waits.size * 9 / 10], waits.last(), screen.others.size, screen.others.entries.maxByOrNull { it.key }?.value ?: "keine"))
             val first = heard(recorder.right[before])
             println("$name: am längsten gezeichnet (ms nach dem ersten Klick): " + drawing.all().sortedByDescending { it.second - it.first }.take(8)
-                .joinToString("; ") { (from, to) -> "%.0f ms bei %.0f (%s, %s)".format((to - from) / 1e6, (from - first) / 1e6, stalls.during(from, to), drawing.load(from, to)) })
+                .joinToString("; ") { (from, to) -> "%.0f ms bei %.0f (%s, %s, war in %s)".format((to - from) / 1e6, (from - first) / 1e6, stalls.during(from, to), drawing.load(from, to), looks.where(from, to)) })
+            println("$name: gezeichnet im Mittel ${drawing.usual()}; andere Programme: ${others.most()}")
             // Jedes verspätete Bild mit seiner Vorgeschichte: wann gezeichnet (Anfang:Dauer) und wann Windows etwas ausgab, in ms nach seinem Ton.
             for (click in recorder.right.drop(before).subList(0, 23)) {
                 val heard = heard(click)
