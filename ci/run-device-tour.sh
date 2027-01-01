@@ -2,7 +2,7 @@
 # Läuft im gestarteten Emulator: Rundgang-Test, Messwerte, Absturz-Check der Release-APK.
 set -x
 mkdir -p ci-out
-adb wait-for-device
+ci/wait-device.sh || exit 1
 if [ -f previous-debug.apk ]; then
   # Vorversion starten, damit sie ihre Datenbank anlegt; dann die neue Version darüber installieren.
   adb install previous-debug.apk

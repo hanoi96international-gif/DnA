@@ -2,7 +2,7 @@
 # Läuft im gestarteten Handy-Emulator: Bedienung per Touchscreen (Hoch- und Querformat).
 set -x
 mkdir -p ci-phone
-adb wait-for-device
+ci/wait-device.sh || exit 1
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb logcat -c

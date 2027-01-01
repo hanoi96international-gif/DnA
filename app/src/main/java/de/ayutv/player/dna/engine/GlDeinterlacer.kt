@@ -2,7 +2,6 @@ package de.ayutv.player.dna.engine
 
 import android.graphics.SurfaceTexture
 import android.opengl.EGL14
-import android.opengl.EGLConfig
 import android.opengl.EGLContext
 import android.opengl.EGLDisplay
 import android.opengl.EGLExt
@@ -105,17 +104,7 @@ internal class GlDeinterlacer(
         check(display != EGL14.EGL_NO_DISPLAY) { "kein EGL-Display" }
         val version = IntArray(2)
         check(EGL14.eglInitialize(display, version, 0, version, 1)) { "eglInitialize" }
-        val attribs = intArrayOf(
-            EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
-            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
-            EGL14.EGL_NONE,
-        )
-        val configs = arrayOfNulls<EGLConfig>(1)
-        val count = IntArray(1)
-        val config = if (dolbyVision) hdr?.let { GlYuvRenderer.hdrConfig(display, it) } ?: GlDolbyVision.config(display, EGL14.EGL_WINDOW_BIT) else {
-            check(EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, count, 0) && count[0] > 0) { "kein EGL-Format" }
-            configs[0]!!
-        }
+        val config = if (dolbyVision) hdr?.let { GlYuvRenderer.hdrConfig(display, it) } ?: GlDolbyVision.config(display, EGL14.EGL_WINDOW_BIT) else GlYuvRenderer.sdrConfig(display)
         context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT,
             intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, if (dolbyVision) 3 else 2, EGL14.EGL_NONE), 0)
         check(context != EGL14.EGL_NO_CONTEXT) { "eglCreateContext" }

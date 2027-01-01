@@ -1,23 +1,16 @@
 #!/usr/bin/env bash
-# Läuft im gestarteten Emulator, gebremst auf das Tempo eines Sticks (slow-device.sh). $1: keys = Tasten, tour = ganzer Rundgang, vorrat = Live-Vorrat, filmton = Filmton, liste = Playlist mit 17.831 Sendern.
+# Läuft im gestarteten Emulator, gebremst auf das Tempo eines Sticks (slow-device.sh). $1: keys = Tasten, tour = ganzer Rundgang, vorrat = Live-Vorrat, filmton = Filmton, liste = Playlist mit 17.831 Sendern,
+# bild = ein Sender mit 50 Bildern je Sekunde, den der Decoder nicht schafft (bild1 ungebremst mit zwei Kernen wie der Rundgang, dann immer langsamer).
 set -x
 part=${1:-keys}
-adb wait-for-device
+ci/wait-device.sh || exit 1
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 # Der Test-Build ist nicht vorübersetzt; auf dem Stick übersetzt Android die App nach dem Update erst in der Nacht vor. Zwei der vier Geräte
-# für den Filmton bleiben deshalb so, wie sie gleich nach einem Update sind. Der Dienst fehlt kurz nach dem Start manchmal noch
-# („Can't find service: package“, 31.12.): Dann lief das Gerät unbemerkt ohne Vorübersetzen.
+# für den Filmton bleiben deshalb so, wie sie gleich nach einem Update sind.
 case "$part" in
   filmton3 | filmton4) echo "nicht vorübersetzt" ;;
-  *)
-    for try in 1 2 3 4 5 6 7 8 9 10; do
-      adb shell cmd package compile -m speed -f de.ayutv 2>&1 | tee /tmp/compile.txt
-      grep -q Success /tmp/compile.txt && break
-      [ "$try" = 10 ] && { echo "::error::Vorübersetzen klappt nicht"; exit 1; }
-      sleep 3
-    done
-    ;;
+  *) adb shell cmd package compile -m speed -f de.ayutv 2>&1 | tee /tmp/compile.txt; grep -q Success /tmp/compile.txt || { echo "::error::Vorübersetzen klappt nicht"; exit 1; } ;;
 esac
 adb logcat -G 32M
 # Der Testserver ist über adb zu erreichen, nicht über das nachgebildete Netz des Emulators: Während ein Video läuft, schafft das nur 0,4 bis 4 MB/s,
@@ -25,7 +18,11 @@ adb logcat -G 32M
 adb root; sleep 3; adb wait-for-device
 adb reverse tcp:8000 tcp:8000 && adb shell iptables -t nat -A OUTPUT -p tcp -d 10.0.2.2 --dport 8000 -j REDIRECT --to-ports 8000 &&
   adb shell iptables -t nat -C OUTPUT -p tcp -d 10.0.2.2 --dport 8000 -j REDIRECT --to-ports 8000 || { echo "::error::Kein Weg über adb zum Testserver"; exit 1; }
-ci/slow-device.sh "${LANGSAM:-2300}" || exit 1
+case "$part" in
+  bild1) ;;
+  bild2) ci/slow-device.sh 1300 || exit 1 ;;
+  *) ci/slow-device.sh "${LANGSAM:-2300}" || exit 1 ;;
+esac
 status=0
 app_log() { # Alles, was die App selbst meldete, je einmal
   grep -E " [WE]/|unable to grant|Davey|Skipped [0-9]{3,}|ANR in|FATAL" "$1" |
@@ -85,6 +82,14 @@ elif [[ "$part" = vorrat* ]]; then
 elif [[ "$part" = liste* ]]; then
   python3 ci/make-big-list.py ci-media || exit 1
   run liste 5400 BigListTest "AyuListe|PlaylistRepository"
+elif [[ "$part" = bild* ]]; then
+  adb shell am instrument -w -e class de.ayutv.HalfPicturesTest de.ayutv.test/de.ayutv.TvRunner > /tmp/halb.txt
+  grep -q "^OK (" /tmp/halb.txt || { echo "::error::Halbbilder falsch"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" /tmp/halb.txt | tail -40; status=1; }
+  run bild 1500 SlowPictureTest "AyuBild |AyuBild:|AyuBild\(|DnaEngine|DnaEnginePlayer" -e runden 2
+  { set +x; } 2>/dev/null
+  echo "-- Mitschrift (LateSkip.notes)"
+  grep -E "AyuBildNotiz" /tmp/log_bild.txt | sed -E 's/^.*AyuBildNotiz[^:]*: //'
+  set -x
 elif [[ "$part" = filmton* ]]; then
   sound="AyuFilmton|Neuer Stream|Bild: im Mittel|Ton: |Ton-Uhr|hinter der Uhr"
   run filmton 1500 FilmSoundTest "$sound"

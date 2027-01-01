@@ -2,7 +2,7 @@
 # Läuft im Emulator: App als 32-Bit-ARM installieren und den Übersetzer-Selbsttest ausführen.
 set -x
 mkdir -p arm-out
-adb wait-for-device
+ci/wait-device.sh || exit 1
 adb shell getprop ro.product.cpu.abilist | tee arm-out/abilist.txt
 adb shell getprop ro.dalvik.vm.native.bridge | tee -a arm-out/abilist.txt
 adb install --abi armeabi-v7a -r app/build/outputs/apk/debug/app-debug.apk | tee arm-out/install.txt

@@ -4,7 +4,7 @@
 # nur die letzten beiden Punkte (für ein neueres Android).
 set -x
 mkdir -p ci-sicher
-adb wait-for-device
+ci/wait-device.sh || exit 1
 adb logcat -G 16M
 status=0
 # run <Datei> <Höchstdauer in s> <Klasse> <Meldung, wenn es scheitert> [weitere Angaben für am instrument]

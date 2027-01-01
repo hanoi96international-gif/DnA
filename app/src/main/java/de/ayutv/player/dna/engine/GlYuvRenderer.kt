@@ -67,11 +67,7 @@ internal class GlYuvRenderer(
         val config = when {
             hdr -> hdrConfig(display, variant)
             dolbyVision -> GlDolbyVision.config(display, EGL14.EGL_WINDOW_BIT)
-            else -> choose(display, intArrayOf(
-                EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
-                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
-                EGL14.EGL_NONE,
-            ))
+            else -> sdrConfig(display)
         }
         val es3 = hdr || dolbyVision
         context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, if (es3) 3 else 2, EGL14.EGL_NONE), 0)
@@ -229,6 +225,13 @@ internal class GlYuvRenderer(
             check(EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, count, 0) && count[0] > 0) { "kein EGL-Format" }
             return configs[0]!!
         }
+
+        /** Format einer gewöhnlichen Fläche (SDR) für OpenGL ES 2. */
+        fun sdrConfig(display: EGLDisplay): EGLConfig = choose(display, intArrayOf(
+            EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
+            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
+            EGL14.EGL_NONE,
+        ))
 
         /** Format einer HDR-Fläche für OpenGL ES 3; wirft, wenn die Grafik [variant] nicht kann. */
         fun hdrConfig(display: EGLDisplay, variant: HdrVariant): EGLConfig {

@@ -62,6 +62,20 @@ internal class LateSkip(mime: String) {
         timeUs: Long, data: ByteArray, keyframe: Boolean, part: FieldPairs.Part, possible: Boolean, clockUs: Long, nowUs: Long, playSpeed: Float,
         nextKey: (Long) -> Long = { NONE },
     ): Boolean {
+        val log = notes ?: return decide(timeUs, data, keyframe, part, possible, clockUs, nowUs, playSpeed, nextKey)
+        val jumped = jumping
+        val lead = if (possible) keeper.leadUs(timeUs, clockUs, nowUs, playSpeed) else null
+        val inside = keeper.pictures
+        val gone = decide(timeUs, data, keyframe, part, possible, clockUs, nowUs, playSpeed, nextKey)
+        val what = if (!gone) "+" else if (!jumping) "-" else if (jumped) "." else "J"
+        val kind = if (keyframe) "K" else if (spare.spare(data)) "b" else "B"
+        log("$what$kind${timeUs / 1000} t${nowUs / 1000}" + (if (possible) " u${clockUs / 1000} v${lead?.div(1000)} i$inside" else "") + if (what == "J") " z${targetUs / 1000}${if (discard) " leer" else ""}" else "")
+        return gone
+    }
+
+    private fun decide(
+        timeUs: Long, data: ByteArray, keyframe: Boolean, part: FieldPairs.Part, possible: Boolean, clockUs: Long, nowUs: Long, playSpeed: Float, nextKey: (Long) -> Long,
+    ): Boolean {
         pace = playSpeed
         val whole = part != FieldPairs.Part.SECOND
         if (whole) keeper.offer(timeUs)
@@ -115,7 +129,9 @@ internal class LateSkip(mime: String) {
      * Zwischenzeit erst an. true = gesprungen.
      */
     fun recheck(clockUs: Long, nowUs: Long, playSpeed: Float, nextKey: (Long) -> Long): Boolean =
-        !jumping && !useless && lastUs != NONE && keeper.worthless(clockUs, nowUs, playSpeed) && jump(lastUs, clockUs, nowUs, playSpeed, nextKey)
+        (!jumping && !useless && lastUs != NONE && keeper.worthless(clockUs, nowUs, playSpeed) && jump(lastUs, clockUs, nowUs, playSpeed, nextKey)).also {
+            if (it) notes?.invoke("N${lastUs / 1000} t${nowUs / 1000} u${clockUs / 1000} z${targetUs / 1000}")
+        }
 
     /**
      * Nach jedem Bild zu fragen, das nach einem Sprung noch herauskommt, bevor das Schlüsselbild hineingeht: Die ersten waren pünktlich, aber kommt ab
@@ -125,11 +141,12 @@ internal class LateSkip(mime: String) {
         if (!jumping || useless || lastUs == NONE || !keeper.worthless(clockUs, nowUs, playSpeed)) return false
         discard = true
         targetUs = minOf(targetUs, reachable(lastUs, keeper.leadEmptyUs(lastUs, clockUs, playSpeed), playSpeed))
+        notes?.invoke("R t${nowUs / 1000} u${clockUs / 1000} z${targetUs / 1000}")
         return true
     }
 
     /** Der Decoder ist jetzt leer, das dauerte [tookUs]. Ergibt, wie viele Bilder weggeworfen wurden. */
-    fun emptied(tookUs: Long = 0): Int = keeper.emptied(tookUs)
+    fun emptied(tookUs: Long = 0): Int = keeper.emptied(tookUs).also { notes?.invoke("L$it in ${tookUs / 1000}") }
 
     /** Der Strom geht woanders weiter (Zeitsprung, neu verbunden): Alte Sprungziele gelten nicht mehr, das Gelernte schon. */
     fun reset() {
@@ -267,6 +284,11 @@ internal class LateSkip(mime: String) {
     private fun soonUs(best: Double, lead: Long): Long = if (best <= 1) Long.MAX_VALUE else ((JUMP_LEAD_US - lead) / (best - 1)).toLong()
 
     companion object {
+        /**
+         * Mitschrift für die Gerätetests, null = keine. Je Bild: + hinein, - weggelassen, J Sprung, . übersprungen (K Schlüsselbild, B mit, b ohne Bezug), N Sprung
+         * nach einem fertigen Bild, R Rest weggeworfen, L geleert; = heraus. Zeiten in ms: t jetzt, u Uhr, v Vorlauf, i Bilder im Decoder, z Ziel.
+         */
+        @Volatile var notes: ((String) -> Unit)? = null
         private const val NONE = Long.MIN_VALUE
         /** Käme ein Bezugsbild knapper als so vor seiner Zeit heraus, hört die Bildgruppe hier auf. */
         private const val JUMP_LEAD_US = 5_000L

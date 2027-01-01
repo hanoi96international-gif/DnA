@@ -300,7 +300,7 @@ class DnaEngineCore(
     /** Medienzeit des zuletzt gezeigten Bildes (Rundgang: passt sie nach dem Spulen zur Wiedergabestelle?). */
     @Volatile var shownUs = Long.MIN_VALUE; private set
     @Volatile var renderedFrames = 0
-    /** So viele Bilder gab der Decoder des Geräts heraus, gezeigt oder nicht (für den Rundgang: Was hätte er zeigen können?). */
+    /** So viele Bilder gab der Decoder heraus, gezeigt oder nicht (für den Rundgang: Was hätte er zeigen können?). */
     @Volatile var decodedFrames = 0; private set
     /** Zuletzt gemessene Geschwindigkeit des Bild-Decoders in % der Echtzeit (100 = schafft den Strom). */
     @Volatile var decoderSpeedPercent = 100
@@ -2085,6 +2085,7 @@ class DnaEngineCore(
                 landedUs = target
                 lock.notifyAll()
             }
+            LateSkip.notes?.invoke("C t${System.nanoTime() / 1_000_000} u${now / 1000} z${landedUs / 1000} weg $skipped")
             if (skipped == 0) return false
             decoder.flush()
             droppedFrames += skipped
@@ -2174,8 +2175,11 @@ class DnaEngineCore(
         /** Fertiges Bild übernehmen: zu spät gleich verwerfen (spart das Umrechnen), sonst umrechnen in den Vorrat. */
         private fun take(ptsUs: Long) {
             fieldFlow.output(ptsUs)
+            decodedFrames++
             if (paused || buffering) lateSkip.keeper.interrupt()
             lateSkip.keeper.out(ptsUs, System.nanoTime() / 1000, waiting = synchronized(frameLock) { ready.size } >= room - 1, screenUs = aheadUs, room = room)
+            // Im Bericht stand beim eigenen Decoder bis 0.80.5 immer „100 % Echtzeit“, auch wenn er weit weniger schaffte.
+            lateSkip.keeper.speed?.let { decoderSpeedPercent = (it * 100).toInt().coerceAtMost(100) }
             if (ptsUs < seekTargetUs - 1_000) {
                 decoder.drop()
                 return

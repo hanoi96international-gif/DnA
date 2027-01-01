@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.SurfaceTexture
 import android.media.ImageReader
+import android.opengl.EGL14
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import de.ayutv.player.dna.engine.GlDeinterlacer
 import de.ayutv.player.dna.engine.GlYuvRenderer
@@ -25,6 +26,18 @@ import kotlin.math.abs
 class HalfPicturesTest {
     private val width = 64
     private val height = 32
+
+    /**
+     * Liest mit, was auf den Schirm ginge. Die Fläche hat das Format, das Android beim Zeichnen wählt: ohne Deckkraft, wenn die Grafik keine dafür hat
+     * (Emulator). Ein anderes nimmt der [ImageReader] nicht an.
+     */
+    private fun screen(): ImageReader {
+        val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        assertTrue("eglInitialize", EGL14.eglInitialize(display, IntArray(2), 0, IntArray(2), 1))
+        val alpha = IntArray(1)
+        assertTrue("eglGetConfigAttrib", EGL14.eglGetConfigAttrib(display, GlYuvRenderer.sdrConfig(display), EGL14.EGL_ALPHA_SIZE, alpha, 0))
+        return ImageReader.newInstance(width, height, if (alpha[0] == 0) PixelFormat.RGBX_8888 else PixelFormat.RGBA_8888, 3)
+    }
 
     /** Zeilen von oben nach unten (Rot, Grün, Blau) des nächsten Bildes. */
     private fun ImageReader.nextRows(): List<Triple<Int, Int, Int>> {
@@ -65,7 +78,7 @@ class HalfPicturesTest {
 
     @Test
     fun ownDecoderShowsOneHalfAtATime() {
-        val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
+        val reader = screen()
         val renderer = GlYuvRenderer(reader.surface)
         try {
             val frame = NativeVideo.Frame(width, height, 5, 1, true, plane(width, height, 180, 60), plane(width / 2, height / 2, 140, 110), plane(width / 2, height / 2, 100, 150))
@@ -91,7 +104,7 @@ class HalfPicturesTest {
 
     @Test
     fun deviceDecoderShowsOneHalfAtATime() {
-        val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
+        val reader = screen()
         val deinterlacer = GlDeinterlacer(reader.surface, height)
         val picture = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         try {

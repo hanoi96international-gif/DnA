@@ -146,6 +146,9 @@ internal class LeadKeeper(
         return if (longest > second * 5 / 2) (gapSumUs - longest) / (n - 1) else gapSumUs / n
     }
 
+    /** So viele Bilder stecken in ihm. */
+    val pictures: Int get() = inside.size
+
     /** Abstand der Bilder im Strom, 0 = noch unbekannt. */
     var intervalUs = 0L
         private set
@@ -529,6 +532,7 @@ internal class LeadKeeper(
      * fertige Bilder haben Platz, und [waiting] heißt, dass der (fast) voll ist; 0 = nicht bekannt, das regelt der Decoder des Geräts.
      */
     fun out(ptsUs: Long, nowUs: Long, waiting: Boolean, earlyUs: Long = NONE, screenUs: Long = 0, room: Int = 0) {
+        LateSkip.notes?.invoke("=${ptsUs / 1000} t${nowUs / 1000} f${if (earlyUs == NONE) "?" else (earlyUs / 1000).toString()} s${screenUs / 1000}${if (waiting) " w" else ""}${if (room > 0) " r$room" else ""} k${costUs / 1000}/${neededUs.toLong() / 1000} b${((bestSpeed ?: 0.0) * 100).toInt()}")
         this.screenUs = screenUs
         lastShownUs = if (earlyUs == NONE) NONE else nowUs + earlyUs.coerceIn(0, MAX_HELD_US)
         if (earlyUs != NONE) {

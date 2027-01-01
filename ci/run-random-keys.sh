@@ -9,7 +9,7 @@ if [ "$1" = suche ]; then
   runs=() look="-e nachsehen 1"
   for i in $(seq "$2" $(($2 + 11))); do [ $((i % 2)) = 0 ] && runs+=("$i -e schwach 1") || runs+=("$i"); done
 fi
-adb wait-for-device
+ci/wait-device.sh || exit 1
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 status=0
