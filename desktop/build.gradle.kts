@@ -149,6 +149,7 @@ sourceSets {
             "de/ayutv/player/dna/engine/HandoverTime.kt",
             "de/ayutv/player/dna/engine/LeadKeeper.kt",
             "de/ayutv/player/dna/engine/SparePictures.kt",
+            "de/ayutv/player/dna/engine/Splice.kt",
             "de/ayutv/player/dna/engine/InterlaceFlow.kt",
             "de/ayutv/player/dna/engine/AudioDrift.kt",
             "de/ayutv/player/dna/engine/SoundAhead.kt",

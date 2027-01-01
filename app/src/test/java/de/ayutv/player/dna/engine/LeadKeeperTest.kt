@@ -170,4 +170,35 @@ class LeadKeeperTest {
         }
         assertEquals(10_000L, keeper.costUs)
     }
+
+    /**
+     * Beim Öffnen wartet der Ton, bis das erste Bild zu sehen ist, und solange steht der Decoder vor vollen Plätzen. Hat er danach kaum vorgelegt, zählte
+     * das als Arbeit: Er sah zu langsam aus, und Bilder fielen ohne Not weg (Windows-Prüfung 01.01.2027).
+     */
+    @Test
+    fun waitingForAFreePlaceIsNotWork() {
+        for (threads in listOf(1, 4, 16)) for (after in listOf(3, 6, 12)) {
+            val keeper = LeadKeeper()
+            keeper.parallel = threads
+            var now = 0L
+            var next = 0
+            repeat(threads) {
+                keeper.offer(next * 40_000L)
+                keeper.fed(next++ * 40_000L, now)
+            }
+            for (i in 0 until 60) {
+                now += 10_000
+                keeper.out(i * 40_000L, now, waiting = false, room = 6)
+                if (i == after) {
+                    now += 700_000
+                    keeper.held(700_000, now)
+                }
+                keeper.offer(next * 40_000L)
+                keeper.fed(next++ * 40_000L, now)
+                val speed = keeper.speed ?: continue
+                // Mit Threads steht es nach der Pause erst fest, wenn er neue gefüllt hat. Zu langsam ist er auch vorher nicht.
+                assertTrue("$threads Threads, gewartet nach $after, Bild $i: Tempo $speed", speed > if (threads == 1 || i > after + 30) 1.5 else 0.98)
+            }
+        }
+    }
 }

@@ -146,6 +146,11 @@ video wmv2 wmv2 -c:v wmv2 -g 50 -b:v 900k
 video mjpeg mjpeg -c:v mjpeg -q:v 5
 video mpeg1 mpeg1video -c:v mpeg1video -bf 2 -g 25 -b:v 2M
 video mpeg2 mpeg2video -c:v mpeg2video -bf 2 -g 25 -b:v 2M
+# Nach einem Sprung nimmt der Decoder das Schlüsselbild an, ohne vorher leerzulaufen (Splice.kt).
+gcc -O1 -Wall -Werror -o splice_test "$ROOT/app/src/test/native/splice_test.c" "$ROOT/app/src/main/cpp/remux/dnavideo.c" \
+  -I"$ROOT/app/src/main/cpp/remux" -Ihost/include -Lhost/lib -lavformat -lavcodec -lswscale -lswresample -lavutil -lm -lpthread
+./splice_test "$ROOT/desktop/src/test/resources/selftest/splice_cra.ts" hevc || fail=1
+./splice_test "$ROOT/desktop/src/test/resources/selftest/splice_idr.ts" h264 || fail=1
 # Halbbilder (1080i): erkannt, in der richtigen Reihenfolge, und die Farben bleiben getrennt. Jedes Halbbild zeigt ein anderes Bild in anderen Farben;
 # gemischt wäre die Abweichung ein Vielfaches. Bei 4:2:2 fällt jede zweite Farbzeile weg, da passierte genau das.
 halves() { # Name, Decoder, 1 = oberes zuerst, 2 = unteres, was ffmpeg daraus machen soll

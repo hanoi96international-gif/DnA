@@ -34,7 +34,16 @@ internal class LeadKeeper(
     /** Die letzten Bilder in der Reihenfolge, in der sie hineingingen: wann, und ob sich ein anderes darauf bezieht. */
     private val fedAt = LongArray(FEEDS)
     private val fedNeeded = BooleanArray(FEEDS)
+    /** [heldUs], [outHeldUs] und [outHeldUntilUs] zu dieser Zeit. */
+    private val fedHeldUs = LongArray(FEEDS)
+    private val fedOutHeldUs = LongArray(FEEDS)
+    private val fedOutHeldUntilUs = LongArray(FEEDS)
     private var feeds = 0L
+    /** So lange wartete er insgesamt auf einen freien Platz, zuletzt bis dann ([held]). Und dasselbe, als das letzte Bild herauskam. */
+    private var heldUs = 0L
+    private var heldUntilUs = NONE
+    private var outHeldUs = 0L
+    private var outHeldUntilUs = NONE
     /** Ab diesem lässt sich messen, wie lange seine Arbeit dauerte. */
     private var countFrom = 0L
 
@@ -482,6 +491,19 @@ internal class LeadKeeper(
      */
     private fun costOf(needed: Boolean, cost: Long): Long = if (needed && neededCount >= MEASURE) maxOf(cost, neededUs.toLong()) else cost
 
+    /**
+     * So lange stand er, weil für das nächste fertige Bild kein Platz war. Das ist keine Arbeit: Bis der Ton beim ersten Bild losläuft, vergeht leicht eine
+     * halbe Sekunde, und damit sah ein schneller Decoder beim Öffnen zu langsam aus. Am Vorrat allein ist es nicht zu sehen, bis zum nächsten fertigen
+     * kann er schon wieder kleiner sein.
+     */
+    fun held(us: Long, nowUs: Long) {
+        if (us <= 0) return
+        heldUs += us
+        heldUntilUs = nowUs
+        // Ein einzelner Thread stand solange. Mehrere rechneten weiter, nur nahm ihnen niemand etwas ab.
+        for (fed in inside) if (fed.dueUs != NONE) fed.dueUs = if (parallel == 1) fed.dueUs + us else maxOf(fed.dueUs, nowUs)
+    }
+
     /** Dieses Bild ging in den Decoder. [needed] = ein anderes bezieht sich darauf. */
     fun fed(ptsUs: Long, nowUs: Long, needed: Boolean = true) {
         droppedLast = false
@@ -492,6 +514,9 @@ internal class LeadKeeper(
         // Bilder, die hinter einem späteren in den Decoder gehen, kommen ohne Umwege heraus; an ihnen wird die Vorhersage gemessen.
         lastFedUs = nowUs
         fedAt[(feeds % FEEDS).toInt()] = nowUs
+        fedHeldUs[(feeds % FEEDS).toInt()] = heldUs
+        fedOutHeldUs[(feeds % FEEDS).toInt()] = outHeldUs
+        fedOutHeldUntilUs[(feeds % FEEDS).toInt()] = outHeldUntilUs
         fedNeeded[(feeds++ % FEEDS).toInt()] = needed
         inside.addLast(Fed(ptsUs, nowUs, if (cost > 0) dueUs(nowUs, cost, needed) - biasUs.toLong() else NONE, direct = reordered || !reorders, needed))
         if (inside.size > MAX_INSIDE) inside.removeFirst()
@@ -555,6 +580,9 @@ internal class LeadKeeper(
         if (done == 0) return
         val from = lastOutUs
         lastOutUs = nowUs
+        val held = heldUs - outHeldUs
+        outHeldUs = heldUs
+        outHeldUntilUs = heldUntilUs
         if (parallel > 1) {
             // Arbeitet er an mehreren zugleich, kommen die auch fast zugleich: Da sagt der Abstand nichts, aber wie lange jedes dauerte. Fertig ist immer
             // das älteste, das noch in Arbeit war, und dafür geht das nächste hinein.
@@ -563,9 +591,17 @@ internal class LeadKeeper(
             // und ein schneller Rechner sähe beim Öffnen zu langsam aus.
             countFrom = maxOf(countFrom, feeds - FEEDS, parallel.toLong())
             while (countFrom <= last) {
-                val end = if (countFrom == last) nowUs else fedAt[((countFrom + parallel) % FEEDS).toInt()]
+                val next = ((countFrom + parallel) % FEEDS).toInt()
+                val now = countFrom == last
                 val slot = (countFrom++ % FEEDS).toInt()
-                measured(((end - fedAt[slot]) / parallel).coerceIn(0, MAX_GAP_US), 1, if (fedNeeded[slot]) 1 else 0, waiting, full)
+                // Stand er erst, als es schon heraus war, zählt das nicht mit. Stand er vorher, rechneten die Threads weiter: Dann zählt es nur, wenn das
+                // Bild da schon fertig gewesen sein muss.
+                val end = if (now) nowUs else fedAt[next] - (fedHeldUs[next] - fedOutHeldUs[next])
+                val until = if (now) heldUntilUs else fedOutHeldUntilUs[next]
+                val held = (if (now) heldUs else fedOutHeldUs[next]) - fedHeldUs[slot]
+                val likely = if (costUs > 0) costUs else (intervalUs / pace).toLong()
+                val inside = held > 0 && fedAt[slot] + likely * parallel < until
+                measured((end - fedAt[slot]) / parallel, if (inside) held / parallel else 0, 1, if (fedNeeded[slot]) 1 else 0, waiting, full)
             }
             starved = false
             learnError(due, nowUs, waiting)
@@ -576,12 +612,22 @@ internal class LeadKeeper(
             return
         }
         // Kamen welche davor nie heraus (beschädigt, vor der Spulstelle), stecken sie in derselben Zeit.
-        val gap = ((nowUs - from) / done).coerceIn(0, MAX_GAP_US)
-        if (measured(gap, done, needed, waiting, full)) learnError(due, nowUs, waiting)
+        if (measured((nowUs - from) / done, held / done, done, needed, waiting, full)) learnError(due, nowUs, waiting)
     }
 
-    /** So lange brauchte er für jedes der [done] Bilder, auf [needed] davon bezieht sich ein anderes. false = das war keine Arbeit, sondern Warten. */
-    private fun measured(gap: Long, done: Int, needed: Int, waiting: Boolean, full: Boolean): Boolean {
+    /**
+     * So lange dauerte jedes der [done] Bilder, [held] davon stand er ([held]), auf [needed] davon bezieht sich ein anderes. false = das war keine Arbeit,
+     * sondern Warten.
+     */
+    private fun measured(took: Long, held: Long, done: Int, needed: Int, waiting: Boolean, full: Boolean): Boolean {
+        val frameUs = (intervalUs / pace).toLong()
+        val gap = if (held <= 0) took.coerceIn(0, MAX_GAP_US) else {
+            // Mehrere Threads rechneten solange weiter: Ihre Arbeit liegt dazwischen, am ehesten dort, wo sie sonst liegt. Ein einzelner stand, und wer
+            // wartet, ist mindestens so schnell wie der Film. Genau gerechnet wird nur, wenn er zu langsam aussieht: Sonst fiele es erst nach vielen
+            // Bildern auf, wenn er langsamer wird.
+            val likely = if (parallel > 1 && costUs > 0) costUs else if (costUs > frameUs) 0L else frameUs
+            likely.coerceIn((took - held).coerceAtLeast(0), took.coerceAtLeast(0)).coerceAtMost(MAX_GAP_US)
+        }
         if ((waiting || waited) && costUs > 0 && gap > costUs * 3) {
             // Er stand vor einem Schlüsselbild und wartete auf dessen Zeit. Das ist keine Arbeit: Er sähe sonst viel langsamer aus, als er ist,
             // und an dem, was so lange in ihm steckte, lässt sich die Vorhersage nicht messen.
@@ -617,7 +663,7 @@ internal class LeadKeeper(
         waited = waiting
         // Bremst ihn der Bildschirm, ist der Abstand zum vorigen Bild keine Arbeitszeit. Fielen Bilder weg, ist er doppelt so groß – der
         // Decoder sähe immer langsamer aus, und es fiele jedes zweite weg, ohne Not.
-        val spent = if (full && intervalUs > 0) minOf(gap, (intervalUs / pace).toLong()) else gap
+        val spent = if (full && intervalUs > 0) minOf(gap, frameUs) else gap
         repeat(done) {
             val slot = (gapCount % WINDOW).toInt()
             if (gapCount >= WINDOW) gapSumUs -= gaps[slot]

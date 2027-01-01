@@ -2028,10 +2028,12 @@ class DnaEngineCore(
                     readColors(sample)
                     adjustHurry()
                     decoder.hurry(if (sample.timeUs < seekTargetUs - 1_000) NativeVideo.HURRY_SEEK else hurry)
-                    when (decoder.send(sample.data, sample.timeUs)) {
+                    val data = if (splicing && sample.keyframe) Splice.start(config.mime, sample.data) ?: sample.data else sample.data
+                    when (decoder.send(data, sample.timeUs)) {
                         NativeVideo.SEND_FULL -> { // erst Bilder abholen, dann dieselbe Probe noch einmal
                             pending = sample
                             refused = sample
+                            continue
                         }
                         NativeVideo.SEND_ERROR -> {
                             DnaLog.w(TAG, "FFmpeg-Software: Probe nicht dekodierbar – weiter ab dem nächsten Schlüsselbild")
@@ -2039,6 +2041,7 @@ class DnaEngineCore(
                             needKey = true
                         }
                     }
+                    if (sample.keyframe) splicing = false
                 }
             } catch (e: InterruptedException) {
                 // beendet
@@ -2133,14 +2136,20 @@ class DnaEngineCore(
         private fun skipClockUs() = clock.nowUs() + avSyncUs + (aheadUs * playSpeed).toLong()
 
         /**
-         * Es geht erst beim nächsten Schlüsselbild weiter. Was noch im Decoder steckt, kommt gleich heraus, nicht erst dort: Bei Sendern ist das Schlüsselbild
-         * oft noch nicht da, und bis dahin wäre es zu spät. Danach beginnt er frisch.
+         * Es geht erst beim nächsten Schlüsselbild weiter. Liegt es schon bereit, arbeitet er nahtlos weiter ([Splice]). Sonst kommt gleich heraus, was noch im
+         * Decoder steckt, nicht erst dort: Bei Sendern ist das Schlüsselbild oft noch nicht da, und bis dahin wäre es zu spät. Danach beginnt er frisch.
          */
         private fun leave() {
             keyJumps++
             noteLate(1)
-            if (lateSkip.discards()) throwAway() else drain()
+            if (lateSkip.discards()) return throwAway()
+            val key = synchronized(lock) { videoQueue.firstOrNull { it.keyframe && it.timeUs >= lateSkip.resumeUs } }
+            splicing = key != null && Splice.start(config.mime, key.data) != null
+            if (!splicing) drain()
         }
+
+        /** Das nächste Schlüsselbild ist ein neuer Anfang ([Splice]). */
+        private var splicing = false
 
         /** Was noch im Decoder steckt, käme alles zu spät: weg damit, es hielte nur das Schlüsselbild auf. */
         private fun throwAway() {
@@ -2208,10 +2217,16 @@ class DnaEngineCore(
             // Vorrat voll: warten (der Decoder ist voraus – genau richtig).
             room = lateSkip.room(SOFT_QUEUE_FRAMES, SOFT_AHEAD_BYTES / frameBytes, playSpeed)
             if (room > SOFT_QUEUE_FRAMES && memoryHeadroom?.ok() == false) room = SOFT_QUEUE_FRAMES
+            val fullNs = System.nanoTime()
+            var full = false
             val target = synchronized(frameLock) {
-                while (alive() && ready.size >= room) frameLock.wait(20)
+                while (alive() && ready.size >= room) {
+                    full = true
+                    frameLock.wait(20)
+                }
                 spare.removeFirstOrNull()
             }
+            if (full) lateSkip.keeper.held((System.nanoTime() - fullNs) / 1000, System.nanoTime() / 1000)
             if (!alive()) {
                 decoder.drop()
                 return

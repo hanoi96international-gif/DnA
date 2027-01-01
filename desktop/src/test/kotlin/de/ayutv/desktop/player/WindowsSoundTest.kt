@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.graphics.Color
 import com.sun.jna.Library
+import com.sun.jna.Memory
 import com.sun.jna.Native
 import com.sun.jna.Pointer
 import com.sun.jna.WString
@@ -345,8 +346,8 @@ class WindowsSoundTest {
     fun theScreenChangesWhenTheSoundIsHeard() {
         val fixed = box("Fläche")
         // Der erste Film der App braucht am längsten bis zum ersten Bild, die folgenden zeigen, wie gleichmäßig es läuft.
-        val worst = (1..ROUNDS).map { screen("Bildschirm $it", fixed) }
-        assertTrue("Bildschirm $worst ms neben dem Ton", worst.all { abs(it) < 10 })
+        val bad = (1..ROUNDS).mapNotNull { screen("Bildschirm $it", fixed) }
+        assertTrue(bad.joinToString("\n"), bad.isEmpty())
     }
 
     /** Was den Rechner aufhielt: Pausen der Speicherbereinigung und Lücken, in denen selbst ein Thread mit höchstem Vorrang nicht drankam (ns). */
@@ -379,13 +380,41 @@ class WindowsSoundTest {
         }
     }
 
+    /** Zählt, wie lange gerechnet wurde (ns): dieser Thread, die ganze App, und wie lange Rechenkerne frei waren. */
+    private class Load {
+        private interface Cycles : Library {
+            fun QueryThreadCycleTime(thread: Pointer, cycles: LongByReference): Boolean
+            fun QueryProcessCycleTime(process: Pointer, cycles: LongByReference): Boolean
+            fun QueryIdleProcessorCycleTime(bytes: IntByReference, cycles: Pointer): Boolean
+            fun GetCurrentThread(): Pointer
+            fun GetCurrentProcess(): Pointer
+        }
+        private val native = Native.load("kernel32", Cycles::class.java)
+        private val cores = Runtime.getRuntime().availableProcessors()
+        /** Takte je ns: Ein Thread rechnet eine Weile ohne Pause. */
+        private val rate = (1..5).maxOf {
+            val from = System.nanoTime()
+            val before = thread()
+            while (System.nanoTime() - from < 10_000_000) Thread.onSpinWait()
+            (thread() - before).toDouble() / (System.nanoTime() - from)
+        }
+        private fun thread() = LongByReference().also { native.QueryThreadCycleTime(native.GetCurrentThread(), it) }.value
+        private fun app() = LongByReference().also { native.QueryProcessCycleTime(native.GetCurrentProcess(), it) }.value
+        private fun idle() = Memory(8L * cores).let { native.QueryIdleProcessorCycleTime(IntByReference(8 * cores), it); it.getLongArray(0, cores).sum() }
+        fun now() = longArrayOf(thread(), app(), idle())
+        fun between(from: LongArray, to: LongArray) = "selbst %.0f, App %.0f, frei %.0f ms".format(*Array(3) { (to[it] - from[it]) / rate / 1e6 })
+    }
+
     /** Wann die Oberfläche ein Bild zu zeichnen beginnt und wann es an Windows übergeben ist. */
     private class Drawing : SkiaLayerAnalytics {
         val begun = CopyOnWriteArrayList<Long>()
         val given = CopyOnWriteArrayList<Long>()
+        private val load = Load()
+        private val loads = java.util.concurrent.ConcurrentHashMap<Long, LongArray>()
+        fun load(from: Long, to: Long) = loads[from]?.let { a -> loads[to]?.let { load.between(a, it) } } ?: "?"
         override fun device(skikoVersion: String, os: OS, api: GraphicsApi, deviceName: String?) = object : SkiaLayerAnalytics.DeviceAnalytics {
-            override fun beforeFrameRender() { begun += System.nanoTime() }
-            override fun afterFrameRender() { given += System.nanoTime() }
+            override fun beforeFrameRender() { begun += System.nanoTime().also { loads[it] = load.now() } }
+            override fun afterFrameRender() { given += System.nanoTime().also { loads[it] = load.now() } }
         }
         /** Anfang und Ende jedes Zeichnens. Beim ersten fragt die Oberfläche zweimal an, bevor das erste fertig ist. */
         fun all(): List<Pair<Long, Long>> = begun.toList().let { from -> given.map { to -> from.last { it <= to } to to } }
@@ -443,7 +472,8 @@ class WindowsSoundTest {
         return toScreen[toScreen.size / 2]
     }
 
-    private fun screen(name: String, fixedScreenUs: Long): Double {
+    /** Liefert, was nicht stimmt: Die übrigen Runden zeigen, ob es immer so ist. */
+    private fun screen(name: String, fixedScreenUs: Long): String? {
         recorder; reference
         waitFor(10_000, "Vergleichston fehlt") { recorder.left.size > 2 }
         val before = recorder.right.size
@@ -479,20 +509,25 @@ class WindowsSoundTest {
                 "davon nicht gelesen ${screen.missed}, ${changes.size} Wechsel, ${player.pictureDelayUs / 1000.0} ms früher abgegeben, Rechenkerne ${Runtime.getRuntime().availableProcessors()}")
             val first = heard(recorder.right[before])
             println("$name: am längsten gezeichnet (ms nach dem ersten Klick): " + drawing.all().sortedByDescending { it.second - it.first }.take(8)
-                .joinToString("; ") { (from, to) -> "%.0f ms bei %.0f (%s)".format((to - from) / 1e6, (from - first) / 1e6, stalls.during(from, to)) })
+                .joinToString("; ") { (from, to) -> "%.0f ms bei %.0f (%s, %s)".format((to - from) / 1e6, (from - first) / 1e6, stalls.during(from, to), drawing.load(from, to)) })
+            println("$name: die ersten Zeichnungen (ms nach dem ersten Klick): " + drawing.all().dropWhile { it.second < drawn[0].first }.take(24)
+                .joinToString(" ") { (from, to) -> "%.0f:%.1f".format((from - first) / 1e6, (to - from) / 1e6) })
             // So lange steht das erste Bild, bis sein Ton kommt: Die Oberfläche meldet es, niemand wartet die Frist ab.
             val stood = (first - 240e6 - drawing.given.first { it >= drawn[0].second }) / 1e6
             println("$name: Ton ${"%.0f".format(stood)} ms nach dem ersten Bild")
-            assertTrue("$name: Ton erst $stood ms nach dem ersten Bild", stood < 400)
             // Das erste Bild steht schon, ab dem zweiten läuft der Ton. Hier wechselt noch nichts zu sehen, gerechnet ist es ab der Übergabe.
             val early = (1..12).map { n -> (drawing.given.first { it >= drawn[n].second } + fixedScreenUs * 1_000 - (first - 240e6 + n * 20e6)) / 1e6 }
             report("$name, zweites bis dreizehntes Bild", early)
-            assertTrue("$name: Anfang $early", early.all { abs(it) < 10 })
-            assertTrue("$name: ${changes.size} von 24 Wechseln", changes.size == 24)
-            return report(name, recorder.right.drop(before).subList(0, 23).map { click ->
+            val (_, worst) = report(name, recorder.right.drop(before).subList(0, 23).map { click ->
                 val heard = heard(click)
                 (changes.minBy { abs(it - heard) } - heard) / 1e6
-            }).second
+            })
+            return listOfNotNull(
+                "$name: Ton erst $stood ms nach dem ersten Bild".takeIf { stood >= 400 },
+                "$name: Anfang ${early.joinToString(" ") { "%.1f".format(it) }}".takeIf { early.any { abs(it) >= 10 } },
+                "$name: ${changes.size} von 24 Wechseln".takeIf { changes.size != 24 },
+                "$name: $worst ms neben dem Ton".takeIf { abs(worst) >= 10 },
+            ).joinToString("\n").ifEmpty { null }
         } finally {
             stalls.close()
             screen.close()

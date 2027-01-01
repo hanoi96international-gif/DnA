@@ -434,6 +434,26 @@ class DesktopEngineTest {
     }
 
     /**
+     * Ein Film in HEVC, den der Rechner nur mit 40 % schafft: Er springt von Schlüsselbild zu Schlüsselbild, und die liegen alle schon bereit. Bis 0.80.5 lief der
+     * Decoder vor jedem erst leer und fing dann mit allen Threads neu an. Was die Bilder danach zeigen, prüft [SpliceTest].
+     */
+    @Test
+    fun afterAJumpTheDecoderGoesOn() {
+        val shown = CopyOnWriteArrayList<Pair<Long, Long>>()
+        withSound.beforeDecode = { Thread.sleep(50) }
+        out.onPicture = { shown += it to withSound.positionUs - it }
+        withSound.open(resource("/selftest/splice_cra.ts"), null, live = false, startUs = 0)
+        assertTrue("Ende fehlt, Stelle ${withSound.positionUs}", waitFor(20_000) { out.ended })
+        assertNull(out.error)
+        val settled = shown.filter { it.first - shown.first().first > 2_000_000 }
+        println("Decoder 40 %: ${shown.size} von 300 Bildern, davon ${settled.size} ab der dritten Sekunde, ${withSound.splices} nahtlose Sprünge, spät (ms): ${shown.map { it.second / 1000 }}")
+        assertTrue("kein nahtloser Sprung", withSound.splices.get() > 0)
+        assertEquals("Reihenfolge", shown.map { it.first }.sorted(), shown.map { it.first })
+        assertTrue("zu spät: ${settled.map { it.second / 1000 }}", settled.count { it.second > 10_000 } <= 2)
+        assertTrue("nur ${settled.size} von 200 Bildern", settled.size >= 35)
+    }
+
+    /**
      * 120 Bilder/s, und der Decoder kommt locker mit (fünf von acht Millisekunden je Bild). Seine sechs fertigen Bilder reichen aber nur 50 ms
      * weit, so viel wie drei bei 60 Bildern/s. Hielt man das Warten auf den Bildschirm für Arbeit, sah er langsam aus, und jedes weggelassene Bild
      * verstärkte den Eindruck: Hier fehlte dauerhaft jedes vierte.

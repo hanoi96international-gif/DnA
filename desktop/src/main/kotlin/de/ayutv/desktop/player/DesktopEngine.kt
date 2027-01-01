@@ -12,6 +12,7 @@ import de.ayutv.player.dna.engine.H264Sps
 import de.ayutv.player.dna.engine.LateSkip
 import de.ayutv.player.dna.engine.PcmStretch
 import de.ayutv.player.dna.engine.SoundAhead
+import de.ayutv.player.dna.engine.Splice
 import de.ayutv.player.dna.engine.SteadyClock
 import de.ayutv.player.dna.engine.StreamEvent
 import de.ayutv.player.dna.engine.StreamService
@@ -105,6 +106,8 @@ class DesktopEngine(
     @Volatile var muted = false
     /** Läuft vor jedem Bild auf dem Thread des Bild-Decoders: So lässt sich im Test ein zu langsamer nachstellen. */
     @Volatile internal var beforeDecode: () -> Unit = {}
+    /** So oft ging es nach einem Sprung nahtlos weiter ([Splice]). */
+    internal val splices = java.util.concurrent.atomic.AtomicInteger()
     /** Ton später (positiv) bzw. früher, ms. */
     @Volatile var audioDelayMs = 0L
     /** So lange (µs) braucht ein Bild nach [Output.onFrame] noch bis auf den Bildschirm, siehe [PictureDelay]. */
@@ -612,6 +615,12 @@ class DesktopEngine(
         /** Nach einem Sprung: Was noch im Decoder steckt, käme alles zu spät und hielte nur das Schlüsselbild auf. Dann ist er zu leeren ([emptied]). */
         fun discards(): Boolean = skip.discards()
 
+        /** Nach einem Sprung: Liegt das Schlüsselbild schon bereit, und nimmt der Decoder es als neuen Anfang, ohne vorher leerzulaufen? */
+        fun goesOn(mime: String): Boolean {
+            val key = synchronized(lock) { videoQueue.firstOrNull { it.keyframe && it.timeUs >= skip.resumeUs } } ?: return false
+            return Splice.start(mime, key.data) != null
+        }
+
         fun emptied(tookUs: Long) {
             dropped.addAndGet(skip.emptied(tookUs).toLong())
         }
@@ -661,11 +670,16 @@ class DesktopEngine(
             synchronized(monitor) {
                 val pixels = frame.yuv.width.toLong() * frame.yuv.height
                 most = skip.room(if (pixels > 1920L * 1088) READY_4K else READY, (AHEAD_BYTES / (pixels * (if (frame.yuv.layout == YuvVideo.Layout.P010) 3 else 2))).toInt(), 1f)
-                try {
-                    while (alive(gen) && !closed && ready.size >= most) monitor.wait(20)
-                } catch (e: InterruptedException) {
-                    frame.yuv.close()
-                    throw e
+                if (ready.size >= most) {
+                    val from = System.nanoTime()
+                    try {
+                        while (alive(gen) && !closed && ready.size >= most) monitor.wait(20)
+                    } catch (e: InterruptedException) {
+                        frame.yuv.close()
+                        throw e
+                    }
+                    val now = System.nanoTime()
+                    skip.keeper.held((now - from) / 1000, now / 1000)
                 }
                 if (alive(gen) && !closed) {
                     ready.addLast(frame)
@@ -887,6 +901,9 @@ class DesktopEngine(
             name = "FFmpeg ${codec.name().string}" + if (hwDevice != null) " (D3D11VA)" else ""
         }
 
+        /** Das nächste Schlüsselbild ist ein neuer Anfang ([Splice]). */
+        private var splicing = false
+
         fun flush() {
             avcodec_flush_buffers(ctx)
             // Der Entflechter hält noch das Bild davor und mischte es in das nächste.
@@ -904,8 +921,10 @@ class DesktopEngine(
                 if (dvColors.size > 256) dvColors.clear() // Bilder, die nie herauskamen (gespult)
                 dvColors[sample.timeUs] = it
             }
-            if (av_new_packet(packet, sample.data.size) < 0) return
-            packet.data().put(*sample.data)
+            val data = if (splicing && sample.keyframe) Splice.start(track.codec.mime, sample.data) ?: sample.data else sample.data
+            if (sample.keyframe) splicing = false
+            if (av_new_packet(packet, data.size) < 0) return
+            packet.data().put(*data)
             packet.pts(sample.timeUs)
             packet.dts(AV_NOPTS_VALUE)
             if (sample.keyframe) packet.flags(packet.flags() or AV_PKT_FLAG_KEY)
@@ -923,11 +942,18 @@ class DesktopEngine(
         }
 
         /**
-         * Es geht erst beim nächsten Schlüsselbild weiter. Was noch in ihm steckt, kommt gleich heraus, nicht erst dort: Bei Sendern ist das Schlüsselbild
-         * oft noch nicht da, und bis dahin wäre es zu spät. Kommt es ohnehin zu spät, hält es nur auf und wird weggeworfen. Danach beginnt er frisch.
+         * Es geht erst beim nächsten Schlüsselbild weiter. Liegt es schon bereit, arbeitet er nahtlos weiter ([Splice]). Sonst kommt gleich heraus, was noch in
+         * ihm steckt, nicht erst dort: Bei Sendern ist das Schlüsselbild oft noch nicht da, und bis dahin wäre es zu spät. Kommt es ohnehin zu spät, hält es
+         * nur auf und wird weggeworfen. Danach beginnt er frisch.
          */
         fun leave(out: Pictures) {
             if (!out.discards()) {
+                // Der Entflechter mischte über die Lücke hinweg.
+                splicing = graph == null && out.goesOn(track.codec.mime)
+                if (splicing) {
+                    splices.incrementAndGet()
+                    return
+                }
                 avcodec_send_packet(ctx, null)
                 receive(out) { out.restLate() }
                 finish(out)

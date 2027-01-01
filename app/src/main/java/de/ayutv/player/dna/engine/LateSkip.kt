@@ -45,6 +45,9 @@ internal class LateSkip(mime: String) {
     @Volatile var jumping = false
         private set
 
+    /** Nach einem Sprung geht es beim ersten Schlüsselbild ab hier weiter. Liegt es schon im Vorrat, muss der Decoder nicht erst leerlaufen ([Splice]). */
+    val resumeUs: Long get() = targetUs
+
     /** Der Strom hat nichts zum Auslassen (etwa nur I- und P-Bilder): Hier hilft nur, den Ton kurz anzuhalten. */
     var useless = !SparePictures.knows(mime)
         private set
