@@ -31,7 +31,8 @@ internal class EarlyHandover {
     private var sinceWaiting = 0
     private var freeUs = NONE
     /** Auch ohne freien Platz macht er das nächste Bild noch fertig: Es kam, sobald einer frei war. */
-    private var worksOn = false
+    var worksOn = false
+        private set
     /** So viele fielen weg, seit das letzte weitergegeben wurde ([passes]). */
     private var passed = 0
 

@@ -66,6 +66,7 @@ Höchstwert, nicht im Mittel.**
 | 50 | Langsames Gerät: Der Ton lief los, ehe die Seite mit dem Bild da war. Das erste Bild kam dann bis 1,1 s zu spät | behoben (`surfaceDue`), Gerätetest `LateSurfaceTest` |
 | 51 | Stockte ein langsamer Decoder, bekam er für immer ein Bild mehr auf Vorrat, von fünf bis neun. Bei jedem Sprung kamen die alle zu spät | behoben (`LeadKeeper.enough`), Test `stumblingIsNoReasonForMorePicturesInside` |
 | 52 | Prüfaufbau: Was der Decoder schafft, galt nach dem letzten von zwanzig Werten, und das Tempo schwankt in fünf Sekunden zwischen 40 und 70 % | behoben: Mittel über die Messung, in beide Richtungen; die Grenze von 60 % bleibt |
+| 53 | Zu langsamer Decoder: Für die nächste Bildgruppe wurde zu wenig Vorlauf geholt, weil das Bild nicht mitzählte, an dem er auch ohne freien Platz arbeitet | behoben (`LateSkip.worksOn`): im Nachbau bis 4 % mehr Bilder, das Bild steht ein Fünftel kürzer |
 
 „Eingebaut“ heißt: verdrahtet, Unit-Tests grün. **Auf einem echten Fire TV ist von 0.81.0 noch nichts gelaufen.**
 

@@ -3276,6 +3276,7 @@ class DnaEngineCore(
             if (first) {
                 handover.out(atUs, costUs)
                 lateSkip.places = if (handover.sure) handover.most else 0
+                lateSkip.worksOn = handover.sure && handover.worksOn
             }
             // Kommt er nicht nach, warten fertige Bilder auf der Bildfläche statt hier: Mancher arbeitet erst weiter, wenn sie weg sind. Nicht, solange die Uhr
             // ohne den Ton läuft: Stellt er sie neu, läge das Bild daneben.

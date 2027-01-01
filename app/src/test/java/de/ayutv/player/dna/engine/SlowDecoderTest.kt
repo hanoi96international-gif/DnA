@@ -226,6 +226,7 @@ class SlowDecoderTest {
                     handOver(now)
                     handover.out(now, skip.keeper.costUs)
                     skip.places = if (handover.sure) handover.most else 0
+                    skip.worksOn = handover.sure && handover.worksOn
                     pass = passing && early && kept.isEmpty() && skip.keeper.tooSlow(paceAt(now)) && !skip.farAhead(pts, due - now - handover.nextInUs(now), paceAt(now)) &&
                         handover.passes(now, due - now, skip.keeper.costUs, 80_000)
                     if (!pass) {
@@ -621,6 +622,17 @@ class SlowDecoderTest {
             if (shown < least) bad += "${if (stream === film) "Film" else "Gerätetest"} $speed: $shown von 1000 Bildern statt $least"
         }
         assertTrue(bad.joinToString("\n"), bad.isEmpty())
+    }
+
+    /** Ein Bild macht er auch ohne freien Platz noch fertig. Rechnet die App damit, holt sie sich an jedem Schlüsselbild genug Vorlauf: 300 statt 288 von 1000 Bildern. */
+    @Test
+    fun thePictureHeWorksOnCountsToo() {
+        val runs = (1L..40L).map {
+            play(0.6, gop = 50, from = 150, frames = 1_600, slots = 11, outputs = 1, seed = it, aheadUs = 3_000_000, screenUs = 24_000, stream = film, surface = 3, reorder = 2,
+                latchUs = 30_000, worksOn = true, showUs = 16_000, flushUs = 30_000, meanwhile = true)
+        }
+        val shown = runs.sumOf { it.shown } * 1_000 / runs.sumOf { it.of }
+        assertTrue("$shown von 1000 Bildern statt 295", shown >= 295)
     }
 
     /**

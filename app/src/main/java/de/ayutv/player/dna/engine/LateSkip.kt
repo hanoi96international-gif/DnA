@@ -286,8 +286,8 @@ internal class LateSkip(mime: String) {
             val losesUs = (keyEveryUs / playSpeed * (1 / best - 1)).toLong() + RESERVE_US
             // Der Vorlauf reicht auch für die nächste.
             if (lead > losesUs + JUMP_LEAD_US) return false
-            // Mehr, als auf seine Plätze passt, wäre umsonst geholt: Dann stünde er hinter dem Schlüsselbild, bis es zu sehen ist.
-            val fitsUs = if (places > 0 && keeper.neededCostUs > 0) places * keeper.neededCostUs else AHEAD_US
+            // Mehr, als auf seine Plätze passt, wäre umsonst geholt: Dann stünde er hinter dem Schlüsselbild, bis es zu sehen ist. An einem arbeitet mancher auch ohne Platz.
+            val fitsUs = if (places > 0 && keeper.neededCostUs > 0) (places + if (worksOn) 1 else 0) * keeper.neededCostUs else AHEAD_US
             if (lead + standUs > minOf(losesUs, AHEAD_US, fitsUs) + keyLeadUs) return false
         }
         keeper.jumped(late)
@@ -305,6 +305,8 @@ internal class LateSkip(mime: String) {
      * einem Sprung weiter, ohne zu stehen.
      */
     var places = 0
+    /** Und an einem weiteren arbeitet er auch ohne freien Platz ([EarlyHandover.worksOn]). */
+    var worksOn = false
 
     /**
      * Ein Sprung zum Schlüsselbild, das dann [earlyUs] vor seiner Zeit fertig wäre, drängt nicht: So viel Vorlauf nützt ihm nichts, wenn nur [places] Bilder warten
