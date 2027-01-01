@@ -397,6 +397,14 @@ class WindowsSoundTest {
         closing += { Precedence.off = false }
         println("Unter Last, ohne Vorrang: " + (runCatching { screen("Unter Last, ohne Vorrang", fixed) }.getOrElse { it.toString() } ?: "alles pünktlich"))
         Precedence.off = false
+        // Nimmt Windows den Vorrang an, und wer rechnet noch (Name, Grundvorrang, Rechenzeit)?
+        val before = Precedence.level()
+        Precedence.begin()
+        println("Unter Last: Vorrang vorher 0x%x, beim Abspielen 0x%x".format(before, Precedence.level()))
+        println(ProcessBuilder("powershell", "-NoProfile", "-Command", "Get-Process | Sort-Object CPU -Descending | Select-Object -First 12 Name,Id,BasePriority,PriorityClass,CPU | Format-Table -AutoSize | Out-String -Width 200")
+            .redirectErrorStream(true).start().inputStream.bufferedReader().readText())
+        println("Diese App: ${ProcessHandle.current().pid()}, das andere Programm: ${other.pid()}")
+        Precedence.end()
         assertNull(screen("Unter Last", fixed))
     }
 

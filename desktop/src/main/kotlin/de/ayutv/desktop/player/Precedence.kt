@@ -33,7 +33,10 @@ internal object Precedence {
 
     /** Wer im Task-Manager etwas anderes eingestellt hat, behält es. */
     private fun change(from: Int, to: Int) {
-        kernel32?.run { GetCurrentProcess().let { if (GetPriorityClass(it) == from) SetPriorityClass(it, to) } }
+        kernel32?.run {
+            val own = GetCurrentProcess()
+            if (GetPriorityClass(own) == from && !SetPriorityClass(own, to)) de.ayutv.desktop.Log.warn("Vorrang beim Abspielen: Windows lehnt ab (${Native.getLastError()})")
+        }
     }
 
     internal const val NORMAL = 0x20
