@@ -29,6 +29,9 @@ internal object ScreenClock {
     /** So viele Bilder setzte Windows bisher aus den Fenstern zusammen. Null = nicht zu sagen. */
     fun composed(): Long? = info()?.getLong(56)
 
+    /** Für Messungen: was Windows nennt, ohne Deutung (Wechsel gezählt, zusammengesetzt gezählt, beides am Schirm bestätigt). */
+    internal fun raw(): List<Long> = info()?.let { listOf(it.getLong(36), it.getLong(56), it.getLong(68), it.getLong(76), it.getLong(88)) }.orEmpty()
+
     /** Null = nicht zu sagen (kein Windows, kein Bildschirm). */
     fun beat(): Beat? {
         val info = info() ?: return null

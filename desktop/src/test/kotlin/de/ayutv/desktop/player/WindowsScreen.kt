@@ -25,6 +25,8 @@ internal class WindowsScreen(x: Int, y: Int, private val changed: (bright: Boole
     private val copy: Pointer
     private val duplication: Wasapi.Com
     private val box = Memory(24).apply { intArrayOf(x, y, 0, x + 1, y + 1, 1).forEachIndexed { i, v -> setInt(i * 4L, v) } }
+    /** Wann Windows jedes davon ausgab (System.nanoTime): Da hat es die Fenster zusammengesetzt. */
+    val shown = java.util.concurrent.CopyOnWriteArrayList<Long>()
     @Volatile private var on = true
     @Volatile var problem: Throwable? = null
         private set
@@ -84,6 +86,8 @@ internal class WindowsScreen(x: Int, y: Int, private val changed: (bright: Boole
                 val since = info.getInt(16)
                 pictures += since
                 missed += since - 1
+                val atNs = (at / seconds * 10_000_000 + at % seconds * 10_000_000 / seconds - ahead) * 100
+                shown += atNs
                 resource.must("Texture2D", 0, texture, out)
                 val picture = Wasapi.Com(out.value)
                 context.call(46, copy, 0, 0, 0, 0, out.value, 0, box)
@@ -91,7 +95,7 @@ internal class WindowsScreen(x: Int, y: Int, private val changed: (bright: Boole
                 context.must("Map", 14, copy, 0, 1, 0, mapped)
                 val bright = mapped.getPointer(0).getByte(1).toInt() and 0xFF > 128
                 context.call(15, copy, 0)
-                if (last != null && bright != last) changed(bright, (at / seconds * 10_000_000 + at % seconds * 10_000_000 / seconds - ahead) * 100)
+                if (last != null && bright != last) changed(bright, atNs)
                 last = bright
             }
             resource.release()
