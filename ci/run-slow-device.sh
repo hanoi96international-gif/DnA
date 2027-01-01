@@ -102,6 +102,9 @@ elif [[ "$part" = bild* ]]; then
   { set +x; } 2>/dev/null
   echo "-- Mitschrift (LateSkip.notes)"
   grep -E "AyuBildNotiz" /tmp/log_bild.txt | sed -E 's/^.*AyuBildNotiz[^:]*: //'
+  echo "-- Was Android zur Tonausgabe sagt"
+  grep -E "AudioFlinger|AudioTrack|AudioMixer|AudioStream|audio_hw|ranchu|pcm_|[Uu]nderrun" /tmp/log_bild.txt | grep -v AyuBildNotiz | cut -c1-260 | head -150
+  adb shell dumpsys media.audio_flinger | cut -c1-220 | head -160
   set -x
 elif [[ "$part" = filmton* ]]; then
   sound="AyuFilmton|Neuer Stream|Bild: im Mittel|Ton: |Ton-Uhr|hinter der Uhr"

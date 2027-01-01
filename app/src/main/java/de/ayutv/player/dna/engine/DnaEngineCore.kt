@@ -5081,6 +5081,7 @@ class DnaEngineCore(
                         pause.freshStamp()
                     }
                 }
+                note(now)
             }
             // Gerade weiter: noch kein frischer Zeitstempel – ab der Stelle beim Anhalten im Takt der Zeit.
             pause.bridgeUs(now, speed)?.let { return it }
@@ -5093,6 +5094,16 @@ class DnaEngineCore(
                     "Nachlauf jetzt ${pause.drainUs / 1000} ms")
             }
             return us
+        }
+
+        private var noted = 0
+
+        /** Was die Tonausgabe meldet, für die Gerätetests ([LateSkip.notes]). */
+        private fun note(now: Long) {
+            val log = LateSkip.notes ?: return
+            if (noted++ >= NOTED_READS) return
+            val head = runCatching { track.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(-1)
+            log("T t${now / 1_000_000} s${if (hadStamp) stampFrames * 1_000 / rate else -1} a${(now - stampNanos) / 1_000_000} h${head * 1_000 / rate} w${written() * 1_000 / rate} r${underruns()}")
         }
 
         private fun current(now: Long, playing: Boolean): Long? {
@@ -5653,6 +5664,8 @@ class DnaEngineCore(
         private const val UNDERRUN_GRACE_MS = OutputReserve.GRACE_MS
         /** So viele Stücke Ton kommen je Strom in die Mitschrift der Gerätetests ([LateSkip.notes]). */
         private const val NOTED = 60
+        /** Und so viele Meldungen der Tonausgabe: Sie kommen alle 10 ms. */
+        private const val NOTED_READS = 400
         /** Ausgeglichene Lücken beim Durchreichen: höchstens so oft ins Protokoll. */
         private const val TIMES_LOG_MS = 10_000L
         /** So lange muss das Durchreichen laufen, damit frühere Hänger vergessen sind. */
