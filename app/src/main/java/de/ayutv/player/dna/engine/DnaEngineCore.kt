@@ -2706,6 +2706,7 @@ class DnaEngineCore(
                 return
             }
             guarded { render(index, ptsUs) }
+            if (braked && !syncMode && !released) guarded { pump() }
         }
 
         private fun formatChanged(format: MediaFormat) {
@@ -2796,10 +2797,24 @@ class DnaEngineCore(
             fedBeforeFirstFrame.clear()
         }
 
+        /** Der Decoder bekommt gerade nichts, obwohl er annähme (siehe [LeadKeeper.enough]). */
+        private var braked = false
+        private var brakeWatched = false
+
         /** Proben an freie Eingabepuffer geben. */
         fun pump() {
             // Schon gespult oder umgeschaltet: Der Vorrat gehört dem nächsten Decoder.
             while (!released && gen == generation && freeInputs.isNotEmpty()) {
+                // Er kommt nicht nach und hat genug vor sich: weiter mit dem nächsten fertigen Bild (oder wenn keins kommt).
+                if (firstFrameShown && !tunneled && clock.started && !paused && !buffering && !catchUpHold && lateSkip.keeper.enough(System.nanoTime() / 1000, playSpeed)) {
+                    braked = true
+                    if (!syncMode && !brakeWatched) {
+                        brakeWatched = true
+                        videoHandler?.postDelayed({ brakeWatched = false; if (!released) guarded { pump() } }, lateSkip.keeper.stallUs / 1000 + 5)
+                    }
+                    return
+                }
+                braked = false
                 val sample = synchronized(lock) { videoQueue.takeIf { gen == generation }?.removeFirstOrNull()?.also { queuedBytes -= it.data.size; lock.notifyAll() } }
                 if (sample == null) {
                     if (inputEnded && !endOfStreamQueued) {

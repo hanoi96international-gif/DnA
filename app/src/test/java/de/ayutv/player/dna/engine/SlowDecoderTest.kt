@@ -14,7 +14,7 @@ class SlowDecoderTest {
     private val needed = byteArrayOf(0, 0, 1, 0x41, 0x55, 0x55)
     private val free = byteArrayOf(0, 0, 1, 0x01, 0x55, 0x55)
 
-    private class Result(val worstUs: Long, val worstAt: Int, val shown: Int, val of: Int, val standUs: Long, val jumps: Int, val lateOnes: Int) {
+    private class Result(val worstUs: Long, val worstAt: Int, val shown: Int, val of: Int, val standUs: Long, val jumps: Int, val lateOnes: Int, val elevenUs: Long = 0) {
         val share get() = shown.toDouble() / of
         override fun toString() = "größter Rückstand ${worstUs / 1000} ms (Bild $worstAt), gezeigt $shown von $of, längstens ${standUs / 1000} ms ohne neues Bild, $jumps Sprünge, $lateOnes Bilder über 10 ms zu spät"
     }
@@ -22,15 +22,17 @@ class SlowDecoderTest {
     /**
      * [speed] = Tempo (1.0 = Echtzeit) bei allen Bildern, jedes [refs]-te ist ein Bezugsbild (1 = alle), alle [gop] Bilder ein Schlüsselbild,
      * vor dem noch Bilder der Gruppe davor liegen (offen, wie bei Sendern üblich). Gewertet wird ab Bild [from]. [pace] = Abspieltempo ab Bild [paceFrom];
-     * bei den Bildern [oddAt] geht die Uhr eine halbe Sekunde nach (der Ton stellt sie nach dem Start neu).
+     * bei den Bildern [oddAt] geht die Uhr eine halbe Sekunde nach (der Ton stellt sie nach dem Start neu). [brake] = wie beim Decoder des Geräts
+     * ([LeadKeeper.enough]). Er gibt erst etwas heraus, wenn [depth] Bilder in ihm stecken, und arbeitet an [parallel] zugleich.
      */
     private fun play(
         speed: Double, intervalUs: Long = 20_000, refs: Int = 2, gop: Int = 100, slots: Int = 8, outputs: Int = 5, frames: Int = 3_000,
         from: Int = 150, stallAt: Int = -1, stallUs: Long = 0, roomy: Boolean = false, screenUs: Long = 0, freeUs: Long = 80_000,
-        pace: Float = 1f, paceFrom: Int = 0, oddAt: IntRange = IntRange.EMPTY,
+        pace: Float = 1f, paceFrom: Int = 0, oddAt: IntRange = IntRange.EMPTY, seed: Long = 11,
+        brake: Boolean = !roomy, depth: Int = 1, parallel: Int = 1,
     ): Result {
         val skip = LateSkip(Codec.H264.mime)
-        val random = java.util.Random(11)
+        val random = java.util.Random(seed)
         val order = ArrayList<Int>()
         for (group in 0 until frames / refs) {
             order += group * refs + refs - 1
@@ -56,7 +58,7 @@ class SlowDecoderTest {
         val dear = if (refs == 1) 1.0 else 1.25
         val cheap = if (refs == 1) 1.0 else (refs - 1.25) / (refs - 1)
         while (true) {
-            while (inside.size < slots && next < order.size) {
+            while (inside.size < slots && next < order.size && !(brake && now > 0 && skip.keeper.enough(now, paceAt(now)))) {
                 val at = next++
                 val n = order[at]
                 val gone = skip.skip(n * intervalUs, if (isKey(n)) key else if (isRef(n)) needed else free, isKey(n), FieldPairs.Part.WHOLE,
@@ -75,8 +77,13 @@ class SlowDecoderTest {
                 decoded += n
                 inside += n
             }
+            if (inside.size < depth && next < order.size) {
+                now += 5_000
+                continue
+            }
+            val together = maxOf(1.0, parallel.toDouble() / maxOf(1, inside.size))
             val n = inside.removeFirstOrNull() ?: break
-            now += (meanCost * (if (isRef(n)) dear else cheap) * (0.75 + random.nextDouble() * 0.5)).toLong()
+            now += (meanCost * together * (if (isRef(n)) dear else cheap) * (0.75 + random.nextDouble() * 0.5)).toLong()
             if (n == stallAt) now += stallUs
             waiting += n
             while (waiting.isNotEmpty() && (inside.isEmpty() || waiting.peek()!! < inside.min())) {
@@ -106,7 +113,8 @@ class SlowDecoderTest {
             stand = maxOf(stand, at - last)
             last = at
         }
-        return Result(counted.values.max(), counted.maxBy { it.value }.key, counted.size, frames - gop - from, stand, jumps, counted.values.count { it > 10_000 })
+        return Result(counted.values.max(), counted.maxBy { it.value }.key, counted.size, frames - gop - from, stand, jumps, counted.values.count { it > 10_000 },
+            late.entries.drop(10).firstOrNull()?.let { dueAt(it.key) + maxOf(0L, it.value) } ?: Long.MAX_VALUE)
     }
 
     /** Alles ausgeben, dann erst prüfen: Eine Änderung an der Vorhersage wirkt meist auf mehrere Fälle. */
@@ -257,6 +265,37 @@ class SlowDecoderTest {
             assertFalse("$backUs", skip.skip(key, ByteArray(8), true, FieldPairs.Part.WHOLE, false, 0, now, 1f))
             assertFalse(skip.jumping)
             assertFalse("altes Ziel gilt noch", skip.replaced(key + 40_000))
+        }
+    }
+
+    /**
+     * Ein Sender geht auf, und der Decoder schafft ihn nur halb: Das Bild steht höchstens bis zum nächsten Schlüsselbild, nicht bis zum übernächsten.
+     * Gerätetest 31.12., Decoder 47 %, elf Bilder auf Vorrat in ihm: 2,8 s statt 1,2 s bis zum elften Bild.
+     */
+    @Test
+    fun openingAChannelReachesTheNextKeyframe() {
+        for (speed in listOf(0.42, 0.45, 0.47)) {
+            fun eleventh(brake: Boolean) = (1L..30L).map { play(speed, gop = 50, from = 0, slots = 11, outputs = 4, frames = 400, seed = it, brake = brake).elevenUs / 1000 }.sorted()
+            val before = eleventh(false)
+            val now = eleventh(true)
+            println("Decoder $speed, elftes Bild: ohne Bremse nach ${before[15]} bis ${before.last()} ms, mit nach ${now[15]} bis ${now.last()} ms")
+            assertTrue("ohne Bremse geht es auch: Der Test prüft nichts", before.last() > 1_900)
+            assertTrue("Decoder $speed: $now", now.last() < 1_400)
+        }
+    }
+
+    /** Die Bremse trifft nur, wer nicht nachkommt – auch nicht die, die erst mit neun Bildern etwas herausgeben oder an neun zugleich arbeiten. */
+    @Test
+    fun theBrakeHarmsNobody() {
+        for (depth in listOf(1, 5, 9)) for (parallel in listOf(1, 9)) for (speed in listOf(0.5, 0.7, 0.8, 0.95, 1.1, 1.5, 3.0)) {
+            fun all(brake: Boolean) = (1L..10L).map { play(speed, gop = 50, from = 0, slots = 11, outputs = 4, frames = 1_200, seed = it, brake = brake, depth = depth, parallel = parallel) }
+            fun share(results: List<Result>) = results.sumOf { it.shown }.toDouble() / results.sumOf { it.of }
+            val before = all(false)
+            val now = all(true)
+            val name = "Decoder $speed, gibt ab $depth heraus, arbeitet an $parallel zugleich: ${"%.3f".format(share(now))} statt ${"%.3f".format(share(before))} der Bilder"
+            println(name)
+            assertTrue(name, share(now) > share(before) - if (speed < 0.9) 0.05 else 0.005)
+            if (speed > 0.9) assertTrue("$name, Halt ${now.maxOf { it.standUs }}", now.maxOf { it.standUs } <= before.maxOf { it.standUs } + 20_000)
         }
     }
 }
