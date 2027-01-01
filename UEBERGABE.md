@@ -1,6 +1,6 @@
-# Übergabe und To-do (Stand 01.01.2027, 20:00 Uhr MEZ)
+# Übergabe und To-do (Stand 01.01.2027, 21:30 Uhr MEZ)
 
-Veröffentlicht ist **0.80.5**. In Arbeit ist **0.81.0** (versionCode 220) auf dem Zweig **`claude/exciting-hamilton-sk4mye`**, alles eingecheckt und
+Veröffentlicht ist **0.80.5**. In Arbeit ist **0.81.0** (versionCode 220) auf dem Zweig **`claude/relaxed-euler-cudwqt`** (führt `claude/exciting-hamilton-sk4mye` fort), alles eingecheckt und
 hochgeladen. **0.81.0 ist nicht veröffentlicht.** Der Nutzer dazu: „Vor 0.81.0 muss wirklich alles endgültig behoben sein“, und als goldene
 Regel: keine halbfertigen Fixes, immer an der Wurzel. Zusammenführen und veröffentlichen nur, wenn der Nutzer es für diese Version ausdrücklich sagt.
 CI starten und die Umgebung ändern darf ohne Nachfrage geschehen. Es gelten die Regeln in `CLAUDE.md`.
@@ -72,6 +72,12 @@ Höchstwert, nicht im Mittel.**
 | 56 | **Übernimmt der eigene Ton-Decoder mitten im Film (MKV), sprang der Ton an der Nahtstelle um bis zu ⅓ ms, hörbar als Knacken**: MKV nennt nur ganze Millisekunden (`keys` rot) | behoben (`SoundSeam`): Die Nahtstelle wird am Ton selbst gefunden, auf den Abtastwert genau. Tests `SoundSeamTest`, `theOwnDecoderTakesOverWithoutAGap` nach 0, 700, 1510 und 3000 ms |
 | 57 | **Windows ohne Grafikkarte** (Fernzugriff, virtueller Rechner, fehlender Treiber): einzelne Bilder bis 15 ms zu spät, weil Windows die nachgebildete Grafik manchmal nur einen Kern nutzen lässt (4 von 42 Filmen; der Verdacht „schlafende Kerne“ ist widerlegt, 53176545650) | behoben (`ReadyPicture`, `ScreenColours`): Die App rechnet das Bild vorher fertig, gezeichnet wird nur noch eine Kopie (37 → 0,3 ms). Auch HDR und Dolby Vision, auf eine halbe Farbstufe genau. Tests `ReadyPictureTest`, `withoutAGraphicsCardPicturesComeReady`, `dolbyVisionComesReadyInTheSameColours`. Messung mit 20 Filmen zu wiederholen |
 | 58 | Prüfaufbau: Die Bild-Entscheidungen eines roten Rundgangs standen abgeschnitten im Protokoll | behoben (`ci/run-slow-device.sh`) |
+| 59 | Nr. 54 reichte nicht (`3fbcb90`: `bild1` bis `bild3` rot, erste Sekunde): Mit kaltem Decoder sind 150 ms Stille zu kurz | behoben (`6ed8a1f`): Die Stille dauert, bis er wirklich 80 ms vorausliegt (`PictureLead.moreUs`, `leads`), auch bei Filmen ohne Ton und nach einem Zeitsprung. Auf dem Testgerät noch zu bestätigen. Beim Durchreichen (Dolby, DTS) lässt sich keine Stille schreiben, dort gibt es keinen Anlauf |
+| 60 | **Ton über 13 s lang mit einem Drittel der echten Zeit, das Bild lief mit** (`bild3`): Der Ton-Decoder des Geräts wurde nicht abgelöst, weil nur das vergebliche Warten auf einen freien Eingang zählte | behoben (`b96e183`, `DeviceSoundDecoder`, `TimeSpent`): Jeder Aufruf zählt. Test `TimeSpentTest`; `SlowPictureTest` verlangt jetzt auch, dass die Uhr mit 95 % läuft. Auf dem Testgerät noch zu bestätigen |
+| 61 | Die Ton-Schleife war 9860 Befehlseinheiten lang, ab 10.000 übersetzt Android eine Methode nie | behoben (`SoundThread`, mehrere Methoden), `ci/check-apk.py` prüft alle eigenen Methoden. Die längste ist jetzt `PlayerActivity$startAhead$3` mit 9384 |
+| 62 | Windows: Java lässt Methoden über 8000 Byte für immer unübersetzt, `PlayerScreen` hat 13.575 und läuft auf dem Faden, der die Bilder zeichnet | behoben (`-XX:-DontCompileHugeMethods`), Test `LongMethodsTest`. Im Versuch 17-mal schneller, in der App nicht einzeln gemessen |
+| 63 | Prüfaufbau: **Das langsame Testgerät maß eine App ohne vorübersetzten Code.** Android lässt ihn bei `debuggable` liegen, trotz „cmd package compile“ | behoben (`ci/like-installed.py`): Derselbe Code ohne diese Angabe. `TvRunner` meldet, ob er gilt, sonst ist der Lauf rot. Mit den Werten davor nur vorsichtig vergleichen |
+| 64 | Windows-Ton: einzelne Bilder bis 15 ms zu spät (Film 22 in `3fbcb90`), obwohl pünktlich übergeben: Windows selbst gab sie erst einen Takt später aus | Versuch: Vorrang fürs Zusammensetzen der Fenster (`DwmEnableMMCSS`, `44b122b`). Vergleich mit und ohne in 53191502871 (`runden=30`, `vergleich=true`). Hilft es nicht, wieder ausbauen |
 
 „Eingebaut“ heißt: verdrahtet, Unit-Tests grün. **Auf einem echten Fire TV ist von 0.81.0 noch nichts gelaufen.**
 
@@ -120,6 +126,8 @@ Höchstwert, nicht im Mittel.**
 
 ### To-do, in dieser Reihenfolge
 
+0. **Laufend auf `be638c0`:** Build 53192892454 (`alle`), 53192894539 (`bild`), Windows 53192887504, Windows-Ton 53192887448; auf `44b122b` der Vergleich 53191502871.
+   Zu beantworten: Nr. 59, 60, 63 und 64; danach `bild3` bei 27 bis 42 % Tempo (37/40, 43/61, 40/46, 54/63 Bilder, noch mit dem alten Messaufbau).
 1. **CI auf dem neuesten Stand auswerten:** Build gewöhnlich, dazu `langsam=true` mit `alle`, `vorrat` und `filmton`; Windows und Windows-Ton laufen beim
    Hochladen von selbst. Was rot ist, sofort an der Ursache beheben (Regel des Nutzers in `CLAUDE.md`).
 2. **Darin nachsehen:** `dna_engine` zeigt mindestens 60 % des Decoder-Tempos; `HalfPicturesTest` und „Avitest Halbbilder in 4:2:2“ grün; keine Fehler
