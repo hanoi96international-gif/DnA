@@ -268,6 +268,15 @@ class SlowDecoderTest {
         }
     }
 
+    /** Nicht nur in einem Lauf: Kein einziges Bild ist mehr als 10 ms hinter dem Ton zu sehen, auch nicht kurz nach dem Start. */
+    @Test
+    fun noSinglePictureIsLate() {
+        check(listOf(0.97, 0.93, 0.9, 0.85, 0.7).flatMap { speed -> listOf(Triple(40_000L, 1, 50), Triple(20_000L, 1, 50), Triple(20_000L, 2, 100)).map { (interval, refs, gop) ->
+            "$speed, ${1_000_000 / interval} Bilder/s, jedes $refs. mit Bezug" to
+                (1L..30L).map { play(speed, intervalUs = interval, refs = refs, gop = gop, from = 100, frames = 1_500, seed = it) }.maxBy { it.worstUs }
+        } }) { _, now -> now.worstUs < 10_000 }
+    }
+
     /**
      * Ein Sender geht auf, und der Decoder schafft ihn nur halb: Das Bild steht höchstens bis zum nächsten Schlüsselbild, nicht bis zum übernächsten.
      * Gerätetest 31.12., Decoder 47 %, elf Bilder auf Vorrat in ihm: 2,8 s statt 1,2 s bis zum elften Bild.

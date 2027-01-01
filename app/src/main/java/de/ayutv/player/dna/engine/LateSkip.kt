@@ -128,6 +128,12 @@ internal class LateSkip(mime: String) {
         // Kommt er mit den Bezugsbildern allein nicht nach, geht es gleich beim nächsten Schlüsselbild weiter.
         val best = speed() / pace
         if (best < 1) return sinceShownUs > KeyTarget.MAX_WAIT_US
+        // Erst wenige Bilder gemessen: Das Tempo ist dann zugunsten des Decoders geschätzt (1,01 bei einem mit 90 %), und aufs Aufholen zu hoffen
+        // brachte kurz nach dem Start einzelne Bilder bis 32 ms hinter dem Ton. Kommt er nicht nach, steht der Sprung gleich fest.
+        if (inTime > 0 && keeper.likelySpeed == null && sinceShownUs <= HICCUP_US) {
+            inTime--
+            return false
+        }
         // Ein Hänger oder ein einzelnes, gleich aufgeholt. Hält es an oder kommen mehr zu spät als pünktlich, liegt es an etwas anderem: Dann
         // hilft Weglassen nicht.
         if (inTime <= 0 || lateUs / (best - 1) > HICCUP_US || sinceShownUs > STAND_US) return true
