@@ -22,6 +22,11 @@ internal class SteadyClock(private val snapUs: Long = SNAP_US, private val overU
         known = false
     }
 
+    /** Ab jetzt gelten alle Messwerte um [byUs] verschoben: gleichmäßig weiter, nur an der neuen Stelle. */
+    fun move(byUs: Long) {
+        us += byUs
+    }
+
     /** Die Tonausgabe meldet [rawUs] zur echten Zeit [nowUs]; [speed] = Tempo der Wiedergabe. */
     fun next(rawUs: Long, nowUs: Long, speed: Float = 1f): Long {
         val passedUs = (nowUs - realUs).coerceAtLeast(0)

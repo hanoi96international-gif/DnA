@@ -185,10 +185,25 @@ class DnaEngineCore(
     @Volatile private var seekTargetUs = 0L
     /** Zeit des ersten gezeigten Bildes: Der Ton beginnt genau dort (lippensynchron, keine Uhr, die zurückspringt). */
     @Volatile private var videoStartUs = Long.MIN_VALUE
+        set(value) {
+            videoStartMs = SystemClock.elapsedRealtime()
+            field = value
+        }
+    @Volatile private var videoStartMs = 0L
     /** Neuestes Bild, das fertig aus dem Decoder kam (auch wenn es noch auf seine Zeit wartet). */
     @Volatile private var newestOutUs = Long.MIN_VALUE
+        set(value) {
+            newestOutMs = SystemClock.elapsedRealtime()
+            field = value
+        }
+    @Volatile private var newestOutMs = 0L
     /** Der Ton dieses Stroms begann mit Stille, damit der Bild-Decoder vorarbeitet ([PictureLead]). */
     @Volatile private var runsUp = false
+    /** Und sie dauert noch an. */
+    @Volatile private var stillSilent = false
+    /** Ohne Ton wartet die Uhr selbst auf den Vorlauf ([startClock]), und so lange (µs) schon. */
+    @Volatile private var soundlessLead: PictureLead? = null
+    private var soundlessUs = 0L
     @Volatile var durationUs: Long = -1
         private set
     @Volatile var seekable = false
@@ -497,6 +512,8 @@ class DnaEngineCore(
         videoStartUs = Long.MIN_VALUE
         newestOutUs = Long.MIN_VALUE
         runsUp = false
+        stillSilent = false
+        soundlessLead = null
         shownUs = Long.MIN_VALUE
         audioStarted = false
         audioLate = false
@@ -2238,6 +2255,7 @@ class DnaEngineCore(
             decodedFrames++
             if (paused || buffering) lateSkip.keeper.interrupt()
             lateSkip.keeper.out(ptsUs, System.nanoTime() / 1000, waiting = synchronized(frameLock) { ready.size } >= room - 1, screenUs = aheadUs, room = room)
+            if (stillSilent) lateSkip.keeper.interrupt()
             // Im Bericht stand beim eigenen Decoder bis 0.80.5 immer „100 % Echtzeit“, auch wenn er weit weniger schaffte.
             lateSkip.keeper.speed?.let { decoderSpeedPercent = (it * 100).toInt().coerceAtMost(100) }
             pictureUs = lateSkip.keeper.intervalUs
@@ -2456,13 +2474,14 @@ class DnaEngineCore(
             if (!alive() || ptsUs < seekTargetUs - 1_000) return
             val audioPlayable = audioTrack?.let { canPlayAudio(it.codec) } == true
             val starts = !firstFrameShown && !clock.started
-            if (!starts && !clock.started && !owned(gen) { clock.startFromVideo(ptsUs, hasAudio = audioPlayable) }) return
+            if (!starts && !clock.started && !owned(gen) { startClock(ptsUs, audioPlayable) }) return
             while (alive() && firstFrameShown && (paused || buffering)) Thread.sleep(20)
             if (!alive()) return
+            awaitSoundlessLead(gen)
             var earlyUs = if (starts) 0L else ((ptsUs - clock.nowUs() - avSyncUs) / playSpeed).toLong()
             if (live && !starts && shownJump.check(ptsUs, earlyUs, newestVideoUs, clock.followsAudio)) {
                 DnaLog.i(TAG, "FFmpeg-Software: Zeitsprung im Strom (${earlyUs / 1000} ms neben der Uhr) – Uhr neu ab diesem Bild")
-                if (!owned(gen) { clock.reset(); clock.startFromVideo(ptsUs, hasAudio = audioPlayable) }) return
+                if (!owned(gen) { restartClock(ptsUs, audioPlayable) }) return
                 earlyUs = 0
             }
             val sinceShownMs = SystemClock.elapsedRealtime() - lastShownMs
@@ -2489,6 +2508,7 @@ class DnaEngineCore(
                 // Kein Schlafen: [release] weckt, denn beim Verlassen wartet der Hauptthread auf diesen hier.
                 synchronized(frameLock) { if (alive()) frameLock.wait(((earlyUs - drawAheadUs) / 1000).coerceIn(1, if (clock.guesses) GUESS_POLL_MS else 500)) }
                 if (paused || buffering) return show(renderer, frame)
+                awaitSoundlessLead(gen)
                 earlyUs = ((ptsUs - clock.nowUs() - avSyncUs) / playSpeed).toLong()
             }
             if (!alive()) return
@@ -2512,7 +2532,7 @@ class DnaEngineCore(
                 startMark("erstes Bild gezeigt")
                 if (starts) awaitReserve()
                 if (!owned(gen) {
-                        clock.startFromVideo(ptsUs, hasAudio = audioPlayable)
+                        startClock(ptsUs, audioPlayable)
                         if (videoStartUs == Long.MIN_VALUE) videoStartUs = ptsUs
                     }) return
                 if (!audioPlayable) owned(gen) { setBuffering(false) }
@@ -3256,7 +3276,7 @@ class DnaEngineCore(
                 leadingBeforeUs = Long.MIN_VALUE
             }
             val audioPlayable = audioTrack?.let { canPlayAudio(it.codec) } == true
-            if (!clock.started && !owned(gen) { clock.startFromVideo(ptsUs, hasAudio = audioPlayable) }) return
+            if (!clock.started && !owned(gen) { startClock(ptsUs, audioPlayable) }) return
             if ((paused || buffering) && firstFrameShown) {
                 // Angehalten: Bild bis zum Weiterspielen zurückhalten (das erste wird trotzdem gezeigt).
                 if (first) lateSkip.keeper.out(ptsUs, System.nanoTime() / 1000, waiting = true)
@@ -3264,12 +3284,13 @@ class DnaEngineCore(
                 later(index, ptsUs, 20)
                 return
             }
+            awaitSoundlessLead(gen)
             val clockUs = clock.nowUs()
             val earlyUs = ((ptsUs - clockUs - avSyncUs) / playSpeed).toLong()
             if (live && timelineJump.check(ptsUs, earlyUs, newestVideoUs, clock.followsAudio)) {
                 // Zeitsprung im Bild (Live): Uhr neu ab diesem Bild.
                 DnaLog.i(TAG, "Bild: Zeitsprung im Strom (${earlyUs / 1000} ms neben der Uhr) – Uhr neu ab diesem Bild")
-                if (!owned(gen) { clock.reset(); clock.startFromVideo(ptsUs, hasAudio = audioPlayable) }) return
+                if (!owned(gen) { restartClock(ptsUs, audioPlayable) }) return
                 skipLandedUs = Long.MIN_VALUE
                 lastOutNs = 0L
                 offsetBaseUs = Long.MIN_VALUE
@@ -3290,13 +3311,15 @@ class DnaEngineCore(
             // Kommt er nicht nach, warten fertige Bilder auf der Bildfläche statt hier: Mancher arbeitet erst weiter, wenn sie weg sind. Nicht, solange die Uhr
             // ohne den Ton läuft: Stellt er sie neu, läge das Bild daneben.
             // Ebenso im Anlauf, solange sein Tempo noch nicht gemessen ist: Mit dem Bild, das die App zurückhält, stünde er.
-            val runUp = runsUp && costUs <= 0 && !clock.guesses
+            val runUp = runsUp && (costUs <= 0 || stillSilent) && !clock.guesses
             val early = firstFrameShown && deinterlacer == null && !tunneled && !catchUpHold && (runUp || lateSkip.keeper.tooSlow(playSpeed)) && (clock.followsAudio || !audioPlayable)
             val passed = first && early && held.isEmpty() && !lateSkip.farAhead(ptsUs, earlyUs - handover.nextInUs(atUs), playSpeed) &&
                 handover.passes(atUs, earlyUs, costUs, holdUs)
             val backUs = if (passed) 0L else if (early) handover.holdUs(atUs, earlyUs, held.values.count { it < ptsUs }, holdUs) else earlyUs - holdUs
             if (first) {
                 lateSkip.keeper.out(ptsUs, atUs, waiting = backUs > 0, earlyUs, aheadUs, kept = held.size + if (backUs > 0) 1 else 0, passed = passed)
+                // Für die ersten Bilder bekommt er auf der Bildfläche neue Puffer: Das dauert ein Vielfaches und sagt nichts über sein Tempo ([PictureLead]).
+                if (stillSilent) lateSkip.keeper.interrupt()
                 lateSkip.out(ptsUs, lateUs)
             }
             if (first && firstFrameShown && !catchUpHold) noteLead(earlyUs)
@@ -3867,18 +3890,64 @@ class DnaEngineCore(
     /**
      * Auf dem Ton-Thread, bevor der erste Ton spielt: Der Bild-Decoder soll ein paar Bilder Vorlauf haben. Bis 0.80.5 lief der Ton mit dem
      * ersten Bild los, das zweite war dann oft noch in Arbeit – jeder Senderwechsel begann mit 30 bis 80 ms Rückstand (Rundgang 31.12.).
-     * Ergibt, mit wie viel Stille die Tonausgabe beginnen soll, damit der Decoder den Vorlauf doch noch bekommt ([PictureLead]).
+     * true = Die Tonausgabe soll mit Stille beginnen, damit der Decoder den Vorlauf doch noch bekommt ([PictureLead]).
      */
-    private fun awaitPictureLead(gen: Int, fromUs: Long): Long {
+    private fun awaitPictureLead(gen: Int, lead: PictureLead): Boolean {
         // Tunneling zeigt seine Bilder nicht an.
-        val newest = newestOutUs
-        if (newest == Long.MIN_VALUE) return 0
-        val lead = PictureLead(fromUs, newest, SystemClock.elapsedRealtime())
+        if (newestOutUs == Long.MIN_VALUE) return false
         while (alive(gen) && !paused) {
-            lead.runUpUs(newestOutUs, SystemClock.elapsedRealtime())?.let { return it }
-            Thread.sleep(5)
+            when (lead.start(newestOutUs, newestOutMs, SystemClock.elapsedRealtime(), newestVideoUs)) {
+                PictureLead.Start.SOUND -> return false
+                PictureLead.Start.SILENCE -> return true
+                PictureLead.Start.WAIT -> Thread.sleep(5)
+            }
         }
-        return 0
+        return false
+    }
+
+    /**
+     * Die Uhr beginnt mit diesem Bild. Ohne Ton gibt es keine Stille, in der der Bild-Decoder vorarbeitet: Dann beginnt sie etwas vorher und wartet selbst, bis er
+     * vorausliegt. Nur unter [lock].
+     */
+    private fun startClock(ptsUs: Long, sound: Boolean) {
+        if (clock.started) return
+        clock.startFromVideo(ptsUs, hasAudio = sound)
+        if (sound) return
+        soundlessLead = PictureLead(ptsUs, SystemClock.elapsedRealtime())
+        soundlessUs = PictureLead.KEEP_US
+        clock.runUp((soundlessUs * playSpeed).toLong())
+        runsUp = true
+        stillSilent = true
+    }
+
+    /** Zeitsprung im Strom: Die Uhr beginnt mit diesem Bild neu. Der Decoder ist längst in Gang, ein Anlauf ohne Ton ([startClock]) ist vorbei. Nur unter [lock]. */
+    private fun restartClock(ptsUs: Long, sound: Boolean) {
+        clock.reset()
+        clock.startFromVideo(ptsUs, hasAudio = sound)
+        if (soundlessLead == null) return
+        soundlessLead = null
+        stillSilent = false
+    }
+
+    /** Ohne Ton, auf dem Faden, der die Bilder zeigt: Liegt der Decoder noch nicht voraus, wartet die Uhr weiter ([startClock]). */
+    private fun awaitSoundlessLead(gen: Int) {
+        if (soundlessLead == null) return
+        owned(gen) {
+            while (true) {
+                val lead = soundlessLead ?: break
+                val moreUs = lead.moreUs(newestOutUs, ((lead.fromUs - clock.nowUs()) / playSpeed).toLong(), soundlessUs, newestVideoUs)
+                if (moreUs == 0L) break
+                if (moreUs != null) {
+                    soundlessUs += moreUs
+                    clock.runUp((moreUs * playSpeed).toLong())
+                    continue
+                }
+                soundlessLead = null
+                stillSilent = false
+                LateSkip.notes?.invoke("S t${System.nanoTime() / 1_000_000} u${clock.nowUs() / 1000} ohne Ton ${soundlessUs / 1000}")
+                DnaLog.i(TAG, "Bild: ohne Ton, nach ${soundlessUs / 1000} ms ${(newestOutUs - lead.fromUs) / 1000} ms Vorlauf – jetzt läuft es")
+            }
+        }
     }
 
     /**
@@ -3921,12 +3990,10 @@ class DnaEngineCore(
         var reusedTrack: AudioTrack? = null
         /** Durchreichen: welcher Ton zu welcher Zeit im Strom gehört (siehe [SoundTimes]); null = Rahmenlänge unbekannt. */
         var times: SoundTimes? = null
-        /** Vor dem ersten Ton schon auf den Vorlauf des Bildes gewartet ([awaitPictureLead]). */
-        var leadAwaited = false
+        /** Vor dem ersten Ton dieses Stroms soll das Bild Vorlauf haben ([awaitPictureLead]); null = noch kein Bild, oder es läuft schon. */
+        var pictureLead: PictureLead? = null
         /** Seit wann der Ton auf das erste Bild wartet (ms): einmal je Strom. */
         var awaitsPictureSinceMs = 0L
-        /** Mit so viel Stille (µs) soll der erste Ton dieses Stroms beginnen. */
-        var runUpUs = 0L
         var timesLoggedMs = 0L
         /** Schon einmal eine vom System geschlossene Tonausgabe fürs Durchreichen neu angelegt (nur einmal je Sender). */
         var deadOutputRetried = false
@@ -4200,6 +4267,31 @@ class DnaEngineCore(
                 left -= n
             }
         }
+        /** So viele Proben werden in [us] gespielt. In doppeltem Tempo sind es doppelt so viele. */
+        fun framesIn(us: Long, rate: Int): Long = (us * playSpeed).toLong() * rate / 1_000_000L
+        /** Es ist still, [frames] Proben sind geschrieben: Das geht weiter, bis der Bild-Decoder vorausliegt ([PictureLead]). */
+        fun awaitDecoder(t: AudioTrack, lead: PictureLead, frames: Long, rate: Int, ptsUs: Long) {
+            var silent = frames
+            fun us(frames: Long) = (frames * 1_000_000L / rate / playSpeed).toLong()
+            while (alive(gen) && !buffering && !catchUpHold) {
+                // Er bekommt so lange nichts Neues.
+                decoderWatch.reset()
+                // Neu angefangen (Zeitsprung im Bild): Was dann gilt, rechnet die Uhr neu.
+                val leftMs = clock.audio?.leftMs() ?: break
+                if (!paused) {
+                    val moreUs = lead.moreUs(newestOutUs, (leftMs * 1_000 / playSpeed).toLong(), us(silent), newestVideoUs) ?: break
+                    if (moreUs > 0) {
+                        val more = framesIn(moreUs, rate)
+                        if (!owned(gen) { clock.runUpLonger(more * 1_000_000L / rate) }) return
+                        silence(t, more, rate, ptsUs)
+                        silent += more
+                    }
+                }
+                Thread.sleep(5)
+            }
+            LateSkip.notes?.invoke("S t${System.nanoTime() / 1_000_000} u${clock.nowUs() / 1000} still ${us(silent) / 1000}")
+            DnaLog.i(TAG, "Bild: nach ${us(silent) / 1000} ms Stille ${(newestOutUs - videoStartUs) / 1000} ms Vorlauf – jetzt der Ton")
+        }
         /** Ins Protokoll gehören kleine Abweichungen nur ab und zu: Bei schlechtem Empfang fehlt alle paar Sekunden ein Rahmen. */
         fun noteworthy(offUs: Long): Boolean {
             val now = SystemClock.elapsedRealtime()
@@ -4212,10 +4304,20 @@ class DnaEngineCore(
             val measured = !passthroughMode && !tunnelActive
             var silentFrames = 0L
             if (firstPtsUs == Long.MIN_VALUE) {
+                // Erst hier, wenn der erste Ton fertig ist: Solange Decoder und Tonausgabe aufgehen, arbeitet der Bild-Decoder schon vor. Bis 0.80.5 begann das
+                // Öffnen erst nach dem Warten, und ein Decoder, der stand, stand so lange weiter (Gerätetest 01.01.: 0,35 bis 0,75 s).
+                val lead = pictureLead.takeIf { !started }
+                if (lead != null) {
+                    audioPhase = "wartet auf den Vorlauf des Bildes"
+                    // Durchreichen: Stille lässt sich nicht schreiben.
+                    if (awaitPictureLead(gen, lead) && measured) {
+                        // Sie spielt erst los, wenn sie voll ist: Mehr als die Stille soll dafür nicht nötig sein (größer wird sie dann in [deepenOutput]).
+                        silentFrames = framesIn(PictureLead.RUN_UP_US, rate)
+                        if (startFrames > silentFrames) silentFrames = maxOf(silentFrames, minOf(setOutputFrames(t, silentFrames.toInt()), startFrames).toLong())
+                    }
+                    if (!alive(gen)) return
+                }
                 val startUs = drift.start(ptsUs, rate, ahead)
-                // Durchreichen: Stille lässt sich nicht schreiben. In doppeltem Tempo ist sie doppelt so schnell vorbei.
-                if (measured && !started) silentFrames = (runUpUs * playSpeed).toLong() * rate / 1_000_000L
-                runUpUs = 0
                 firstPtsUs = if (measured) startUs - silentFrames * 1_000_000L / rate else ptsUs
                 val before = audioWrittenFrames
                 times = if (passthroughMode && !tunnelActive && frames > 0) SoundTimes(ptsUs, rate) else null
@@ -4226,8 +4328,9 @@ class DnaEngineCore(
                         clock.startFromAudio(firstPtsUs)
                         if (silentFrames > 0) {
                             runsUp = true
+                            stillSilent = true
                             clock.runUp(silentFrames * 1_000_000L / rate)
-                            DnaLog.i(TAG, "Bild: kaum Vorlauf (${(newestOutUs - videoStartUs) / 1000} ms) – der Ton beginnt mit ${silentFrames * 1_000 / rate} ms Stille, bis dahin arbeitet der Decoder vor")
+                            DnaLog.i(TAG, "Bild: kaum Vorlauf (${(newestOutUs - videoStartUs) / 1000} ms) – der Ton beginnt mit Stille, bis dahin arbeitet der Decoder vor")
                         }
                     }) return
             }
@@ -4254,7 +4357,16 @@ class DnaEngineCore(
             }
             if (!alive(gen)) return
             ensurePlaying(t)
-            silence(t, silentFrames, rate, ptsUs)
+            if (silentFrames > 0) {
+                try {
+                    silence(t, silentFrames, rate, ptsUs)
+                    pictureLead?.let { awaitDecoder(t, it, silentFrames, rate, ptsUs) }
+                } finally {
+                    // Auch wenn die Tonausgabe dabei versagt: Der nächste Tonweg beginnt ohne Stille.
+                    owned(gen) { stillSilent = false }
+                }
+                if (!alive(gen)) return
+            }
             pathOutputs++
             times?.let { known ->
                 // Durchreichen: Stille lässt sich nicht schreiben. Fehlt Ton im Strom, geht die Uhr mit, sobald die Stelle zu hören ist.
@@ -4548,11 +4660,7 @@ class DnaEngineCore(
                     while (videoStartUs == Long.MIN_VALUE && alive(gen) && SystemClock.elapsedRealtime() - maxOf(awaitsPictureSinceMs, surfaceSinceMs) < VIDEO_START_WAIT_MS) Thread.sleep(10)
                     val from = videoStartUs
                     if (from != Long.MIN_VALUE && sample.timeUs + durUs <= from) continue
-                    if (from != Long.MIN_VALUE && !leadAwaited) {
-                        leadAwaited = true
-                        audioPhase = "wartet auf den Vorlauf des Bildes"
-                        runUpUs = awaitPictureLead(gen, from)
-                    }
+                    if (from != Long.MIN_VALUE && pictureLead == null) pictureLead = PictureLead(from, videoStartMs)
                 }
                 if (started && format != null && clock.audio != null && lastSampleUs != Long.MIN_VALUE && !tunnelActive) {
                     val endUs = lastSampleUs + lastSampleDurUs
@@ -5033,6 +5141,7 @@ class DnaEngineCore(
                         anchorRealtime = if (pausedAt > 0) pausedAt else realtimeUs()
                     }
                     trust.reset()
+                    longerUs = 0L
                     audioDistrusted = false
                     soundOffUs = 0L
                     steady.reset()
@@ -5105,6 +5214,16 @@ class DnaEngineCore(
             anchorUs -= us
         }
 
+        /** So viel Stille kam danach noch dazu: Was die Tonausgabe meldet, liegt um so viel zu weit vorn. */
+        private var longerUs = 0L
+
+        /** Die Stille vor dem ersten Ton dauert [us] länger als gedacht. */
+        @Synchronized fun runUpLonger(us: Long) {
+            runUp(us)
+            longerUs += us
+            steady.move(-us)
+        }
+
         @Synchronized fun startFromAudio(ptsUs: Long) {
             last.clear()
             if (started) return
@@ -5160,7 +5279,7 @@ class DnaEngineCore(
             source?.nowUs(speed)?.let { us ->
                 if (audio === source) heard = true
                 if (pausedAt == 0L) verify(us, source)
-                if (!audioDistrusted) return smooth(us)
+                if (!audioDistrusted) smooth(us, source)?.let { return it }
             }
             val now = if (pausedAt > 0) pausedAt else realtimeUs()
             return anchorUs + ((now - anchorRealtime) * speed).toLong()
@@ -5181,12 +5300,15 @@ class DnaEngineCore(
         private val steady = SteadyClock()
 
         /** Bilder nach der rohen Position der Tonausgabe getaktet ruckeln leicht, siehe [SteadyClock]. */
-        @Synchronized private fun smooth(rawUs: Long): Long {
+        @Synchronized private fun smooth(rawUs: Long, source: AudioClock): Long? {
+            // Inzwischen eine andere Tonausgabe: Ihre Zeit hat mit dieser nichts zu tun.
+            if (audio !== source) return null
+            val us = rawUs - longerUs
             if (pausedAt > 0) {
                 steady.reset()
-                return rawUs
+                return us
             }
-            return steady.next(rawUs, realtimeUs(), speed)
+            return steady.next(us, realtimeUs(), speed)
         }
 
         /**
@@ -5209,12 +5331,12 @@ class DnaEngineCore(
                 SoundTrust.Verdict.LOST -> {
                     audioDistrusted = true
                     distrusts++
-                    anchorUs = trust.goodUs + ((real - trust.goodRealUs) * speed).toLong()
+                    anchorUs = trust.goodUs - longerUs + ((real - trust.goodRealUs) * speed).toLong()
                     anchorRealtime = real
                     DnaLog.w(TAG, "Ton-Uhr läuft im Verhältnis ${"%.2f".format(trust.ratio)} zur echten Zeit – Uhr ohne Ton")
                 }
                 SoundTrust.Verdict.BACK -> {
-                    val offUs = audioUs - (anchorUs + ((real - anchorRealtime) * speed).toLong())
+                    val offUs = audioUs - longerUs - (anchorUs + ((real - anchorRealtime) * speed).toLong())
                     if (kotlin.math.abs(offUs) <= SOUND_BACK_US) {
                         audioDistrusted = false
                         steady.reset()

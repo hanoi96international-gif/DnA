@@ -27,7 +27,9 @@ class SlowDecoderTest {
         listOf(key to 'K') + (key + 3..key + 48 step 3).flatMap { listOf(it to 'R', it - 2 to 'R', it - 1 to 'f') } + (key + 49 to 'R')
     }
 
-    private class Result(val worstUs: Long, val worstAt: Int, val shown: Int, val of: Int, val standUs: Long, val jumps: Int, val lateOnes: Int, val elevenUs: Long = 0) {
+    private class Result(val worstUs: Long, val worstAt: Int, val shown: Int, val of: Int, val standUs: Long, val jumps: Int, val lateOnes: Int, val elevenUs: Long = 0,
+        /** So lange war es vor dem ersten Ton still, und so viele Bilder waren davor schon zu sehen, für die der Ton dann doch später kam. */
+        val silentUs: Long = 0, val ahead: Int = 0) {
         val share get() = shown.toDouble() / of
         override fun toString() = "größter Rückstand ${worstUs / 1000} ms (Bild $worstAt), gezeigt $shown von $of, längstens ${standUs / 1000} ms ohne neues Bild, $jumps Sprünge, $lateOnes Bilder über 10 ms zu spät"
     }
@@ -50,6 +52,8 @@ class SlowDecoderTest {
      * Die Bilder [hard] kosten [hardBy]-mal so viel. Bei jedem [stumbles]-ten Bild im Mittel stockt er [stumbleUs] bis doppelt so lang und holt das mit den nächsten wieder auf.
      * Ein Bild, das auf die Bildfläche geht, hält ihn [showUs] auf. [meanwhile] = während er arbeitet, fragt die App alle 5 ms nach, ob er noch eins bekommen soll.
      * Im Vorrat liegt, was bis [aheadUs] nach der Uhr dran ist (bei Sendern wenig: Das nächste Schlüsselbild ist oft noch nicht da).
+     * [runUpUs] = gerade geöffnet: Zwei Bilder sind fertig, und die Tonausgabe beginnt mit so viel Stille. [lengthens] = sie dauert an, bis er vorausliegt
+     * ([PictureLead]). [coldUs] = so lange dauern dann die ersten, für die er auf der Bildfläche noch nie einen Puffer bekam.
      */
     private fun play(
         speed: Double, intervalUs: Long = 20_000, refs: Int = 2, gop: Int = 100, slots: Int = 8, outputs: Int = 5, frames: Int = 3_000,
@@ -58,7 +62,7 @@ class SlowDecoderTest {
         brake: Boolean = !roomy, depth: Int = 1, parallel: Int = 1, aheadUs: Long = Long.MAX_VALUE, empties: Boolean = true, flushUs: Long = 0,
         coldStart: Int = 1, seamless: Boolean = true, stream: List<Pair<Int, Char>>? = null, surface: Int = 0, early: Boolean = true, reorder: Int = 0, passing: Boolean = true,
         latchUs: Long = 0, worksOn: Boolean = false, hard: IntRange = IntRange.EMPTY, hardBy: Double = 1.0, stumbles: Int = 0,
-        showUs: Long = 0, stumbleUs: Int = 60_000, meanwhile: Boolean = false, runUpUs: Long? = null,
+        showUs: Long = 0, stumbleUs: Int = 60_000, meanwhile: Boolean = false, runUpUs: Long? = null, lengthens: Boolean = false, coldUs: List<Long> = emptyList(),
     ): Result {
         val skip = LateSkip(Codec.H264.mime)
         if (roomy) skip.keeper.parallel = parallel
@@ -80,20 +84,29 @@ class SlowDecoderTest {
         val handover = EarlyHandover()
         /** Wann die Bilder auf der Bildfläche wirklich zu sehen sind. */
         val places = ArrayList<Long>()
-        /** Fertig, aber von der App noch zurückgehalten: bis wann, und wann zu sehen. */
-        val kept = ArrayDeque<Long>()
+        /** Fertig, aber von der App noch zurückgehalten: bis wann, und welche. */
+        val kept = ArrayDeque<Int>()
         var keptAt = Long.MIN_VALUE
+        /** Dann beginnt der Ton: Die Stille davor dauert manchmal länger als gedacht. */
+        var soundAt = 0L
+        fun dueAt(n: Int) = soundAt + minOf(n, paceFrom) * intervalUs + (maxOf(0, n - paceFrom) * intervalUs / pace).toLong()
+        var silent = runUpUs != null && lengthens
+        /** Für diese Zeit wurden sie weitergegeben. */
+        val given = HashMap<Int, Long>()
         /** Alles weitergeben, was bis [until] dran ist. Ergibt, wann das nächste drankommt. */
         fun handOver(until: Long): Long {
             while (kept.isNotEmpty()) {
-                val due = kept.first()
+                val due = dueAt(kept.first())
+                // Erst wenn die Tonausgabe sagt, wo der Ton ist, gehen Bilder weiter.
+                if (runUpUs != null) keptAt = maxOf(keptAt, HEARD_US - runUpUs)
+                if (keptAt > until) return keptAt
                 while (true) {
-                    val wait = if (early && skip.keeper.tooSlow(if (keptAt < paceFrom * intervalUs) 1f else pace) || (runUpUs ?: 0) > 0 && skip.keeper.costUs <= 0) handover.holdUs(keptAt, due - keptAt, 0, 80_000) else due - 80_000 - keptAt
+                    val wait = if (early && skip.keeper.tooSlow(if (keptAt < paceFrom * intervalUs) 1f else pace) || (runUpUs ?: 0) > 0 && (silent || skip.keeper.costUs <= 0)) handover.holdUs(keptAt, due - keptAt, 0, 80_000) else due - 80_000 - keptAt
                     if (wait <= 0) break
                     if (keptAt + wait > until) return keptAt + wait
                     keptAt += wait
                 }
-                kept.removeFirst()
+                given[kept.removeFirst()] = due
                 handover.given(due, keptAt)
                 places += due
             }
@@ -106,15 +119,26 @@ class SlowDecoderTest {
         var wasJumping = false
         var next = 0
         val meanCost = intervalUs / speed / pace
-        fun dueAt(n: Int) = minOf(n, paceFrom) * intervalUs + (maxOf(0, n - paceFrom) * intervalUs / pace).toLong()
         val turnUs = paceFrom * intervalUs
-        fun clockAt(us: Long) = minOf(us, turnUs) + (maxOf(0L, us - turnUs) * pace).toLong()
+        fun clockAt(us: Long) = (us - soundAt).let { minOf(it, turnUs) + (maxOf(0L, it - turnUs) * pace).toLong() }
         fun paceAt(us: Long) = if (us < turnUs) 1f else pace
         val share = kinds?.let { k -> k.values.count { it != 'f' }.toDouble() / k.size } ?: (1.0 / refs)
         val dear = if (share == 1.0) 1.0 else 1.25
         val cheap = if (share == 1.0) 1.0 else (1 - 1.25 * share) / (1 - share)
         // Die Uhr läuft mit dem ersten fertigen Bild los. Mit Threads dauert das, und dann sind gleich mehrere fertig.
         var now = if (runUpUs != null) -runUpUs else if (parallel == 1) -250_000L else -(meanCost * parallel * dear * coldStart).toLong()
+        fun ticking() = runUpUs != null || now > 0
+        val lead = PictureLead(0, now / 1000)
+        var silentAt = now
+        var newestOut = 0L
+        /** Der Ton-Faden, bis [until]: Die Stille geht weiter, solange der Decoder nicht vorausliegt. */
+        fun lengthen(until: Long) {
+            while (silent && silentAt <= until) {
+                val more = lead.moreUs(newestOut, soundAt - silentAt, soundAt + runUpUs!!, receivedUs = Long.MAX_VALUE)
+                if (more == null) silent = false else soundAt += more
+                silentAt += 5_000
+            }
+        }
         var drains = false
         /** Ein Bild, das auf die Bildfläche geht, hält ihn so lange auf. */
         var showing = 0L
@@ -142,13 +166,14 @@ class SlowDecoderTest {
         }
         /** Ihm geben, was er nimmt. [working] = an so vielen arbeitet er schon. */
         fun feed(working: Int = 0) {
+            lengthen(now)
             // Was noch nicht gesendet ist, kann er nicht bekommen.
             fun arrived() = next < order.size && (aheadUs == Long.MAX_VALUE || dueAt(order[next]) - aheadUs <= now)
-            while (!drains && inside.size < slots - working && arrived() && !(brake && now > 0 && skip.keeper.enough(now, paceAt(now)))) {
+            while (!drains && inside.size < slots - working && arrived() && !(brake && ticking() && skip.keeper.enough(now, paceAt(now)))) {
                 val at = next++
                 val n = order[at]
                 val gone = skip.skip(n * intervalUs, if (isKey(n)) key else if (isRef(n)) needed else free, isKey(n), FieldPairs.Part.WHOLE,
-                    possible = !isKey(n) && now > 0, clockAt(now + screenUs), now, paceAt(now), ::keyFrom)
+                    possible = !isKey(n) && ticking(), clockAt(now + screenUs), now, paceAt(now), ::keyFrom)
                 val jumped = skip.jumping && !wasJumping
                 if (jumped) jumps++
                 wasJumping = skip.jumping
@@ -183,6 +208,7 @@ class SlowDecoderTest {
             if (inside.isEmpty()) drains = false
             fun awaitPlace() {
                 while (surface > 0) {
+                    lengthen(now)
                     val next = handOver(now)
                     places.removeAll { it - latchUs <= now }
                     if (kept.size + maxOf(0, places.size - surface) < outputs) break
@@ -194,7 +220,8 @@ class SlowDecoderTest {
             else {
                 // Vor dem Ton war Zeit genug für zwei Bilder: Das erste ist zu sehen, das zweite hält die App zurück, und er steht.
                 val ready2 = runUpUs != null && decoded.size - inside.size <= 2 + reorder
-                val costUs = if (ready2) 0L else (meanCost * (if (isRef(n)) dear else cheap) * (if (n in hard) hardBy else 1.0) * (0.75 + random.nextDouble() * 0.5)).toLong()
+                val cold = if (ready2) 0L else coldUs.getOrElse(decoded.size - inside.size - 3 - reorder) { 0 }
+                val costUs = if (ready2) 0L else cold + (meanCost * (if (isRef(n)) dear else cheap) * (if (n in hard) hardBy else 1.0) * (0.75 + random.nextDouble() * 0.5)).toLong()
                 val sooner = minOf(owedUs, costUs * 6 / 10)
                 owedUs -= sooner
                 var ready = now + costUs - sooner + showing
@@ -217,6 +244,8 @@ class SlowDecoderTest {
             while (waiting.isNotEmpty() && if (reorder > 0 && next < order.size) waiting.size > reorder else inside.isEmpty() || waiting.peek()!! < inside.min()) {
                 if (worksOn) awaitPlace()
                 val done = waiting.poll()!!
+                lengthen(now)
+                newestOut = maxOf(newestOut, done * intervalUs)
                 while (held.isNotEmpty() && held.first() <= now) held.removeFirst()
                 val room = if (roomy) skip.room(outputs, 100, paceAt(now)) else outputs
                 if (!roomy && surface == 0 && held.size >= room) now = maxOf(now, held.removeFirst())
@@ -233,13 +262,15 @@ class SlowDecoderTest {
                         handover.passes(now, due - now, skip.keeper.costUs, 80_000)
                     if (!pass) {
                         if (kept.isEmpty()) keptAt = now
-                        kept += due
+                        kept += done
                         handOver(now)
                     }
                 }
                 if (roomy) skip.keeper.out(pts, now, waiting = held.size >= room - 1, screenUs = screenUs, room = room)
-                else skip.keeper.out(pts, now, waiting = if (surface > 0) kept.isNotEmpty() else ahead > 80_000, earlyUs = if (now < 0) Long.MIN_VALUE else ahead, screenUs = screenUs,
+                else skip.keeper.out(pts, now, waiting = if (surface > 0) kept.isNotEmpty() else ahead > 80_000, earlyUs = if (now < 0 && runUpUs == null) Long.MIN_VALUE else ahead, screenUs = screenUs,
                     kept = if (surface > 0) kept.size else held.count { it > now } + if (due - now > freeUs) 1 else 0, passed = pass)
+                // Die ersten sagen nichts über sein Tempo.
+                if (silent) skip.keeper.interrupt()
                 val outUs = now
                 if (!pass) showing += showUs
                 // Der eigene gibt es heraus und steht dann, bis dafür ein Platz frei ist.
@@ -254,10 +285,10 @@ class SlowDecoderTest {
                     shownAt = maxOf(now, due)
                 }
             }
-            if (empties && now > 0 && skip.restLate(clockAt(now + screenUs), now, paceAt(now))) {
+            if (empties && ticking() && skip.restLate(clockAt(now + screenUs), now, paceAt(now))) {
                 empty(jumped = false)
                 drains = false
-            } else if (empties && now > 0 && skip.recheck(clockAt(now + screenUs), now, paceAt(now), ::keyFrom)) {
+            } else if (empties && ticking() && skip.recheck(clockAt(now + screenUs), now, paceAt(now), ::keyFrom)) {
                 jumps++
                 wasJumping = true
                 empty(jumped = true)
@@ -274,7 +305,8 @@ class SlowDecoderTest {
             last = at
         }
         return Result(counted.values.max(), counted.maxBy { it.value }.key, counted.size, frames - gop - from, stand, jumps, counted.values.count { it > 10_000 },
-            late.entries.drop(10).firstOrNull()?.let { dueAt(it.key) + maxOf(0L, it.value) } ?: Long.MAX_VALUE)
+            late.entries.drop(10).firstOrNull()?.let { dueAt(it.key) + maxOf(0L, it.value) } ?: Long.MAX_VALUE,
+            silentUs = soundAt + (runUpUs ?: 0), ahead = given.count { (n, at) -> at < dueAt(n) - 10_000 })
     }
 
     /** Alles ausgeben, dann erst prüfen: Eine Änderung an der Vorhersage wirkt meist auf mehrere Fälle. */
@@ -762,21 +794,33 @@ class SlowDecoderTest {
     /**
      * Gerade geöffnet, und der Decoder arbeitet erst weiter, wenn die App ihm das fertige Bild abnimmt: Er liegt nur ein Bild voraus, wenn der Ton beginnt. Ohne die
      * Stille davor ([PictureLead]) kam die erste Sekunde fast ganz zu spät (Gerätetest 01.01.: 3 von 50 Bildern).
+     *
+     * Mit fest 150 ms reichte es danach noch immer nicht: Die ersten drei, vier Bilder nach dem Loslassen kosten 60 bis 400 ms, erst dann sind es 10 bis 25, auch wenn
+     * der Decoder vorher eine halbe Sekunde stand (sechs Läufe vom 01.01., nötig wären 177 bis 553 ms gewesen).
      */
     @Test
     fun theFirstSecondRunsToo() {
         val bad = ArrayList<String>()
-        for ((what, stream) in listOf("Film" to film, "Gerätetest" to deviceTest)) for ((speed, least) in listOf(0.9 to 20, 1.05 to 30, 1.2 to 40, 1.6 to 47)) {
-            fun shown(runUpUs: Long) = (1L..30L).map {
-                play(speed, gop = 50, from = 0, frames = 100, slots = 11, outputs = 1, seed = it, aheadUs = 3_000_000, screenUs = 24_000, stream = stream, surface = 3, reorder = 2,
-                    latchUs = 30_000, worksOn = true, runUpUs = runUpUs)
-            }.let { runs -> runs.sumOf { it.shown } / runs.size to runs.sumOf { it.lateOnes } }
-            val (without, _) = shown(0)
-            val (with, late) = shown(PictureLead.RUN_UP_US)
-            val name = "$what, Decoder $speed: $with von 50 in der ersten Sekunde, ohne die Stille $without, $late zu spät"
-            println(name)
-            if (with < least || with < without || late > 0) bad += name
-        }
+        for ((start, cold) in listOf("warm" to emptyList(), "bild1" to listOf(57, 95, 85), "bild2" to listOf(130, 136, 20), "bild2, Runde 2" to listOf(112, 96, 130), "bild3" to listOf(278, 414, 119)))
+            for ((what, stream) in listOf("Film" to film, "Gerätetest" to deviceTest)) for ((speed, least) in listOf(0.2 to 3, 0.3 to 4, 0.5 to 7, 0.7 to 14, 0.9 to 44, 1.05 to 48, 1.2 to 49, 1.6 to 49)) {
+                fun runs(runUpUs: Long, lengthens: Boolean) = (1L..30L).map {
+                    play(speed, gop = 50, from = 0, frames = 100, slots = 11, outputs = 1, seed = it, aheadUs = 3_000_000, screenUs = 24_000, stream = stream, surface = 3, reorder = 2,
+                        latchUs = 30_000, worksOn = true, runUpUs = runUpUs, lengthens = lengthens, coldUs = cold.map { it * 1_000L })
+                }
+                fun List<Result>.mean() = sumOf { it.shown } / size
+                val fixed = runs(PictureLead.RUN_UP_US, lengthens = false).mean()
+                val now = runs(PictureLead.RUN_UP_US, lengthens = true)
+                val late = now.sumOf { it.lateOnes }
+                val name = "$start, $what, Decoder $speed: ${now.mean()} von 50 in der ersten Sekunde, mit fester Stille $fixed, $late zu spät, still ${now.sumOf { it.silentUs } / now.size / 1000} ms " +
+                    "(höchstens ${now.maxOf { it.silentUs } / 1000}), davor zu sehen ${now.maxOf { it.ahead }}"
+                println(name)
+                if (now.mean() < least || late > 0) bad += name
+            }
         assertTrue(bad.joinToString("\n"), bad.isEmpty())
+    }
+
+    private companion object {
+        /** So lange nach dem Start sagt die Tonausgabe, wo der Ton ist (gemessen 45 bis 136 ms). */
+        const val HEARD_US = 80_000L
     }
 }

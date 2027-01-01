@@ -7,34 +7,52 @@ package de.ayutv.player.dna.engine
  * nicht, wann es zu sehen sein muss: Er liegt genau ein Bild voraus, egal wie lange sie wartet. Bis 0.80.5 lief der Ton dann trotzdem los. Das dritte Bild war 75 ms
  * nach seinem Ton fertig, und den Rückstand nahm jedes weitere mit: In der ersten Sekunde standen 47 von 50 Bildern (Gerätetest 01.01., Decoder 84 %).
  *
- * Dann beginnt die Tonausgabe mit [RUN_UP_US] Stille. Die Uhr läuft damit schon und geht genau, die App gibt die Bilder mit ihrer Anzeigezeit weiter, und der
- * Decoder arbeitet vor, bis der erste Ton zu hören ist.
+ * Dann beginnt die Tonausgabe mit Stille. Die Uhr läuft damit schon und geht genau, die App gibt die Bilder mit ihrer Anzeigezeit weiter, und der Decoder arbeitet
+ * vor, bis der erste Ton zu hören ist.
  *
- * Reine Logik ohne Android. [fromUs] = Zeit des ersten Bildes, [newestUs] = des letzten, das schon fertig ist.
+ * Wie lange er dafür braucht, steht vorher nicht fest: Die ersten drei, vier Bilder kosten ein Vielfaches der späteren. Mit fest 150 ms Stille begann er in allen
+ * sechs nachgerechneten Läufen im Rückstand, nötig gewesen wären 177 bis 553 ms. Deshalb geht sie weiter, bis er [LEAD_US] vorausliegt, höchstens [MOST_US]. Jede Verlängerung
+ * verschiebt alles, was noch kommt. Nur was schon auf der Bildfläche liegt, ist dann etwas vor seinem Ton zu sehen, und der ist ja noch gar nicht zu hören.
+ *
+ * Ein Sender ohne Ton hat dieselbe Schwierigkeit und keine Stille: Dort wartet die Uhr selbst.
+ *
+ * Reine Logik ohne Android. [fromUs] = Zeit des ersten Bildes, [sinceMs] = seitdem ist es zu sehen. Überall: receivedUs = Zeit des Bildes, das zuletzt vom Sender
+ * kam. Weiter voraus kann kein Decoder sein (Radio mit einem Standbild je Sekunde), dann wartet niemand.
  */
-internal class PictureLead(private val fromUs: Long, private var newestUs: Long, private val sinceMs: Long) {
-    private var newestMs = sinceMs
+internal class PictureLead(val fromUs: Long, private val sinceMs: Long) {
+    enum class Start { WAIT, SOUND, SILENCE }
 
-    /** null = noch warten; sonst kann der Ton beginnen, mit so viel Stille (µs) davor. */
-    fun runUpUs(newestOutUs: Long, nowMs: Long): Long? {
-        if (newestOutUs > newestUs) {
-            newestUs = newestOutUs
-            newestMs = nowMs
-        }
-        return when {
-            newestUs - fromUs >= LEAD_US -> 0L
-            nowMs - sinceMs > WAIT_MS || nowMs - newestMs > IDLE_MS -> RUN_UP_US
-            else -> null
-        }
+    /** Womit beginnt die Tonausgabe, und schon jetzt? [newestUs] = das letzte fertige Bild, seit [newestMs]. */
+    fun start(newestUs: Long, newestMs: Long, nowMs: Long, receivedUs: Long): Start = when {
+        leads(newestUs, receivedUs) -> Start.SOUND
+        nowMs - sinceMs > WAIT_MS || nowMs - newestMs > IDLE_MS -> Start.SILENCE
+        else -> Start.WAIT
     }
 
+    /**
+     * Es ist schon still: um so viel (µs) länger. null = jetzt der Ton, 0 = gleich noch einmal fragen. [leftUs] = Stille, die noch nicht gespielt ist, [silentUs] =
+     * alle bisher.
+     */
+    fun moreUs(newestUs: Long, leftUs: Long, silentUs: Long, receivedUs: Long): Long? = when {
+        leads(newestUs, receivedUs) || silentUs >= MOST_US -> null
+        leftUs < KEEP_US -> PIECE_US
+        else -> 0L
+    }
+
+    private fun leads(newestUs: Long, receivedUs: Long) = newestUs - fromUs >= minOf(LEAD_US, receivedUs - fromUs)
+
     companion object {
-        /** So viel Vorlauf soll das Bild haben, bevor der erste Ton spielt; darauf wird höchstens so lange gewartet. */
+        /** So viel Vorlauf soll das Bild haben, bevor der erste Ton spielt. Arbeitet er von selbst weiter, wird darauf höchstens so lange gewartet. */
         const val LEAD_US = 80_000L
         const val WAIT_MS = 250L
         /** Kommt so lange kein weiteres Bild, hat der Decoder alles vorgelegt, was er kann. */
         const val IDLE_MS = 90L
-        /** In dieser Zeit macht ein Decoder, der mitkommt, die Bilder für [LEAD_US] fertig, auch wenn das erste davon gerade erst beginnt. */
+        /** So viel Stille mindestens: In dieser Zeit macht ein Decoder, der schon in Gang ist, die Bilder für [LEAD_US] fertig. */
         const val RUN_UP_US = 150_000L
+        /** Länger bleibt es nicht still, auch wenn er bis dahin nicht vorausliegt. */
+        const val MOST_US = 1_000_000L
+        /** So viel Stille liegt immer bereit, damit die Tonausgabe nicht leer läuft; nachgelegt wird in kleinen Stücken. */
+        const val KEEP_US = 100_000L
+        private const val PIECE_US = 20_000L
     }
 }

@@ -31,6 +31,16 @@ class SteadyClockTest {
         assertTrue("bleibt bei der Tonausgabe: ${before - 10_000_000}", abs(before - 10_000_000L) < 10_000)
     }
 
+    /** Die Stille vor dem ersten Ton dauert länger ([PictureLead]): Die Uhr steht sofort an der neuen Stelle, nicht erst nach 200 ms, und läuft gleichmäßig weiter. */
+    @Test
+    fun aMovedClockIsThereAtOnce() {
+        val clock = SteadyClock()
+        for (i in 0..200) clock.next(stepping(i * 5_000L), i * 5_000L)
+        val before = clock.next(stepping(1_005_000), 1_005_000)
+        clock.move(-20_000)
+        assertEquals(before + 5_000 - 20_000.0, clock.next(stepping(1_010_000) - 20_000, 1_010_000).toDouble(), 700.0)
+    }
+
     /** Kurz vor einem Bild wird im Millisekundentakt gefragt: Die Schritte dürfen dadurch nicht wieder durchkommen. */
     @Test
     fun askingOftenDoesNotBringTheStepsBack() {

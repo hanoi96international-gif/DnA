@@ -5,6 +5,13 @@ set -euo pipefail
 cd "${1:-ci-media}"
 [ -s hd50.ts ] || { echo "::error::Die Testfilme fehlen (Auftrag „media“)"; exit 1; }
 
+# Eine eigene Liste, damit der Rundgang ihn nicht auch noch durchgeht.
+cat > ohne_ton.m3u <<'M3U'
+#EXTM3U
+#EXTINF:-1 group-title="Test HD",HD ohne Ton 50fps
+http://10.0.2.2:8000/hd50_ohne_ton.ts
+M3U
+
 cat > playlist.m3u <<'M3U'
 #EXTM3U url-tvg="http://10.0.2.2:8000/epg.xml"
 #EXTINF:-1 tvg-id="hd.test" tvg-chno="1" group-title="Test HD",HD Test 50fps

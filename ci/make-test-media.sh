@@ -10,6 +10,8 @@ cd "$dir"
 # 1080p mit 50 fps, H.264, Keyframe jede Sekunde: typischer deutscher HD-Sender
 ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=1920x1080:rate=50" -f lavfi -i "sine=frequency=440:sample_rate=48000" \
   -t 90 -c:v libx264 -preset veryfast -b:v 8M -g 50 -pix_fmt yuv420p -c:a aac -b:a 128k -f mpegts hd50.ts
+# Derselbe ohne Tonspur: Dort gibt es keinen Ton, mit dem das Bild beginnen könnte (SlowPictureTest)
+ffmpeg -loglevel error -y -i hd50.ts -map 0:v -c copy -f mpegts hd50_ohne_ton.ts
 # Für den „wackeligen“ Sender: derselbe Inhalt 7,5 Minuten lang mit durchlaufenden Zeitstempeln. Ein echter
 # Sender springt nicht alle 90 s in der Zeit zurück; das würde den Test des Neuverbindens verfälschen.
 ffmpeg -loglevel error -y -stream_loop 4 -i hd50.ts -c copy -f mpegts flaky.ts

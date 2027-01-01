@@ -32,21 +32,24 @@ import java.util.concurrent.atomic.AtomicReference
 class SlowPictureTest {
     private val inst = InstrumentationRegistry.getInstrumentation()
     private val app = ApplicationProvider.getApplicationContext<AyuApp>()
-    private var playlist = 0L
+    private val playlists = ArrayList<Long>()
 
     @Before
     fun setUp(): Unit = runBlocking {
         inst.setInTouchMode(false)
         app.container.settings.update { it.copy(internetGuide = false, ownGuideOnly = false, countryChoiceDone = true) }
-        playlist = app.container.playlists.add(PlaylistEntity(name = "Bild", type = PlaylistType.M3U, url = "http://10.0.2.2:8000/playlist.m3u", epgUrl = null))
-        app.container.playlists.sync(playlist)
+        for (list in listOf("playlist", "ohne_ton")) {
+            val id = app.container.playlists.add(PlaylistEntity(name = "Bild $list", type = PlaylistType.M3U, url = "http://10.0.2.2:8000/$list.m3u", epgUrl = null))
+            playlists += id
+            app.container.playlists.sync(id)
+        }
     }
 
     @After
     fun tearDown(): Unit = runBlocking {
         DnaEngineCore.blockHardware = false
         LateSkip.notes = null
-        app.container.playlists.delete(playlist)
+        playlists.forEach { app.container.playlists.delete(it) }
     }
 
     private fun <T> onMain(read: () -> T): T {
@@ -66,10 +69,10 @@ class SlowPictureTest {
 
     private class Window(val name: String, val shown: Int, val expected: Int, val text: String)
 
-    private fun play(own: Boolean, round: Int): List<Window> {
+    private fun play(own: Boolean, round: Int, sound: Boolean = true): List<Window> {
         DnaEngineCore.blockHardware = own
-        val name = "${if (own) "eigener" else "Gerät"}, Runde $round"
-        val hd = runBlocking { app.container.content.zapList(null, false, merge = false) }.first { it.name == "HD Test 50fps" }
+        val name = "${if (own) "eigener" else "Gerät"}${if (sound) "" else ", ohne Ton"}, Runde $round"
+        val hd = runBlocking { app.container.content.zapList(null, false, merge = false) }.first { it.name == if (sound) "HD Test 50fps" else "HD ohne Ton 50fps" }
         val notes = ConcurrentLinkedQueue<String>()
         LateSkip.notes = { notes.add(it) }
         val windows = ArrayList<Window>()
@@ -128,7 +131,9 @@ class SlowPictureTest {
 
     @Test
     fun theMostOfWhatItManagesIsShown() {
-        val windows = (1..rounds).flatMap { round -> listOf(false, true).flatMap { own -> play(own, round) } }
+        // Ohne Ton einmal: Dort wartet die Uhr selbst, bis der Decoder in Gang ist.
+        val windows = (1..rounds).flatMap { round -> listOf(false, true).flatMap { own -> play(own, round) } } +
+            listOf(false, true).flatMap { own -> play(own, 1, sound = false) }
         Log.i(TAG, "fertig: ${windows.joinToString { "${it.name}: ${it.shown}/${it.expected}" }}")
         val few = windows.filter { it.shown < it.expected }
         assertTrue("Zu wenige Bilder:\n" + few.joinToString("\n") { it.text }, few.isEmpty())
