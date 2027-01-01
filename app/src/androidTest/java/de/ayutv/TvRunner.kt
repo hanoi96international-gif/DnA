@@ -25,16 +25,8 @@ class TvRunner : AndroidJUnitRunner() {
         // aber der Hinweis läge vor dem, was der nächste Test sehen will. Ob er kommt, prüft [UncleanEndTest]. Hier läuft die App noch nicht.
         if (File(targetContext.filesDir, "playback_beacon.txt").delete()) Log.i("AyuStart", "Der vorige Lauf endete mitten in der Wiedergabe")
         val debuggable = targetContext.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
-        val code = loadedCode()
-        Log.i("AyuStart", if (!debuggable && code.any { it.substringAfter(' ').startsWith("r-x") }) "Der vorübersetzte Code gilt" else "Kein vorübersetzter Code (debuggable $debuggable, geladen: ${code.ifEmpty { "nichts" }})")
+        val code = LoadedCode.of(targetContext.packageName)
+        Log.i("AyuStart", if (!debuggable && code.runs) "Der vorübersetzte Code gilt" else "Kein vorübersetzter Code (debuggable $debuggable, geladen: ${code.lines})")
         super.onCreate(arguments)
-    }
-
-    /**
-     * Läuft die App mit dem Code, den Android vorher übersetzt hat? Bis 0.80.5 nie, auch nicht nach „cmd package compile“: Für Apps, die „debuggable“ sind, lässt Android
-     * ihn liegen. Die Messungen auf dem gebremsten Gerät trafen deshalb eine langsamere App als die der Nutzer. ci/run-slow-device.sh besteht auf dieser Zeile.
-     */
-    private fun loadedCode(): List<String> = File("/proc/self/maps").useLines { lines ->
-        lines.filter { "/${targetContext.packageName}-" in it && it.endsWith(".odex") }.toList()
     }
 }
