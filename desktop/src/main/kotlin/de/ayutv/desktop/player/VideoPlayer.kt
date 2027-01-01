@@ -125,19 +125,23 @@ class VideoPlayer(
 
     private fun tick() {
         val e = engine ?: return
-        // Windows danach zu fragen dauert manchmal länger, als ein Bild steht: nicht auf dem Thread, der zeichnet.
-        if (playing && ticks++ % 20 == 0) kotlin.concurrent.thread(name = "bildrate", isDaemon = true) {
+        if (playing && ticks++ % 20 == 0) askScreen()
+        if (playing || paused) {
+            positionMs = e.positionUs / 1000
+            durationMs = if (e.durationUs > 0) e.durationUs / 1000 else durationMs
+        }
+        updateSubtitle(e.positionUs)
+    }
+
+    /** Wie schnell und wann wechselt der Bildschirm das Bild? Windows danach zu fragen dauert manchmal länger, als ein Bild steht: nicht auf dem Thread, der zeichnet. */
+    private fun askScreen() {
+        kotlin.concurrent.thread(name = "bildrate", isDaemon = true) {
             delay.rate = DisplayRate.current()
             val short = way
             short?.rate = delay.rate
             // Nennt Windows den Bildwechsel dieses Bildschirms, zielt jedes Bild auf den passenden.
             delay.beat = if (short?.onMainScreen == true) ScreenClock::beat else ({ null })
         }
-        if (playing || paused) {
-            positionMs = e.positionUs / 1000
-            durationMs = if (e.durationUs > 0) e.durationUs / 1000 else durationMs
-        }
-        updateSubtitle(e.positionUs)
     }
 
     private fun updateSubtitle(positionUs: Long) {
@@ -295,6 +299,8 @@ class VideoPlayer(
      */
     fun play(url: String, userAgent: String? = null, startMs: Long = 0, live: Boolean? = null) {
         val e = engine ?: return
+        // Schon für das erste Bild: Danach richtet sich, wie es gemessen wird.
+        askScreen()
         // Erst den vorigen Stream beenden: Danach kommt von ihm nichts Neues mehr.
         e.stop()
         session++
@@ -554,21 +560,24 @@ class VideoPlayer(
     private var measuring = false
 
     /**
-     * Wie lange braucht ein Bild bis zu Windows? Gemessen am stehenden ersten, bevor der Ton läuft: Sonst kämen die nächsten nach ihrem Ton. Mit dem
-     * Abstand wirklicher Bilder, denn schneller hintereinander bremst Windows (16 statt 5 ms).
+     * Wie lange braucht ein Bild bis zu Windows? Gemessen am stehenden ersten, bevor der Ton läuft: Sonst kämen die nächsten nach ihrem Ton.
      */
     private fun measureWay(done: () -> Unit) {
         val short = way
         if (short == null || delay.measured) return done()
         val still = delay.Still()
-        val timer = javax.swing.Timer(20, null)
+        val timer = javax.swing.Timer(still.gapMs, null).apply { isRepeats = false }
         timer.addActionListener {
             if (short === way && engine?.awaitsPicture == true) {
                 val from = System.nanoTime()
                 short.now()
-                if (!still.add((System.nanoTime() - from) / 1000)) return@addActionListener
+                if (!still.add((System.nanoTime() - from) / 1000)) {
+                    // Der Abstand zählt ab hier, nicht ab dem Anfang dieses Zeichnens.
+                    timer.initialDelay = still.gapMs
+                    timer.start()
+                    return@addActionListener
+                }
             }
-            timer.stop()
             done()
         }
         timer.start()

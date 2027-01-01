@@ -48,12 +48,19 @@ internal class PictureDelay {
     val measured: Boolean get() = toWindows.us > 0
 
     /**
-     * Misst den kurzen Weg am stehenden ersten Bild, das dafür noch ein paarmal gezeichnet wird. Gleich nach dem Öffnen wartet das Zeichnen mit: Die Fläche
-     * hat zwei Plätze, und Windows gibt den einen erst beim nächsten Zusammensetzen frei. Auf dem Prüfrechner 19, 14, 9 und dann 4 ms (01.01.) – der mittlere
-     * Wert davon schickte die ersten zwölf Bilder bis 15 ms zu früh ab. Fest steht es, wenn zwei hintereinander gleich lang brauchen.
+     * Misst den kurzen Weg am stehenden ersten Bild, das dafür noch ein paarmal gezeichnet wird. Vor jedem Zeichnen wartet die Oberfläche, bis Windows das vorige
+     * Bild genommen hat (Direct3DRedrawer.getBufferIndex), bis zu einem Bildwechsel lang und nach dem Öffnen auch länger. Dieses Warten gehört nicht dazu: Auf dem
+     * Prüfrechner waren es 19, 14, 9 und dann 4 ms (01.01.), und die ersten zwölf Bilder gingen bis 15 ms zu früh ab. Fest steht es, wenn zwei hintereinander
+     * gleich lang brauchen, obwohl das zweite mehr Abstand hatte ([gapMs]): Ein Warten wäre dann kürzer geworden.
      */
     inner class Still {
         private val took = ArrayList<Long>()
+
+        /**
+         * So lange nach dem Ende des vorigen Zeichnens beginnt das nächste: länger als ein Bildwechsel, und jedes Mal etwas länger. Vom Anfang an gerechnet (alle
+         * 20 ms) begann es nach 19 ms Warten gleich wieder und wartete noch einmal 19 ms: zweimal gleich lang, und trotzdem falsch (2 von 20 Filmen).
+         */
+        val gapMs: Int get() = maxOf(LEAST_GAP_MS, (refreshNs * 5 / 4 / 1_000_000).toInt() + 1) + took.size * LONGER_MS
 
         /** Einmal Zeichnen brauchte [us]. true = es steht fest und gilt, bis genug laufende gemessen sind. */
         fun add(us: Long): Boolean {
@@ -143,7 +150,11 @@ internal class PictureDelay {
 
     private companion object {
         const val FEW = 5
-        /** Gleich lang, und so oft höchstens (je 20 ms). */
+        /** So weit liegen zwei Bilder eines Films mit 50 Bildern/s auseinander. */
+        const val LEAST_GAP_MS = 20
+        /** Um so viel wächst der Abstand, deutlich mehr als [STEADY_US]. */
+        const val LONGER_MS = 5
+        /** Gleich lang, und so oft höchstens. */
         const val STEADY_US = 1_500L
         const val STILL_MOST = 8
         const val EVERY = 25L

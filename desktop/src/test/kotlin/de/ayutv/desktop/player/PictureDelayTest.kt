@@ -64,6 +64,46 @@ class PictureDelayTest {
         assertEquals(39_000, delay.us)
     }
 
+    /**
+     * Ein Bild zu zeichnen dauert [drawUs]. Vorher wartet die Oberfläche, bis Windows das vorige genommen hat, das dauert der Reihe nach [takes] (ms, das letzte gilt
+     * weiter). Liefert, was gemessen wurde und wann (ms).
+     */
+    private fun measureStill(hz: Int, drawUs: Long, takes: List<Double>, gap: (PictureDelay.Still, fromMs: Double, endMs: Double) -> Double): Pair<Long, Double> {
+        val delay = PictureDelay()
+        delay.fixedScreenUs = 0
+        delay.rate = hz
+        val still = delay.Still()
+        var from = 20.0
+        var taken = takes[0]
+        for (i in 1..20) {
+            val end = maxOf(from, taken) + drawUs / 1e3
+            if (still.add(((end - from) * 1e3).toLong())) return delay.us to end
+            taken = end + takes[minOf(i, takes.size - 1)]
+            from = gap(still, from, end)
+        }
+        error("nie fertig")
+    }
+
+    /**
+     * In 2 von 20 Filmen brauchten zwei Zeichnungen hintereinander 19 ms, wirklich nötig waren 4: Beide warteten auf das vorige Bild, und die ersten neun Bilder des Films
+     * gingen 16 ms zu früh ab. Wie lange Windows ein Bild behält, darf das Ergebnis nicht ändern, bei keinem Bildschirm.
+     */
+    @Test
+    fun waitingForThePictureBeforeDoesNotCount() {
+        // So wie bis zum 01.01.: alle 20 ms, ab dem Anfang gerechnet.
+        val before = measureStill(64, 3_600, listOf(35.0, 15.6)) { _, from, end -> maxOf(from + 20, end) }
+        assertTrue("Nachgestellt ist der Fehler nicht: ${before.first}", before.first > 15_000)
+        val bad = ArrayList<String>()
+        for (hz in listOf(24, 30, 50, 60, 64, 120)) for (first in listOf(0.0, 10.0, 35.0, 60.0, 100.0)) for (then in listOf(0.0, 0.5, 0.9, 1.0)) for (drawUs in listOf(1_000L, 3_600L, 8_000L)) {
+            val (us, ms) = measureStill(hz, drawUs, listOf(first, first, then * 1000 / hz)) { still, _, end -> end + still.gapMs }
+            val line = "$hz Hz, Windows braucht erst $first, dann %.1f ms: gemessen $us statt $drawUs µs, fertig nach %.0f ms".format(then * 1000 / hz, ms)
+            println(line)
+            // Später als 400 ms nach dem ersten Bild darf der Ton nicht kommen, wie im WindowsSoundTest.
+            if (kotlin.math.abs(us - drawUs) > 1_500 || ms >= 400) bad += line
+        }
+        assertEquals(emptyList<String>(), bad)
+    }
+
     /** Wird es nie gleichmäßig, hält das den Film nicht auf: Nach acht Bildern gilt das kürzeste. */
     @Test
     fun anUnsteadyStartEndsToo() {
