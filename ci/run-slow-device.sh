@@ -14,6 +14,7 @@ case "$part" in
   filmton3 | filmton4) fast=; echo "nicht vorübersetzt" ;;
   *) fast=1; adb shell cmd package compile -m speed -f de.ayutv 2>&1 | tee /tmp/compile.txt; grep -q Success /tmp/compile.txt || { echo "::error::Vorübersetzen klappt nicht"; exit 1; } ;;
 esac
+echo "-- So hält Android den Code der App vor"; adb shell dumpsys package dexopt | grep -A8 -F "[de.ayutv]" | head -12
 adb logcat -G 32M
 # Der Testserver ist über adb zu erreichen, nicht über das nachgebildete Netz des Emulators: Während ein Video läuft, schafft das nur 0,4 bis 4 MB/s,
 # adb auf denselben vier Rechnern 22 bis 80 (Lauf 53001795270). Der Sender braucht 1; gemessen wäre sonst der Emulator und nicht die App.

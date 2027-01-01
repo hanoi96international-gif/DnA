@@ -73,7 +73,11 @@ def main():
                 new.writestr(info, content, compresslevel=1)
         subprocess.run([tool("zipalign"), "-f", "-p", "4", plain, target], check=True)
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    subprocess.run([tool("apksigner"), "sign", "--ks", os.path.join(root, "signing", "ayutv.keystore"), "--ks-pass", "pass:android", target], check=True)
+    # Ohne die Signatur v4: Liegt deren Datei (.idsig) daneben, installiert adb die App stückweise („Incremental Install“) und Android liest sie beim Laufen nach. So kommt
+    # sie bei niemandem auf das Gerät, und der vorübersetzte Code galt auch nicht (01.01., 53192892454).
+    subprocess.run([tool("apksigner"), "sign", "--v4-signing-enabled", "false", "--ks", os.path.join(root, "signing", "ayutv.keystore"), "--ks-pass", "pass:android", target], check=True)
+    if os.path.exists(target + ".idsig"):
+        sys.exit(f"{target}.idsig liegt noch da: adb würde stückweise installieren")
     print(f"{os.path.basename(target)}: nicht mehr debuggable")
 
 
