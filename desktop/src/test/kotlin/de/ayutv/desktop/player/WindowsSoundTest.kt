@@ -381,6 +381,12 @@ class WindowsSoundTest {
         assertTrue(bad.joinToString("\n"), bad.isEmpty())
     }
 
+    private interface Processes : Library {
+        fun OpenProcess(access: Int, inherit: Boolean, id: Int): Pointer?
+        fun SetPriorityClass(process: Pointer, level: Int): Boolean
+        fun CloseHandle(handle: Pointer): Boolean
+    }
+
     /** Ein anderes Programm belegt alle Rechenkerne (Update, Virenscanner): Jedes Bild kommt trotzdem, wenn sein Ton zu hören ist. Erst zum Vergleich ohne Vorrang. */
     @Test
     fun theScreenKeepsUpWhileAnotherProgramComputes() {
@@ -393,18 +399,19 @@ class WindowsSoundTest {
         val other = ProcessBuilder(File(System.getProperty("java.home"), "bin/java").path, code.path).redirectErrorStream(true).start()
         closing += { other.destroyForcibly().waitFor() }
         assertEquals("los", other.inputStream.bufferedReader().readLine())
+        // Beide wie vom Nutzer gestartet. Der Prüfrechner gibt sonst allem „niedriger als normal“ mit.
+        val own = checkNotNull(Precedence.level())
+        closing += { Precedence.set(own) }
+        Precedence.set(Precedence.NORMAL)
+        Native.load("kernel32", Processes::class.java).run {
+            val process = checkNotNull(OpenProcess(0x0200, false, other.pid().toInt())) { "Programm nicht zu öffnen" }
+            assertTrue(SetPriorityClass(process, Precedence.NORMAL))
+            CloseHandle(process)
+        }
         Precedence.off = true
         closing += { Precedence.off = false }
         println("Unter Last, ohne Vorrang: " + (runCatching { screen("Unter Last, ohne Vorrang", fixed) }.getOrElse { it.toString() } ?: "alles pünktlich"))
         Precedence.off = false
-        // Nimmt Windows den Vorrang an, und wer rechnet noch (Name, Grundvorrang, Rechenzeit)?
-        val before = Precedence.level()
-        Precedence.begin()
-        println("Unter Last: Vorrang vorher 0x%x, beim Abspielen 0x%x".format(before, Precedence.level()))
-        println(ProcessBuilder("powershell", "-NoProfile", "-Command", "Get-Process | Sort-Object CPU -Descending | Select-Object -First 12 Name,Id,BasePriority,PriorityClass,CPU | Format-Table -AutoSize | Out-String -Width 200")
-            .redirectErrorStream(true).start().inputStream.bufferedReader().readText())
-        println("Diese App: ${ProcessHandle.current().pid()}, das andere Programm: ${other.pid()}")
-        Precedence.end()
         assertNull(screen("Unter Last", fixed))
     }
 

@@ -21,24 +21,37 @@ internal object Precedence {
         if (DesktopEngine.isWindows) runCatching { Native.load("kernel32", Kernel32::class.java) }.getOrNull() else null
     }
     private var playing = 0
+    /** Vorrang der App, bevor etwas lief, null = unverändert gelassen. */
+    private var before: Int? = null
 
     /** Nur zum Vergleichen im Test. */
     @Volatile internal var off = false
 
-    @Synchronized fun begin() { if (++playing == 1 && !off) change(NORMAL, ABOVE_NORMAL) }
-    @Synchronized fun end() { if (--playing == 0) change(ABOVE_NORMAL, NORMAL) }
+    /**
+     * Auch „niedriger als normal“ wird angehoben: So startet Windows, was eine Aufgabe oder ein Programm im Hintergrund öffnet, und dann ging der App
+     * alles andere vor. „Hoch“ und „Leerlauf“ stellt nur jemand von Hand ein, das bleibt.
+     */
+    @Synchronized fun begin() {
+        if (++playing != 1 || off) return
+        before = level()?.takeIf { it == NORMAL || it == BELOW_NORMAL }?.also { set(ABOVE_NORMAL) }
+    }
+
+    /** Zurück auf den Stand davor, außer jemand hat ihn inzwischen selbst verstellt. */
+    @Synchronized fun end() {
+        if (--playing != 0) return
+        before?.let { if (level() == ABOVE_NORMAL) set(it) }
+        before = null
+    }
 
     /** Was Windows der App gerade gibt, null = kein Windows. */
     internal fun level(): Int? = kernel32?.run { GetPriorityClass(GetCurrentProcess()) }
 
-    /** Wer im Task-Manager etwas anderes eingestellt hat, behält es. */
-    private fun change(from: Int, to: Int) {
-        kernel32?.run {
-            val own = GetCurrentProcess()
-            if (GetPriorityClass(own) == from && !SetPriorityClass(own, to)) de.ayutv.desktop.Log.warn("Vorrang beim Abspielen: Windows lehnt ab (${Native.getLastError()})")
-        }
+    internal fun set(level: Int) {
+        kernel32?.run { if (!SetPriorityClass(GetCurrentProcess(), level)) de.ayutv.desktop.Log.warn("Vorrang beim Abspielen: Windows lehnt ab (${Native.getLastError()})") }
     }
 
     internal const val NORMAL = 0x20
+    internal const val BELOW_NORMAL = 0x4000
     internal const val ABOVE_NORMAL = 0x8000
+    internal const val HIGH = 0x80
 }
