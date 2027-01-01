@@ -37,7 +37,8 @@ run() { # Name, Zeitgrenze, Klasse, Merkmale im Protokoll, weitere Angaben
   adb logcat -d -v time > "/tmp/log_$name.txt" 2>&1 || true
   { set +x; } 2>/dev/null
   echo "== $name"
-  grep -E "$tags" "/tmp/log_$name.txt" | cut -c1-420 | tail -600
+  # Die Bild-Entscheidungen eines roten Abschnitts ganz: Nur damit lässt er sich nachrechnen.
+  grep -E "$tags" "/tmp/log_$name.txt" | awk '{ print (/ Bilder: /) ? $0 : substr($0, 1, 420) }' | tail -600
   # Was tat der Player vor jedem Fehler? (Der Auszug oben zeigt nur das Ende.)
   if grep -q "FEHLER in" "/tmp/log_$name.txt"; then
     echo "-- Vor jedem Fehler"

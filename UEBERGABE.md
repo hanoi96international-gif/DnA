@@ -1,4 +1,4 @@
-# Übergabe und To-do (Stand 01.01.2027, 18:30 Uhr MEZ)
+# Übergabe und To-do (Stand 01.01.2027, 20:00 Uhr MEZ)
 
 Veröffentlicht ist **0.80.5**. In Arbeit ist **0.81.0** (versionCode 220) auf dem Zweig **`claude/exciting-hamilton-sk4mye`**, alles eingecheckt und
 hochgeladen. **0.81.0 ist nicht veröffentlicht.** Der Nutzer dazu: „Vor 0.81.0 muss wirklich alles endgültig behoben sein“, und als goldene
@@ -67,6 +67,11 @@ Höchstwert, nicht im Mittel.**
 | 51 | Stockte ein langsamer Decoder, bekam er für immer ein Bild mehr auf Vorrat, von fünf bis neun. Bei jedem Sprung kamen die alle zu spät | behoben (`LeadKeeper.enough`), Test `stumblingIsNoReasonForMorePicturesInside` |
 | 52 | Prüfaufbau: Was der Decoder schafft, galt nach dem letzten von zwanzig Werten, und das Tempo schwankt in fünf Sekunden zwischen 40 und 70 % | behoben: Mittel über die Messung, in beide Richtungen; die Grenze von 60 % bleibt |
 | 53 | Zu langsamer Decoder: Für die nächste Bildgruppe wurde zu wenig Vorlauf geholt, weil das Bild nicht mitzählte, an dem er auch ohne freien Platz arbeitet | behoben (`LateSkip.worksOn`): im Nachbau bis 4 % mehr Bilder, das Bild steht ein Fünftel kürzer |
+| 54 | **Langsamer Decoder des Geräts: Nach dem Start fehlte oft die ganze erste Sekunde** (`bild2`, `bild3`, wohl auch Rundgang `dna_engine`: 44 statt 64 Bilder). Uhr und Ton liefen mit dem ersten Bild los, der Decoder hatte keins auf Vorrat und kam nie hinein | behoben (`PictureLead`): Der Ton beginnt mit 150 ms Stille, bis dahin arbeitet der Decoder vor. Im Nachbau 44 von 50 Bildern der ersten Sekunde statt 20, mit dem Strom des Gerätetests 45 statt 5. Tests `theFirstSecondRunsToo`, `PictureLeadTest`, auf dem Gerät „erste Sekunde“ in `SlowPictureTest` |
+| 55 | **Kam kein Bild (Decoder defekt, keine Bildfläche), blieb auch der Ton 16 s still statt 4**: Die Wartezeit galt für jedes Tonpaket neu (`keys` rot) | behoben: einmal je Strom (`awaitsPictureSinceMs`), Test `withoutASurfaceTheSoundComesAlone` (Grenze von 15 auf 10 s gesenkt) |
+| 56 | **Übernimmt der eigene Ton-Decoder mitten im Film (MKV), sprang der Ton an der Nahtstelle um bis zu ⅓ ms, hörbar als Knacken**: MKV nennt nur ganze Millisekunden (`keys` rot) | behoben (`SoundSeam`): Die Nahtstelle wird am Ton selbst gefunden, auf den Abtastwert genau. Tests `SoundSeamTest`, `theOwnDecoderTakesOverWithoutAGap` nach 0, 700, 1510 und 3000 ms |
+| 57 | **Windows ohne Grafikkarte** (Fernzugriff, virtueller Rechner, fehlender Treiber): einzelne Bilder bis 15 ms zu spät, weil Windows die nachgebildete Grafik manchmal nur einen Kern nutzen lässt (4 von 42 Filmen; der Verdacht „schlafende Kerne“ ist widerlegt, 53176545650) | behoben (`ReadyPicture`, `ScreenColours`): Die App rechnet das Bild vorher fertig, gezeichnet wird nur noch eine Kopie (37 → 0,3 ms). Auch HDR und Dolby Vision, auf eine halbe Farbstufe genau. Tests `ReadyPictureTest`, `withoutAGraphicsCardPicturesComeReady`, `dolbyVisionComesReadyInTheSameColours`. Messung mit 20 Filmen zu wiederholen |
+| 58 | Prüfaufbau: Die Bild-Entscheidungen eines roten Rundgangs standen abgeschnitten im Protokoll | behoben (`ci/run-slow-device.sh`) |
 
 „Eingebaut“ heißt: verdrahtet, Unit-Tests grün. **Auf einem echten Fire TV ist von 0.81.0 noch nichts gelaufen.**
 
@@ -153,10 +158,14 @@ Offene Pull Requests gibt es nicht. Der Zweig `cool-feynman` (DNA-OS) ist ein ei
 
 ## Prüfungen
 
-- **Windows**: `3f7fbd5` Windows-Ton mit 20 Filmen 53173094433. Auf `fe471c9` grün (53171936547, 53171936563): Java Sound höchstens 1,8 ms, WASAPI 2,8 ms,
+- **Windows**: Auf `fe471c9` grün (53171936547, 53171936563): Java Sound höchstens 1,8 ms, WASAPI 2,8 ms,
   Bildschirm 2,7 ms, unter voller Last 3,0 ms.
-- **Geräte** auf `fe471c9`: `bild` 53171934375, `tour` 53171936991, `keys` 53171939314. Danach auf dem letzten Stand noch einmal ganz: gewöhnlich, `alle`,
+- **Geräte** auf `fe471c9`: `device` und Sicherheit überall grün. Rot waren `keys` (Nr. 55 und 56, in allen drei Läufen), `bild2` und `bild3` (Nr. 54,
+  53171934375) und `dna_engine` im Rundgang des langsamen Geräts (wohl Nr. 54, 53171936991). Auf dem letzten Stand alles noch einmal ganz: gewöhnlich, `alle`,
   `vorrat`, `filmton`.
+- **Maßstab der Bild-Prüfungen:** Ein zu langsamer Decoder kann je Sekunde höchstens `min(50, 1000/k, 1000/n, 5/(1 − I/n))` Bilder zeigen (k = Zeit je Bild, n = je
+  nötigem Bild, I = Abstand der nötigen; die beiden letzten nur, wenn n > I). Die 60 % von `SlowPictureTest` und `dna_engine` zählen nur das Tempo und verlangen in
+  manchen Läufen fast alles, was geht. Erst die echten Verluste beheben, dann prüfen, ob der Maßstab zu berichtigen ist.
 - Auf einem Gerät messen Ton und Übergabe `SoundPlaceTest` (`AyuTonlage` im Protokoll), den Start ohne Bildfläche `LateSurfaceTest` (`AyuFlaeche`).
 - `LateSkip.notes` schreibt jede Entscheidung mit ihrer Zeit mit; `SlowPictureTest` legt sie ins Protokoll (`slow (bild1–3)`). `Z` = eigener Decoder hat gezeichnet,
   `Y` = Umrechnen auf der Grafik. Damit lässt sich ein Gerätelauf am Rechner nachrechnen.
