@@ -47,6 +47,13 @@ adb logcat -d -v time > ci-keys/logcat_pause.txt 2>&1 || true
 grep -E "AyuPause" ci-keys/logcat_pause.txt | grep -v " Pause: " | cut -c1-400
 grep -q "^OK (" ci-keys/pause.txt || { echo "::error::Die Stelle wandert in der Pause"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/pause.txt | tail -40; grep -E "AyuPause|DnaEngine" ci-keys/logcat_pause.txt | cut -c1-420 | tail -120; status=1; }
 adb shell am force-stop de.ayutv
+# Spulen und Umschalten, während der vorige Strom seinen Decoder noch freigibt: Das Bild kommt trotzdem gleich (SeekWhileBusyTest).
+adb logcat -c
+timeout 400 adb shell am instrument -w -e class de.ayutv.SeekWhileBusyTest de.ayutv.test/de.ayutv.TvRunner > ci-keys/spulen.txt
+adb logcat -d -v time > ci-keys/logcat_spulen.txt 2>&1 || true
+grep -E "AyuSpulen|Freigabe des vorigen|Hängt seit" ci-keys/logcat_spulen.txt | cut -c1-500
+grep -q "^OK (" ci-keys/spulen.txt || { echo "::error::Nach dem Spulen kommt kein Bild"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/spulen.txt | tail -40; grep -E "AyuSpulen|DnaEngine" ci-keys/logcat_spulen.txt | cut -c1-420 | tail -120; status=1; }
+adb shell am force-stop de.ayutv
 # „Durchgehend“ sperrt den Sender: Der Player bietet den Weg über das VPN an, nach OK läuft er. Und die Einstellungen vergleichen die Standorte
 # des VPNs. Lehnt der Anbieter den VPN-Server ab, bietet der Player die Proxys an (alles EncryptOfferTest). Wo der Videoserver steht, sagen öffentliche Verzeichnisse (PlaceDirectoryTest, nur fürs Protokoll).
 adb logcat -c
