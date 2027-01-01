@@ -87,9 +87,17 @@ class SlowPictureTest {
                 assertTrue("$name: läuft nicht an", waitFor(40_000) {
                     onMain { player()?.let { it.isPlaying && it.playbackState == Player.STATE_READY && it.renderedFrames > 0 } == true }
                 })
-                // Die erste Sekunde, von der Uhr her: Am 01.01. waren darin 3 von 50 Bildern zu sehen.
+                // Die erste Sekunde, seit die Uhr läuft: Am 01.01. waren darin 3 von 50 Bildern zu sehen.
                 val opened = onMain { player()?.let { intArrayOf(it.renderedFrames, it.currentPosition.toInt()) } } ?: error("kein Player")
-                waitFor(5_000) { onMain { player()?.let { it.currentPosition >= opened[1] + FIRST_MS } != false } }
+                // Und mindestens so lange in Wirklichkeit, seit die Uhr läuft: Verglichen wird mit Bildern je Sekunde, und die nachgebildete Tonkarte des Emulators holt am Anfang auf.
+                // Sie spielt dann bis zu doppelt so schnell, und die Sekunde Ton war auf bild3 schon nach 0,2 bis 0,9 s vorbei (Gerätetest 01.01., AudioFlinger meldet es selbst).
+                var runsSince = 0L
+                waitFor(8_000) {
+                    val at = onMain { player()?.currentPosition }
+                    val now = SystemClock.elapsedRealtime()
+                    if (runsSince == 0L && at != null && at > opened[1]) runsSince = now
+                    at == null || at >= opened[1] + FIRST_MS && now - runsSince >= FIRST_MS
+                }
                 val first = onMain { player()?.let { it.renderedFrames - opened[0] } } ?: error("kein Player")
                 notes.add("| erste Sekunde zu Ende")
                 for (part in 1..PARTS) {

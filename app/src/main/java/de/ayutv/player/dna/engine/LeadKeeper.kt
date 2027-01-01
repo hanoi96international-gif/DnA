@@ -66,6 +66,16 @@ internal class LeadKeeper(
     /** Seitdem arbeitet er an dem, was noch nicht herauskam: Da kam zuletzt eins heraus, das er gerade erst fertig hatte. */
     private var workFromUs = NONE
     private var starved = true
+    /** Die letzten Abstände zwischen fertigen Bildern, auch im Anlauf, in dem sonst nichts zählt ([startsSlowly]), und wann der letzte dazukam. */
+    private val lately = ArrayDeque<Long>()
+    private var latelyUs = NONE
+    private var latelyOutUs = NONE
+    private var latelyHeld = false
+    /** So viele Bilder hat er herausgegeben, seit er neu ist, höchstens [WARM_UP]. */
+    private var warmed = 0
+    /** So viele muss er erst herausgeben, bis sein Tempo etwas sagt; 0 = er läuft ([interrupt]). */
+    var warmUp = 0
+        private set
     /** Beim letzten fertigen Bild lief die Uhr noch nicht. */
     private var untimed = false
 
@@ -208,6 +218,7 @@ internal class LeadKeeper(
         workFromUs = NONE
         lastShownUs = NONE
         lastFedUs = NONE
+        latelyOutUs = NONE
         starved = true
         biasUs = 0.0
         blocked = false
@@ -219,6 +230,11 @@ internal class LeadKeeper(
         heldUntil.clear()
         ready = 0
         if (!sameDecoder) {
+            lately.clear()
+            warmed = 0
+            warmUp = 0
+            places = 0
+            placesAtLeast = 0
             gapCount = 0
             gapSumUs = 0
             intervalUs = 0
@@ -340,8 +356,9 @@ internal class LeadKeeper(
         bestSpeed = minOf(best, neededSpeed(share) ?: best)
     }
 
-    /** Angehalten oder Puffern: Die Zeit bis zum nächsten Bild ist keine Decoder-Zeit. */
-    fun interrupt() {
+    /** Angehalten oder Puffern: Die Zeit bis zum nächsten Bild ist keine Decoder-Zeit. [starting] = er kommt gerade erst in Gang, und das sagt nichts über sein Tempo danach. */
+    fun interrupt(starting: Boolean = false) {
+        if (!starting) latelyOutUs = NONE else if (parallel == 1) warmUp = WARM_UP
         lastOutUs = NONE
         workFromUs = NONE
         countFrom = feeds
@@ -434,6 +451,7 @@ internal class LeadKeeper(
         newestUs = NONE
         newestNeededUs = NONE
         lastOutUs = NONE
+        latelyOutUs = NONE
         workFromUs = NONE
         countFrom = feeds
         starved = true
@@ -457,10 +475,16 @@ internal class LeadKeeper(
             gapSumUs = 0
         }
         pace = playSpeed
-        val lead = leadUs(ptsUs, clockUs, nowUs, playSpeed) ?: return false
+        val lead = leadUs(ptsUs, clockUs, nowUs, playSpeed) ?: return if (knownFast(playSpeed)) {
+            ((ptsUs - clockUs) / playSpeed).toLong() - (dueUs(nowUs, usualCostUs, needed = false) - nowUs) < leastUs
+        } else startsSlowly(nowUs, playSpeed)
         val slow = slow(playSpeed)
-        // Sind gerade alle Plätze belegt, geht mehr Vorlauf gar nicht: Dann genügt es, dass es pünktlich ist.
+        // Sind gerade alle Plätze belegt, geht mehr Vorlauf gar nicht: Dann genügt es, dass es pünktlich ist. Kommt er nicht nach, schon: Auf denselben Plätzen reichen
+        // Bezugsbilder allein doppelt so weit ([crowds]).
+        val crammed = costUs * BRAKE_PART > intervalUs * 100 / playSpeed
+        val blocked = blocked && !(crammed && places > 0)
         if (lead < if (blocked) minOf(leastUs, fullUs / 8) else if (tight) minOf(leastUs, if (slow) fullUs / 2 else fullUs / 8) else leastUs) return true
+        if (crammed && crowds(ptsUs, clockUs, nowUs, playSpeed)) return true
         // Reicht es auch ohne alles Entbehrliche kaum: Jedes weitere brächte das Ende der Bildgruppe um ein Bild, auf das es ankommt.
         if ((bestSpeed ?: 9.0) < HOPELESS * playSpeed) return true
         // Der Decoder kommt nicht nach: früh und einzeln auslassen, solange noch Vorlauf da ist – nie zwei nacheinander, das ruckelt.
@@ -469,6 +493,66 @@ internal class LeadKeeper(
         // Auch solange das nicht feststeht ([tight]), ist mehr als seine Plätze nicht zu holen. Mit vieren reichte es bei 60 Bildern/s nie für das Ziel, und einer mit 90 %
         // zeigte nur drei von vier Bildern.
         return lead < (if (tight) fitsUs else if (fullUs > 0 && mostReady >= READY) minOf(goalUs, fitsUs) else goalUs) && !droppedLast && slow && !blocked
+    }
+
+    /**
+     * Gerade geöffnet, sein Tempo ist noch nicht gemessen, und die letzten Bilder kamen langsamer, als sie zu sehen sind. Bis 0.80.5 bekam er so lange alles: Nach einer Sekunde
+     * stand sein Tempo fest, und da war das Bild so weit zurück, dass der Rest der Bildgruppe ausfiel (Gerätetest 01.01.: 11 statt 21 Bilder in der ersten Sekunde).
+     *
+     * Schon der erste Abstand zählt: Auf den zweiten zu warten kostete noch ein Bild von 100 bis 200 ms, und jeder fünfte Anlauf ging schief. Ein schneller, der nur einmal stockt,
+     * verliert dadurch höchstens ein entbehrliches, und lag ein fertiges bereit, zählt der Abstand als null.
+     *
+     * Auch ein schneller kommt manchmal schwer in Gang, und ihm fehlten dann sechs bis acht Bilder umsonst. Kam derselbe Decoder schon einmal mit ([knownFast]), gilt gleich sein
+     * bekanntes Tempo. Arbeitet er an mehreren zugleich, kommen die auch zugleich: Dann zählt eine ganze Runde.
+     */
+    private fun startsSlowly(nowUs: Long, playSpeed: Float): Boolean =
+        nowUs - latelyUs < LATELY_US && behind(playSpeed * 2 / 3)
+
+    private fun knownFast(playSpeed: Float): Boolean = usualCostUs > 0 && usualCostUs * USUAL_PART <= intervalUs * 100 / playSpeed
+
+    /** So viel Zeit brauchte derselbe Decoder zuletzt je Bild, bei einem Sender davor; 0 = nicht bekannt. */
+    var usualCostUs = 0L
+
+    /** Seine letzten Bilder kamen langsamer, als es bei Tempo [playSpeed] sein darf. */
+    private fun behind(playSpeed: Float): Boolean = intervalUs > 0 && lately.isNotEmpty() && lately.sum() > lately.size * intervalUs / playSpeed
+
+    /** So viele fertige Bilder können auf der Bildfläche warten ([EarlyHandover.most]); 0 = steht noch nicht fest. */
+    var places = 0
+    /** So viele warteten dort schon, vielleicht passen mehr; 0 = keine Bildfläche. */
+    var placesAtLeast = 0
+
+    /**
+     * Ginge dieses entbehrliche Bild noch hinein, wären die Plätze auf der Bildfläche danach nicht mehr voll.
+     *
+     * Ein Decoder, der nicht nachkommt, lebt von den fertigen Bildern, die dort warten. Nach einem Sprung ist er weit voraus, und bis 0.80.5 bekam er dann alles: Die vier Plätze
+     * deckten 80 ms statt 160, er stand, bis einer frei war, und vom Vorsprung blieb beim nächsten schweren Bild nichts. Die halbe Bildgruppe kam zu spät (Gerätetest 01.01.,
+     * Tempo 55 %: er stand 850 von 5000 ms, 29 Bilder fertig, aber zu spät). Deshalb wird vorausgerechnet: er bekommt dieses und danach nur noch Bezugsbilder, und jedes wartet
+     * auf einen Platz. Über [BRAKE_PART] Tempo fehlt ihm dafür zu wenig. Kommt das letzte, das die Plätze einmal neu füllt, mit weniger als [FILLED] Prozent des Vorlaufs, den volle Plätze geben, ist es eins zu viel.
+     */
+    private fun crowds(ptsUs: Long, clockUs: Long, nowUs: Long, playSpeed: Float): Boolean {
+        val room = placesAtLeast
+        if (room <= 0 || parallel > 1 || newestNeededUs == NONE) return false
+        val everyUs = (intervalUs / neededShare()).toLong()
+        val newest = maxOf(newestNeededUs, ptsUs)
+        // Erst was in ihm steckt, dann dieses, dann die Bezugsbilder danach.
+        val count = inside.size + 1 + room
+        fun timeUs(i: Int) = if (i < inside.size) inside[i].ptsUs else if (i == inside.size) ptsUs else newest + everyUs * (i - inside.size)
+        fun workUs(i: Int) = costOf(if (i < inside.size) inside[i].needed else i > inside.size, costUs)
+        fun screenAt(timeUs: Long) = nowUs + ((timeUs - clockUs) / playSpeed).toLong()
+        val shown = ArrayList<Long>()
+        heldUntil.filterTo(shown) { it > nowUs }
+        val finished = java.util.PriorityQueue<Long>()
+        // Das erste hat er schon angefangen.
+        var at = if (lastOutUs == NONE) nowUs else maxOf(nowUs - workUs(0), lastOutUs)
+        for (i in 0 until count) {
+            if (shown.size >= room) at = maxOf(at, shown[shown.size - room])
+            at = maxOf(at + workUs(i), nowUs)
+            finished += timeUs(i)
+            // Heraus kommen sie der Reihe nach. Was zu spät ist, belegt keinen Platz.
+            val next = (i + 1 until count).minOfOrNull { timeUs(it) } ?: Long.MAX_VALUE
+            while (finished.isNotEmpty() && finished.peek()!! < next) screenAt(finished.poll()!!).let { if (it > at) shown += it }
+        }
+        return (screenAt(timeUs(count - 1)) - at - biasUs) * 100 * playSpeed < room * everyUs * FILLED
     }
 
     /**
@@ -621,6 +705,14 @@ internal class LeadKeeper(
     fun out(ptsUs: Long, nowUs: Long, waiting: Boolean, earlyUs: Long = NONE, screenUs: Long = 0, room: Int = 0, kept: Int = 0, passed: Boolean = false) {
         LateSkip.notes?.invoke("=${ptsUs / 1000} t${nowUs / 1000} f${if (earlyUs == NONE) "?" else (earlyUs / 1000).toString()} s${screenUs / 1000}${if (waiting) " w" else ""}${if (room > 0) " r$room" else ""} k${costUs / 1000}/${neededUs.toLong() / 1000} b${((bestSpeed ?: 0.0) * 100).toInt()}${if (passed) " x" else ""}")
         this.screenUs = screenUs
+        if (latelyOutUs != NONE) {
+            // Hielt die App das vorige noch zurück, stand er. Auch das sagt etwas: Er hatte Luft.
+            lately += if (latelyHeld) 0 else nowUs - latelyOutUs
+            latelyUs = nowUs
+            while (lately.size > maxOf(STARTS, parallel)) lately.removeFirst()
+        }
+        latelyOutUs = nowUs
+        latelyHeld = waiting
         if (passed) {
             while (heldUntil.isNotEmpty() && heldUntil.first() <= nowUs) heldUntil.removeFirst()
             ready = heldUntil.size
@@ -672,6 +764,8 @@ internal class LeadKeeper(
         // Was die App zurückhält, gibt sie früher weiter, als es zu sehen ist. Wann, weiß hier niemand.
         freeUs = if (allKept) Long.MAX_VALUE else heldUntil.firstOrNull() ?: nowUs
         stands = blocked && costUs > 0 && freeUs > nowUs + costUs
+        if (warmed < WARM_UP) warmed++
+        if (warmed < warmUp) interrupt(starting = true)
     }
 
     /**
@@ -1084,6 +1178,19 @@ internal class LeadKeeper(
         private const val CARE = 20
         /** So viele Bilder zeigen, wie viel Vorlauf ein Decoder halten kann. */
         private const val LEARN = 24
+        /** Höchstens so viele Abstände zwischen fertigen Bildern sagen im Anlauf, ob er langsam ist, und so lange gelten sie. */
+        private const val STARTS = 2
+        private const val LATELY_US = 1_000_000L
+        /** So viele Bilder lang kommt ein neuer Decoder erst in Gang, danach gilt sein Tempo: Auf dem Testgerät kosteten die ersten vier ein Vielfaches, dann drei nicht, und nach
+         * dem ersten Ton noch einmal drei bis vier (40 Anläufe vom 01.01.). Zählten die mit, galt er für halb so schnell, wie er ist, und das Bild sprang 0,6 s weit zum nächsten
+         * Schlüsselbild, während er gerade aufholte. */
+        private const val WARM_UP = 13
+        /** Ab diesem Tempo (Prozent) kam er mit, oder fast: Was ihm dann fehlt, fällt nach acht Bildern weg, ohne dass die erste Sekunde darunter leidet. Mit 85 % litt sie
+         * nach einem schweren Anfang noch in jedem vierzehnten Anlauf. */
+        private const val USUAL_PART = 88L
+        /** So voll (Prozent) sollen die Plätze auf der Bildfläche bei einem bleiben, der nicht nachkommt. Mit 70 sind es bei stark schwankender Rechenzeit noch ein paar Bilder mehr,
+         * bei gleichmäßiger aber weniger als ohne diese Regel: Er steht dann wieder, weil alle Plätze belegt sind. */
+        private const val FILLED = 50
         /** Langsamer als Echtzeit ab 3 % (Prozent). */
         private const val SLOW_PART = 97L
         /** Größer ist kein Bild, sondern eine Pause (Decoder ohne Daten, Gerät stand). */

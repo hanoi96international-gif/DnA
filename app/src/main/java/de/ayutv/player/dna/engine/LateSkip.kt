@@ -205,8 +205,8 @@ internal class LateSkip(mime: String) {
         // Sonst holt er auf, oder [jump] nimmt das Schlüsselbild, wenn das früher da ist.
         if (speed() / pace < EASY || (keeper.speed ?: UNKNOWN) < pace) return false
         // Schnell genug wäre er, und trotzdem kommen mehr zu spät als pünktlich: Dann liegt es nicht an ihm, und Weglassen hilft nicht.
-        // Mit Threads steht sein Tempo erst fest, wenn er sie zweimal gefüllt hat.
-        if (inTime <= if (keeper.speed == null) -2 * (keeper.parallel - 1) else 0) return true
+        // Mit Threads steht sein Tempo erst fest, wenn er sie zweimal gefüllt hat, und ein neuer kommt erst in Gang.
+        if (inTime <= if (keeper.speed == null) -2 * (keeper.parallel - 1) - keeper.warmUp else 0) return true
         inTime--
         return false
     }
@@ -304,7 +304,7 @@ internal class LateSkip(mime: String) {
      * So viele fertige Bilder des Geräte-Decoders können warten, mehr gibt er nicht heraus ([EarlyHandover.most]). 0 = nicht bekannt. So lange arbeitet er nach
      * einem Sprung weiter, ohne zu stehen.
      */
-    var places = 0
+    var places by keeper::places
     /** Und an einem weiteren arbeitet er auch ohne freien Platz ([EarlyHandover.worksOn]). */
     var worksOn = false
 

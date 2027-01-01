@@ -2259,7 +2259,8 @@ class DnaEngineCore(
             decodedFrames++
             if (paused || buffering) lateSkip.keeper.interrupt()
             lateSkip.keeper.out(ptsUs, System.nanoTime() / 1000, waiting = synchronized(frameLock) { ready.size } >= room - 1, screenUs = aheadUs, room = room)
-            if (stillSilent) lateSkip.keeper.interrupt()
+            UsualCosts.after("eigener/${config.mime}/${config.width}x${config.height}", lateSkip.keeper)
+            if (stillSilent) lateSkip.keeper.interrupt(starting = true)
             // Im Bericht stand beim eigenen Decoder bis 0.80.5 immer „100 % Echtzeit“, auch wenn er weit weniger schaffte.
             lateSkip.keeper.speed?.let { decoderSpeedPercent = (it * 100).toInt().coerceAtMost(100) }
             pictureUs = lateSkip.keeper.intervalUs
@@ -2618,6 +2619,9 @@ class DnaEngineCore(
         private val surfaceForRate: Surface? = surface
         private val codec: MediaCodec
         private val freeInputs = ArrayDeque<Int>()
+        private val decoderKey = "$name/${config.mime}/${config.width}x${config.height}"
+        /** Gerade geöffnet bekommt er nicht gleich alles, was er annähme. */
+        private val opening = OpeningFeed(openingNeeds[decoderKey], if (separateFields) 2 else 1)
         /** Fertige Bilder, die auf ihre Zeit warten: die Nummern ihrer Ausgabepuffer. */
         private val held = HashMap<Int, Long>()
         /** Was schon auf der Bildfläche auf seine Zeit wartet. */
@@ -2773,6 +2777,7 @@ class DnaEngineCore(
                         val index = codec.dequeueInputBuffer(0)
                         if (index < 0) break
                         freeInputs.addLast(index)
+                        opening.returned(index, SystemClock.elapsedRealtime())
                         busy = true
                     }
                     if (!released) pump()
@@ -2953,6 +2958,7 @@ class DnaEngineCore(
         private fun inputAvailable(index: Int) {
             if (released || emptying > 0) return
             freeInputs.addLast(index)
+            opening.returned(index, SystemClock.elapsedRealtime())
             guarded { pump() }
         }
 
@@ -2963,6 +2969,8 @@ class DnaEngineCore(
                 guarded { codec.releaseOutputBuffer(index, false) }
                 return
             }
+            opening.out(SystemClock.elapsedRealtime())
+            opening.learned?.let { openingNeeds[decoderKey] = it }
             guarded { render(index, ptsUs) }
             if (!released) guarded { recheck() }
             if (braked && !syncMode && !released) guarded { pump() }
@@ -2993,6 +3001,7 @@ class DnaEngineCore(
             codec.flush()
             emptied++
             freeInputs.clear()
+            opening.emptied()
             endOfStreamQueued = false
             if (!syncMode) {
                 // Wie Media3: Was schon gemeldet, aber noch nicht zugestellt ist, nennt Puffer, die es nicht mehr gibt. Erst danach kommen neue.
@@ -3123,12 +3132,13 @@ class DnaEngineCore(
         fun pump() {
             // Schon gespult oder umgeschaltet: Der Vorrat gehört dem nächsten Decoder.
             while (!released && gen == generation && !throwing && freeInputs.isNotEmpty()) {
-                // Er kommt nicht nach und hat genug vor sich: weiter mit dem nächsten fertigen Bild (oder wenn keins kommt).
-                if (firstFrameShown && !tunneled && clock.started && !paused && !buffering && !catchUpHold && lateSkip.keeper.enough(System.nanoTime() / 1000, playSpeed)) {
+                // Gerade geöffnet, oder er kommt nicht nach, und er hat genug vor sich: weiter mit dem nächsten fertigen Bild (oder wenn keins kommt).
+                val starts = !tunneled && opening.enough(SystemClock.elapsedRealtime())
+                if (starts || firstFrameShown && !tunneled && clock.started && !paused && !buffering && !catchUpHold && lateSkip.keeper.enough(System.nanoTime() / 1000, playSpeed)) {
                     braked = true
                     if (!syncMode && !brakeWatched) {
                         brakeWatched = true
-                        videoHandler?.postDelayed({ brakeWatched = false; if (!released) guarded { pump() } }, lateSkip.keeper.stallUs / 1000 + 5)
+                        videoHandler?.postDelayed({ brakeWatched = false; if (!released) guarded { pump() } }, 5 + if (starts) OpeningFeed.PATIENCE_MS else lateSkip.keeper.stallUs / 1000)
                     }
                     return
                 }
@@ -3212,11 +3222,13 @@ class DnaEngineCore(
                     }
                     // Kaputter Strom: auslassen.
                     codec.queueInputBuffer(index, 0, 0, sample.timeUs, 0)
+                    opening.queued(index, SystemClock.elapsedRealtime())
                     continue
                 }
                 buffer.clear()
                 buffer.put(data)
                 codec.queueInputBuffer(index, 0, data.size, sample.timeUs, if (sample.keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                opening.queued(index, SystemClock.elapsedRealtime())
                 inputsQueued++
                 windowIn++
                 // Springt die Zeit im Strom zurück, zählt ab hier die neue.
@@ -3310,6 +3322,7 @@ class DnaEngineCore(
             if (first) {
                 handover.out(atUs, costUs)
                 lateSkip.places = if (handover.sure) handover.most else 0
+                lateSkip.keeper.placesAtLeast = handover.most
                 lateSkip.worksOn = handover.sure && handover.worksOn
             }
             // Kommt er nicht nach, warten fertige Bilder auf der Bildfläche statt hier: Mancher arbeitet erst weiter, wenn sie weg sind. Nicht, solange die Uhr
@@ -3322,8 +3335,9 @@ class DnaEngineCore(
             val backUs = if (passed) 0L else if (early) handover.holdUs(atUs, earlyUs, held.values.count { it < ptsUs }, holdUs) else earlyUs - holdUs
             if (first) {
                 lateSkip.keeper.out(ptsUs, atUs, waiting = backUs > 0, earlyUs, aheadUs, kept = held.size + if (backUs > 0) 1 else 0, passed = passed)
+                UsualCosts.after(decoderKey, lateSkip.keeper)
                 // Für die ersten Bilder bekommt er auf der Bildfläche neue Puffer: Das dauert ein Vielfaches und sagt nichts über sein Tempo ([PictureLead]).
-                if (stillSilent) lateSkip.keeper.interrupt()
+                if (stillSilent) lateSkip.keeper.interrupt(starting = true)
                 lateSkip.out(ptsUs, lateUs)
             }
             if (first && firstFrameShown && !catchUpHold) noteLead(earlyUs)
@@ -5621,6 +5635,8 @@ class DnaEngineCore(
         private val throttledDecoders = HashSet<String>()
         /** Messungen des Nachlaufs der Tonausgabe nach dem Anhalten (µs) je Art (PCM, Dolby …), in dieser App-Sitzung (AudioPause). */
         private val outputDrainUs = java.util.concurrent.ConcurrentHashMap<Int, List<Long>>()
+        /** So viele Eingaben braucht ein Decoder, bevor er vorankommt ([OpeningFeed.learned]), je Decoder und Bildgröße. */
+        private val openingNeeds = java.util.concurrent.ConcurrentHashMap<String, Int>()
         /** Halt nur, wenn der Decoder mindestens so schnell wie Echtzeit liefert (sonst Zeitlupe). */
         private const val CATCH_UP_MIN_SPEED = 0.97
         /** Bis zu diesem Rückstand (µs) hält der Ton auch bei knapp zu langsamem Decoder kurz an. */

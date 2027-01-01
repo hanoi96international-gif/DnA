@@ -636,6 +636,7 @@ class DesktopEngine(
             skip.keeper.parallel = parallel
             if (paused) skip.keeper.interrupt()
             skip.keeper.out(timeUs, System.nanoTime() / 1000, waiting = synchronized(monitor) { ready.size >= most - 1 }, screenUs = aheadUs, room = most)
+            track?.let { UsualCosts.after("${it.codec.mime}/${sps?.width ?: it.width}x${sps?.height ?: it.height}", skip.keeper) }
         }
 
         /** Wird das Bild noch gebraucht? Sonst spart sich der Decoder, es von der Grafikkarte zu holen und umzurechnen. */

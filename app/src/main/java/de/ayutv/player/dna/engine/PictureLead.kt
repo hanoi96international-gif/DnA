@@ -14,9 +14,11 @@ package de.ayutv.player.dna.engine
  * sechs nachgerechneten Läufen im Rückstand, nötig gewesen wären 177 bis 553 ms. Deshalb geht sie weiter, bis er [LEAD_US] vorausliegt, höchstens [MOST_US]. Jede Verlängerung
  * verschiebt alles, was noch kommt. Nur was schon auf der Bildfläche liegt, ist dann etwas vor seinem Ton zu sehen, und der ist ja noch gar nicht zu hören.
  *
- * Einem Decoder, der langsamer ist als der Strom, reicht das nicht: Bis sein Tempo feststeht und die entbehrlichen Bilder wegfallen ([LeadKeeper]), hat er die 80 ms
- * verbraucht, und der Rest der ersten Sekunde kommt zu spät (Gerätetest 01.01., Tempo 62 bis 68 %: 6 bis 10 statt 18 Bilder). Waren die letzten Bilder langsamer
- * fertig, als sie zu sehen sind, soll er [SLOW_LEAD_US] vorausliegen. Ein schneller, dem nur der Anfang schwerfiel, hat das nach zwei, drei Bildern widerlegt.
+ * Einem Decoder, der langsamer ist als der Strom, reicht das nicht: Die nächsten Bilder kosten noch einmal so viel wie die ersten, sobald die Bildfläche die ersten zeigt. Die
+ * 80 ms sind dann gleich verbraucht, und der Rest der ersten Sekunde kommt zu spät (Gerätetest 01.01., Tempo 62 bis 68 %: 6 bis 10 statt 18 Bilder). Waren die letzten
+ * Bilder langsamer fertig, als sie zu sehen sind, soll er [SLOW_LEAD_US] vorausliegen. Ein schneller, dem nur der Anfang schwerfiel, hat das nach zwei, drei Bildern
+ * widerlegt. Der Vorsprung allein half nicht (140 ms, derselbe Tag: immer noch 8 bis 16), erst zusammen mit weniger Bildern, die er vorher schon annimmt
+ * ([OpeningFeed]), und dem Weglassen vom zweiten Abstand an ([LeadKeeper]).
  *
  * Ein Sender ohne Ton hat dieselbe Schwierigkeit und keine Stille: Dort wartet die Uhr selbst.
  *
@@ -30,6 +32,8 @@ internal class PictureLead(val fromUs: Long, private val sinceMs: Long) {
     private val pictures = ArrayDeque<Pair<Long, Long>>()
     private var heardUs = Long.MIN_VALUE
     private var silent = false
+    /** So viel der Stille war gespielt, als zuletzt ein Bild fertig wurde. */
+    private var heardAtUs = 0L
 
     /** Womit beginnt die Tonausgabe, und schon jetzt? [newestUs] = das letzte fertige Bild, seit [newestMs]. */
     fun start(newestUs: Long, newestMs: Long, nowMs: Long, receivedUs: Long): Start = when {
@@ -48,9 +52,10 @@ internal class PictureLead(val fromUs: Long, private val sinceMs: Long) {
             pictures.clear()
             heardUs = newestUs
         }
+        if (!silent || newestUs > heardUs) heardAtUs = silentUs - leftUs
         silent = true
         return when {
-            leads(newestUs, newestMs, receivedUs) || silentUs >= MOST_US -> null
+            leads(newestUs, newestMs, receivedUs) || silentUs >= MOST_US || silentUs - leftUs - heardAtUs > STUCK_US -> null
             leftUs < KEEP_US -> PIECE_US
             else -> 0L
         }
@@ -70,7 +75,7 @@ internal class PictureLead(val fromUs: Long, private val sinceMs: Long) {
         /** So viel Vorlauf soll das Bild haben, bevor der erste Ton spielt. Arbeitet er von selbst weiter, wird darauf höchstens so lange gewartet. */
         const val LEAD_US = 80_000L
         /** Und so viel einer, der langsamer ist als der Strom. */
-        const val SLOW_LEAD_US = 140_000L
+        const val SLOW_LEAD_US = 170_000L
         /** Aus so vielen Bildern steht das fest. */
         private const val RECENT = 4
         const val WAIT_MS = 250L
@@ -78,8 +83,10 @@ internal class PictureLead(val fromUs: Long, private val sinceMs: Long) {
         const val IDLE_MS = 90L
         /** So viel Stille mindestens: In dieser Zeit macht ein Decoder, der schon in Gang ist, die Bilder für [LEAD_US] fertig. */
         const val RUN_UP_US = 150_000L
-        /** Länger bleibt es nicht still, auch wenn er bis dahin nicht vorausliegt. */
-        const val MOST_US = 1_000_000L
+        /** Länger bleibt es nicht still, auch wenn er bis dahin nicht vorausliegt. Der langsamste gemessene brauchte 1,2 bis 1,4 s (fünf Bilder zu je 200 bis 400 ms). */
+        const val MOST_US = 1_500_000L
+        /** Kommt so lange gar keins mehr, steht er, und darauf wartet niemand. Ein einzelnes der ersten dauerte bis zu 441 ms. */
+        const val STUCK_US = 600_000L
         /** So viel Stille liegt immer bereit, damit die Tonausgabe nicht leer läuft; nachgelegt wird in kleinen Stücken. */
         const val KEEP_US = 100_000L
         private const val PIECE_US = 20_000L

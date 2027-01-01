@@ -48,14 +48,14 @@ class PictureLeadTest {
         assertEquals(Start.SOUND, PictureLead(fromUs = 0, sinceMs = 0).start(80 * ms, 0, 0, plenty))
     }
 
-    /** Langsamer als der Strom: Mit vier Bildern ist er gleich wieder im Rückstand, er soll sieben haben. */
+    /** Langsamer als der Strom: Mit vier Bildern ist er gleich wieder im Rückstand, er soll neun haben. */
     @Test
     fun aSlowDecoderNeedsMore() {
         val lead = PictureLead(fromUs = 0, sinceMs = 0)
         fun more(newest: Long, atMs: Long) = lead.moreUs(newest * ms, atMs, leftUs = 150 * ms, silentUs = 300 * ms, plenty)
         assertEquals(0L, more(20, 0))
-        for (n in 2L..6L) assertEquals("Bild $n", 0L, more(n * 20, 100 + n * 30))
-        assertNull(more(140, 310))
+        for (n in 2L..8L) assertEquals("Bild $n", 0L, more(n * 20, 100 + n * 30))
+        assertNull(more(180, 370))
     }
 
     /** Der Anfang fiel ihm schwer, oder er stand, bis die App ein Bild abnahm: Das sagt nichts über sein Tempo. */
@@ -105,9 +105,18 @@ class PictureLeadTest {
         assertEquals(Start.SOUND, lead.start(540 * ms, 0, 0, receivedUs = 540 * ms))
     }
 
-    /** Ein Decoder, der stehen bleibt, hält den Ton nicht auf. */
+    /** Ein Decoder, der stehen bleibt, hält den Ton nicht auf, und einer, der nie vorausliegt, auch nicht ewig. */
     @Test
     fun theSilenceEnds() {
         assertNull(PictureLead(fromUs = 0, sinceMs = 0).moreUs(20 * ms, 0, leftUs = 50 * ms, silentUs = PictureLead.MOST_US, plenty))
+        val stands = PictureLead(fromUs = 0, sinceMs = 0)
+        var silentMs = 150L
+        while (stands.moreUs(20 * ms, 0, leftUs = 100 * ms, silentUs = silentMs * ms, plenty) != null) silentMs += 20
+        assertEquals("Es kommt gar keins mehr", true, silentMs in 740L..780L)
+        val slow = PictureLead(fromUs = 0, sinceMs = 0)
+        silentMs = 150
+        // Alle 400 ms eins: Das sind die ersten eines sehr langsamen, darauf lohnt es sich zu warten.
+        while (slow.moreUs(20 * ms + (silentMs - 150) / 400 * 20 * ms, (silentMs - 150) / 400 * 400, leftUs = 100 * ms, silentUs = silentMs * ms, plenty) != null) silentMs += 20
+        assertEquals("aber höchstens so lange", true, silentMs in 1_480L..1_520L)
     }
 }
