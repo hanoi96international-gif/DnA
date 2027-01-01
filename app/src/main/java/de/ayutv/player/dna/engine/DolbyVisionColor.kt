@@ -6,7 +6,7 @@ import kotlin.math.pow
  * Farben eines Bildes in Dolby Vision Profil 5: was der Dolby-Vision-Decoder sonst selbst macht, damit ein normaler HEVC-Decoder
  * reicht. Das Bild ist dort in IPT gespeichert (Helligkeit und zwei Farbachsen, voller Wertebereich); die Angaben zum Zurückrechnen
  * stehen bei jedem Bild im RPU. Weg: Bild → Kurven → Matrix [ycc] → PQ in Licht → Matrix [rgb] → Licht in BT.2020.
- * Gerechnet wird im Shader ([DvShader]); [linear] ist dieselbe Rechnung zum Prüfen.
+ * Gerechnet wird im Shader ([DvShader]), unter Windows ohne Grafikkarte auf dem Prozessor; [linear] ist dieselbe Rechnung zum Prüfen.
  */
 class DvColor internal constructor(
     /** Helligkeit: acht Abschnitte zu je vier Werten (c0, c1, c2, Beginn); Wert = c0 + c1·x + c2·x². Unbenutzte beginnen bei 2. */
@@ -28,16 +28,14 @@ class DvColor internal constructor(
     val peakNits: Float,
 ) {
     /** Kurven: Bildwerte (0–1, Codewert ÷ Höchstwert) in die eigentlichen IPT-Werte. */
-    internal fun reshape(y: Float, u: Float, v: Float): FloatArray {
+    fun reshape(y: Float, u: Float, v: Float): FloatArray {
         val s = floatArrayOf(y.coerceIn(0f, 1f), u.coerceIn(0f, 1f), v.coerceIn(0f, 1f))
         val out = FloatArray(3)
         val piece = (PIECES - 1 downTo 1).firstOrNull { s[0] >= luma[it * 4 + 3] } ?: 0
         out[0] = luma[piece * 4] + (luma[piece * 4 + 1] + luma[piece * 4 + 2] * s[0]) * s[0]
         val cross = floatArrayOf(s[0] * s[1], s[0] * s[2], s[1] * s[2], s[0] * s[1] * s[2])
         for (c in 0..1) {
-            val base = c * PIECES * GROUPS * 4
-            val p = (PIECES - 1 downTo 1).firstOrNull { s[c + 1] >= chroma[base + it * GROUPS * 4 + PIVOT_AT] } ?: 0
-            val at = base + p * GROUPS * 4
+            val at = chromaAt(c, s[c + 1])
             var sum = chroma[at + 3]
             for (order in 0..2) {
                 for (k in 0..2) sum += chroma[at + order * 8 + k] * s[k].pow(order + 1)
@@ -46,6 +44,12 @@ class DvColor internal constructor(
             out[c + 1] = sum
         }
         return FloatArray(3) { out[it].coerceIn(low[it], high[it]) }
+    }
+
+    /** Wo in [chroma] die Werte der Farbachse [axis] (0, 1) für den Bildwert [value] stehen. */
+    fun chromaAt(axis: Int, value: Float): Int {
+        val base = axis * PIECES * GROUPS * 4
+        return base + ((PIECES - 1 downTo 1).firstOrNull { value >= chroma[base + it * GROUPS * 4 + PIVOT_AT] } ?: 0) * GROUPS * 4
     }
 
     /** Bildwerte (0–1) → Licht in BT.2020 (1 = 10 000 Nits). */

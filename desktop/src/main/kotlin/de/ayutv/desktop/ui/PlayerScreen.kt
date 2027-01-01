@@ -938,6 +938,7 @@ fun VideoView(player: de.ayutv.desktop.player.VideoPlayer, modifier: Modifier = 
             val way = window?.let { de.ayutv.desktop.player.ShortWay.of(it) }
             way?.enter()
             player.way = way
+            player.moved()
             onDispose {
                 player.way = null
                 way?.leave()
@@ -945,6 +946,7 @@ fun VideoView(player: de.ayutv.desktop.player.VideoPlayer, modifier: Modifier = 
         }
         androidx.compose.foundation.Canvas(modifier) {
             player.frameTick // Neuzeichnen bei jedem Bild
+            player.shownIn(window, size.width.toInt(), size.height.toInt(), fit.ordinal)
             val frame = player.currentFrame() ?: return@Canvas
             drawIntoCanvas { canvas -> frame.draw(canvas.nativeCanvas, size.width, size.height, fit.ordinal) }
             player.drawn(frame)

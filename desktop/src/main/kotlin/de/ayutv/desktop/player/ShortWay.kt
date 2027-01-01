@@ -126,6 +126,9 @@ internal class ShortWay private constructor(private val layer: SkiaLayer) {
             return ShortWay(layer).also { layer.putClientProperty(KEY, it) }
         }
 
+        /** Die Zeichenfläche der Oberfläche in diesem Fenster. */
+        fun layerOf(window: Component): SkiaLayer? = find(window)
+
         private fun find(at: Component): SkiaLayer? = at as? SkiaLayer ?: (at as? Container)?.components?.firstNotNullOfOrNull(::find)
     }
 }

@@ -45,6 +45,7 @@ import okhttp3.OkHttpClient
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
+import kotlin.math.roundToInt
 
 /**
  * DNA Engine für Windows: dieselben eigenen Leser wie auf Android ([DnaReader]: Live-TS mit Neuverbinden, MKV, MP4, HLS,
@@ -112,6 +113,9 @@ class DesktopEngine(
     @Volatile var audioDelayMs = 0L
     /** So lange (µs) braucht ein Bild nach [Output.onFrame] noch bis auf den Bildschirm, siehe [PictureDelay]. */
     @Volatile var pictureDelayUs: (untilUs: Long) -> Long = { 0 }
+    /** So groß ist das Bild zu sehen, wenn es der Prozessor zeichnet: Dann wird es schon hier fertig ([ReadyPicture]). null = es zeichnet die Grafikkarte. */
+    @Volatile internal var shownArea: () -> ShownArea? = { null }
+
     /** Dasselbe im Mittel: Ein Bild, das knapper fertig ist, kommt nach seinem Ton auf den Bildschirm. */
     @Volatile var meanDelayUs: () -> Long = { 0 }
     private val toScreenUs: Long get() = if (clock.audio != null) meanDelayUs() else 0
@@ -670,7 +674,7 @@ class DesktopEngine(
             handover.add((System.nanoTime() - takenNs) / 1000)
             synchronized(monitor) {
                 val pixels = frame.yuv.width.toLong() * frame.yuv.height
-                most = skip.room(if (pixels > 1920L * 1088) READY_4K else READY, (AHEAD_BYTES / (pixels * (if (frame.yuv.layout == YuvVideo.Layout.P010) 3 else 2))).toInt(), 1f)
+                most = skip.room(if (pixels > 1920L * 1088) READY_4K else READY, (AHEAD_BYTES / (pixels * (if (frame.yuv.layout == YuvVideo.Layout.P010) 3 else 2) + (frame.yuv.ready?.let { it.width * 4L * it.height } ?: 0))).toInt(), 1f)
                 if (ready.size >= most) {
                     val from = System.nanoTime()
                     try {
@@ -848,6 +852,7 @@ class DesktopEngine(
         private val converted: AVFrame = av_frame_alloc()
         private val filtered: AVFrame = av_frame_alloc()
         private var hwDevice: AVBufferRef? = null
+        private val readyPicture = ReadyPicture()
         private var sws: SwsContext? = null
         private var swsKey = ""
         private var graph: AVFilterGraph? = null
@@ -1136,14 +1141,21 @@ class DesktopEngine(
             transfer = hdr
             layout = wanted
             val full = f.color_range() == AVCOL_RANGE_JPEG || format == AV_PIX_FMT_YUVJ420P
+            val dolby = if (dvReader == null) null else (dvColors.remove(pts) ?: dvLast).also { dvLast = it }
+            // Zeichnet der Prozessor, gleich so fertig rechnen, wie es zu sehen sein wird.
+            val ready = shownArea()?.takeIf { it.width > 0 && it.height > 0 }?.let { area ->
+                val (shownW, shownH) = YuvVideo.shownSize(area.width.toFloat(), area.height.toFloat(), aspect, area.fit)
+                readyPicture.make(f, shownW.roundToInt(), shownH.roundToInt(), YuvVideo.matrixFor(h, hdr), full, hdr, dolby)
+            }
             // Eine Kopie je Ebene in den Speicher des Bildes (der Puffer gehört FFmpeg und wird gleich wiederverwendet).
             val yuv = YuvFrame(plane(0), plane(1), if (wanted == YuvVideo.Layout.I420 || wanted == YuvVideo.Layout.I010) plane(2) else null, w, h, aspect, hdr, fullRange = full, layout = wanted,
-                dolbyVision = if (dvReader == null) null else (dvColors.remove(pts) ?: dvLast).also { dvLast = it })
+                dolbyVision = dolby, ready = ready)
             return Frame(yuv, pts)
         }
 
         fun release() {
             dropGraph()
+            readyPicture.close()
             sws?.let { sws_freeContext(it) }
             av_frame_free(frame)
             av_frame_free(swFrame)

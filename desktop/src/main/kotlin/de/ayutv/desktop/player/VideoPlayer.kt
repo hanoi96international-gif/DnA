@@ -106,6 +106,7 @@ class VideoPlayer(
         engine?.pictureDelayUs = { d.leadUs(it) }
         engine?.meanDelayUs = { d.us }
         engine?.reportsPicture = { gpuVideo && windowOpen() }
+        engine?.shownArea = { shownArea }
     }
 
     /** Ist ein Fenster da, das gezeichnet wird? */
@@ -539,6 +540,23 @@ class VideoPlayer(
     val gpuVideo: Boolean = YuvVideo.available
     private val yuv = java.util.concurrent.atomic.AtomicReference<YuvFrame?>(null)
     fun currentFrame(): YuvFrame? = yuv.get()
+    /** Zeichnet der Prozessor: so groß ist das Bild zu sehen, und so groß macht es die Engine schon fertig. null = das macht die Grafikkarte. */
+    @Volatile private var shownArea: ShownArea? = null
+    /** Nur Oberflächen-Thread; null = noch nicht bekannt. */
+    private var drawnByProcessor: Boolean? = null
+
+    /** Die Oberfläche zeichnet das Bild jetzt in [window], in [width] × [height]. */
+    fun shownIn(window: java.awt.Window?, width: Int, height: Int, fit: Int) {
+        if (drawnByProcessor == null && window != null) drawnByProcessor = DrawnByProcessor.at(window)?.also {
+            if (it) de.ayutv.desktop.Log.info("Ohne Grafikkarte: Die App rechnet die Bilder selbst fertig")
+        }
+        if (drawnByProcessor == true) shownArea.let { if (it?.width != width || it.height != height || it.fit != fit) shownArea = ShownArea(width, height, fit) }
+    }
+    /** Das Bild zieht in ein anderes Fenster um. */
+    fun moved() {
+        drawnByProcessor = null
+        shownArea = null
+    }
     /** Die Oberfläche hat [frame] gezeichnet. */
     fun drawn(frame: YuvFrame) {
         delay.drawn(frame)

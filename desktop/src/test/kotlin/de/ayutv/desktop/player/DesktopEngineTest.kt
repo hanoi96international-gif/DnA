@@ -113,6 +113,22 @@ class DesktopEngineTest {
         assertTrue("Takt: $moved µs je Sekunde", moved in 600_000..1_400_000)
     }
 
+    /** Ohne Grafikkarte kommt jedes Bild schon fertig in der Größe an, in der es zu sehen ist, auch nach einer neuen Fenstergröße. Mit Grafikkarte nicht. */
+    @Test
+    fun withoutAGraphicsCardPicturesComeReady() {
+        val area = java.util.concurrent.atomic.AtomicReference(ShownArea(640, 400, 0))
+        val sizes = CopyOnWriteArrayList<String>()
+        out.onYuv = { sizes += it.ready?.let { r -> "${r.width}×${r.height}" } ?: "keins" }
+        engine.shownArea = { area.get() }
+        engine.open(resource("/selftest/blue.ts"), null, live = false, startUs = 0)
+        assertTrue("$sizes ${out.error}", waitFor(20_000) { "640×360" in sizes })
+        area.set(ShownArea(320, 180, 0))
+        assertTrue("$sizes", waitFor(10_000) { sizes.last() == "320×180" })
+        area.set(null)
+        assertTrue("$sizes", waitFor(10_000) { sizes.last() == "keins" })
+        assertEquals("$sizes", setOf("640×360", "320×180", "keins"), sizes.toSet())
+    }
+
     @Test
     fun playsHevc10Ac3InP010() {
         engine.config = DesktopEngine.Config(layout = "P010")
@@ -177,6 +193,30 @@ class DesktopEngineTest {
             }
         }
         assertTrue(bad.joinToString(), bad.isEmpty())
+    }
+
+    /** Ohne Grafikkarte rechnet die App auch Dolby Vision selbst fertig, mit denselben Farben wie der Shader. */
+    @Test
+    fun dolbyVisionComesReadyInTheSameColours() {
+        var apart: List<Pair<Int, Int>>? = null
+        engine.shownArea = { ShownArea(640, 360, 2) }
+        out.onYuv = onYuv@{ yuv ->
+            if (apart != null) return@onYuv
+            fun colours(picture: YuvFrame, w: Int, h: Int) = org.jetbrains.skia.Surface.makeRasterN32Premul(w, h).let { surface ->
+                picture.draw(surface.canvas, w.toFloat(), h.toFloat(), fit = 2)
+                val bmp = org.jetbrains.skia.Bitmap.makeFromImage(surface.makeImageSnapshot())
+                // Die Mitte jedes Feldes (40×40 Bildpunkte im Film).
+                (0 until yuv.height / 40).flatMap { r -> (0 until yuv.width / 40).map { c -> bmp.getColor((c * 40 + 20) * w / yuv.width, (r * 40 + 20) * h / yuv.height) } }
+            }
+            assertTrue(yuv.ready != null)
+            // In anderer Größe zeichnet der Shader.
+            apart = colours(yuv, yuv.width, yuv.height) zip colours(yuv, 640, 360)
+        }
+        engine.open(appMedia("dolby5.mkv"), null, live = false, startUs = 0)
+        assertTrue("${out.error}", waitFor(20_000) { apart != null })
+        val off = apart!!.map { (a, b) -> listOf(16, 8, 0).maxOf { kotlin.math.abs((a shr it and 255) - (b shr it and 255)) } }
+        println("Dolby Vision, ${off.size} Felder: im Mittel ${"%.1f".format(off.average())}, höchstens ${off.max()} daneben")
+        assertTrue("$off", off.isNotEmpty() && off.max() <= 6)
     }
 
     /** Film in Dolby Vision Profil 5 (Farben in IPT): Ohne Umrechnung wäre Weiß grün und Rot lila. */

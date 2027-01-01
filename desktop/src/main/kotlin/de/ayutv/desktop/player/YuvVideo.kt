@@ -18,6 +18,7 @@ import org.jetbrains.skia.RuntimeEffect
 import org.jetbrains.skia.RuntimeShaderBuilder
 import org.jetbrains.skia.SamplingMode
 import java.nio.ByteBuffer
+import kotlin.math.roundToInt
 
 /**
  * Schneller Videoweg für 4K: Die DNA Engine liefert das Bild als YUV 4:2:0 (drei Ebenen, bei 4K 12 MB statt 33 MB in RGB) und
@@ -314,6 +315,18 @@ half4 main(float2 p) {
     /** Adresse eines direkten Puffers (nur zur Kontrolle, ob der Decoder wirklich native Puffer liefert). */
     fun isNative(buffer: ByteBuffer): Boolean = buffer.isDirect && Pointer.nativeValue(Native.getDirectBufferPointer(buffer)) != 0L
 
+    /** So groß ist ein Bild mit [aspect] in einer Fläche von [width] × [height] zu sehen ([fit] wie in [YuvFrame.draw]). Gefüllt ragt es darüber hinaus. */
+    fun shownSize(width: Float, height: Float, aspect: Float, fit: Int): Pair<Float, Float> {
+        val wider = width / height > aspect
+        return when {
+            fit == 2 -> width to height
+            fit == 1 && wider -> width to width / aspect
+            fit == 1 -> height * aspect to height
+            wider -> height * aspect to height
+            else -> width to width / aspect
+        }
+    }
+
     /** Passende Farbmatrix: UHD/HDR = BT.2020, HD = BT.709, SD = BT.601. */
     fun matrixFor(height: Int, transfer: Transfer): Matrix = when {
         transfer != Transfer.SDR || height >= 2000 -> Matrix.BT2020
@@ -341,6 +354,8 @@ class YuvFrame(
     val layout: YuvVideo.Layout = YuvVideo.Layout.I420,
     /** Dolby Vision Profil 5: Farben dieses Bildes; null = normales Bild. */
     val dolbyVision: DvColor? = null,
+    /** Dasselbe Bild, schon fertig in der Größe, in der es zuletzt zu sehen war ([ReadyPicture]); null = die Grafikkarte rechnet. */
+    val ready: Image? = null,
 ) : AutoCloseable {
     val matrix: YuvVideo.Matrix = YuvVideo.matrixFor(height, transfer)
 
@@ -365,17 +380,11 @@ class YuvFrame(
 
     /** In [dstWidth] × [dstHeight] zeichnen. [fit]: 0 = ganzes Bild (schwarze Ränder), 1 = Bild füllen (Ränder abschneiden), 2 = strecken. */
     fun draw(canvas: Canvas, dstWidth: Float, dstHeight: Float, fit: Int = 0) {
+        if (dstWidth <= 0f || dstHeight <= 0f) return
+        val (shownWidth, shownHeight) = YuvVideo.shownSize(dstWidth, dstHeight, aspect, fit)
+        if (ready != null && ready.width == shownWidth.roundToInt() && ready.height == shownHeight.roundToInt()) return copy(ready, canvas, dstWidth, dstHeight)
         val dv = dolbyVision?.takeIf { YuvVideo.effect(layout, transfer, dolbyVision = true) != null }
         val effect = YuvVideo.effect(layout, transfer, dolbyVision = dv != null) ?: return
-        if (dstWidth <= 0f || dstHeight <= 0f) return
-        val wider = dstWidth / dstHeight > aspect
-        val (shownWidth, shownHeight) = when {
-            fit == 2 -> dstWidth to dstHeight
-            fit == 1 && wider -> dstWidth to dstWidth / aspect
-            fit == 1 -> dstHeight * aspect to dstHeight
-            wider -> dstHeight * aspect to dstHeight
-            else -> dstWidth to dstWidth / aspect
-        }
         val left = (dstWidth - shownWidth) / 2f
         val top = (dstHeight - shownHeight) / 2f
         val builder = RuntimeShaderBuilder(effect)
@@ -412,7 +421,18 @@ class YuvFrame(
         builder.close()
     }
 
+    /** Punkt für Punkt in die Mitte. Was über den Rand ragt, bleibt weg. */
+    private fun copy(picture: Image, canvas: Canvas, dstWidth: Float, dstHeight: Float) {
+        val left = ((dstWidth - picture.width) / 2f).roundToInt().toFloat()
+        val top = ((dstHeight - picture.height) / 2f).roundToInt().toFloat()
+        val width = minOf(picture.width.toFloat(), dstWidth)
+        val height = minOf(picture.height.toFloat(), dstHeight)
+        canvas.drawImageRect(picture, Rect.makeXYWH(maxOf(-left, 0f), maxOf(-top, 0f), width, height), Rect.makeXYWH(maxOf(left, 0f), maxOf(top, 0f), width, height),
+            SamplingMode.DEFAULT, null, true)
+    }
+
     override fun close() {
+        ready?.close()
         y.close()
         u.close()
         v?.close()
