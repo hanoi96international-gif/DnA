@@ -606,10 +606,12 @@ class WindowsSoundTest {
         val stalls = Stalls()
         val looks = Looks()
         val others = Others()
+        val trace = if (TRACE && traced < 3) WindowsTrace() else null
         try {
             SwingUtilities.invokeAndWait { player.play(clickFilm().path, null, 0) }
             waitFor(30_000, "Klicks: ${recorder.right.size - before}, Fehler ${player.error}") { recorder.right.size >= before + 23 }
             Thread.sleep(300)
+            trace?.stop()
             screen.problem?.let { throw it }
             val steps = recorder.right.drop(before).subList(0, 23).map { click ->
                 val heard = heard(click)
@@ -641,10 +643,17 @@ class WindowsSoundTest {
             }
             // Wann Windows ein Bild nahm, das die App ihm übergeben hatte: sonst nach etwa 1 ms. Hält es das vorige fest, wartet das nächste Zeichnen so lange.
             val shown = screen.shown.toList()
-            val taken = drawing.given.filter { it > first - 260_000_000 }.mapNotNull { at -> shown.firstOrNull { it >= at - 1_000_000 }?.let { at to (it - at) / 1e6 } }
+            // Gezählt wird ab dem Anfang des Zeichnens: Dass es übergeben ist, vermerkt die App manchmal erst 2 ms danach, da war es schon zu sehen. Galt dann die nächste
+            // Ausgabe als seine, sah ein pünktliches Bild 17 bis 19 ms verspätet aus (01.01., vier von acht). Kommt erst das nächste, war es mit ihm zusammen zu sehen.
+            val ours = shown.filter { screen.others[it] == null }
+            val drawnAll = drawing.all()
+            val taken = drawnAll.withIndex().filter { it.value.second > first - 260_000_000 }.mapNotNull { (i, picture) ->
+                val next = drawnAll.getOrNull(i + 1)?.second ?: Long.MAX_VALUE
+                ours.firstOrNull { it >= picture.first }?.takeIf { it < next }?.let { picture.second to (it - picture.second) / 1e6 }
+            }
             val slow = drawing.all().filter { it.first > first - 260_000_000 && it.second - it.first > 5_000_000 }
-            println("$name: Windows nahm %d von %d Bildern erst nach über 5 ms, längstens %.1f ms; %d Zeichnungen länger als 5 ms"
-                .format(taken.count { it.second > 5 }, taken.size, taken.maxOf { it.second }, slow.size))
+            println("$name: Windows nahm %d von %d Bildern erst nach über 5 ms, längstens %.1f ms; %d gingen im nächsten auf; %d Zeichnungen länger als 5 ms"
+                .format(taken.count { it.second > 5 }, taken.size, taken.maxOf { it.second }, drawnAll.count { it.second > first - 260_000_000 } - taken.size, slow.size))
             // Was davor und dazwischen war: andere Ausgaben, Pausen, freie Rechenkerne.
             for ((at, ms) in taken.filter { it.second > 5 }) {
                 val next = drawing.given.firstOrNull { it > at } ?: continue
@@ -653,6 +662,12 @@ class WindowsSoundTest {
                     ms, (at - first) / 1e6, shown.filter { it < at - 1_000_000 }.takeLast(4).joinToString(" ") { after(it) + screen.others[it]?.let { rect -> "[fremd $rect]" }.orEmpty() },
                     shown.filter { it >= at - 1_000_000 }.take(3).joinToString(" ") { after(it) + screen.others[it]?.let { rect -> "[fremd $rect]" }.orEmpty() },
                     drawing.begun.firstOrNull { it > at }?.let(::after) ?: "?", after(next), drawing.load(at, next), stalls.during(at - 20_000_000, next)))
+            }
+            taken.filter { it.second > 5 && it.first > first }.maxByOrNull { it.second }?.let { (at, ms) ->
+                trace?.lines(at - 30_000_000, at + (ms * 1e6).toLong() + 5_000_000, at, drawing.given.toList())?.let { lines ->
+                    traced++
+                    println("$name: was Windows dabei tat (ms nach der Übergabe):\n" + lines.take(1_500).joinToString("\n"))
+                }
             }
             println("$name: die ersten Zeichnungen (ms nach dem ersten Klick): " + drawing.all().dropWhile { it.second < drawn[0].first }.take(24)
                 .joinToString(" ") { (from, to) -> "%.0f:%.1f".format((from - first) / 1e6, (to - from) / 1e6) })
@@ -678,6 +693,7 @@ class WindowsSoundTest {
                 "$name: $worst ms neben dem Ton".takeIf { abs(worst) >= 10 },
             ).joinToString("\n").ifEmpty { null }
         } finally {
+            trace?.close()
             stalls.close()
             looks.close()
             screen.close()
@@ -714,5 +730,8 @@ class WindowsSoundTest {
         const val FIRST_MS = 100L
         /** So viele Filme nacheinander auf dem Bildschirm. */
         val ROUNDS = System.getenv("DNA_RUNDEN")?.toIntOrNull() ?: 3
+        /** Bei den ersten drei Filmen mit einem verspätet angenommenen Bild: mitschreiben, was Windows dabei tat. */
+        val TRACE = System.getenv("DNA_SPUR") == "true"
+        @Volatile var traced = 0
     }
 }
