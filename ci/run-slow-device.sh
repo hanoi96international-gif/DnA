@@ -97,6 +97,7 @@ elif [[ "$part" = liste* ]]; then
 elif [[ "$part" = bild* ]]; then
   adb shell am instrument -w -e class de.ayutv.HalfPicturesTest de.ayutv.test/de.ayutv.TvRunner > /tmp/halb.txt
   grep -q "^OK (" /tmp/halb.txt || { echo "::error::Halbbilder falsch"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" /tmp/halb.txt | tail -40; status=1; }
+  # Sechs Runden: Wie viele Bilder die erste Sekunde zeigt, schwankt zwischen 7 und 32; mit zwei war ein Lauf Zufall (01.01.).
   run bild 1500 SlowPictureTest "AyuBild |AyuBild:|AyuBild\(|DnaEngine|DnaEnginePlayer|DnaSender" -e runden 6
   { set +x; } 2>/dev/null
   echo "-- Mitschrift (LateSkip.notes)"

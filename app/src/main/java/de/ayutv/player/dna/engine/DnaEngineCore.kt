@@ -3992,9 +3992,8 @@ class DnaEngineCore(
         private var pathInputs = 0
         private var pathOutputs = 0
         private var playingSinceMs = 0L
-        /** Größe der PCM-Tonausgabe zum Start (0 = nicht verstellbar), seit wann sie wächst (0 = noch nicht) und ob sie schon ganz groß ist. */
+        /** Größe der PCM-Tonausgabe zum Start (0 = nicht verstellbar), und ob sie schon gewachsen ist. */
         private var startFrames = 0
-        private var growsSinceMs = 0L
         private var deep = false
         /** Vom vorigen Sender übernommene Tonausgabe (Durchreichen), siehe [ParkedOutput]. */
         private var reusedTrack: AudioTrack? = null
@@ -4066,23 +4065,17 @@ class DnaEngineCore(
             track = t
             playingSinceMs = 0L
             startFrames = if (passthroughMode || tunnelActive) 0 else runCatching { t.bufferSizeInFrames }.getOrDefault(0)
-            growsSinceMs = 0L
             deep = false
         }
-        /** Spielt sie, darf nach und nach mehr Ton fertig in der Tonausgabe liegen (siehe [OutputReserve]). */
+        /** Spielt sie, darf mehr Ton fertig in der Tonausgabe liegen (siehe [OutputReserve]). */
         private fun deepenOutput(t: AudioTrack) {
-            if (deep || startFrames == 0 || playingSinceMs == 0L || growsSinceMs == 0L && runCatching { t.playbackHeadPosition }.getOrDefault(0) == 0) return
-            val now = SystemClock.elapsedRealtime()
-            if (growsSinceMs == 0L) growsSinceMs = now
-            val most = runCatching { t.bufferCapacityInFrames }.getOrDefault(startFrames)
-            val frames = if (OutputReserve.atOnce) most else OutputReserve.growFrames(startFrames, most, now - growsSinceMs, outRate)
-            deep = frames >= most
-            setOutputFrames(t, frames)
+            if (deep || startFrames == 0 || playingSinceMs == 0L || runCatching { t.playbackHeadPosition }.getOrDefault(0) == 0) return
+            deep = true
+            setOutputFrames(t, runCatching { t.bufferCapacityInFrames }.getOrDefault(startFrames))
         }
         /** Geleert (Zeitsprung): Sie spielt erst wieder los, wenn sie voll ist – also klein von vorn. */
         private fun shrinkOutput(t: AudioTrack) {
-            if (growsSinceMs != 0L) setOutputFrames(t, startFrames)
-            growsSinceMs = 0L
+            if (deep) setOutputFrames(t, startFrames)
             deep = false
         }
         /** Mehrkanalton, den die Tonausgabe nicht annimmt (5.1/7.1 auf manchen Handys): so viele Kanäle auf Stereo. */

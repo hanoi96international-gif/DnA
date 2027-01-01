@@ -13,7 +13,6 @@ import de.ayutv.player.PlayerActivity
 import de.ayutv.player.dna.engine.DnaEngineCore
 import de.ayutv.player.dna.engine.DnaEnginePlayer
 import de.ayutv.player.dna.engine.LateSkip
-import de.ayutv.player.dna.engine.OutputReserve
 import de.ayutv.player.dna.engine.SenderCheck
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -72,9 +71,7 @@ class SlowPictureTest {
 
     private fun play(own: Boolean, round: Int, sound: Boolean = true): List<Window> {
         DnaEngineCore.blockHardware = own
-        // Messung: jede zweite Runde füllt sich die Tonausgabe wie bisher auf einen Schlag.
-        OutputReserve.atOnce = round % 2 == 0
-        val name = "${if (own) "eigener" else "Gerät"}${if (sound) "" else ", ohne Ton"}, Runde $round${if (OutputReserve.atOnce) " auf einen Schlag" else ""}"
+        val name = "${if (own) "eigener" else "Gerät"}${if (sound) "" else ", ohne Ton"}, Runde $round"
         val hd = runBlocking { app.container.content.zapList(null, false, merge = false) }.first { it.name == if (sound) "HD Test 50fps" else "HD ohne Ton 50fps" }
         val notes = ConcurrentLinkedQueue<String>()
         LateSkip.notes = { notes.add(it) }
