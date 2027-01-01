@@ -24,10 +24,6 @@ on:
       runden:
         description: So viele Filme nacheinander auf dem Bildschirm messen
         default: "3"
-      vergleich:
-        description: Dazu noch einmal so viele ohne den Vorrang fürs Zusammensetzen
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -58,7 +54,6 @@ jobs:
         env:
           DNA_TONKARTE: 1
           DNA_RUNDEN: ${{ inputs.runden || 3 }}
-          DNA_VERGLEICH: ${{ inputs.vergleich || false }}
         run: ./gradlew -p desktop test --tests '*WindowsSoundTest*' --console=plain
       - name: Testergebnisse
         if: always()

@@ -63,11 +63,14 @@ class WindowsSoundTest {
     @get:Rule val limit: TestRule = TestRule { base, description ->
         object : Statement() {
             override fun evaluate() {
+                // Ein abgebrochener Test spielt weiter, und seine Klicks landen in dieser Aufnahme.
+                stuck?.let { throw AssertionError("Nicht zu messen: $it läuft noch") }
                 var problem: Throwable? = null
                 val run = thread(name = "test", isDaemon = true) { problem = runCatching { base.evaluate() }.exceptionOrNull() }
                 run.join(120_000L + ROUNDS * 20_000L)
                 if (run.isAlive) {
                     Thread.getAllStackTraces().filter { it.value.isNotEmpty() }.forEach { (t, stack) -> println("${t.name}\n    " + stack.take(12).joinToString("\n    ")) }
+                    stuck = description.methodName
                     throw AssertionError("${description.methodName} hängt")
                 }
                 problem?.let { throw it }
@@ -134,8 +137,11 @@ class WindowsSoundTest {
 
     /** Spielt auf einem Kanal alle halbe Sekunde einen Klick und merkt sich, wann der Ausgang ihn gespielt haben will. */
     private inner class Clicks(private val line: SoundLine, private val rate: Int, channel: Int, smooth: Boolean, /** Hier kommt so lange nichts nach: Der Puffer läuft leer. */ stall: LongRange = LongRange.EMPTY) {
-        /** Meldungen: echte Zeit (ns) und Stelle (Proben). */
-        private val seen = CopyOnWriteArrayList<Pair<Long, Double>>()
+        /**
+         * Meldungen: echte Zeit (ns) und Stelle (s), alle 4 ms eine. Kein CopyOnWriteArrayList: Das kopiert sie bei jeder neuen alle, nach elf Minuten über 130 MB je Sekunde.
+         * Java räumte dann dauernd auf, und die Bilder kamen zu spät (01.01., ab dem 54. Film).
+         */
+        private val seen = ArrayList<Pair<Long, Double>>()
         /** Jeder Schritt des Ausgangs selbst, wie er ihn nennt: echte Zeit (ns), als er zu sehen war, und Stelle (s). */
         val steps = ArrayList<Pair<Long, Double>>()
 
@@ -165,7 +171,8 @@ class WindowsSoundTest {
                     val now = System.nanoTime()
                     val at = line.position * 1_000_000 / rate
                     synchronized(steps) { if (steps.lastOrNull()?.second != at / 1e6) steps += now to at / 1e6 }
-                    seen += now to (if (smooth) position.at(at, now / 1000) else at) / 1e6
+                    val heardAt = (if (smooth) position.at(at, now / 1000) else at) / 1e6
+                    synchronized(seen) { seen += now to heardAt }
                     Thread.sleep(4)
                 }
             }
@@ -173,14 +180,13 @@ class WindowsSoundTest {
         }
 
         /** Wann (ns) war nach Angabe des Ausgangs der [n]-te Klick zu hören? */
-        fun claimed(n: Int): Double {
+        fun claimed(n: Int): Double = synchronized(seen) {
             val at = FIRST_MS / 1000.0 + n / 2.0
-            val look = seen.toList()
-            val i = look.indexOfFirst { it.second >= at }
-            check(i > 0) { "Klick $n kam nicht, zuletzt ${look.lastOrNull()?.second} s" }
+            val i = seen.indexOfFirst { it.second >= at }
+            check(i > 0) { "Klick $n kam nicht, zuletzt ${seen.lastOrNull()?.second} s" }
             // Zwischen den beiden Meldungen davor und danach.
-            val (t0, p0) = look[i - 1]
-            val (t1, p1) = look[i]
+            val (t0, p0) = seen[i - 1]
+            val (t1, p1) = seen[i]
             return t0 + (t1 - t0) * (at - p0) / (p1 - p0)
         }
     }
@@ -375,15 +381,10 @@ class WindowsSoundTest {
      */
     @Test
     fun theScreenChangesWhenTheSoundIsHeard() {
+        withoutTaskbar()
         val fixed = box("Fläche")
         // Der erste Film der App braucht am längsten bis zum ersten Bild, die folgenden zeigen, wie gleichmäßig es läuft.
         val bad = (1..ROUNDS).mapNotNull { n ->
-            // Abwechselnd: Was sonst auf dem Rechner los ist, trifft beide gleich.
-            if (COMPARE) {
-                Precedence.composerOff = true
-                println("Vergleich $n: " + (runCatching { screen("Vergleich $n", fixed) }.getOrElse { it.toString() } ?: "alles pünktlich"))
-                Precedence.composerOff = false
-            }
             screen("Bildschirm $n", fixed)
         }
         assertTrue(bad.joinToString("\n"), bad.isEmpty())
@@ -398,6 +399,7 @@ class WindowsSoundTest {
     /** Ein anderes Programm belegt alle Rechenkerne (Update, Virenscanner): Jedes Bild kommt trotzdem, wenn sein Ton zu hören ist. Erst zum Vergleich ohne Vorrang. */
     @Test
     fun theScreenKeepsUpWhileAnotherProgramComputes() {
+        withoutTaskbar()
         val fixed = box("Fläche")
         val code = File(File.createTempFile("dna-", "").apply { delete(); mkdirs() }, "Busy.java").apply {
             writeText("""public class Busy { public static void main(String[] a) throws Exception {
@@ -641,9 +643,17 @@ class WindowsSoundTest {
             val shown = screen.shown.toList()
             val taken = drawing.given.filter { it > first - 260_000_000 }.mapNotNull { at -> shown.firstOrNull { it >= at - 1_000_000 }?.let { at to (it - at) / 1e6 } }
             val slow = drawing.all().filter { it.first > first - 260_000_000 && it.second - it.first > 5_000_000 }
-            println("$name: Windows nahm %d von %d Bildern erst nach über 5 ms, längstens %.1f ms; %d Zeichnungen länger als 5 ms; Vorrang fürs Zusammensetzen %s"
-                .format(taken.count { it.second > 5 }, taken.size, taken.maxOf { it.second }, slow.size, if (Precedence.composer) "an" else "aus"))
-            println("$name: die spätesten (ms nach dem ersten Klick, übergeben:dauerte) " + taken.sortedByDescending { it.second }.take(8).joinToString(" ") { "%.0f:%.1f".format((it.first - first) / 1e6, it.second) })
+            println("$name: Windows nahm %d von %d Bildern erst nach über 5 ms, längstens %.1f ms; %d Zeichnungen länger als 5 ms"
+                .format(taken.count { it.second > 5 }, taken.size, taken.maxOf { it.second }, slow.size))
+            // Was davor und dazwischen war: andere Ausgaben, Pausen, freie Rechenkerne.
+            for ((at, ms) in taken.filter { it.second > 5 }) {
+                val next = drawing.given.firstOrNull { it > at } ?: continue
+                fun after(ns: Long) = "%.1f".format((ns - at) / 1e6)
+                println("$name: verspätet angenommen, %.1f ms nach der Übergabe bei %.0f; davor ausgegeben %s, danach %s; das nächste begonnen %s, übergeben %s; bis dahin %s; Rechner stand: %s".format(
+                    ms, (at - first) / 1e6, shown.filter { it < at - 1_000_000 }.takeLast(4).joinToString(" ") { after(it) + screen.others[it]?.let { rect -> "[fremd $rect]" }.orEmpty() },
+                    shown.filter { it >= at - 1_000_000 }.take(3).joinToString(" ") { after(it) + screen.others[it]?.let { rect -> "[fremd $rect]" }.orEmpty() },
+                    drawing.begun.firstOrNull { it > at }?.let(::after) ?: "?", after(next), drawing.load(at, next), stalls.during(at - 20_000_000, next)))
+            }
             println("$name: die ersten Zeichnungen (ms nach dem ersten Klick): " + drawing.all().dropWhile { it.second < drawn[0].first }.take(24)
                 .joinToString(" ") { (from, to) -> "%.0f:%.1f".format((from - first) / 1e6, (to - from) / 1e6) })
             // So lange steht das erste Bild, bis sein Ton kommt: Die Oberfläche meldet es, niemand wartet die Frist ab.
@@ -676,14 +686,33 @@ class WindowsSoundTest {
         }
     }
 
+    @Suppress("FunctionName")
+    private interface Windows : Library {
+        fun FindWindowW(kind: WString, name: WString?): Pointer?
+        fun ShowWindow(window: Pointer, how: Int): Boolean
+        fun IsWindowVisible(window: Pointer): Boolean
+    }
+
+    /**
+     * Misst ohne Taskleiste. Der Bildschirm des Prüfrechners hat keinen Bildwechsel: Windows setzt ihn zusammen, sobald sich etwas ändert, und dann 16 ms nicht
+     * mehr. Sprang genau vor einem Bild die Uhr der Taskleiste um, kam es deshalb einen Takt später (01.01., Windows-Ton 53191502871, Film 8 und 24).
+     */
+    private fun withoutTaskbar() {
+        val windows = Native.load("user32", Windows::class.java)
+        val bar = windows.FindWindowW(WString("Shell_TrayWnd"), null)?.takeIf(windows::IsWindowVisible) ?: return
+        closing += { windows.ShowWindow(bar, 5) }
+        windows.ShowWindow(bar, 0)
+        check(!windows.IsWindowVisible(bar)) { "Die Taskleiste ist noch da" }
+    }
+
     private companion object {
+        /** Ein Test, der nicht fertig wurde und noch läuft. */
+        @Volatile var stuck: String? = null
         const val LOOPBACK = 0x00020000
         const val SILENT = 2
         const val LOUD = 0.15f
         const val FIRST_MS = 100L
         /** So viele Filme nacheinander auf dem Bildschirm. */
         val ROUNDS = System.getenv("DNA_RUNDEN")?.toIntOrNull() ?: 3
-        /** Dazu noch einmal so viele ohne den Vorrang fürs Zusammensetzen, nur zum Vergleich. */
-        val COMPARE = System.getenv("DNA_VERGLEICH") == "true"
     }
 }
