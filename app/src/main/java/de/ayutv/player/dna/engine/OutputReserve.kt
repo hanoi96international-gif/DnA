@@ -4,14 +4,26 @@ package de.ayutv.player.dna.engine
  * Wie viel fertiger Ton in der Tonausgabe liegt. Android spielt erst los, wenn sie voll ist: Für einen schnellen Start muss sie klein sein.
  * Danach zählt das Gegenteil – kommt der Ton-Faden auf einem langsamen Gerät kurz nicht an die Reihe, spielt sie aus dem Vorrat weiter. Mit
  * 250 ms lief sie bei einem TrueHD-Film 50-mal in 10 s leer, obwohl der Faden ein Fünftel der Zeit nichts zu tun hatte (Rundgang 31.12.).
- * Deshalb beginnt sie klein und wird größer, sobald sie spielt. Ohne Android-Klassen.
+ * Deshalb beginnt sie klein und wird größer, sobald sie spielt, aber nach und nach ([growFrames]). Ohne Android-Klassen.
  */
 internal object OutputReserve {
+    /** Messung im Gerätetest: wie bisher auf einen Schlag. */
+    @Volatile var atOnce = false
+
     /** Größe zum Start (Proben): 250 ms, mindestens das Vierfache dessen, was das Gerät verlangt ([minFrames]). */
     fun startFrames(rate: Int, minFrames: Int): Int = maxOf(minFrames * 4, rate / 4)
 
     /** Größe, sobald der Ton läuft (Proben): 750 ms. */
     fun deepFrames(rate: Int, minFrames: Int): Int = maxOf(startFrames(rate, minFrames), rate * 3 / 4)
+
+    /**
+     * So groß darf sie sein, wenn sie seit [playedMs] spielt: von [start] bis [deep] Proben. Sie füllt sich so mit dem Anderthalbfachen dessen, was sie spielt.
+     *
+     * Auf einen Schlag war der Ton-Faden mit seinem hohen Vorrang 100 bis 200 ms lang nur damit beschäftigt, eine halbe Sekunde Ton zu dekodieren, und zwar genau
+     * dann, wenn der Bild-Decoder nach dem Umschalten am wenigsten Vorlauf hat.
+     */
+    fun growFrames(start: Int, deep: Int, playedMs: Long, rate: Int): Int =
+        (start + playedMs.coerceAtLeast(0) * rate / 1000 / 2).coerceAtMost(maxOf(start, deep).toLong()).toInt()
 
     /**
      * Die Tonausgabe ist voll: So lange schläft der Ton-Faden, bis er wieder nachsieht. Ein Achtel ihres Vorrats, dann ist immer noch fast

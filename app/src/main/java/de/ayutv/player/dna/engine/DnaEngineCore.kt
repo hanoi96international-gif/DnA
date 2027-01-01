@@ -3992,8 +3992,9 @@ class DnaEngineCore(
         private var pathInputs = 0
         private var pathOutputs = 0
         private var playingSinceMs = 0L
-        /** Größe der PCM-Tonausgabe zum Start (0 = nicht verstellbar), und ob sie schon gewachsen ist. */
+        /** Größe der PCM-Tonausgabe zum Start (0 = nicht verstellbar), seit wann sie wächst (0 = noch nicht) und ob sie schon ganz groß ist. */
         private var startFrames = 0
+        private var growsSinceMs = 0L
         private var deep = false
         /** Vom vorigen Sender übernommene Tonausgabe (Durchreichen), siehe [ParkedOutput]. */
         private var reusedTrack: AudioTrack? = null
@@ -4065,17 +4066,23 @@ class DnaEngineCore(
             track = t
             playingSinceMs = 0L
             startFrames = if (passthroughMode || tunnelActive) 0 else runCatching { t.bufferSizeInFrames }.getOrDefault(0)
+            growsSinceMs = 0L
             deep = false
         }
-        /** Spielt sie, darf mehr Ton fertig in der Tonausgabe liegen (siehe [OutputReserve]). */
+        /** Spielt sie, darf nach und nach mehr Ton fertig in der Tonausgabe liegen (siehe [OutputReserve]). */
         private fun deepenOutput(t: AudioTrack) {
-            if (deep || startFrames == 0 || playingSinceMs == 0L || runCatching { t.playbackHeadPosition }.getOrDefault(0) == 0) return
-            deep = true
-            setOutputFrames(t, runCatching { t.bufferCapacityInFrames }.getOrDefault(startFrames))
+            if (deep || startFrames == 0 || playingSinceMs == 0L || growsSinceMs == 0L && runCatching { t.playbackHeadPosition }.getOrDefault(0) == 0) return
+            val now = SystemClock.elapsedRealtime()
+            if (growsSinceMs == 0L) growsSinceMs = now
+            val most = runCatching { t.bufferCapacityInFrames }.getOrDefault(startFrames)
+            val frames = if (OutputReserve.atOnce) most else OutputReserve.growFrames(startFrames, most, now - growsSinceMs, outRate)
+            deep = frames >= most
+            setOutputFrames(t, frames)
         }
         /** Geleert (Zeitsprung): Sie spielt erst wieder los, wenn sie voll ist – also klein von vorn. */
         private fun shrinkOutput(t: AudioTrack) {
-            if (deep) setOutputFrames(t, startFrames)
+            if (growsSinceMs != 0L) setOutputFrames(t, startFrames)
+            growsSinceMs = 0L
             deep = false
         }
         /** Mehrkanalton, den die Tonausgabe nicht annimmt (5.1/7.1 auf manchen Handys): so viele Kanäle auf Stereo. */
@@ -4419,6 +4426,7 @@ class DnaEngineCore(
             }
             deepenOutput(t)
             push(t, pcm, ptsUs)
+            if (pathOutputs <= NOTED) LateSkip.notes?.invoke("A${ptsUs / 1000} t${System.nanoTime() / 1_000_000} c${SystemClock.currentThreadTimeMillis()} p${android.os.Process.getElapsedCpuTime()}")
             // Spielt die Tonausgabe überhaupt? (Durchreichen an ein Gerät, das das Format doch nicht kann: Daten gehen
             // hinein, aber die Wiedergabe steht.)
             val since = playingSinceMs
@@ -5650,6 +5658,8 @@ class DnaEngineCore(
         private const val SOUND_BACK_US = 40_000L
         /** So lange darf der Vorrat leer sein, bevor gepuffert wird (Ton: siehe [OutputReserve.ranDry]). */
         private const val UNDERRUN_GRACE_MS = OutputReserve.GRACE_MS
+        /** So viele Stücke Ton kommen je Strom in die Mitschrift der Gerätetests ([LateSkip.notes]). */
+        private const val NOTED = 60
         /** Ausgeglichene Lücken beim Durchreichen: höchstens so oft ins Protokoll. */
         private const val TIMES_LOG_MS = 10_000L
         /** So lange muss das Durchreichen laufen, damit frühere Hänger vergessen sind. */

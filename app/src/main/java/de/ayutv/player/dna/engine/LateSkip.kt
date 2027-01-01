@@ -330,7 +330,8 @@ internal class LateSkip(mime: String) {
     companion object {
         /**
          * Mitschrift für die Gerätetests, null = keine. Je Bild: + hinein, - weggelassen, J Sprung, . übersprungen (K Schlüsselbild, B mit, b ohne Bezug), N Sprung
-         * nach einem fertigen Bild, R Rest weggeworfen, L geleert; = heraus. Zeiten in ms: t jetzt, u Uhr, v Vorlauf, i Bilder im Decoder, z Ziel, p Plätze ([places]).
+         * nach einem fertigen Bild, R Rest weggeworfen, L geleert; = heraus. A Ton in der Tonausgabe. Zeiten in ms: t jetzt, u Uhr, v Vorlauf, i Bilder im Decoder,
+         * z Ziel, p Plätze ([places]); bei A: c Rechenzeit des Ton-Fadens, p die der ganzen App.
          */
         @Volatile var notes: ((String) -> Unit)? = null
         private const val NONE = Long.MIN_VALUE
