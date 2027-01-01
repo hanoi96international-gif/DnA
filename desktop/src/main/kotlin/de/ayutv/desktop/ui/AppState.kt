@@ -1555,7 +1555,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         }
         showFile(language, found.file, text)
         toast("$what. Sie richten sich gleich am Ton aus.")
-        align(vod, language, found.file, text, cues, few)
+        // Wird sie gerade übersetzt, ist sie nur die Vorlage: Ein Wechsel finge die Übersetzung von vorn an.
+        align(vod, language, found.file, text, cues, few, if (translateTo == null) another else null)
     }
 
     /**
@@ -1805,10 +1806,38 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         if ((playing as? Playback.Vod)?.key == vod.key) showFile(language, aligned, shifted)
     }
 
-    /** [few]: wenige Einblendungen des Films, die allein nicht genügen – zusammen mit ihnen reicht weniger Ton. */
+    /** Eine weitere Datei im Vergleich am Ton ([de.ayutv.desktop.player.SoundCompare]). */
+    private class Other(val file: java.io.File, val text: String) { val cues = SubtitleFiles.cues(text) }
+
+    /**
+     * [few]: wenige Einblendungen des Films, die allein nicht genügen – zusammen mit ihnen reicht weniger Ton. [another] holt weitere Treffer der Suche:
+     * Passt diese Datei nicht zum Ton, gewinnt die, die es tut.
+     */
     private fun align(
-        vod: Playback.Vod, language: String, file: java.io.File, text: String, cues: List<Pair<Long, Long>>, few: de.ayutv.player.SparseAlign?,
+        vod: Playback.Vod, language: String, firstFile: java.io.File, firstText: String, firstCues: List<Pair<Long, Long>>, fewTexts: de.ayutv.player.SparseAlign?,
+        another: (suspend (Int) -> de.ayutv.desktop.player.Subtitles.Found)?,
     ) {
+        var file = firstFile
+        var text = firstText
+        var cues = firstCues
+        var few = fewTexts
+        val firstVariant = subtitleVariant
+        // Ohne Konto gibt es nur 5 Dateien am Tag.
+        var compare = another?.let {
+            de.ayutv.desktop.player.SoundCompare<Other>(cues, if (store.user.value.openSubtitlesUser.isBlank()) 1 else 2, { other -> other.cues }) { number ->
+                subtitleBusy = "Die Datei passt nicht zum Ton, die nächste wird geprüft …"
+                try {
+                    it(firstVariant + number).let { found -> Other(found.file, withContext(Dispatchers.IO) { found.file.readSealed() }) }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    de.ayutv.desktop.Log.info("Untertitel $language: keine weitere Datei zum Vergleichen (${e.javaClass.simpleName})")
+                    null
+                } finally {
+                    subtitleBusy = null
+                }
+            }
+        }
         alignJob?.cancel()
         alignJob = scope.launch {
             if (cues.size < 20) {
@@ -1840,6 +1869,31 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                 if (heard == lastHeard) continue
                 lastHeard = heard
                 val position = player.positionMs
+                // Noch kein Treffer oder nur ein knapper: Passt eine andere Datei besser?
+                val comparing = compare
+                if (comparing != null && (applied == null || marginal) && comparing.due(heard)) {
+                    val signal = withContext(Dispatchers.Default) { player.speech.signal(position - WINDOW_MS, position + 5_000) }
+                    val best = withContext(Dispatchers.Default) { comparing.round(heard, signal) }
+                    if ((playing as? Playback.Vod)?.key != vod.key) return@launch
+                    if (best != null) {
+                        compare = null
+                        best.file?.let { other ->
+                            de.ayutv.desktop.Log.info("Untertitel $language: Datei ${firstVariant + best.number + 1} passt zum Ton, die geladene nicht (${best.timing})")
+                            file = other.file
+                            text = other.text
+                            cues = other.cues
+                            few = null
+                            subtitleVariant = firstVariant + best.number
+                        }
+                        showSubtitles(vod, language, file, text, best.timing)
+                        rememberTiming(vod, best.timing, language)
+                        applied = best.timing
+                        marginal = false
+                        subtitleSync = if (best.file == null) "Am Ton ausgerichtet" else "Andere Datei passt besser, am Ton ausgerichtet"
+                        toast(if (best.file == null) "Untertitel am Ton ausgerichtet" else "Die Untertitel gehörten nicht zu diesem Film. Jetzt läuft eine passende Datei, am Ton ausgerichtet.")
+                        continue
+                    }
+                }
                 val (timing, unsure) = withContext(Dispatchers.Default) {
                     val signal = player.speech.signal(position - WINDOW_MS, position + 5_000)
                     val fit = if (heard < SpeechSync.MIN_SECONDS) null else SpeechSync.trusted(SpeechSync.estimateAt(signal, cues, position), cues)
