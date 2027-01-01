@@ -1940,7 +1940,14 @@ class DeviceTourTest {
                 val (p0, r0, d0) = dnaStats()
                 val c0 = dnaDecoded()
                 val t0 = System.nanoTime()
-                Thread.sleep(5_000)
+                // Sein Tempo im Mittel über die Messung: Es schwankt darin zwischen 40 und 70 %. Bis 0.80.5 galt der letzte Wert für die ganzen fünf Sekunden.
+                val speeds = ArrayList<Int>()
+                while (System.nanoTime() - t0 < 5_000_000_000L) {
+                    Thread.sleep(minOf(250L, 5_001 - (System.nanoTime() - t0) / 1_000_000))
+                    androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                        (dna()?.player as? de.ayutv.player.dna.engine.DnaEnginePlayer)?.let { speeds += minOf(it.decoderSpeedPercent, 100) }
+                    }
+                }
                 val (p1, r1, d1) = dnaStats()
                 val decoded = dnaDecoded() - c0
                 val t1 = System.nanoTime()
@@ -1951,10 +1958,7 @@ class DeviceTourTest {
                 val windowMs = (t1 - t0) / 1_000_000
                 val rendered = r1 - r0
                 val dropped = d1 - d0
-                var speed = 100
-                androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync {
-                    (dna()?.player as? de.ayutv.player.dna.engine.DnaEnginePlayer)?.let { speed = it.decoderSpeedPercent }
-                }
+                val speed = if (speeds.isEmpty()) 100 else speeds.average().toInt()
                 log("dna_engine: engine=$engine video=$video advanced_ms=$advanced rendered=$rendered dropped=$dropped decoded=$decoded decoder=$speed% rewindable=${dnaRewindable()} info=${dnaInfo()} ${engineInfo()}")
                 // Immer ins Ergebnis: ob und wie das Bild aufgeholt hat (Ton-Halt, Auslassen). Rot war der Abschnitt am
                 // 29./30.11. bei 100 % Decoder, weil der Halt nie kam – grün nur, wenn der Emulator gerade langsam war.

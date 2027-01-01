@@ -47,7 +47,8 @@ class SlowDecoderTest {
      * [passing] = was dort keinen Platz hat, geht ungezeigt weg ([EarlyHandover.passes]), statt ihn aufzuhalten.
      * Die Bildfläche gibt einen Platz schon [latchUs] früher frei, als das Bild zu sehen ist. [worksOn] = er rechnet auch ohne freien Ausgabepuffer am nächsten Bild
      * und braucht ihn erst, um es herauszugeben.
-     * Die Bilder [hard] kosten [hardBy]-mal so viel. Bei jedem [stumbles]-ten Bild im Mittel stockt er 60 bis 120 ms und holt das mit den nächsten wieder auf.
+     * Die Bilder [hard] kosten [hardBy]-mal so viel. Bei jedem [stumbles]-ten Bild im Mittel stockt er [stumbleUs] bis doppelt so lang und holt das mit den nächsten wieder auf.
+     * Ein Bild, das auf die Bildfläche geht, hält ihn [showUs] auf. [meanwhile] = während er arbeitet, fragt die App alle 5 ms nach, ob er noch eins bekommen soll.
      * Im Vorrat liegt, was bis [aheadUs] nach der Uhr dran ist (bei Sendern wenig: Das nächste Schlüsselbild ist oft noch nicht da).
      */
     private fun play(
@@ -57,6 +58,7 @@ class SlowDecoderTest {
         brake: Boolean = !roomy, depth: Int = 1, parallel: Int = 1, aheadUs: Long = Long.MAX_VALUE, empties: Boolean = true, flushUs: Long = 0,
         coldStart: Int = 1, seamless: Boolean = true, stream: List<Pair<Int, Char>>? = null, surface: Int = 0, early: Boolean = true, reorder: Int = 0, passing: Boolean = true,
         latchUs: Long = 0, worksOn: Boolean = false, hard: IntRange = IntRange.EMPTY, hardBy: Double = 1.0, stumbles: Int = 0,
+        showUs: Long = 0, stumbleUs: Int = 60_000, meanwhile: Boolean = false,
     ): Result {
         val skip = LateSkip(Codec.H264.mime)
         if (roomy) skip.keeper.parallel = parallel
@@ -114,12 +116,15 @@ class SlowDecoderTest {
         // Die Uhr läuft mit dem ersten fertigen Bild los. Mit Threads dauert das, und dann sind gleich mehrere fertig.
         var now = if (parallel == 1) -250_000L else -(meanCost * parallel * dear * coldStart).toLong()
         var drains = false
+        /** Ein Bild, das auf die Bildfläche geht, hält ihn so lange auf. */
+        var showing = 0L
         /** So viel hat er nach einem Stocken noch aufzuholen. */
         var owedUs = 0L
         /** Das früheste Schlüsselbild im Vorrat ab der genannten Zeit. */
         fun keyFrom(fromUs: Long) = (next until minOf(order.size, next + 400)).firstOrNull {
             isKey(order[it]) && order[it] * intervalUs >= fromUs && (aheadUs == Long.MAX_VALUE || dueAt(order[it]) - aheadUs < now)
         }?.let { order[it] * intervalUs } ?: Long.MIN_VALUE
+        var emptied = 0
         fun empty(jumped: Boolean) {
             if (!skip.discards() || !empties) {
                 // Liegt das Schlüsselbild bereit, arbeitet er nahtlos weiter ([Splice]).
@@ -133,11 +138,13 @@ class SlowDecoderTest {
             // Angefangene rechnet er noch zu Ende, das gehört zu [flushUs].
             threads.fill(now)
             waiting.clear()
+            emptied++
         }
-        while (true) {
+        /** Ihm geben, was er nimmt. [working] = an so vielen arbeitet er schon. */
+        fun feed(working: Int = 0) {
             // Was noch nicht gesendet ist, kann er nicht bekommen.
             fun arrived() = next < order.size && (aheadUs == Long.MAX_VALUE || dueAt(order[next]) - aheadUs <= now)
-            while (!drains && inside.size < slots && arrived() && !(brake && now > 0 && skip.keeper.enough(now, paceAt(now)))) {
+            while (!drains && inside.size < slots - working && arrived() && !(brake && now > 0 && skip.keeper.enough(now, paceAt(now)))) {
                 val at = next++
                 val n = order[at]
                 val gone = skip.skip(n * intervalUs, if (isKey(n)) key else if (isRef(n)) needed else free, isKey(n), FieldPairs.Part.WHOLE,
@@ -165,6 +172,9 @@ class SlowDecoderTest {
                     doneAt[n] = threads[thread]
                 }
             }
+        }
+        while (true) {
+            feed()
             if (!drains && (inside.size < depth || inside.isEmpty()) && next < order.size) {
                 now += if (aheadUs == Long.MAX_VALUE) 5_000 else 2_000
                 continue
@@ -185,11 +195,20 @@ class SlowDecoderTest {
                 val costUs = (meanCost * (if (isRef(n)) dear else cheap) * (if (n in hard) hardBy else 1.0) * (0.75 + random.nextDouble() * 0.5)).toLong()
                 val sooner = minOf(owedUs, costUs * 6 / 10)
                 owedUs -= sooner
-                now += costUs - sooner
-                if (stumbles > 0 && random.nextInt(stumbles) == 0) (60_000L + random.nextInt(60_000)).let {
-                    now += it
+                var ready = now + costUs - sooner + showing
+                showing = 0
+                if (stumbles > 0 && random.nextInt(stumbles) == 0) (stumbleUs + random.nextInt(stumbleUs)).toLong().let {
+                    ready += it
                     owedUs += it
                 }
+                // Währenddessen fragt die App alle paar Millisekunden nach, ob er noch ein Bild bekommen soll.
+                val before = emptied
+                while (meanwhile && now + 5_000 < ready && emptied == before) {
+                    now += 5_000
+                    feed(working = 1)
+                }
+                if (emptied != before) continue
+                now = ready
             }
             if (n == stallAt) now += stallUs
             waiting += n
@@ -219,6 +238,7 @@ class SlowDecoderTest {
                 else skip.keeper.out(pts, now, waiting = if (surface > 0) kept.isNotEmpty() else ahead > 80_000, earlyUs = if (now < 0) Long.MIN_VALUE else ahead, screenUs = screenUs,
                     kept = if (surface > 0) kept.size else held.count { it > now } + if (due - now > freeUs) 1 else 0, passed = pass)
                 val outUs = now
+                if (!pass) showing += showUs
                 // Der eigene gibt es heraus und steht dann, bis dafür ein Platz frei ist.
                 if (roomy && held.size >= room) held.removeFirst().let {
                     skip.keeper.held(it - now, it)
@@ -581,6 +601,24 @@ class SlowDecoderTest {
                 println(name)
                 if (runs.any { it.lateOnes > 0 } || shown < least) bad += name
             }
+        }
+        assertTrue(bad.joinToString("\n"), bad.isEmpty())
+    }
+
+    /**
+     * Ein Decoder, der bei jedem zwanzigsten Bild 0,15 bis 0,3 s stockt, braucht deshalb nicht mehr Bilder auf Vorrat. Die App glaubte das und gab ihm mit jedem Stocken
+     * eins mehr, von fünf bis neun. Bei jedem Sprung kamen die alle zu spät heraus (Gerätetest 01.01., 59 von 100 verlangten Bildern).
+     */
+    @Test
+    fun stumblingIsNoReasonForMorePicturesInside() {
+        val bad = ArrayList<String>()
+        for ((stream, speed, least) in listOf(Triple(film, 1.05, 300), Triple(film, 0.83, 268), Triple(film, 0.735, 232), Triple(deviceTest, 1.05, 287), Triple(deviceTest, 0.83, 255), Triple(deviceTest, 0.735, 203))) {
+            val runs = (1L..40L).map {
+                play(speed, gop = 50, from = 150, frames = 1_600, slots = 11, outputs = 1, seed = it, aheadUs = 3_000_000, screenUs = 24_000, stream = stream, surface = 3, reorder = 2,
+                    latchUs = 30_000, worksOn = true, stumbles = 20, stumbleUs = 150_000, showUs = if (speed < 0.8) 16_000 else 10_500, flushUs = 30_000, meanwhile = true)
+            }
+            val shown = runs.sumOf { it.shown } * 1_000 / runs.sumOf { it.of }
+            if (shown < least) bad += "${if (stream === film) "Film" else "Gerätetest"} $speed: $shown von 1000 Bildern statt $least"
         }
         assertTrue(bad.joinToString("\n"), bad.isEmpty())
     }

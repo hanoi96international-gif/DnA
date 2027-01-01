@@ -161,6 +161,8 @@ internal class LeadKeeper(
 
     // Bremse ([enough]): So viele Bilder darf ein Decoder, der nicht nachkommt, vor sich haben.
     private var mostInside = BRAKE
+    /** So viele gab er schon heraus, während nicht mehr als [mostInside] in ihm steckten und keins nachkam. */
+    private var enoughs = 0
     private var braking = false
     private var lastFedUs = NONE
     /** Dann ist das letzte fertige Bild zu sehen. */
@@ -235,6 +237,7 @@ internal class LeadKeeper(
             sinceDrop = 0
             settled = false
             mostInside = BRAKE
+            enoughs = 0
             braking = false
             latencyUs = 0
         }
@@ -508,8 +511,12 @@ internal class LeadKeeper(
             (lastEarlyUs - screenUs < intervalUs || (bestSpeed ?: 9.0) < TIGHT * playSpeed)
         if (!braking || inside.size < enoughInside || lastOutUs == NONE) return false
         // Solange fertige Bilder auf ihre Zeit warten, fehlen ihm nur freie Ausgabepuffer.
-        if (nowUs - maxOf(lastOutUs, lastShownUs, lastFedUs) <= stallUs) return true
+        // Kam er damit schon voran, stockt er wohl nur, und dann geht es von selbst weiter. Bis 0.80.5 bekam er jedes Mal für immer eins mehr: Der Vorrat in ihm wuchs von
+        // fünf auf neun Bilder, und bei jedem Sprung kamen die alle zu spät heraus (Gerätetest 01.01.). Steht er länger, braucht er wirklich mehr.
+        val patienceUs = if (enoughs < ENOUGH) stallUs else maxOf(stallUs, STUMBLE_US)
+        if (nowUs - maxOf(lastOutUs, lastShownUs, lastFedUs) <= patienceUs) return true
         mostInside = inside.size + 1
+        enoughs = 0
         return false
     }
 
@@ -705,6 +712,7 @@ internal class LeadKeeper(
         }
         // Macht der Decoder aus einem Bild zwei (Halbbilder umgerechnet), gehört das zweite noch zum selben.
         if (done == 0) return
+        if (braking && inside.size + done <= mostInside) enoughs++
         val first = through + 1
         // Ging eins nach ihm hinein, das vor ihm zu sehen ist, sagt es nichts über die Vorhersage. Kam es erst heraus, als das nächste fertig war, schon: Das ist bei diesem
         // Decoder immer so. Zählte es nicht, blieb ein alter Fehler stehen. Er kam dann mit jedem Bild 20 ms zu spät, keins war zu sehen, und niemand merkte es (1,2 s).
@@ -1088,6 +1096,10 @@ internal class LeadKeeper(
         private const val READY = 3
         /** So viele Bilder stecken höchstens in einem Decoder, der nicht nachkommt: Er hat immer das nächste, und die Reihenfolge lässt sich herstellen. */
         private const val BRAKE = 6
+        /** So viele Bilder, in denen jede Lage einer Pyramide vorkam. */
+        private const val ENOUGH = 12
+        /** So lange stockt einer höchstens, ohne dass ihm etwas fehlt. */
+        private const val STUMBLE_US = 300_000L
         private const val STALL_US = 10_000L
         /** So viele fertige hält ein Decoder zurück, bis die Reihenfolge stimmt. */
         private const val HOLDS = 2

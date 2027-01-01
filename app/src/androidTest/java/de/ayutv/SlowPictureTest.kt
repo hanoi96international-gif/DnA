@@ -87,14 +87,20 @@ class SlowPictureTest {
                 Thread.sleep(1_000)
                 for (part in 1..PARTS) {
                     val before = onMain { player()?.let { intArrayOf(it.renderedFrames, it.decodedFrames, it.droppedFrames, it.currentPosition.toInt()) } } ?: error("kein Player")
-                    Thread.sleep(PART_MS)
-                    val after = onMain { player()?.let { intArrayOf(it.renderedFrames, it.decodedFrames, it.droppedFrames, it.currentPosition.toInt(), it.decoderSpeedPercent, it.displaySpeedPercent) } } ?: error("kein Player")
+                    // Sein Tempo im Mittel über die Messung: Es schwankt darin zwischen 40 und 70 %. Erst galt der letzte Wert für die ganzen fünf Sekunden.
+                    val speeds = ArrayList<Int>()
+                    val until = SystemClock.elapsedRealtime() + PART_MS
+                    while (SystemClock.elapsedRealtime() < until) {
+                        Thread.sleep((until - SystemClock.elapsedRealtime()).coerceIn(1, 250))
+                        onMain { player()?.let { speeds += minOf(it.decoderSpeedPercent, 100) } }
+                    }
+                    val after = onMain { player()?.let { intArrayOf(it.renderedFrames, it.decodedFrames, it.droppedFrames, it.currentPosition.toInt(), it.displaySpeedPercent) } } ?: error("kein Player")
                     val (shown, decoded, dropped, ran) = List(4) { after[it] - before[it] }
-                    val speed = after[4]
-                    val display = after[5]
+                    val speed = speeds.average().toInt()
+                    val display = after[4]
                     // Wie im Rundgang (dna_engine): 60 % dessen, was er gerade schafft. Zeichnet die App selbst, auch nicht mehr, als die Grafik schafft: Hier rechnet sie
                     // der Prozessor, und ein Bild zu zeichnen dauert bis zu Sekunden.
-                    val expected = minOf(if (speed < 20) decoded * 6 / 10 else 250 * minOf(speed, 100) / 100 * 6 / 10, 250 * display / 100 * 6 / 10)
+                    val expected = minOf(if (speed < 20) decoded * 6 / 10 else 250 * speed / 100 * 6 / 10, 250 * display / 100 * 6 / 10)
                     val text = "$name, Teil $part: gezeigt $shown, aus dem Decoder $decoded, verworfen $dropped, $speed % Echtzeit, Anzeige $display %, erwartet ≥ $expected, Uhr $ran ms in $PART_MS ms, ${onMain { player()?.videoDecoderName }}"
                     Log.i(TAG, text)
                     notes.add("| Teil $part zu Ende")
