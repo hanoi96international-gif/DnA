@@ -4,13 +4,15 @@
 set -x
 part=${1:-keys}
 ci/wait-device.sh || exit 1
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+# Derselbe Code, aber so, dass Android den vorübersetzten auch benutzt: Für die Testfassung selbst lässt es ihn liegen.
+python3 ci/like-installed.py app/build/outputs/apk/debug/app-debug.apk /tmp/app.apk || { echo "::error::Testfassung nicht umzustellen"; exit 1; }
+adb install -r /tmp/app.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 # Der Test-Build ist nicht vorübersetzt; auf dem Stick übersetzt Android die App nach dem Update erst in der Nacht vor. Zwei der vier Geräte
 # für den Filmton bleiben deshalb so, wie sie gleich nach einem Update sind.
 case "$part" in
-  filmton3 | filmton4) echo "nicht vorübersetzt" ;;
-  *) adb shell cmd package compile -m speed -f de.ayutv 2>&1 | tee /tmp/compile.txt; grep -q Success /tmp/compile.txt || { echo "::error::Vorübersetzen klappt nicht"; exit 1; } ;;
+  filmton3 | filmton4) fast=; echo "nicht vorübersetzt" ;;
+  *) fast=1; adb shell cmd package compile -m speed -f de.ayutv 2>&1 | tee /tmp/compile.txt; grep -q Success /tmp/compile.txt || { echo "::error::Vorübersetzen klappt nicht"; exit 1; } ;;
 esac
 adb logcat -G 32M
 # Der Testserver ist über adb zu erreichen, nicht über das nachgebildete Netz des Emulators: Während ein Video läuft, schafft das nur 0,4 bis 4 MB/s,
@@ -44,6 +46,13 @@ run() { # Name, Zeitgrenze, Klasse, Merkmale im Protokoll, weitere Angaben
     echo "-- Vor jedem Fehler"
     grep -E "/(AyuTour|AyuPlayer|DnaEngine|DnaEnginePlayer|DnaTs|AyuHaenger)" "/tmp/log_$name.txt" | grep -vE "AyuTour.*:[[:space:]]+at " |
       awk '/FEHLER in/ { for (i = NR - 90; i < NR; i++) if (i in l) print l[i]; print; print "…"; delete l } { l[NR] = $0; delete l[NR - 90] }' | cut -c1-330
+  fi
+  # Was Android beim Start der App über ihren Code sagt, und was es erst beim Laufen übersetzen musste.
+  echo "-- Übersetzter Code"
+  grep -E "AyuStart.*vorübersetzte|/de\.ayutv\(.*(ClassLoader|duplicate classes|oat|odex|vdex|JIT allocated)" "/tmp/log_$name.txt" | cut -c1-240 | head -25
+  if [ -n "$fast" ] && ! grep -q "AyuStart.*Der vorübersetzte Code gilt" "/tmp/log_$name.txt"; then
+    echo "::error::Langsames Gerät, $name: Die App lief ohne den vorübersetzten Code"
+    status=1
   fi
   echo "-- Meldungen der App"
   app_log "/tmp/log_$name.txt"

@@ -101,6 +101,7 @@ class SlowPictureTest {
                         Thread.sleep((until - SystemClock.elapsedRealtime()).coerceIn(1, 250))
                         onMain { player()?.let { speeds += minOf(it.decoderSpeedPercent, 100) } }
                     }
+                    val sound = onMain { player()?.audioStats() }
                     val after = onMain { player()?.let { intArrayOf(it.renderedFrames, it.decodedFrames, it.droppedFrames, it.currentPosition.toInt(), it.displaySpeedPercent) } } ?: error("kein Player")
                     val (shown, decoded, dropped, ran) = List(4) { after[it] - before[it] }
                     val speed = speeds.average().toInt()
@@ -108,7 +109,7 @@ class SlowPictureTest {
                     // Wie im Rundgang (dna_engine): 60 % dessen, was er gerade schafft. Zeichnet die App selbst, auch nicht mehr, als die Grafik schafft: Hier rechnet sie
                     // der Prozessor, und ein Bild zu zeichnen dauert bis zu Sekunden.
                     val expected = minOf(if (speed < 20) decoded * 6 / 10 else 250 * speed / 100 * 6 / 10, 250 * display / 100 * 6 / 10)
-                    val text = "$name, Teil $part: gezeigt $shown, aus dem Decoder $decoded, verworfen $dropped, $speed % Echtzeit, Anzeige $display %, erwartet ≥ $expected, Uhr $ran ms in $PART_MS ms, ${onMain { player()?.videoDecoderName }}"
+                    val text = "$name, Teil $part: gezeigt $shown, aus dem Decoder $decoded, verworfen $dropped, $speed % Echtzeit, Anzeige $display %, erwartet ≥ $expected, Uhr $ran ms in $PART_MS ms, ${onMain { player()?.videoDecoderName }}, Ton-Faden bisher ${sound?.decoderWaitMs} ms beim Decoder des Geräts und ${sound?.sinkFullMs} ms an der vollen Tonausgabe, ${sound?.underruns}-mal leer"
                     Log.i(TAG, text)
                     notes.add("| Teil $part zu Ende")
                     if (part == 1) {
@@ -119,6 +120,8 @@ class SlowPictureTest {
                         windows += Window("$name, erste Sekunde", first, least, start)
                     }
                     windows += Window("$name, Teil $part", shown, expected, text)
+                    // Und der Ton läuft dabei in seinem Tempo: Am 01.01. spielte er über 13 s lang nur mit einem Drittel, und das Bild lief mit.
+                    windows += Window("$name, Teil $part, Uhr", ran, (PART_MS * 95 / 100).toInt(), text)
                 }
                 Log.i(TAG, "$name: ${onMain { player()?.engineState() }}")
             }

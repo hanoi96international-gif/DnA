@@ -23,7 +23,7 @@ class AudioStats(
     val underruns: Int,
     /** So lange wartete der Ton-Thread, weil die laufende Tonausgabe voll war (ms). */
     val sinkFullMs: Long,
-    /** So lange wartete der Ton-Thread auf einen freien Eingang des Ton-Decoders (ms). */
+    /** So lange war der Ton-Thread mit dem Ton-Decoder des Geräts beschäftigt, Warten eingeschlossen (ms). */
     val decoderWaitMs: Long,
     /** Uhr von der Engine selbst angehalten (Puffern, Halt zum Aufholen), ms. */
     val heldMs: Long,

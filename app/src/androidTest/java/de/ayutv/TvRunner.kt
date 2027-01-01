@@ -1,5 +1,6 @@
 package de.ayutv
 
+import android.content.pm.ApplicationInfo
 import android.os.Bundle
 import android.util.Log
 import androidx.test.runner.AndroidJUnitRunner
@@ -23,6 +24,16 @@ class TvRunner : AndroidJUnitRunner() {
         // Nach jedem Lauf beendet das Testskript die App hart, manchmal mitten in der Wiedergabe. Sie meldet das beim nächsten Start – zu Recht,
         // aber der Hinweis läge vor dem, was der nächste Test sehen will. Ob er kommt, prüft [UncleanEndTest]. Hier läuft die App noch nicht.
         if (File(targetContext.filesDir, "playback_beacon.txt").delete()) Log.i("AyuStart", "Der vorige Lauf endete mitten in der Wiedergabe")
+        Log.i("AyuStart", if (precompiled()) "Der vorübersetzte Code gilt" else "Kein vorübersetzter Code")
         super.onCreate(arguments)
     }
+
+    /**
+     * Läuft die App mit dem Code, den Android vorher übersetzt hat? Bis 0.80.5 nie, auch nicht nach „cmd package compile“: Für Apps, die „debuggable“ sind, lässt Android
+     * ihn liegen. Die Messungen auf dem gebremsten Gerät trafen deshalb eine langsamere App als die der Nutzer. ci/run-slow-device.sh besteht auf dieser Zeile.
+     */
+    private fun precompiled(): Boolean =
+        targetContext.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0 && File("/proc/self/maps").useLines { lines ->
+            lines.any { "/${targetContext.packageName}-" in it && it.endsWith(".odex") && it.substringAfter(' ').startsWith("r-x") }
+        }
 }

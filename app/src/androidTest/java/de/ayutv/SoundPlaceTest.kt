@@ -6,6 +6,7 @@ import androidx.media3.common.MediaItem
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import de.ayutv.player.dna.engine.DeviceSoundDecoder
 import de.ayutv.player.dna.engine.DnaEngineCore
 import de.ayutv.player.dna.engine.DnaEnginePlayer
 import de.ayutv.player.dna.engine.DnaLog
@@ -100,7 +101,7 @@ class SoundPlaceTest {
 
     @After
     fun tearDown() {
-        DnaEngineCore.slowSoundDecoderMs = 0
+        DeviceSoundDecoder.slowMs = 0
         DnaEngineCore.forgetSoundDecoders()
     }
 
@@ -147,14 +148,14 @@ class SoundPlaceTest {
         val listen = Listen { left, _ -> synchronized(wave) { if (wave.size < 48_000 * 20) wave += left } }
         var took: String? = null
         var decoder = ""
-        if (brakeAfterMs == 0L) DnaEngineCore.slowSoundDecoderMs = BRAKE_MS
+        if (brakeAfterMs == 0L) DeviceSoundDecoder.slowMs = BRAKE_MS
         play("sinus.mkv", listen) { player ->
             waitFor(20_000) { onMain { player.isPlaying } && notes.any { " über " in it } }
             decoder = notes.first { " über " in it }.substringAfter(" über ")
             Thread.sleep(brakeAfterMs)
-            DnaEngineCore.slowSoundDecoderMs = BRAKE_MS
+            DeviceSoundDecoder.slowMs = BRAKE_MS
             waitFor(10_000) { notes.any { "übernimmt" in it } }
-            DnaEngineCore.slowSoundDecoderMs = 0
+            DeviceSoundDecoder.slowMs = 0
             took = notes.firstOrNull { "übernimmt" in it }
             Thread.sleep(1_500)
         }

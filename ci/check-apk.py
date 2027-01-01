@@ -8,6 +8,8 @@ gebraucht wird, fiele das erst auf dem Fernseher auf, und zwar als Absturz an ge
   check-apk.py <app.apk> <android.jar> <ohne-r8.apk>    zusätzlich: Klassen außerhalb der optimierten Bausteine sind vollständig
   check-apk.py <app.apk> <android.jar> --tests <test.apk>   jeder Verweis der Gerätetests auf die App hat dort ein Ziel. R8 kennt die Tests
                                                         nicht: Was nur sie brauchen, wirft es weg, und das fiel erst im Emulator auf (30.12.)
+
+Immer auch: Keine eigene Methode ist so lang, dass Android sie nie übersetzt (LONGEST).
 """
 import os
 import re
@@ -21,8 +23,14 @@ BUILD_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app
 GENERATED = re.compile(r"\$\$(ExternalSynthetic|Lambda|InternalSynthetic)|-\$\$|^L[^;]*\$\$SyntheticLambda")
 
 
+# So viele Befehlseinheiten übersetzt Android höchstens (ART, IsHugeMethod). Längere Methoden überspringt es beim Installieren und auch beim Laufen: Sie
+# bleiben für immer langsam, und nichts meldet es. Die Ton-Schleife war am 01.01. bei 9860.
+LONGEST = 10000
+
+
 class Dex:
     def __init__(self, data):
+        self.lengths = {}
         self.b = data
         word = lambda at: struct.unpack_from("<I", data, at)[0]
         self.strings_n, self.strings_at = word(56), word(60)
@@ -93,9 +101,12 @@ class Dex:
                     for _ in range(n):
                         step, at = self.leb(at)
                         _, at = self.leb(at)
-                        _, at = self.leb(at)
+                        code, at = self.leb(at)
                         index += step
-                        methods.add(self.method(index)[1])
+                        owner, what = self.method(index)
+                        methods.add(what)
+                        if code:
+                            self.lengths[f"{owner}->{what}"] = self.word(code + 12)
             yield self.type(name), (self.type(parent) if parent != 0xFFFFFFFF else None, self.types(interfaces), methods, fields)
 
 
@@ -202,6 +213,10 @@ def main():
         # Ohne Vergleich nur, was sicher zur App gehört: Lücken in vorhandenen Klassen und fehlende Klassen der optimierten Bausteine.
         missing = {m for m in missing if "->" in m or m.startswith(parts) and not m.startswith(COMPILE_ONLY)}
     bad = [f"Ziel fehlt: {m}" for m in sorted(missing)] + bad
+    lengths = {m: n for dex in app.dexes for m, n in dex.lengths.items() if m.startswith("Lde/ayutv/")}
+    longest = sorted(lengths.items(), key=lambda x: -x[1])
+    print("Die längsten eigenen Methoden: " + ", ".join(f"{m.split('(')[0]} {n}" for m, n in longest[:3]))
+    bad = [f"Zu lang, Android übersetzt sie nie ({n} von höchstens {LONGEST} Befehlseinheiten): {m}" for m, n in longest if n > LONGEST] + bad
     for line in bad[:60]:
         print(line)
     print(f"{len(bad)} Lücken" if bad else "Alle Aufrufe haben ein Ziel.")
