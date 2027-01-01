@@ -16,8 +16,9 @@ adb logcat -G 32M
 # Der Testserver ist über adb zu erreichen, nicht über das nachgebildete Netz des Emulators: Während ein Video läuft, schafft das nur 0,4 bis 4 MB/s,
 # adb auf denselben vier Rechnern 22 bis 80 (Lauf 53001795270). Der Sender braucht 1; gemessen wäre sonst der Emulator und nicht die App.
 adb root; sleep 3; adb wait-for-device
-adb reverse tcp:8000 tcp:8000 && adb shell iptables -t nat -A OUTPUT -p tcp -d 10.0.2.2 --dport 8000 -j REDIRECT --to-ports 8000 &&
-  adb shell iptables -t nat -C OUTPUT -p tcp -d 10.0.2.2 --dport 8000 -j REDIRECT --to-ports 8000 || { echo "::error::Kein Weg über adb zum Testserver"; exit 1; }
+# -w: Android ändert seine Netzregeln nach dem Start selbst noch und hält dafür die Sperre; ohne -w gibt iptables dann sofort auf (01.01., zwei von sechs Geräten).
+adb reverse tcp:8000 tcp:8000 && adb shell iptables -w -t nat -A OUTPUT -p tcp -d 10.0.2.2 --dport 8000 -j REDIRECT --to-ports 8000 &&
+  adb shell iptables -w -t nat -C OUTPUT -p tcp -d 10.0.2.2 --dport 8000 -j REDIRECT --to-ports 8000 || { echo "::error::Kein Weg über adb zum Testserver"; exit 1; }
 case "$part" in
   bild1) ;;
   bild2) ci/slow-device.sh 1300 || exit 1 ;;
