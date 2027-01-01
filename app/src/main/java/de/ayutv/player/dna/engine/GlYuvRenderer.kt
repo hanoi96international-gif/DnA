@@ -42,6 +42,8 @@ internal class GlYuvRenderer(
     private var uMatrix = 0
     private var uOffset = 0
     private var uMode = 0
+    private var uField = 0
+    private var uH = 0
     private val quad: FloatBuffer = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
         .apply { put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)); position(0) }
     private var released = false
@@ -83,6 +85,8 @@ internal class GlYuvRenderer(
         uMatrix = GLES20.glGetUniformLocation(program, "uMatrix")
         uOffset = GLES20.glGetUniformLocation(program, "uOffset")
         uMode = GLES20.glGetUniformLocation(program, "uMode")
+        uField = GLES20.glGetUniformLocation(program, "uField")
+        uH = GLES20.glGetUniformLocation(program, "uH")
         GLES20.glUseProgram(program)
         GLES20.glGenTextures(3, textures, 0)
         for (k in 0 until 3) {
@@ -99,9 +103,13 @@ internal class GlYuvRenderer(
         check(e == GLES20.GL_NO_ERROR) { "GL-Fehler $e" }
     }
 
-    /** Bild zeigen (sofort; [presentNs]: gewünschter Zeitpunkt, System.nanoTime). */
-    fun draw(frame: NativeVideo.Frame, presentNs: Long) {
-        if (released) return
+    /**
+     * Bild zeigen (sofort; [presentNs]: gewünschter Zeitpunkt, System.nanoTime), bei [halves] nur das erste seiner beiden Halbbilder. Liefert, wie lange
+     * die Arbeit daran dauerte (µs).
+     */
+    fun draw(frame: NativeVideo.Frame, presentNs: Long, halves: Boolean): Long {
+        if (released) return 0L
+        val from = System.nanoTime()
         val w = frame.width
         val h = frame.height
         val planes = arrayOf(frame.y, frame.u, frame.v)
@@ -124,6 +132,16 @@ internal class GlYuvRenderer(
         texW = w
         texH = h
         texHalf = frame.half
+        return present(frame, presentNs, from, if (!halves || frame.fields == 0) -1 else frame.fields - 1)
+    }
+
+    /** Das zweite Halbbild von [frame], das gerade gezeigt wurde. */
+    fun drawSecond(frame: NativeVideo.Frame, presentNs: Long) {
+        if (!released) present(frame, presentNs, System.nanoTime(), 2 - frame.fields)
+    }
+
+    /** [field]: 0 = nur die Zeilen des oberen Halbbilds, 1 = des unteren, -1 = alle. */
+    private fun present(frame: NativeVideo.Frame, presentNs: Long, from: Long, field: Int): Long {
         val sw = IntArray(1)
         val sh = IntArray(1)
         EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_WIDTH, sw, 0)
@@ -131,11 +149,16 @@ internal class GlYuvRenderer(
         GLES20.glViewport(0, 0, sw[0], sh[0])
         GLES20.glUseProgram(program)
         dvUniforms?.set(frame.dolbyVision ?: DvColor.DEFAULT) ?: colors(frame)
+        GLES20.glUniform1f(uField, field.toFloat())
+        GLES20.glUniform1f(uH, frame.height.toFloat())
         GLES20.glEnableVertexAttribArray(aPos)
         GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, quad)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         EGLExt.eglPresentationTimeANDROID(display, eglSurface, VsyncSampler.adjust(presentNs))
+        // Das Übergeben wartet, solange die Anzeige keine Fläche frei hat. Das ist keine Arbeit am Bild.
+        val tookUs = (System.nanoTime() - from) / 1000
         EGL14.eglSwapBuffers(display, eglSurface)
+        return tookUs
     }
 
     private fun colors(frame: NativeVideo.Frame) {
@@ -266,6 +289,8 @@ void main() {
 """
 
         /**
+         * Halbbilder wie in [GlDeinterlacer]: Jede Ausgabezeile liegt zwischen zwei Zeilen des gewählten Halbbilds und wird aus beiden gemischt.
+         *
          * PQ → SDR: PQ-Kennlinie in Licht (1.0 = 10 000 nits), SDR-Weiß bei 203 nits, Spitzen weich abgerundet
          * (erweiterter Reinhard, ausgelegt auf 1000 nits), BT.2020 → BT.709, Gamma 2.2.
          */
@@ -281,7 +306,18 @@ uniform sampler2D sTex2;
 uniform mat3 uMatrix;
 uniform vec3 uOffset;
 uniform int uMode;
+uniform float uField;
+uniform float uH;
 varying vec2 vPos;
+float plane(sampler2D s, float h) {
+    if (uField < 0.0) return texture2D(s, vPos).r;
+    float f = (vPos.y * h - 0.5 - uField) / 2.0;
+    float r = floor(f);
+    float last = h - 2.0 + uField;
+    float a = texture2D(s, vec2(vPos.x, (clamp(r * 2.0 + uField, uField, last) + 0.5) / h)).r;
+    float b = texture2D(s, vec2(vPos.x, (clamp(r * 2.0 + 2.0 + uField, uField, last) + 0.5) / h)).r;
+    return mix(a, b, f - r);
+}
 const mat3 TO709 = mat3(1.6605, -0.1246, -0.0182, -0.5876, 1.1329, -0.1006, -0.0728, -0.0083, 1.1187);
 vec3 pqToLinear(vec3 e) {
     vec3 p = pow(max(e, 0.0), vec3(1.0 / 78.84375));
@@ -289,7 +325,7 @@ vec3 pqToLinear(vec3 e) {
     return pow(n, vec3(1.0 / 0.1593017578125));
 }
 void main() {
-    vec3 yuv = vec3(texture2D(sTex0, vPos).r, texture2D(sTex1, vPos).r, texture2D(sTex2, vPos).r) - uOffset;
+    vec3 yuv = vec3(plane(sTex0, uH), plane(sTex1, uH * 0.5), plane(sTex2, uH * 0.5)) - uOffset;
     vec3 rgb = clamp(uMatrix * yuv, 0.0, 1.0);
     if (uMode == 1) {
         vec3 l = pqToLinear(rgb) * (10000.0 / 203.0);

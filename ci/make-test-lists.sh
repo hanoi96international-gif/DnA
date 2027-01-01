@@ -53,6 +53,8 @@ http://10.0.2.2:8000/movie/test/test/3002.avi
 http://10.0.2.2:8000/movie/test/test/3003.avi
 #EXTINF:-1 group-title="Filme Test",Avitest ohne Verzeichnis (2004)
 http://10.0.2.2:8000/movie/test/test/3004.avi
+#EXTINF:-1 group-title="Filme Test",Avitest Halbbilder in 4:2:2 (2015)
+http://10.0.2.2:8000/movie/test/test/3005.avi
 M3U
 
 # Ein Sender, der minutenlang weiterläuft (PausePositionTest). In einer eigenen Liste: Der Rundgang zählt die Sender der ersten.

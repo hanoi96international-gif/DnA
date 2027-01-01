@@ -78,8 +78,8 @@ internal class GlDeinterlacer(
     private val drawn = java.util.concurrent.atomic.AtomicInteger()
     private val slowestMs = java.util.concurrent.atomic.AtomicLong()
     @Volatile private var released = false
-    /** Halbbild-Reihenfolge: oberes zuerst (Standard bei 1080i50 im DVB). */
-    private val topFirst = true
+    /** Reihenfolge der Halbbilder: oberes zuerst (üblich im Fernsehen), oder unteres (DV, manche SD-Sender). Bis 0.80.5 galt immer oberes, das zitterte dann. */
+    @Volatile var topFirst = true
 
     init {
         val ready = CountDownLatch(1)
@@ -305,10 +305,11 @@ void main() {
     float y = (1.0 - vPos.y) * uH - 0.5;
     float f = (y - uParity) / 2.0;
     float f0 = floor(f);
-    float t = clamp(f - f0, 0.0, 1.0);
-    float r0 = clamp(f0 * 2.0 + uParity, 0.0, uH - 1.0);
-    float r1 = clamp(r0 + 2.0, 0.0, uH - 1.0);
-    gl_FragColor = sdr(mix(row(vPos.x, r0), row(vPos.x, r1), t));
+    // Ganz oben und ganz unten gibt es nur eine Nachbarzeile. Sie muss aus demselben Halbbild sein.
+    float last = uH - 2.0 + uParity;
+    float r0 = clamp(f0 * 2.0 + uParity, uParity, last);
+    float r1 = clamp(f0 * 2.0 + 2.0 + uParity, uParity, last);
+    gl_FragColor = sdr(mix(row(vPos.x, r0), row(vPos.x, r1), f - f0));
 }
 """
     }

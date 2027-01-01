@@ -1,0 +1,119 @@
+package de.ayutv
+
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.SurfaceTexture
+import android.media.ImageReader
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import de.ayutv.player.dna.engine.GlDeinterlacer
+import de.ayutv.player.dna.engine.GlYuvRenderer
+import de.ayutv.player.dna.engine.NativeVideo
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.nio.ByteBuffer
+import kotlin.math.abs
+
+/**
+ * Halbbilder (1080i): In einem Bild stecken zwei, zeilenweise verwoben. Auf dem Bildschirm darf immer nur eines davon zu sehen sein, sonst hat alles
+ * Bewegte Kämme. Hier ist das obere hell und das untere dunkel, mit eigenen Farben: Jede Zeile muss zum gewählten gehören, auch die oberste und
+ * die unterste, und in der richtigen Reihenfolge. Der eigene Decoder zeigte bis 0.80.5 beide zugleich.
+ */
+@RunWith(AndroidJUnit4::class)
+class HalfPicturesTest {
+    private val width = 64
+    private val height = 32
+
+    /** Zeilen von oben nach unten (Rot, Grün, Blau) des nächsten Bildes. */
+    private fun ImageReader.nextRows(): List<Triple<Int, Int, Int>> {
+        val end = System.currentTimeMillis() + 5_000
+        while (System.currentTimeMillis() < end) {
+            val image = acquireNextImage()
+            if (image == null) {
+                Thread.sleep(5)
+                continue
+            }
+            image.use {
+                val plane = it.planes[0]
+                return (0 until height).map { y ->
+                    val at = y * plane.rowStride + width / 2 * plane.pixelStride
+                    Triple(plane.buffer.get(at).toInt() and 0xFF, plane.buffer.get(at + 1).toInt() and 0xFF, plane.buffer.get(at + 2).toInt() and 0xFF)
+                }
+            }
+        }
+        throw AssertionError("kein Bild")
+    }
+
+    private fun assertRows(what: String, rows: List<Triple<Int, Int, Int>>, red: Int, green: Int, blue: Int) = rows.forEachIndexed { y, (r, g, b) ->
+        assertTrue("$what: Zeile $y ist $r/$g/$b statt $red/$green/$blue", abs(r - red) <= 4 && abs(g - green) <= 4 && abs(b - blue) <= 4)
+    }
+
+    /** Ebene, deren gerade Zeilen [top] sind und deren ungerade [bottom]. */
+    private fun plane(w: Int, h: Int, top: Int, bottom: Int): ByteBuffer = ByteBuffer.allocateDirect(w * h).apply {
+        for (y in 0 until h) for (x in 0 until w) put((if (y % 2 == 0) top else bottom).toByte())
+        position(0)
+    }
+
+    /** BT.601 mit vollem Wertebereich. */
+    private fun rgb(y: Int, u: Int, v: Int) = Triple(
+        (y + 1.402 * (v - 128)).toInt().coerceIn(0, 255),
+        (y - 0.344 * (u - 128) - 0.714 * (v - 128)).toInt().coerceIn(0, 255),
+        (y + 1.772 * (u - 128)).toInt().coerceIn(0, 255),
+    )
+
+    @Test
+    fun ownDecoderShowsOneHalfAtATime() {
+        val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
+        val renderer = GlYuvRenderer(reader.surface)
+        try {
+            val frame = NativeVideo.Frame(width, height, 5, 1, true, plane(width, height, 180, 60), plane(width / 2, height / 2, 140, 110), plane(width / 2, height / 2, 100, 150))
+            val upper = rgb(180, 140, 100)
+            val lower = rgb(60, 110, 150)
+            for ((order, both) in listOf(1 to listOf(upper, lower), 2 to listOf(lower, upper))) {
+                frame.fields = order
+                renderer.draw(frame, System.nanoTime(), halves = true)
+                both[0].let { (r, g, b) -> assertRows("Reihenfolge $order, erstes", reader.nextRows(), r, g, b) }
+                renderer.drawSecond(frame, System.nanoTime())
+                both[1].let { (r, g, b) -> assertRows("Reihenfolge $order, zweites", reader.nextRows(), r, g, b) }
+            }
+            // Ganze Bilder bleiben, wie sie sind.
+            frame.fields = 0
+            renderer.draw(frame, System.nanoTime(), halves = true)
+            val rows = reader.nextRows().map { it.first + it.second + it.third }
+            assertTrue("ganzes Bild verändert: $rows", rows.filterIndexed { y, _ -> y % 2 == 0 }.min() > rows.filterIndexed { y, _ -> y % 2 == 1 }.max() + 100)
+        } finally {
+            renderer.release()
+            reader.close()
+        }
+    }
+
+    @Test
+    fun deviceDecoderShowsOneHalfAtATime() {
+        val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
+        val deinterlacer = GlDeinterlacer(reader.surface, height)
+        val picture = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+            for (y in 0 until height) for (x in 0 until width) picture.setPixel(x, y, if (y % 2 == 0) Color.rgb(200, 180, 160) else Color.rgb(40, 60, 80))
+            // Die Größe gibt sonst der Decoder vor.
+            (GlDeinterlacer::class.java.getDeclaredField("surfaceTexture").apply { isAccessible = true }.get(deinterlacer) as SurfaceTexture).setDefaultBufferSize(width, height)
+            val surface = deinterlacer.inputSurface
+            for (upperFirst in listOf(true, false)) {
+                deinterlacer.topFirst = upperFirst
+                val canvas = surface.lockCanvas(null)
+                canvas.drawBitmap(picture, 0f, 0f, null)
+                surface.unlockCanvasAndPost(canvas)
+                repeat(2) { n ->
+                    val what = "oberes zuerst $upperFirst, Halbbild ${n + 1}"
+                    if (upperFirst == (n == 0)) assertRows(what, reader.nextRows(), 200, 180, 160) else assertRows(what, reader.nextRows(), 40, 60, 80)
+                }
+            }
+            assertEquals(4, deinterlacer.takeStats().first)
+        } finally {
+            deinterlacer.release()
+            reader.close()
+            picture.recycle()
+        }
+    }
+}

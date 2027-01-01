@@ -146,6 +146,21 @@ video wmv2 wmv2 -c:v wmv2 -g 50 -b:v 900k
 video mjpeg mjpeg -c:v mjpeg -q:v 5
 video mpeg1 mpeg1video -c:v mpeg1video -bf 2 -g 25 -b:v 2M
 video mpeg2 mpeg2video -c:v mpeg2video -bf 2 -g 25 -b:v 2M
+# Halbbilder (1080i): erkannt, in der richtigen Reihenfolge, und die Farben bleiben getrennt. Jedes Halbbild zeigt ein anderes Bild in anderen Farben;
+# gemischt wäre die Abweichung ein Vielfaches. Bei 4:2:2 fällt jede zweite Farbzeile weg, da passierte genau das.
+halves() { # Name, Decoder, 1 = oberes zuerst, 2 = unteres, was ffmpeg daraus machen soll
+  local name=$1 decoder=$2 order=$3 first=top
+  shift 3
+  [ "$order" = 1 ] || first=bottom
+  ffmpeg -v error -y -f lavfi -i "testsrc2=s=640x352:r=50,hue=h='90*mod(n,2)'" -t 4 -vf "tinterlace=interleave_$first,setfield=${first:0:1}ff" "$@" "media/$name.avi"
+  ffmpeg -v error -y -i "media/$name.avi" -vf "separatefields,scale=out_range=tv:flags=neighbor,format=yuv420p,weave=$first" -fps_mode passthrough -f rawvideo "$name.yuv"
+  ./video_test "media/$name.avi" "$decoder" "$name.yuv" "$order" || fail=1
+  rm -f "$name.yuv"
+}
+halves i_mpeg2 mpeg2video 1 -c:v mpeg2video -flags +ilme+ildct -bf 2 -g 25 -b:v 8M
+halves i_h264 h264 1 -c:v libx264 -flags +ilme+ildct -x264-params tff=1 -bf 3 -g 25
+halves i_h264_422 h264 1 -c:v libx264 -flags +ilme+ildct -x264-params tff=1 -pix_fmt yuv422p10le -bf 3 -g 25
+halves i_h264_bff h264 2 -c:v libx264 -flags +ilme+ildct -x264-params bff=1 -pix_fmt yuv422p -bf 3 -g 25
 video h263 h263 -c:v h263p -g 50 -b:v 900k
 video flv1 flv -c:v flv -g 50 -b:v 900k -vtag FLV1
 # Beschädigte Dateien (fuzz_test.c): Filme und Sender kommen von fremden Servern. Bild, Ton und Umverpacken bekommen jede Probe tausendfach
@@ -165,6 +180,7 @@ mkdir -p fuzz
 piece() { [ -f "fuzz/$1" ] || ffmpeg -v error -y -i "media/$2" -map 0 -c copy -t 5 "fuzz/$1"; }
 piece dts.mkv hevc_dts.mkv; piece aac.mp4 h264_aac.mp4; piece eac3.mkv h264_eac3.mkv; piece thd.mkv hevc_b8_truehd.mkv
 piece flac.mkv h264_open_flac.mkv; piece mp2.ts h264_mp2.ts; piece xvid.avi xvid.avi; piece mpeg2.avi mpeg2.avi
+piece i422.avi i_h264_422.avi; piece impeg2.avi i_mpeg2.avi
 # Der Ton wechselt mitten im Sender von 5.1 auf Stereo.
 for ch in 6 2; do ffmpeg -v error -y -f lavfi -i testsrc2=s=320x180:r=25 -f lavfi -i sine=r=48000 -t 3 -c:v libx264 -g 25 -c:a ac3 -ac $ch "fuzz/teil$ch.ts"; done
 cat fuzz/teil6.ts fuzz/teil2.ts > fuzz/wechsel.ts && rm fuzz/teil6.ts fuzz/teil2.ts

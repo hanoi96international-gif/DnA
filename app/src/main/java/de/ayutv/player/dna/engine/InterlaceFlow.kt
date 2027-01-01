@@ -51,6 +51,12 @@ internal class InterlaceFlow {
         if (out > 0) halvesIn += if (field) 1 else 2
     }
 
+    /** Was im Decoder steckte, ist weggeworfen: Was hineinging und was herauskam, passt erst ab hier wieder zusammen. */
+    fun emptied() {
+        out = 0
+        halvesIn = 0
+    }
+
     /**
      * Ein Bild kam aus dem Decoder. false: dieselbe Stelle noch einmal (weniger als [DUPLICATE_US] neben dem letzten) – Halbbilder
      * kommen höchstens 60-mal je Sekunde, so dicht beieinander liegen nie zwei echte.
@@ -107,6 +113,45 @@ internal class InterlaceFlow {
          */
         fun drawSecondField(intervalUs: Long, secondAtNs: Long, nowNs: Long): Boolean =
             intervalUs >= DOUBLE_BELOW_US && secondAtNs > nowNs
+    }
+}
+
+/**
+ * Wann die Halbbilder zu sehen sind, die ein Entflechter aus ganzen Bildern macht: das erste zur Zeit seines Bildes, das zweite einen halben Bildabstand
+ * später. Der Entflechter selbst legt es in die Mitte bis zum nächsten Bild, das er bekommt. Ist davor eins ausgefallen, wäre das 20 ms nach seinem Ton.
+ */
+internal class FieldTimes {
+    private val flow = InterlaceFlow()
+    private val pictures = ArrayDeque<Long>()
+    private var firstUs = NONE
+
+    /** Dieses Bild geht in den Entflechter. */
+    fun picture(timeUs: Long) {
+        flow.output(timeUs)
+        pictures.addLast(timeUs)
+        if (pictures.size > 4) pictures.removeFirst()
+    }
+
+    /** Dieses Halbbild kommt heraus, mit der Zeit, die ihm der Entflechter gab ([NONE] = keine). */
+    fun timeUs(ptsUs: Long): Long {
+        if (ptsUs != NONE && (firstUs == NONE || ptsUs in pictures)) {
+            firstUs = ptsUs
+            return ptsUs
+        }
+        if (firstUs == NONE) return pictures.lastOrNull() ?: 0L
+        val half = flow.intervalUs / 2
+        val after = ptsUs - firstUs
+        return firstUs + if (ptsUs == NONE || after !in 1..half * 5 / 4) half else after
+    }
+
+    /** Der Entflechter ist leer und beginnt neu. */
+    fun emptied() {
+        pictures.clear()
+        firstUs = NONE
+    }
+
+    companion object {
+        const val NONE = Long.MIN_VALUE
     }
 }
 

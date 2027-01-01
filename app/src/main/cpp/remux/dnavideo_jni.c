@@ -24,6 +24,11 @@ JNIEXPORT jlong JNICALL FN(nativeOpen)(JNIEnv *env, jclass cls, jstring codec, j
     return (jlong)(intptr_t)v;
 }
 
+JNIEXPORT jint JNICALL FN(nativeParallel)(JNIEnv *env, jclass cls, jlong handle) {
+    (void)env; (void)cls;
+    return dna_video_parallel((DnaVideo *)(intptr_t)handle);
+}
+
 JNIEXPORT jint JNICALL FN(nativeSend)(JNIEnv *env, jclass cls, jlong handle, jbyteArray data, jint len, jlong pts) {
     (void)cls;
     DnaVideo *v = (DnaVideo *)(intptr_t)handle;
@@ -52,9 +57,9 @@ JNIEXPORT jint JNICALL FN(nativeConvert)(JNIEnv *env, jclass cls, jlong handle, 
     int y_cap = y ? (int)(*env)->GetDirectBufferCapacity(env, y) : 0;
     int u_cap = u ? (int)(*env)->GetDirectBufferCapacity(env, u) : 0;
     int v_cap = v ? (int)(*env)->GetDirectBufferCapacity(env, v) : 0;
-    int32_t out[5] = {0};
+    int32_t out[6] = {0};
     int ret = dna_video_convert(dv, py, y_cap, pu, pv, u_cap < v_cap ? u_cap : v_cap, out);
-    (*env)->SetIntArrayRegion(env, info, 0, 5, (const jint *)out);
+    (*env)->SetIntArrayRegion(env, info, 0, 6, (const jint *)out);
     return ret;
 }
 
@@ -68,9 +73,9 @@ JNIEXPORT jint JNICALL FN(nativeConvertHalf)(JNIEnv *env, jclass cls, jlong hand
     int y_cap = y ? (int)(*env)->GetDirectBufferCapacity(env, y) : 0;
     int u_cap = u ? (int)(*env)->GetDirectBufferCapacity(env, u) : 0;
     int v_cap = v ? (int)(*env)->GetDirectBufferCapacity(env, v) : 0;
-    int32_t out[5] = {0};
+    int32_t out[6] = {0};
     int ret = dna_video_convert_half(dv, py, y_cap, pu, pv, u_cap < v_cap ? u_cap : v_cap, out);
-    (*env)->SetIntArrayRegion(env, info, 0, 5, (const jint *)out);
+    (*env)->SetIntArrayRegion(env, info, 0, 6, (const jint *)out);
     return ret;
 }
 

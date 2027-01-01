@@ -188,7 +188,7 @@ adb logcat -d -v time AndroidRuntime:E '*:S' > ci-out/release_crash.txt 2>&1 || 
 status=0
 # Den Player darf nur der Hauptthread fragen. Woanders bricht die Funktion still ab (so nie eine Zeitvorlage für Untertitel, bis 0.74.7).
 if gzip -dc ci-out/logcat_app.txt.gz | grep -q "accessed on the wrong thread"; then echo "::error::Player im falschen Thread gefragt (siehe logcat_app.txt.gz)"; status=1; fi
-grep -q "^OK (" ci-out/instrument.txt || { echo "::error::Rundgang im Emulator fehlgeschlagen (siehe results.txt)"; status=1; }
+grep -q "^OK (" ci-out/instrument.txt || { echo "::error::Rundgang im Emulator fehlgeschlagen (siehe results.txt)"; grep "FEHLER in" ci-out/results.txt | sed 's/^/::error::/'; status=1; }
 [ -n "$OLD_PID" ] && [ -n "$NEW_PID" ] && [ "$OLD_PID" != "$NEW_PID" ] && grep -q "ResumedActivity.*PlayerActivity" ci-out/restart.txt && \
   grep "erstes Bild gezeigt" ci-out/restart_log.txt | grep -q " $NEW_PID " && ! grep -q "FATAL EXCEPTION" ci-out/restart_log.txt && \
   grep -q "ResumedActivity.*MainActivity" ci-out/restart_back.txt || \

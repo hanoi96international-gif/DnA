@@ -20,6 +20,7 @@ struct DnaVideo {
     int max_w, max_h;
     int src_w, src_h, src_fmt;
     int out_w, out_h;
+    int src_fields;
 };
 
 DnaVideo *dna_video_open(const char *codec_name, const uint8_t *extra, int extra_len, int width, int height, int max_w, int max_h, int threads) {
@@ -136,6 +137,12 @@ static void halve_plane8(const uint8_t *src, int src_stride, uint8_t *dst, int o
     }
 }
 
+/* Halbbilder bleiben nur getrennt, solange keine Zeile wegfällt. */
+static int fields_of(const AVFrame *f, int oh) {
+    if (!f->interlaced_frame || oh != f->height) return 0;
+    return f->top_field_first ? 1 : 2;
+}
+
 static int halve_fast(AVFrame *f, int ow, int oh, uint8_t *y, uint8_t *u, uint8_t *vv) {
     if (f->width / 2 != ow || f->height / 2 != oh || (ow & 1) || (oh & 1)) return 0;
     if (f->format == AV_PIX_FMT_YUV420P10LE) {
@@ -168,6 +175,7 @@ int dna_video_convert(DnaVideo *v, uint8_t *y, int y_cap, uint8_t *u, uint8_t *v
     info[2] = f->colorspace;
     info[3] = f->color_trc;
     info[4] = f->color_range == AVCOL_RANGE_JPEG ? 1 : 0;
+    info[5] = fields_of(f, oh);
     int cw = ow / 2, ch = oh / 2;
     if (!y || !u || !vv || y_cap < ow * oh || uv_cap < cw * ch) return 0;
     if (halve_fast(f, ow, oh, y, u, vv)) {
@@ -176,13 +184,16 @@ int dna_video_convert(DnaVideo *v, uint8_t *y, int y_cap, uint8_t *u, uint8_t *v
         v->out_h = oh;
         return 1;
     }
-    if (!v->sws || v->src_w != w || v->src_h != h || v->src_fmt != f->format || v->out_w != ow || v->out_h != oh) {
+    // Halbbilder einzeln umrechnen: Aus 4:2:2 wird jede zweite Farbzeile, und die gehörte sonst immer zum oberen.
+    int fields = info[5] && h % 4 == 0 ? 2 : 1;
+    if (!v->sws || v->src_w != w || v->src_h != h || v->src_fmt != f->format || v->out_w != ow || v->out_h != oh || v->src_fields != fields) {
         // Verkleinern: schnelles bilineares Verfahren reicht (die GPU vergrößert ohnehin aufs Display).
-        v->sws = sws_getCachedContext(v->sws, w, h, f->format, ow, oh, AV_PIX_FMT_YUV420P,
+        v->sws = sws_getCachedContext(v->sws, w, h / fields, f->format, ow, oh / fields, AV_PIX_FMT_YUV420P,
                                       (ow == w && oh == h) ? SWS_POINT : SWS_FAST_BILINEAR, NULL, NULL, NULL);
         v->src_w = w;
         v->src_h = h;
         v->src_fmt = f->format;
+        v->src_fields = fields;
         v->out_w = ow;
         v->out_h = oh;
     }
@@ -190,9 +201,17 @@ int dna_video_convert(DnaVideo *v, uint8_t *y, int y_cap, uint8_t *u, uint8_t *v
         dna_video_drop(v);
         return -1;
     }
-    uint8_t *dst[4] = {y, u, vv, NULL};
-    int stride[4] = {ow, cw, cw, 0};
-    sws_scale(v->sws, (const uint8_t *const *)f->data, f->linesize, 0, h, dst, stride);
+    for (int field = 0; field < fields; field++) {
+        const uint8_t *src[4] = {NULL};
+        int src_stride[4] = {0};
+        for (int p = 0; p < 4 && f->data[p]; p++) {
+            src[p] = f->data[p] + field * f->linesize[p];
+            src_stride[p] = f->linesize[p] * fields;
+        }
+        uint8_t *dst[4] = {y + field * ow, u + field * cw, vv + field * cw, NULL};
+        int stride[4] = {ow * fields, cw * fields, cw * fields, 0};
+        sws_scale(v->sws, src, src_stride, 0, h / fields, dst, stride);
+    }
     // MJPEG nennt sein Format „J“ (voller Wertebereich): swscale rechnet das dabei schon auf den üblichen um.
     if (f->format == AV_PIX_FMT_YUVJ420P || f->format == AV_PIX_FMT_YUVJ422P || f->format == AV_PIX_FMT_YUVJ444P) info[4] = 0;
     dna_video_drop(v);
@@ -278,6 +297,7 @@ int dna_video_convert_half(DnaVideo *v, uint8_t *y, int y_cap, uint8_t *u, uint8
     info[2] = f->colorspace;
     info[3] = f->color_trc;
     info[4] = f->color_range == AVCOL_RANGE_JPEG ? 1 : 0;
+    info[5] = fields_of(f, oh);
     int cw = ow / 2, ch = oh / 2;
     if (!y || !u || !vv || y_cap < ow * oh * 2 || uv_cap < cw * ch * 2) return 0;
     init_half();
@@ -319,6 +339,10 @@ void dna_video_flush(DnaVideo *v) {
 
 void dna_video_drain(DnaVideo *v) {
     if (v) avcodec_send_packet(v->ctx, NULL);
+}
+
+int dna_video_parallel(DnaVideo *v) {
+    return v && (v->ctx->active_thread_type & FF_THREAD_FRAME) && v->ctx->thread_count > 1 ? v->ctx->thread_count : 1;
 }
 
 int dna_video_width(DnaVideo *v) { return v ? v->out_w : 0; }

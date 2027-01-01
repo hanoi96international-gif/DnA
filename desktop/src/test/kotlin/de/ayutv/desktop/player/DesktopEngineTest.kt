@@ -454,6 +454,45 @@ class DesktopEngineTest {
         assertTrue("nur $settled von 1200 Bildern", settled > 1_130)
     }
 
+    /**
+     * Halbbilder (1080i): Aus jedem Bild werden zwei, das zweite 20 ms später. Bis 0.80.5 galten beide für denselben Augenblick, und aus 50 Bildern je
+     * Sekunde wurden doch nur 25. In der dritten Sekunde kommen ganze Bilder: Auch dann bleibt alles in der richtigen Reihenfolge.
+     */
+    @Test
+    fun bothHalvesOfAPictureAreSeen() {
+        val shown = CopyOnWriteArrayList<Long>()
+        out.onPicture = { shown += it / 1000 }
+        withSound.open(resource("/selftest/halves.ts"), null, live = false, startUs = 0)
+        assertTrue("Ende fehlt, Stelle ${withSound.positionUs}", waitFor(20_000) { out.ended })
+        assertNull(out.error)
+        assertTrue("nicht entflochten: ${withSound.decoderName}", withSound.deinterlacing)
+        assertEquals("Reihenfolge: $shown", shown.sorted().distinct(), shown.toList())
+        val start = shown.first()
+        val wanted = (0L until 100L).map { it * 20 } + (0L until 25L).map { 2_000 + it * 40 } + (0L until 100L).map { 3_000 + it * 20 }
+        val missing = wanted.filter { at -> shown.none { kotlin.math.abs(it - start - at) <= 2 } }
+        println("Halbbilder: ${shown.size} gezeigt, es fehlen $missing")
+        // An den beiden Nahtstellen gibt FFmpeg selbst je ein Bild nicht heraus, dazu etwas Luft für einen ausgelasteten Rechner.
+        assertTrue("es fehlen $missing in $shown", missing.size <= 10)
+    }
+
+    /**
+     * Frisch geöffnet braucht der Decoder für ein Bild ein Vielfaches seiner Zeit (Threads und Speicher anlegen). Der Ton wartet darum nach dem ersten
+     * Bild, bis er vorgearbeitet hat. Bis 0.80.5 lief er gleich los: Die nächsten Bilder kamen bis 78 ms zu spät oder gar nicht.
+     */
+    @Test
+    fun theFirstPicturesAreInTimeToo() {
+        val shown = CopyOnWriteArrayList<Pair<Long, Long>>()
+        val fed = java.util.concurrent.atomic.AtomicInteger()
+        withSound.beforeDecode = { if (fed.incrementAndGet() <= 9) Thread.sleep(50) }
+        out.onPicture = { shown += it to withSound.positionUs - it }
+        withSound.open(resource("/selftest/halves.ts"), null, live = false, startUs = 0)
+        assertTrue("${out.error} ${out.infos}", waitFor(15_000) { shown.size >= 40 })
+        val first = shown.take(40).map { (at, late) -> "${at / 1000}:${late / 1000}" }
+        println("Anfang: $first")
+        assertTrue("zu spät: $first", shown.take(40).count { it.second > 10_000 } <= 1)
+        assertTrue("es fehlen Bilder: $first", shown[39].first - shown[0].first in 770_000..800_000)
+    }
+
     /** Live: Nach dem Wechsel der Tonspur fehlte der Ton, bis der Vorrat (bis 8 s) durch war. */
     @Test
     fun otherSoundTrackPlaysAtOnceInLiveTv() {

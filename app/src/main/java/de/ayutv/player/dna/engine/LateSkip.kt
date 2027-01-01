@@ -28,9 +28,18 @@ internal class LateSkip(mime: String) {
     private var keyLeadUs = KEY_LEAD_US
     /** Zu spät, aber das nächste Schlüsselbild ist noch weit weg. */
     private var outOfReach = false
-    /** So viele kamen zuletzt mehr pünktlich als zu spät. */
-    private var inTime = 0
+    /**
+     * So viele kamen zuletzt mehr pünktlich als zu spät. Am Anfang ein Vorschuss: Bei einem viel zu langsamen Decoder kommen nur zwei, drei
+     * pünktlich, und die nächsten waren bis 240 ms hinter dem Ton zu sehen, bevor der Sprung zum Schlüsselbild feststand.
+     */
+    private var inTime = START_TRUST
+    /** Wie schnell er wirklich aufholt (1.0 = gar nicht), gemessen am Rückstand selbst. null = kein Rückstand oder noch zu kurz. */
+    private var catching: Double? = null
+    private var markUs = NONE
+    private var markLateUs = 0L
+    private var lastLateUs = 0L
     private var pace = 1f
+    private var discard = false
 
     /** Die letzte Probe fiel weg, weil es erst beim nächsten Schlüsselbild weitergeht. */
     @Volatile var jumping = false
@@ -91,6 +100,34 @@ internal class LateSkip(mime: String) {
         return false
     }
 
+    /**
+     * Nach [skip] zu fragen, einmal je Sprung: Was noch im Decoder steckt, käme alles zu spät und ist wegzuwerfen ([emptied]). Sonst hält es das
+     * Schlüsselbild auf: Beim Öffnen nimmt er bis zu 16 Bilder an, bevor sein Tempo bekannt ist, und rechnete daran bis zu 2 s.
+     */
+    fun discards(): Boolean = discard.also { discard = false }
+
+    /**
+     * Nach jedem fertigen Bild zu fragen: Kommt alles zu spät, was im Decoder steckt, und ist das Schlüsselbild zu schaffen, geht es gleich dorthin. [skip]
+     * merkt es erst beim nächsten Bild, das er annimmt – ein voller Decoder nimmt sekundenlang keins, und bei Sendern kommt das Schlüsselbild in der
+     * Zwischenzeit erst an. true = gesprungen.
+     */
+    fun recheck(clockUs: Long, nowUs: Long, playSpeed: Float, nextKey: (Long) -> Long): Boolean =
+        !jumping && !useless && lastUs != NONE && keeper.worthless(clockUs, nowUs, playSpeed) && jump(lastUs, clockUs, nowUs, playSpeed, nextKey)
+
+    /**
+     * Nach jedem Bild zu fragen, das nach einem Sprung noch herauskommt, bevor das Schlüsselbild hineingeht: Die ersten waren pünktlich, aber kommt ab
+     * jetzt der Rest zu spät, hält er nur auf. Dann ist er wegzuwerfen ([discards]), und womöglich ist ein früheres Schlüsselbild zu schaffen.
+     */
+    fun restLate(clockUs: Long, nowUs: Long, playSpeed: Float): Boolean {
+        if (!jumping || useless || lastUs == NONE || !keeper.worthless(clockUs, nowUs, playSpeed)) return false
+        discard = true
+        targetUs = minOf(targetUs, reachable(lastUs, keeper.leadEmptyUs(lastUs, clockUs, playSpeed), playSpeed))
+        return true
+    }
+
+    /** Der Decoder ist jetzt leer, das dauerte [tookUs]. Ergibt, wie viele Bilder weggeworfen wurden. */
+    fun emptied(tookUs: Long = 0): Int = keeper.emptied(tookUs)
+
     /** Der Strom geht woanders weiter (Zeitsprung, neu verbunden): Alte Sprungziele gelten nicht mehr, das Gelernte schon. */
     fun reset() {
         // Mitten in einem Sprung: weiter erst beim nächsten Schlüsselbild, egal bei welchem.
@@ -121,22 +158,29 @@ internal class LateSkip(mime: String) {
     fun show(ptsUs: Long, lateUs: Long, sinceShownUs: Long, nowUs: Long, fed: Boolean): Boolean {
         if (lateUs <= LATEST_US) {
             inTime = minOf(inTime + 1, TRUST)
+            catching = null
+            markUs = NONE
             return true
         }
         if (replaced(ptsUs)) return sinceShownUs > KeyTarget.MAX_WAIT_US
-        if (!fed || outOfReach) return true
-        // Kommt er mit den Bezugsbildern allein nicht nach, geht es gleich beim nächsten Schlüsselbild weiter.
-        val best = speed() / pace
-        if (best < 1) return sinceShownUs > KeyTarget.MAX_WAIT_US
-        // Erst wenige Bilder gemessen: Das Tempo ist dann zugunsten des Decoders geschätzt (1,01 bei einem mit 90 %), und aufs Aufholen zu hoffen
-        // brachte kurz nach dem Start einzelne Bilder bis 32 ms hinter dem Ton. Kommt er nicht nach, steht der Sprung gleich fest.
-        if (inTime > 0 && keeper.likelySpeed == null && sinceShownUs <= HICCUP_US) {
-            inTime--
-            return false
+        lastLateUs = lateUs
+        if (markUs == NONE) {
+            markUs = nowUs
+            markLateUs = lateUs
+        } else if (nowUs - markUs >= MARK_US) {
+            catching = 1 + (markLateUs - lateUs).toDouble() / (nowUs - markUs)
+            markUs = nowUs
+            markLateUs = lateUs
         }
-        // Ein Hänger oder ein einzelnes, gleich aufgeholt. Hält es an oder kommen mehr zu spät als pünktlich, liegt es an etwas anderem: Dann
-        // hilft Weglassen nicht.
-        if (inTime <= 0 || lateUs / (best - 1) > HICCUP_US || sinceShownUs > STAND_US) return true
+        if (!fed || outOfReach) return true
+        // Hält es an, steht das Bild nicht ewig.
+        if (sinceShownUs > KeyTarget.MAX_WAIT_US) return true
+        // Kommt er mit den Bezugsbildern allein nicht nach, geht es gleich beim nächsten Schlüsselbild weiter.
+        // Sonst holt er auf, oder [jump] nimmt das Schlüsselbild, wenn das früher da ist.
+        if (speed() / pace < EASY || (keeper.speed ?: UNKNOWN) < pace) return false
+        // Schnell genug wäre er, und trotzdem kommen mehr zu spät als pünktlich: Dann liegt es nicht an ihm, und Weglassen hilft nicht.
+        // Mit Threads steht sein Tempo erst fest, wenn er sie zweimal gefüllt hat.
+        if (inTime <= if (keeper.speed == null) -2 * (keeper.parallel - 1) else 0) return true
         inTime--
         return false
     }
@@ -159,17 +203,27 @@ internal class LateSkip(mime: String) {
      * reicht nicht mehr für die nächste.
      */
     private fun jump(timeUs: Long, clockUs: Long, nowUs: Long, playSpeed: Float, nextKey: (Long) -> Long): Boolean {
-        val lead = keeper.leadUs(timeUs, clockUs, nowUs, playSpeed) ?: return false
+        // Kamen schon länger alle zu spät, zählt das mehr als die Vorhersage: Die ist bei ungleich schweren Bildern oft zu günstig.
+        val lead = keeper.leadUs(timeUs, clockUs, nowUs, playSpeed, needed = true)?.let { if (catching != null) minOf(it, -lastLateUs) else it } ?: return false
         val late = lead < JUMP_LEAD_US
-        val best = (if (late) speed() else keeper.likelySpeed ?: return false) / playSpeed
+        // Was er beim Aufholen zeigt, zählt mehr als jede Schätzung: Die fällt zu seinen Gunsten aus.
+        val best = if (late) minOf(speed() / playSpeed, catching ?: UNKNOWN) else (keeper.likelySpeed ?: return false) / playSpeed
         if (best >= UNKNOWN / 2) return false
         if (!late && (best >= 1 || !keeper.precaution)) return false
-        val from = if (late) maxOf(timeUs + 1, timeUs + ((keyLeadUs + JUMP_LEAD_US - lead) * playSpeed).toLong()) else timeUs + 1
+        // Kommt schon alles zu spät, was noch in ihm steckt, hält es nur das Schlüsselbild auf: weg damit ([discards]). Außer, er kommt ohne das Entbehrliche
+        // gerade so mit: Dann ist manches davon nur knapp zu spät geschätzt, und es fehlte hinterher.
+        val after = minOf(lead, keeper.leadAfterUs(timeUs, clockUs, nowUs, playSpeed))
+        val empty = keeper.leadEmptyUs(timeUs, clockUs, playSpeed)
+        val useless = late && best < 1 && keeper.worthless(clockUs, nowUs, playSpeed)
+        val fresh = if (useless) empty else after
+        // Mit Threads fängt er nach dem Sprung neu an, auch ohne Not: Dann muss das Schlüsselbild weit genug weg sein.
+        val from = if (!late && after == lead) timeUs + 1 else reachable(timeUs, fresh, playSpeed)
         var key = nextKey(from)
         if (key == NONE) {
             // Noch nicht im Vorrat (Live): Sie kommen in gleichem Abstand.
             if (keyEveryUs <= 0) {
-                outOfReach = late
+                // Der Abstand ist noch unbekannt (gerade geöffnet): bis er sicher zu groß ist, mit dem nächsten rechnen.
+                outOfReach = late && soonUs(best, lead) > KeyTarget.MAX_WAIT_US && (lastKeyUs == NONE || timeUs - lastKeyUs > KeyTarget.MAX_WAIT_US)
                 return false
             }
             key = lastKeyUs
@@ -178,11 +232,12 @@ internal class LateSkip(mime: String) {
         // So lange stünde das Bild: gerechnet ab der Uhr, denn was schon zurückliegt, ist ohnehin nicht mehr zu retten.
         val standUs = ((key - maxOf(timeUs, clockUs)) / playSpeed).toLong()
         if (late) {
-            // Liegt das Schlüsselbild noch weit voraus: lieber späte Bilder zeigen.
-            outOfReach = standUs > KeyTarget.MAX_WAIT_US
-            if (outOfReach) return false
+            val caughtUpUs = soonUs(best, lead)
+            // Liegt das Schlüsselbild noch weit voraus, und aufgeholt ist es bis dahin auch nicht: lieber späte Bilder zeigen – aber nur, solange sie nicht
+            // weiter zurückliegen, als das Bild stünde. Sonst liefe es dem Ton immer weiter davon.
+            outOfReach = minOf(standUs, caughtUpUs) > maxOf(KeyTarget.MAX_WAIT_US, -lead)
             // Ist der Rückstand schneller aufgeholt, als das Schlüsselbild kommt, geht es ohne Sprung.
-            if (best > 1 && (standUs > STAND_US || (JUMP_LEAD_US - lead) / (best - 1) < standUs)) return false
+            if (outOfReach || caughtUpUs < standUs) return false
         } else {
             // So viel Vorlauf verliert er in der nächsten Bildgruppe. Den jetzt mit ein paar Bildern zu holen, erspart dort einen langen
             // Halt: Fiele er am Anfang der Gruppe zurück, stünde das Bild bis zu ihrem Ende.
@@ -192,10 +247,21 @@ internal class LateSkip(mime: String) {
             if (lead + standUs > minOf(losesUs, AHEAD_US) + keyLeadUs) return false
         }
         keeper.jumped(late)
+        // Der Rückstand gehört zu dem, was noch kommt, nicht zu dem hinter dem Schlüsselbild.
+        catching = null
+        markUs = NONE
+        discard = useless
         targetUs = from
         jumping = true
         return true
     }
+
+    /** Ab hier ist ein Schlüsselbild zu schaffen, käme das Bild [timeUs] mit dem Vorlauf [lead] heraus. */
+    private fun reachable(timeUs: Long, lead: Long, playSpeed: Float): Long =
+        maxOf(timeUs + 1, timeUs + ((keyLeadUs + JUMP_LEAD_US - lead) * playSpeed).toLong())
+
+    /** In so viel Zeit hat er mit dem Tempo [best] aufgeholt, was ihm an Vorlauf fehlt. */
+    private fun soonUs(best: Double, lead: Long): Long = if (best <= 1) Long.MAX_VALUE else ((JUMP_LEAD_US - lead) / (best - 1)).toLong()
 
     companion object {
         private const val NONE = Long.MIN_VALUE
@@ -207,10 +273,12 @@ internal class LateSkip(mime: String) {
         private const val KEY_SPARE_US = 20_000L
         /** Weiter soll kein Bild nach seinem Ton zu sehen sein. */
         const val LATEST_US = 8_000L
-        /** Kommt der Decoder an sich nach, steht das Bild für ein sauberes Aufholen höchstens so lange. */
-        private const val STAND_US = 1_000_000L
-        /** Ist der Rückstand voraussichtlich so schnell aufgeholt, bleiben die späten Bilder solange weg. */
-        private const val HICCUP_US = 500_000L
+        /** So lange wartet der Ton nach dem ersten Bild höchstens, bis der eigene Decoder oder der von Windows vorgearbeitet hat. */
+        const val START_WAIT_US = 400_000L
+        /** Über so lange wird gemessen, ob der Rückstand kleiner wird. */
+        private const val MARK_US = 400_000L
+        /** Mit diesem Tempo liegt ein bleibender Rückstand nicht am Decoder. */
+        private const val EASY = 1.5
         /** Mehr Vorlauf fasst ein Decoder nicht (seine paar Ausgabepuffer). */
         private const val AHEAD_US = 300_000L
         /** Im Schnitt reicht es dann; so viel dazu, weil nicht jedes Bild gleich viel Arbeit macht. */
@@ -218,6 +286,7 @@ internal class LateSkip(mime: String) {
         /** So weit arbeitet ein zu langsamer Decoder vor, wenn er selbst keine Grenze hat ([room]). */
         private const val ROOM_US = 1_500_000L
         private const val TRUST = 50
+        private const val START_TRUST = 10
         private const val UNKNOWN = 9.0
         private const val LEAP_US = 1_000_000L
         /** So viele Bilder hintereinander müssten wegfallen und dürfen nicht: Es gibt keine entbehrlichen. */

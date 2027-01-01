@@ -520,6 +520,15 @@ jobs:
           git commit -qm "Ergebnisse für ${{ github.sha }}"
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" ci-results
 
+      # Der Zweig gehört immer dem letzten Lauf. Waren mehrere unterwegs, fehlte vom roten das Protokoll, und die Ursache ließ sich nicht mehr belegen.
+      - name: Ergebnisse dieses Laufs aufheben
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: device-results
+          path: ci-out
+          retention-days: 7
+
   # Fernseher: zufällige Tasten der Fernbedienung, sucht Abstürze und Hänger abseits des geplanten Rundgangs.
   keys:
     needs: [build, media]
@@ -747,6 +756,16 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim
           disable-animations: true
           script: ci/run-slow-device.sh ${{ matrix.teil }}
+
+      - name: Protokolle aufheben
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: slow-results-${{ matrix.teil }}
+          path: |
+            /tmp/log_*.txt
+            http.log
+          retention-days: 7
 
   # Handy mit Touchscreen: tippen statt Fernbedienung, Hoch- und Querformat, Player.
   phone:

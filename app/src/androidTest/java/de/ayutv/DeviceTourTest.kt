@@ -74,6 +74,9 @@ class DeviceTourTest {
     private fun section(name: String, block: () -> Unit) {
         try {
             watch.enter(name)
+            // Der Testserver schickt Dateien, und die sind gleich zu Ende: Das merkt sich die App als Ersatzfilm. Dieselben Filme gibt es hier unter
+            // mehreren Adressen, jeder weitere Sender damit ging erst nach 7 s auf, und der Sender-Check maß ihn manchmal gar nicht.
+            de.ayutv.player.dna.engine.SenderCheck.forget()
             block()
         } catch (t: Throwable) {
             failures++
@@ -1648,7 +1651,7 @@ class DeviceTourTest {
             val good = runBlocking { check.probe(hd) }
             val bad = runBlocking { check.probe(hd.copy(key = "kaputt", url = "http://10.0.2.2:8000/gibt-es-nicht.ts")) }
             log("channel_check: hd=${good.first}p in ${good.second} ms, kaputt=${bad.first}")
-            assertTrue("Auflösung nicht erkannt", good.first >= 720)
+            assertTrue("Auflösung nicht erkannt: ${good.first} nach ${good.second} ms (0 = läuft nicht, -1 = Ersatzfilm)", good.first >= 720)
             assertTrue("Kaputte Adresse als laufend erkannt", bad.first == 0)
         }
 
@@ -2163,6 +2166,11 @@ class DeviceTourTest {
                 assertTrue("${movie.name}: kein Ton", stats.audioDecoder.isNotEmpty())
                 assertTrue("${movie.name}: Dauer $duration", duration in 38_000..42_000)
                 assertTrue("${movie.name}: Spulen (${dnaStats().first} ms)", sought)
+                if ("Halbbilder" in movie.name) {
+                    val halves = de.ayutv.player.dna.engine.DnaEngineCore.journal().lastOrNull { "Halbbilder, oberes zuerst" in it }
+                    log("avi ${movie.name}: $halves")
+                    assertTrue("${movie.name}: über $decoder nicht umgerechnet ($halves)", halves != null && "doppelt so vielen Bildern" in halves)
+                }
             } finally {
                 runCatching { scenario.close() }
             }

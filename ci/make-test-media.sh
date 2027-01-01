@@ -101,12 +101,14 @@ for file, stream, wanted in (("tongap.ts", "a:0", 20), ("tongap.ts", "v:0", 0), 
         sys.exit(f"Testsender {file} ({stream}): Lücke {gap:.2f} s statt {wanted} s")
 PY
 
-# Alte Filme als AVI: XviD mit B-Bildern und MP3 (wechselnde Datenrate), DivX 3 mit AC-3, H.264 mit AC-3, und einer ohne
+# Alte Filme als AVI: XviD mit B-Bildern und MP3 (wechselnde Datenrate), DivX 3 mit AC-3, H.264 mit AC-3, einer ohne
 # Verzeichnis (abgebrochener Download).
 avi() { ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=$2:rate=$3" -f lavfi -i "sine=frequency=620:sample_rate=48000" -t 40 -pix_fmt yuv420p "${@:4}" "movie/test/test/$1.avi"; }
 avi 3001 720x400 24000/1001 -c:v mpeg4 -vtag XVID -bf 2 -g 120 -b:v 1200k -c:a libmp3lame -q:a 4 -ac 2
 avi 3002 640x352 25 -c:v msmpeg4 -g 100 -b:v 1000k -c:a ac3 -b:a 192k -ac 2
 avi 3003 1280x720 24 -c:v libx264 -preset veryfast -bf 3 -g 96 -c:a ac3 -b:a 384k -ac 6
+# Halbbilder in 4:2:2 wie bei Sportzuspielungen: Das kann kein Decoder im Gerät, also der eigene, und der muss sie selbst umrechnen.
+avi 3005 720x576 50 -vf tinterlace=interleave_top,setfield=tff -pix_fmt yuv422p -c:v libx264 -preset veryfast -flags +ilme+ildct -x264-params tff=1 -g 50 -c:a ac3 -b:a 192k -ac 2
 python3 - <<'PY'
 data = open("movie/test/test/3001.avi", "rb").read()
 open("movie/test/test/3004.avi", "wb").write(data[:data.rindex(b"idx1")])

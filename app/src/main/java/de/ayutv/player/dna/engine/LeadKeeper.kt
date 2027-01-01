@@ -20,7 +20,23 @@ internal class LeadKeeper(
     /** Darunter fällt auch bei einem Decoder, der sonst nachkommt, das nächste Bild ohne Bezug weg. */
     private val leastUs: Long = LEAST_US,
 ) {
-    private class Fed(val ptsUs: Long, var dueUs: Long, val direct: Boolean, val needed: Boolean)
+    /** [dueUs] = wann es fertig sein müsste, ohne [biasUs]: Der stammt von Bildern, die vor diesem herauskamen. */
+    private class Fed(val ptsUs: Long, val atUs: Long, var dueUs: Long, val direct: Boolean, val needed: Boolean)
+
+    /**
+     * An so vielen Bildern arbeitet er zugleich, jedes auf einem eigenen Thread (eigener Decoder und Windows). Eins dauert dann so viel Mal länger, als
+     * fertige auseinanderliegen: Mit vier Threads kommt nach dem Leeren 180 ms lang keins, dann vier auf einmal (gemessen, 4K mit 30 ms je Bild).
+     */
+    var parallel = 1
+        set(value) {
+            field = value.coerceIn(1, FEEDS / 2)
+        }
+    /** Die letzten Bilder in der Reihenfolge, in der sie hineingingen: wann, und ob sich ein anderes darauf bezieht. */
+    private val fedAt = LongArray(FEEDS)
+    private val fedNeeded = BooleanArray(FEEDS)
+    private var feeds = 0L
+    /** Ab diesem lässt sich messen, wie lange seine Arbeit dauerte. */
+    private var countFrom = 0L
 
     private val inside = ArrayDeque<Fed>()
     private var newestUs = NONE
@@ -39,19 +55,26 @@ internal class LeadKeeper(
     private val seen = LongArray(WINDOW)
     private var seenCount = 0L
 
+    /**
+     * So viel später als gerechnet kommen die Bilder heraus, im Mittel. Gemessen an der Rechnung ohne ihn: Ein Fehler zeigt sich erst, wenn das Bild fertig
+     * ist, bis zu 16 Bilder später. Steckte der Wert schon in der Vorhersage, schaukelte er sich auf (Decoder mit 16 Threads: bis −470 ms).
+     */
     private var biasUs = 0.0
     private var droppedLast = false
+    /** Dann sind die fertigen Bilder zu sehen, und so viele lagen bereit, als das letzte fertig wurde (es zählt mit). */
+    private val heldUntil = ArrayDeque<Long>()
+    private var ready = 0
+    /** So weit vor seiner Zeit kam es. */
+    private var lastEarlyUs = 0L
 
-    /** So viele Bilder weit liegt ein fertiges vorn, wenn alle Ausgabepuffer voll sind: Mehr kann dieser Decoder nicht vorlegen. 0 = nicht bekannt. */
-    private var most = 0.0
+    /** So viele fertige liegen bereit, wenn alle Ausgabepuffer voll sind: Mehr kann dieser Decoder nicht vorlegen. 0 = nicht bekannt. */
+    private var most = 0
     private var screenUs = 0L
     /** Dasselbe als Zeit, abzüglich des Wegs zum Bildschirm. */
     private val fullUs: Long get() = if (most <= 0 || intervalUs <= 0) 0L else maxOf(1L, (most * intervalUs / pace).toLong() - screenUs)
     private var outs = 0
-    /** Abstände und Vorlauf der letzten fertigen Bilder: Fielen welche weg, reichen dieselben paar Bilder weiter. */
-    private val steps = LongArray(MEASURE.toInt())
-    private val earlies = DoubleArray(MEASURE.toInt())
-    private var outPtsUs = NONE
+    /** So viele fertige lagen zuletzt zugleich bereit. Gezählt, nicht aus dem Vorlauf gerechnet: Fielen welche weg, reichen dieselben paar weiter. */
+    private val earlies = IntArray(MEASURE.toInt())
     private var pace = 1f
     /** Das letzte Bild kam noch mit fast vollem Vorlauf. */
     private var brimful = false
@@ -79,6 +102,8 @@ internal class LeadKeeper(
     /** So oft wurde vorgesorgt, ohne dass er seither ohne Vorlauf war. */
     private var cared = 0
     private var waited = false
+    /** So lange dauert es, den Decoder zu leeren. */
+    private var emptyUs = 0L
     /** So weit lag die Vorhersage zuletzt daneben (quadratisches Mittel). */
     private var errorUs = 0.0
 
@@ -88,19 +113,25 @@ internal class LeadKeeper(
     private var lastFedUs = NONE
     /** Dann ist das letzte fertige Bild zu sehen. */
     private var lastShownUs = NONE
-    /** So weit vor seiner Zeit kam es. */
-    private var lastLeadUs = 0L
     // Probe, ob er mit mehr Bildern schneller wäre: gezählte Bilder, ihre Zeit, und was mit wenigen herauskam.
     private var trial = Trial.FEW
     private var trialCount = 0
+    /** Zeit je Bezugsbild, gemessen, wo nur solche herauskamen. */
+    private var neededUs = 0.0
+    private var neededCount = 0L
     private var trialSumUs = 0L
     private var fewCostUs = 0L
+    /** Zeit je Bild, solange er noch ungebremst viele in sich hatte. */
+    private var freeUs = 0.0
+    private var freeCount = 0L
 
     private enum class Trial { FEW, MORE, DONE }
 
     /** Zeit, die der Decoder zuletzt je Bild brauchte, 0 = noch nicht gemessen. */
     val costUs: Long get() {
-        if (gapCount < MEASURE) return 0L
+        // Braucht er mehr als doppelt so lange, wie ein Bild dauert, genügt die halbe Messung: Bis zur ganzen vergingen sonst Sekunden. Mit Threads ist jede
+        // viel genauer: Sie umfasst die ganze Arbeit an einem Bild, nicht den Abstand zum vorigen.
+        if (gapCount < MEASURE && (parallel == 1 || gapCount < THREADS_MEASURE) && (gapCount < MEASURE / 2 || intervalUs <= 0 || gapSumUs / gapCount < intervalUs * 2)) return 0L
         val n = minOf(gapCount, WINDOW.toLong()).toInt()
         // Ein einzelner Hänger ist nicht das Tempo des Decoders.
         return if (longest > second * 5 / 2) (gapSumUs - longest) / (n - 1) else gapSumUs / n
@@ -123,6 +154,8 @@ internal class LeadKeeper(
         lastFedUs = NONE
         starved = true
         biasUs = 0.0
+        heldUntil.clear()
+        ready = 0
         if (!sameDecoder) {
             gapCount = 0
             gapSumUs = 0
@@ -132,7 +165,7 @@ internal class LeadKeeper(
             easy = 0
             offeredCount = 0
             errorUs = 0.0
-            most = 0.0
+            most = 0
             outs = 0
             brimful = false
             brimfulRun = 0
@@ -142,6 +175,8 @@ internal class LeadKeeper(
             trial = Trial.FEW
             trialCount = 0
             trialSumUs = 0
+            freeUs = 0.0
+            freeCount = 0
         }
     }
 
@@ -167,15 +202,22 @@ internal class LeadKeeper(
      */
     val likelySpeed: Double? get() {
         val offered = minOf(offeredCount, WINDOW.toLong()).toInt()
-        if (meanCount < WINDOW || offered < KINDS || intervalUs <= 0) return null
-        return intervalUs / (maxOf(1, (0 until offered).count { offeredNeeded[it] }).toDouble() / offered * meanBusyUs)
+        if (offered < KINDS || intervalUs <= 0) return null
+        val share = maxOf(1, (0 until offered).count { offeredNeeded[it] }).toDouble() / offered
+        val needed = neededSpeed(share)
+        return if (meanCount < WINDOW) needed else minOf(intervalUs / (share * meanBusyUs), needed ?: Double.MAX_VALUE)
     }
+
+    /** Mit Bezugsbildern allein, gemessen an solchen. Sonst gälten sie als so schnell wie der Durchschnitt, und der hoffte ewig aufs Aufholen. */
+    private fun neededSpeed(share: Double): Double? = if (neededCount < NEEDED_SURE) null else intervalUs / (share * neededUs)
 
     /** Was er langsam konnte, gilt nicht mehr. [all] = auch der lange Mittelwert nicht. */
     private fun forget(all: Boolean = true) {
         busyCount = 0
         learned = false
         bestSpeed = null
+        neededUs = 0.0
+        neededCount = 0
         if (!all) return
         meanBusyUs = 0.0
         meanCount = 0
@@ -186,7 +228,7 @@ internal class LeadKeeper(
     private fun judge() {
         val n = minOf(busyCount, WINDOW.toLong()).toInt()
         val offered = minOf(offeredCount, WINDOW.toLong()).toInt()
-        if (n < MEASURE) return
+        if (n < MEASURE / 2 || offered < KINDS / 2 || intervalUs <= 0) return
         var sum = 0L
         var max = 0L
         var second = 0L
@@ -201,20 +243,26 @@ internal class LeadKeeper(
         }
         // Ein einzelner Hänger ist nicht das Tempo des Decoders.
         val mean = if (max > second * 5 / 2) (sum - max) / (n - 1) else sum / n
-        if (offered < KINDS || intervalUs <= 0) return
         // Zugunsten des Decoders gerechnet: Aus wenigen ungleichen Bildern lässt sich sein Tempo nicht aufs Prozent genau sagen.
         val cost = mean - 2 * errorUs / kotlin.math.sqrt(n * (inside.size + 1.0))
         val share = maxOf(1, (0 until offered).count { offeredNeeded[it] }).toDouble() / offered
         val most = intervalUs / (share * maxOf(1.0, cost))
+        if (n < MEASURE || offered < KINDS) {
+            // Bei einem Fünftel Tempo dauert es drei Sekunden, bis so viele gemessen sind. Dass es hoffnungslos ist, steht viel früher fest.
+            if (most < CLEARLY) bestSpeed = most
+            return
+        }
         val pure = needed * 10 >= n * 9
         val known = bestSpeed.takeIf { learned }
-        bestSpeed = if (pure || known == null || most < known) most else known
+        val best = if (pure || known == null || most < known) most else known
         learned = learned || pure
+        bestSpeed = minOf(best, neededSpeed(share) ?: best)
     }
 
     /** Angehalten oder Puffern: Die Zeit bis zum nächsten Bild ist keine Decoder-Zeit. */
     fun interrupt() {
         lastOutUs = NONE
+        countFrom = feeds
     }
 
     /** Ein Bild ist an der Reihe (jedes, auch eines, das danach wegfällt). */
@@ -243,10 +291,62 @@ internal class LeadKeeper(
     }
 
     /** So viel vor seiner Zeit käme das Bild heraus, gäbe man es jetzt dem Decoder (negativ = zu spät); null = noch nicht zu sagen. */
-    fun leadUs(ptsUs: Long, clockUs: Long, nowUs: Long, playSpeed: Float): Long? {
+    fun leadUs(ptsUs: Long, clockUs: Long, nowUs: Long, playSpeed: Float, needed: Boolean = false): Long? {
         val cost = costUs
         if (cost <= 0) return null
-        return ((ptsUs - clockUs) / playSpeed).toLong() - (dueUs(nowUs, cost) - nowUs)
+        return ((ptsUs - clockUs) / playSpeed).toLong() - (dueUs(nowUs, cost, needed) - nowUs)
+    }
+
+    /**
+     * Dasselbe, käme erst heraus, was noch in ihm steckt und pünktlich ist, und der Rest fiele weg, wenn das schneller geht ([LateSkip.restLate]): So geht es
+     * nach einem Sprung mit Threads weiter, sie fangen dann alle neu an.
+     */
+    fun leadAfterUs(ptsUs: Long, clockUs: Long, nowUs: Long, playSpeed: Float): Long {
+        val cost = costUs
+        var due = nowUs
+        if (parallel == 1) due = dueUs(nowUs, cost, needed = true) else {
+            var inTime = nowUs
+            for (fed in inside) {
+                due = maxOf(due, fed.atUs + costOf(fed.needed, cost) * parallel)
+                if (due - nowUs <= (fed.ptsUs - clockUs) / playSpeed) inTime = due
+            }
+            due = minOf(due, inTime + emptyUs)
+            due += costOf(true, cost) * parallel + biasUs.toLong()
+        }
+        return ((ptsUs - clockUs) / playSpeed).toLong() - (due - nowUs)
+    }
+
+    /** Dasselbe, würde der Decoder vorher geleert. */
+    fun leadEmptyUs(ptsUs: Long, clockUs: Long, playSpeed: Float): Long = ((ptsUs - clockUs) / playSpeed).toLong() - costUs * parallel - emptyUs
+
+    /**
+     * Ist es besser, wegzuwerfen, was in ihm steckt? Wenn alles davon zu spät käme und das schneller geht, als es abzuarbeiten. Auch das letzte zählt: Nach
+     * einem Sprung ist es ein Schlüsselbild, das noch Zeit hat.
+     */
+    fun worthless(clockUs: Long, nowUs: Long, playSpeed: Float): Boolean {
+        val cost = costUs
+        if (cost <= 0 || inside.isEmpty()) return false
+        var due = nowUs
+        for ((i, fed) in inside.withIndex()) {
+            val own = costOf(fed.needed, cost)
+            due = if (parallel > 1) maxOf(due, fed.atUs + own * parallel) else if (i > 0) due + own else if (lastOutUs == NONE) nowUs + own else maxOf(nowUs, lastOutUs + own)
+            if ((fed.ptsUs - clockUs) / playSpeed >= due - nowUs) return false
+        }
+        return due - nowUs > emptyUs
+    }
+
+    /** Was in ihm steckte, ist weggeworfen, und das dauerte [tookUs]. Ergibt, wie viele Bilder es waren. */
+    fun emptied(tookUs: Long): Int {
+        val gone = inside.size
+        // Das längste zählt: Auf manchen Geräten dauert es spürbar.
+        emptyUs = maxOf(emptyUs * 7 / 8, tookUs)
+        inside.clear()
+        newestUs = NONE
+        lastOutUs = NONE
+        countFrom = feeds
+        starved = true
+        biasUs = 0.0
+        return gone
     }
 
     /** Sollte dieses Bild wegfallen? (Ob es darf, entscheidet, wer fragt: nur Bilder ohne Bezug.) */
@@ -299,7 +399,8 @@ internal class LeadKeeper(
      * ([compare]). Dann bekommt er mehr.
      */
     fun enough(nowUs: Long, playSpeed: Float): Boolean {
-        braking = intervalUs > 0 && costUs * BRAKE_PART > intervalUs * 100 / playSpeed && lastLeadUs < intervalUs
+        braking = intervalUs > 0 && costUs * BRAKE_PART > intervalUs * 100 / playSpeed &&
+            (lastEarlyUs - screenUs < intervalUs || (bestSpeed ?: 9.0) < TIGHT * playSpeed)
         if (!braking || inside.size < mostInside || lastOutUs == NONE) return false
         // Solange fertige Bilder auf ihre Zeit warten, fehlen ihm nur freie Ausgabepuffer.
         if (nowUs - maxOf(lastOutUs, lastShownUs, lastFedUs) <= stallUs) return true
@@ -314,7 +415,9 @@ internal class LeadKeeper(
     private fun compare(gapUs: Long) {
         if (++trialCount <= 0) return
         trialSumUs += gapUs
-        if (trialCount < if (trial == Trial.DONE) TRIAL_EVERY else TRIAL) return
+        // Ging es vor der Bremse viel schneller, genügen wenige Bilder: Jedes weitere kostet so einen Decoder ein Drittel seines Tempos.
+        val suspect = trial == Trial.FEW && freeCount >= MEASURE / 2 && trialCount >= MEASURE && trialSumUs * 10 > freeUs * trialCount * 14
+        if (trialCount < (if (trial == Trial.DONE) TRIAL_EVERY else TRIAL) && !suspect) return
         val cost = trialSumUs / trialCount
         trialCount = 0
         trialSumUs = 0
@@ -326,8 +429,10 @@ internal class LeadKeeper(
                 trialCount = -MORE
             }
             Trial.MORE -> {
-                mostInside = if (cost * 10 < fewCostUs * 9) MAX_INSIDE else mostInside - MORE
-                trial = Trial.DONE
+                if (cost * 10 < fewCostUs * 9) free() else {
+                    mostInside -= MORE
+                    trial = Trial.DONE
+                }
             }
             Trial.DONE -> {
                 // Wartete er nur wegen eines Hängers vergeblich, genügt wieder weniger.
@@ -337,16 +442,45 @@ internal class LeadKeeper(
         }
     }
 
+    /** Mit mehr Bildern ist er schneller: keine Bremse mehr, und was er mit wenigen konnte, gilt nicht. */
+    private fun free() {
+        mostInside = MAX_INSIDE
+        trial = Trial.DONE
+        forget(all = false)
+    }
+
     /** Das zuletzt angebotene Bild fiel wirklich weg. */
     fun dropped() {
         droppedLast = true
+        // Ein gleichbleibend knapper Vorlauf sieht aus wie volle Ausgabepuffer. Muss aber etwas wegfallen und liegt kaum ein fertiges bereit, ist er
+        // einfach so langsam. Sonst gälte seine Arbeitszeit als Warten, er sähe mit jedem Bild schneller aus, bekäme wieder Entbehrliches und fiele zurück.
+        if (ready < READY && lastEarlyUs < TARGET_US) brimfulRun = 0
     }
 
     /** Wann ein jetzt übergebenes Bild fertig wäre. */
-    private fun dueUs(nowUs: Long, cost: Long): Long {
-        val start = if (lastOutUs == NONE || inside.isEmpty()) nowUs + cost else maxOf(nowUs, lastOutUs + cost)
-        return start + inside.size * cost + biasUs.toLong()
+    private fun dueUs(nowUs: Long, cost: Long, needed: Boolean): Long {
+        var due = nowUs
+        if (parallel > 1) {
+            var start = nowUs
+            inside.forEachIndexed { i, fed ->
+                due = maxOf(due, fed.atUs + costOf(fed.needed, cost) * parallel)
+                // Erst dann wird ein Thread frei.
+                if (i <= inside.size - parallel) start = due
+            }
+            return maxOf(due, start + costOf(needed, cost) * parallel) + biasUs.toLong()
+        }
+        inside.forEachIndexed { i, fed ->
+            val own = costOf(fed.needed, cost)
+            due = if (i == 0) (if (lastOutUs == NONE) nowUs + own else maxOf(nowUs, lastOutUs + own)) else due + own
+        }
+        return due + costOf(needed, cost) + biasUs.toLong()
     }
+
+    /**
+     * Bezugsbilder machen mehr Arbeit als die anderen. Fallen die weg, ist der Durchschnitt zu günstig: Die Vorhersage versprach ein pünktliches Bild, das
+     * nie kam, und der Sprung zum Schlüsselbild kam bis zu 1,5 s zu spät.
+     */
+    private fun costOf(needed: Boolean, cost: Long): Long = if (needed && neededCount >= MEASURE) maxOf(cost, neededUs.toLong()) else cost
 
     /** Dieses Bild ging in den Decoder. [needed] = ein anderes bezieht sich darauf. */
     fun fed(ptsUs: Long, nowUs: Long, needed: Boolean = true) {
@@ -357,7 +491,9 @@ internal class LeadKeeper(
         val cost = costUs
         // Bilder, die hinter einem späteren in den Decoder gehen, kommen ohne Umwege heraus; an ihnen wird die Vorhersage gemessen.
         lastFedUs = nowUs
-        inside.addLast(Fed(ptsUs, if (cost > 0) dueUs(nowUs, cost) else NONE, direct = reordered || !reorders, needed))
+        fedAt[(feeds % FEEDS).toInt()] = nowUs
+        fedNeeded[(feeds++ % FEEDS).toInt()] = needed
+        inside.addLast(Fed(ptsUs, nowUs, if (cost > 0) dueUs(nowUs, cost, needed) - biasUs.toLong() else NONE, direct = reordered || !reorders, needed))
         if (inside.size > MAX_INSIDE) inside.removeFirst()
         if (newestUs == NONE || ptsUs > newestUs) newestUs = ptsUs
     }
@@ -370,25 +506,31 @@ internal class LeadKeeper(
     fun out(ptsUs: Long, nowUs: Long, waiting: Boolean, earlyUs: Long = NONE, screenUs: Long = 0, room: Int = 0) {
         this.screenUs = screenUs
         lastShownUs = if (earlyUs == NONE) NONE else nowUs + earlyUs.coerceIn(0, MAX_HELD_US)
-        if (earlyUs != NONE) lastLeadUs = earlyUs - screenUs
+        if (earlyUs != NONE) {
+            while (heldUntil.isNotEmpty() && heldUntil.first() <= nowUs) heldUntil.removeFirst()
+            // Gezeigt werden sie der Reihe nach: Stand eines weiter vorn, wurde die Uhr neu gestellt.
+            while (heldUntil.isNotEmpty() && heldUntil.last() > lastShownUs) heldUntil.removeLast()
+            heldUntil.addLast(lastShownUs)
+            ready = heldUntil.size
+            lastEarlyUs = earlyUs
+            if (heldUntil.size > MAX_INSIDE) heldUntil.removeFirst()
+        }
         if (room > 0) {
-            most = room.toDouble()
+            most = room
             settled = true
             done(ptsUs, nowUs, waiting, waiting)
             return
         }
         if (earlyUs != NONE && intervalUs > 0) {
-            steps[outs % steps.size] = if (outPtsUs == NONE) 0 else ptsUs - outPtsUs
-            outPtsUs = ptsUs
-            earlies[outs % steps.size] = earlyUs * pace / maxOf(intervalUs, steps.max()).toDouble()
+            earlies[outs % earlies.size] = ready
             // Nicht das größte: Einzelne liegen weit daneben, wenn die Uhr neu gestellt wird.
-            if (++outs >= steps.size * 2) most = maxOf(most, earlies.sortedArray()[steps.size / 2])
-            brimful = fullUs > 0 && earlyUs - screenUs >= fullUs * 3 / 4
+            if (++outs >= earlies.size) most = maxOf(most, earlies.sortedArray()[earlies.size - 3])
+            brimful = most > 0 && ready * 4 >= most * 3
             brimfulRun = if (brimful) brimfulRun + 1 else 0
             if (brimfulRun > LEARN && !settled) {
                 settled = true
-                // Was bis hier wie Arbeitszeit aussah, war Warten auf den Bildschirm.
-                forget()
+                // Was bis hier wie Arbeitszeit aussah, war Warten auf den Bildschirm. Außer, er kam schon einmal wirklich nicht nach.
+                if (!proven) forget()
             }
         }
         val full = earlyUs != NONE && settled && tight && brimful
@@ -413,30 +555,60 @@ internal class LeadKeeper(
         if (done == 0) return
         val from = lastOutUs
         lastOutUs = nowUs
+        if (parallel > 1) {
+            // Arbeitet er an mehreren zugleich, kommen die auch fast zugleich: Da sagt der Abstand nichts, aber wie lange jedes dauerte. Fertig ist immer
+            // das älteste, das noch in Arbeit war, und dafür geht das nächste hinein.
+            val last = feeds - parallel
+            // Die ersten nicht: Mit ihnen füllt er seine Threads, legt den Speicher an und kommt in Gang. Das dauert leicht dreimal so lange wie später,
+            // und ein schneller Rechner sähe beim Öffnen zu langsam aus.
+            countFrom = maxOf(countFrom, feeds - FEEDS, parallel.toLong())
+            while (countFrom <= last) {
+                val end = if (countFrom == last) nowUs else fedAt[((countFrom + parallel) % FEEDS).toInt()]
+                val slot = (countFrom++ % FEEDS).toInt()
+                measured(((end - fedAt[slot]) / parallel).coerceIn(0, MAX_GAP_US), 1, if (fedNeeded[slot]) 1 else 0, waiting, full)
+            }
+            starved = false
+            learnError(due, nowUs, waiting)
+            return
+        }
         if (from == NONE || starved) {
             starved = false
             return
         }
         // Kamen welche davor nie heraus (beschädigt, vor der Spulstelle), stecken sie in derselben Zeit.
-        val gap = (nowUs - from).coerceIn(0, MAX_GAP_US) / done
+        val gap = ((nowUs - from) / done).coerceIn(0, MAX_GAP_US)
+        if (measured(gap, done, needed, waiting, full)) learnError(due, nowUs, waiting)
+    }
+
+    /** So lange brauchte er für jedes der [done] Bilder, auf [needed] davon bezieht sich ein anderes. false = das war keine Arbeit, sondern Warten. */
+    private fun measured(gap: Long, done: Int, needed: Int, waiting: Boolean, full: Boolean): Boolean {
         if ((waiting || waited) && costUs > 0 && gap > costUs * 3) {
             // Er stand vor einem Schlüsselbild und wartete auf dessen Zeit. Das ist keine Arbeit: Er sähe sonst viel langsamer aus, als er ist,
             // und an dem, was so lange in ihm steckte, lässt sich die Vorhersage nicht messen.
             for (fed in inside) fed.dueUs = NONE
             waited = waiting
-            return
+            return false
         }
         if (waiting) {
             // Er ist weit voraus: Was er langsam konnte, gilt nicht mehr, wenn das so bleibt.
             if (++easy >= WINDOW * 2) forget(all = !proven || cared >= CARE)
+            // Mit wenigen kam er nicht nach, mit mehr wartet er auf uns.
+            if (trial == Trial.MORE && easy >= AHEAD) free()
         } else if (!waited) {
-            if (braking && mostInside < MAX_INSIDE) repeat(done) { compare(gap) }
+            if (braking && mostInside < MAX_INSIDE) repeat(done) { compare(gap) } else if (inside.size > mostInside) repeat(done) {
+                freeCount = minOf(freeCount + 1, WINDOW.toLong())
+                freeUs += (gap - freeUs) / freeCount
+            }
             easy = 0
             cared = 0
             repeat(done) {
                 val slot = (busyCount++ % WINDOW).toInt()
                 busy[slot] = gap
                 busyNeeded[slot] = it < needed
+                if (needed == done) {
+                    neededCount = minOf(neededCount + 1, NEEDED_WINDOW)
+                    neededUs += (minOf(gap.toDouble(), if (neededCount > MEASURE) neededUs * 2 else gap.toDouble()) - neededUs) / neededCount
+                }
                 meanCount = minOf(meanCount + 1, LONG_WINDOW)
                 meanBusyUs += ((if (meanCount > WINDOW) minOf(gap.toDouble(), meanBusyUs * 4) else gap.toDouble()) - meanBusyUs) / meanCount
             }
@@ -461,12 +633,16 @@ internal class LeadKeeper(
                 longest = gaps[i]
             } else second = maxOf(second, gaps[i])
         }
+        return true
+    }
+
+    private fun learnError(due: Long, nowUs: Long, waiting: Boolean) {
         if (waiting) {
             // Der Decoder wartet auf uns: Seine Fehler sagen jetzt nichts. Aber zu spät kommt offenbar nichts – was von einem Hänger noch
             // in der Vorhersage steckt, verschwindet, sonst fielen weiter Bilder weg.
             if (biasUs > 0) biasUs -= biasUs / 8
         } else if (due != NONE) {
-            val error = (nowUs - due).coerceIn(-MAX_ERROR_US, MAX_ERROR_US).toDouble()
+            val error = (nowUs - due - biasUs).coerceIn(-MAX_ERROR_US.toDouble(), MAX_ERROR_US.toDouble())
             biasUs += error / 8
             errorUs = kotlin.math.sqrt(errorUs * errorUs * 15 / 16 + error * error / 16)
         }
@@ -478,12 +654,18 @@ internal class LeadKeeper(
         private const val NONE = Long.MIN_VALUE
         private const val WINDOW = 48
         private const val LONG_WINDOW = 200
+        private const val NEEDED_WINDOW = 24L
+        /** Ab so vielen gilt das Tempo mit Bezugsbildern allein. */
+        private const val NEEDED_SURE = 12L
         /** So viele Bilder zeigen, wie viele davon entbehrlich sind. */
         private const val KINDS = 16
         /** Ist er selbst ohne alles Entbehrliche nur so schnell, fällt es immer weg. */
         private const val HOPELESS = 1.03
-        /** Ab so vielen Bildern gilt die Messung. */
+        /** Ist er selbst ohne alles Entbehrliche nur so schnell, genügen schon halb so viele Bilder wie sonst für das Urteil. */
+        private const val CLEARLY = 0.5
+        /** Ab so vielen Bildern gilt die Messung, mit Threads ab [THREADS_MEASURE]. */
         private const val MEASURE = 8L
+        private const val THREADS_MEASURE = 2L
         /** Nach so vielen vorsorglichen Sprüngen einmal keiner. */
         private const val CARE = 20
         /** So viele Bilder zeigen, wie viel Vorlauf ein Decoder halten kann. */
@@ -495,13 +677,20 @@ internal class LeadKeeper(
         /** Mehr daneben lag kein Decoder, sondern das Gerät stand. */
         private const val MAX_ERROR_US = 100_000L
         private const val MAX_INSIDE = 64
+        private const val FEEDS = 128
+        /** Warten so viele fertige auf ihre Zeit, ist er nicht zu langsam. */
+        private const val READY = 3
         /** So viele Bilder stecken höchstens in einem Decoder, der nicht nachkommt: Er hat immer das nächste, und die Reihenfolge lässt sich herstellen. */
         private const val BRAKE = 6
         /** So viele mehr zur Probe ([compare]), über so viele Bilder gemessen, und nach so vielen wieder. */
         private const val MORE = 6
         private const val TRIAL = 32
         private const val TRIAL_EVERY = 1_000
+        /** Wartet er so viele Bilder lang auf uns, kommt er mit. */
+        private const val AHEAD = 24
         private const val STALL_US = 10_000L
+        /** Und wer ohne alles Entbehrliche so schnell ist, wird nur gebremst, wenn die fertigen Bilder knapp kommen. */
+        private const val TIGHT = 1.4
         /** Gebremst wird erst unter diesem Tempo (Prozent): Knapp unter Echtzeit ist der Vorrat im Decoder noch zu schaffen. */
         private const val BRAKE_PART = 80L
         /** Länger wartet kein fertiges Bild (Schutz vor einer verstellten Uhr). */

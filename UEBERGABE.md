@@ -1,6 +1,6 @@
-# Übergabe und To-do (Stand 01.01.2027, 01:15 Uhr MEZ)
+# Übergabe und To-do (Stand 01.01.2027, 05:30 Uhr MEZ)
 
-Veröffentlicht ist **0.80.5**. In Arbeit ist **0.81.0** (versionCode 220) auf dem Zweig **`claude/clever-tesla-wfqj1i`**, alles eingecheckt und
+Veröffentlicht ist **0.80.5**. In Arbeit ist **0.81.0** (versionCode 220) auf dem Zweig **`claude/exciting-hamilton-sk4mye`**, alles eingecheckt und
 hochgeladen. **0.81.0 ist nicht veröffentlicht.** Der Nutzer dazu: „Vor 0.81.0 muss wirklich alles endgültig behoben sein“, und als goldene
 Regel: keine halbfertigen Fixes, immer an der Wurzel. Zusammenführen und veröffentlichen nur, wenn der Nutzer es für diese Version ausdrücklich sagt.
 CI starten und die Umgebung ändern darf ohne Nachfrage geschehen. Es gelten die Regeln in `CLAUDE.md`.
@@ -26,21 +26,35 @@ Höchstwert, nicht im Mittel.**
 | 10 | Windows: Zeichnen und Bildwechsel zog niemand ab, das Bild kam auf dem Bildschirm im Mittel 23 ms nach seinem Ton | behoben und gemessen: am Bildschirm im Mittel −1,1 ms, höchstens −3,4 ms (562 Bilder, Lauf 53055051913) |
 | 11 | Decoder viel zu langsam: Das Bild lief bis über eine Sekunde hinterher, bevor es zum Schlüsselbild sprang | eingebaut (Android, Windows), siehe unten |
 | 12 | Eigener Decoder (Android): Die letzten Bilder eines Films kamen nie (5 bei 4 Threads) | behoben (`drain`), native Tests grün |
+| 13 | Frisch geöffnet braucht ein Decoder mit Threads ein Vielfaches seiner Zeit, der Ton lief trotzdem los: die nächsten Bilder bis 78 ms zu spät oder weg | behoben (Windows, eigener Decoder): Uhr und Ton warten, bis vorgearbeitet ist, höchstens 0,4 s. Windows gemessen: 8 von 8 Läufen 300 von 300 Bildern, keins zu spät |
+| 14 | Umkopieren und Umrechnen nach dem Decoder (4K: 5 bis 14 ms) rechnete niemand ein | behoben (`HandoverTime`; Windows, eigener Decoder) |
+| 15 | Am Ende des Films galt der leere Vorrat als Netzproblem, die letzten Bilder kamen bis 47 ms zu spät | behoben (`stocked`, alle drei Player) |
+| 16 | Windows, 1080i: Beide Halbbilder hatten dieselbe Zeit, aus 50 Bildern/s wurden 25; nach einem ausgelassenen Bild kam das zweite 20 ms zu spät | behoben (`FieldTimes`), Test `bothHalvesOfAPictureAreSeen` auf dem alten Stand rot |
+| 17 | Eigener Decoder (Android), 1080i (etwa 4:2:2 oder 10 Bit, das kein Gerät kann): Kämme, 25 statt 50 Bilder/s, Farben beider Halbbilder gemischt | behoben, native Tests und Shader geprüft; auf dem Emulator: `HalfPicturesTest`, Film „Avitest Halbbilder in 4:2:2“ |
+| 18 | Decoder des Geräts, Halbbilder mit dem unteren zuerst (DV, manche SD-Sender): Bild zitterte; oberste und unterste Zeile kamen vom falschen Halbbild | behoben (`H264Sps.bottomFirst`, `mpeg2BottomFirst`), Test `FieldOrderTest` |
+| 19 | Anhalten (Android): Die angezeigte Stelle sprang um die Anlaufzeit des Tons zurück (bis 250 ms, `keys` auf `a7bacea`), weil die Uhr fürs Bild so lange zurückgeht | behoben (`LastPosition`); Windows war richtig |
 
 „Eingebaut“ heißt: verdrahtet, Unit-Tests grün. **Auf einem echten Fire TV ist von 0.81.0 noch nichts gelaufen.**
 
 ### Zu langsamer Decoder (Fehler 1 und 11): der letzte Stand
 
-- Derselbe Fall am Windows-Player (Decoder 70 %, 250 Bilder, jedes wird gebraucht): 0.80.5 zeigte 104 Bilder, bis 615 ms zu spät. Jetzt 187, nach der
-  Lernphase (die ersten sechs Bilder, bis 168 ms) keins zu spät.
+- Derselbe Fall am Windows-Player (Decoder 70 %, 250 Bilder, jedes wird gebraucht): 0.80.5 zeigte 104 Bilder, bis 615 ms zu spät. Jetzt 162, keins
+  zu spät.
+- Zu schwere 4K-Filme am Windows-Player (4 Kerne, rund 65 bis 70 % Tempo, 800 Bilder): H.264 348 bis 368 gezeigt, HEVC 351 bis 423, in drei Läufen
+  keins über 10 ms zu spät (höchstens 8 ms). Auf `a7bacea` waren es 345 und 257, bis 330 ms zu spät.
 - **Selbst eingebauter Fehler, nie veröffentlicht, in `ce7848a` noch enthalten:** Ein Decoder, der mitkommt, aber nur wenige fertige Bilder vorlegen kann,
   sah langsam aus, weil ihn der Bildschirm bremst. Jedes weggelassene Bild verstärkte das: Im Nachbau fiel bei 60 Bildern/s und drei Puffern jedes
   zweite weg, ebenso bei doppeltem Abspieltempo. Jetzt zählt `LeadKeeper` Warten auf freien Platz nicht als Arbeitszeit und merkt sich, wie viele Bilder
   der Decoder überhaupt vorlegen kann (`most`; eigener Decoder und Windows nennen ihre Plätze mit `room`).
 - Festgehalten in `SlowDecoderTest` (über 100 nachgebaute Fälle: 25/50/60 Bilder/s, 2 bis 6 Puffer, Tempo 1/1,05/2, Umschalten mittendrin, Uhr neu
   gestellt): Wer mitkommt, verliert kein Bild. Wer zu langsam ist, zeigt im laufenden Betrieb keins über 10 ms zu spät.
-- Ausnahmen im Nachbau: bis drei Bilder in der ersten Sekunde, eins nach einem Hänger bei einem Decoder unter Echtzeit (27 ms), und Sender mit
-  Schlüsselbildern nur alle 10 s (dort lieber späte Bilder als 8 s Stillstand).
+- **Decoder mit Threads** (eigener, Windows): Bei T Threads dauert ein Bild T-mal so lange, wie sein Tempo sagt, und nach einem Sprung beginnt er von
+  vorn. `LeadKeeper.parallel` rechnet das ein und zählt die Bilder des Anlaufs nicht mit. Im Nachbau mit 4, 8 und 16 Threads kommt keins zu spät, solange
+  ein Bild unter 1 s braucht.
+- **Nach einem Sprung** wird ein Decoder geleert, statt das Alte bis zum Schlüsselbild zu Ende zu rechnen, wenn es ohnehin zu spät käme
+  (`discards`, `restLate`, `recheck`; alle drei Player). Was er vorher fertig bekommt, wird noch gezeigt.
+- Die Vorhersage schwang sich auf (bis −470 ms), weil sie ihren eigenen Fehler doppelt zählte; behoben. Ein Rückstand wächst nicht mehr ohne Grenze.
+- Ausnahme im Nachbau: Sender mit Schlüsselbildern nur alle 10 s (dort lieber späte Bilder als 8 s Stillstand).
 
 ### Die Bausteine (`app/src/main/java/de/ayutv/player/dna/engine/`, je mit Test)
 
@@ -48,23 +62,31 @@ Höchstwert, nicht im Mittel.**
   `LateSkip` verbindet beides, für den Decoder des Geräts, den eigenen und Windows. Ersetzt `HurryPacer`. Reicht Auslassen nicht, endet
   die Bildgruppe früher, und es geht beim nächsten Schlüsselbild pünktlich weiter.
 - `SoundTrust` (Fehler 3), `SoundTimes` (2), `SteadyClock` und `FrameGrid` (5), `OutputLatency` (6), `awaitPictureLead` in `DnaEngineCore` (7).
+- `HandoverTime` (14), `FieldTimes` (16), `InterlaceFlow` (Abstand der Bilder, für das zweite Halbbild).
 - `LateWatch.lingers`: Ohne entbehrliche Bilder hält der Ton einmal kurz an, wenn das Bild 3 s lang im Mittel 10 ms zurückliegt.
+
+### Seit `91eee9b` dazugekommen (jeweils mit Test)
+
+- **Wenige Puffer, am echten Windows-Player nachgestellt** (`1866a0e`): alter Code 936 von 1200 Bildern, neuer 1200 von 1200.
+- **Untertitel eines anderen Films** (`e5f5326`): Ein knapper Treffer am Ton gilt nur vorläufig und wird nicht gemerkt (`SpeechSync.marginal`).
+- **Sender öffnen bei zu langsamem Decoder** (`0d8b17d`): Elf Bilder auf Vorrat ließen das erste Schlüsselbild verpassen. `LeadKeeper.enough` bremst
+  unter 80 % Tempo. Im Nachbau kommt das 11. Bild nach höchstens 1,18 s statt 2,18 s. Auf dem Emulator noch zu bestätigen (`keys`).
+- **Windows-Lauf rot durch „429“ von Maven Central** (`38aeffe`): Beide Projekte laden zuerst von Google und dessen Spiegel.
+- **Windows vergleicht mehrere Untertitel-Dateien am Ton** (`24448b7`, `SoundCompare`), wie das Fire TV. Geprüft ist die Auswahl, nicht der ganze Weg
+  mit echter Suche.
+- **Einzelne Bilder bis 32 ms zu spät kurz nach dem Start** (`a7bacea`): jetzt höchstens 7 ms in 450 nachgestellten Läufen.
+
+- **„Auflösung nicht erkannt“ im Rundgang** (91eee9b): `SenderCheck` merkte sich Filme über Abschnitte hinweg. Der Rundgang vergisst sie jetzt vor jedem.
+- Die Protokolle der langen Läufe liegen auch am Lauf selbst (`device-results`, `slow-results-…`): `ci-results` gehört immer nur dem letzten.
 
 ### To-do, in dieser Reihenfolge
 
-1. **Den Fehler mit den wenigen Puffern am echten Player nachstellen.** Der neue `DesktopEngineTest.smoothPictureStaysSmooth` (60 Bilder/s, 659 von 659
-   Bildern) ist auch mit dem alten Code grün, er beweist also nichts: Im Test ist der Weg zum Bildschirm 0 ms. Mit `meanDelayUs = { 25_000 }` und einem
-   knapperen Decoder muss er mit `LateSkip`/`LeadKeeper`/`DesktopEngine` aus `ce7848a` rot und mit dem neuen Stand grün sein. Für Android ebenso prüfen,
-   ob sich das im Emulator zeigt („Bild: im Mittel …“, verworfene Bilder bei einem Sender, der flüssig laufen müsste).
-2. **Volle Windows-Tests und volle App-Tests** auf dem neuen Stand. Gelaufen sind bisher nur die Tests von `dna.engine` (App, grün) und die zwei
-   Decoder-Tests unter Windows (grün).
-3. **CI auf dem neuen Stand:** `build.yml` gewöhnlich und mit `langsam_teil` `alle`, `vorrat`, `filmton`, dazu `desktop.yml` und `windows-ton.yml`
-   (diese zwei starten beim Hochladen von selbst, `build.yml` muss von Hand gestartet werden). Im Rundgang
-   die Zeilen „Bild: im Mittel …“ mit dem alten vergleichen (Zweig `ci-results`, Stand 9de53b1: bis 1529 ms zu spät bei Decoder 16 bis 54 %).
-4. Die Läufe auf `ce7848a` (53057297416 alle, 53057329551, 53057331333) enthalten den Fehler mit den wenigen Puffern. Sie taugen nur zum Vergleich. Windows
-   (53057299085) und Windows-Ton (53057299004) sind dort grün.
-5. Was rot ist, an der Ursache beheben. Erst wenn alles grün ist, den Nutzer nach der Veröffentlichung fragen und ihm vorher einen Test auf seinem
-   Fire TV anbieten.
+1. **CI auf dem neuesten Stand auswerten:** Build gewöhnlich, dazu `langsam=true` mit `alle`, `vorrat` und `filmton`; Windows und Windows-Ton laufen beim
+   Hochladen von selbst. Was rot ist, sofort an der Ursache beheben (Regel des Nutzers in `CLAUDE.md`).
+2. **Darin nachsehen:** `dna_engine` zeigt mindestens 60 % des Decoder-Tempos; `HalfPicturesTest` und „Avitest Halbbilder in 4:2:2“ grün; keine Fehler
+   des Decoders nach „geleert“; `aNarrowMatchDoesNotKeepTheWrongFile` kommt über „knapp“ zu „versatz“; Sender gehen schneller auf als auf `ce7848a`
+   (2,8 s); „Bild: im Mittel …“ mit `ce7848a` vergleichen (dort rund 50 verworfene Bilder je 5 s trotz 130 ms Vorsprung).
+3. Erst wenn alles grün ist, dem Nutzer einen Test auf seinem Fire TV anbieten und dann nach der Veröffentlichung fragen.
 
 ### Was dabei offen gesagt werden muss
 
@@ -72,6 +94,8 @@ Höchstwert, nicht im Mittel.**
 - Der Bildschirm der Windows-CI ist virtuell. Das Zielen auf den Bildwechsel ist nur im Nachbau belegt (`PictureDelayTest`).
 - Steht das Gerät selbst kurz, sind einzelne Bilder zu spät; danach ist das Bild wieder beim Ton.
 - Schafft ein Decoder weniger, als die unentbehrlichen Bilder brauchen (etwa unter 55 bis 60 %), hilft nur der Sprung zum Schlüsselbild.
+- Viele Threads und sehr wenig Tempo (16 Threads unter etwa 38 %: ein Bild braucht über 1 s): Dann steht das Bild bis 5 s, und einzelne kommen zu spät.
+- Kommen Schlüsselbilder nur alle 4 bis 10 s, steht ein überforderter Decoder höchstens 3 s, danach sind Bilder zu spät.
 - Was Fernseher oder Soundbar selbst verzögern, meldet Android nicht immer. Dasselbe gilt für Bildschirme am PC.
 
 ## Die Punkte der vorigen Übergaben

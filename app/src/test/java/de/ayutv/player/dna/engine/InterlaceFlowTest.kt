@@ -36,6 +36,22 @@ class InterlaceFlowTest {
         }
     }
 
+    /** Nach dem Leeren des Decoders (Sprung zum Schlüsselbild) fehlen Ausgaben zu dem, was hineinging: Daraus darf kein anderer Schluss werden. */
+    @Test
+    fun emptyingTheDecoderProvesNothing() {
+        for (perPicture in listOf(1, 2)) {
+            val flow = InterlaceFlow().play(150, perPicture, fields = true)
+            for (round in 1..40) {
+                // Zwölf Bilder hinein, vier heraus, der Rest ist weg.
+                repeat(24) { flow.input(field = true) }
+                for (k in 0 until 4 * perPicture) flow.output(round * 1_000_000L + 6_000_000 + k * 40_000L / perPicture)
+                flow.emptied()
+                assertEquals("Runde $round, $perPicture je Bild", perPicture == 2, flow.decoderConverts)
+                assertEquals("Runde $round, $perPicture je Bild", perPicture == 1, flow.decoderConvertsNot)
+            }
+        }
+    }
+
     @Test
     fun threePicturesOutForOneIn() {
         // Kurzbericht 24.12.: rund 73 Bilder/s aus einem 1080i-Sender mit 25 Bildern/s – fast genau 3 × 25. Egal wie der Decoder die drei
@@ -157,5 +173,44 @@ class InterlaceFlowTest {
     fun fieldParityNeedsInterlacedStream() {
         val info = H264Sps.Info(1920, 1080, interlaced = false, bitDepth = 8, chroma = 1)
         assertNull(H264Sps.fieldParity(byteArrayOf(0, 0, 0, 1, 0x41, 1, 2, 3), info))
+    }
+
+    /** So rechnet der Entflechter: das zweite Halbbild liegt in der Mitte bis zum nächsten Bild, das er bekommt. */
+    private fun halves(pictures: List<Long>): List<Long> {
+        val times = FieldTimes()
+        val out = ArrayList<Long>()
+        for ((n, at) in pictures.withIndex()) {
+            times.picture(at)
+            if (n == 0) continue
+            out += times.timeUs(pictures[n - 1])
+            out += times.timeUs((pictures[n - 1] + at) / 2)
+        }
+        out += times.timeUs(pictures.last())
+        out += times.timeUs(FieldTimes.NONE)
+        return out
+    }
+
+    @Test
+    fun bothHalvesHaveTheirOwnTime() {
+        assertEquals((0L until 40L).map { it * 20_000 }, halves((0L until 20L).map { it * 40_000 }))
+    }
+
+    /** Das Bild bei 320 ms fiel aus: Das zweite Halbbild davor gehört zu 300 ms, nicht zu 320. */
+    @Test
+    fun aSkippedPictureDoesNotMoveTheSecondHalf() {
+        val pictures = (0L until 20L).map { it * 40_000 }
+        assertEquals(pictures.filter { it != 320_000L }.flatMap { listOf(it, it + 20_000) }, halves(pictures - 320_000L))
+    }
+
+    @Test
+    fun emptyingStartsTheHalvesAnew() {
+        val times = FieldTimes()
+        for (n in 0L..9L) times.picture(n * 40_000)
+        times.timeUs(320_000)
+        times.emptied()
+        times.picture(2_000_000)
+        assertEquals(2_000_000L, times.timeUs(2_000_000))
+        times.picture(2_120_000)
+        assertEquals(2_020_000L, times.timeUs(2_060_000))
     }
 }

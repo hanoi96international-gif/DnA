@@ -3,7 +3,7 @@
  * das Programm ffmpeg daraus macht (yuv420p am Stück). Alle Bilder müssen da sein, in der Reihenfolge der Anzeige, und gleich
  * aussehen (kleine Rundungsunterschiede sind erlaubt). Dasselbe noch einmal mit vier Threads, die je ein Bild zurückhalten, und nach
  * dem Leeren noch einmal von vorn: So geht es nach einem Sprung zum Schlüsselbild weiter.
- * Aufruf: video_test <datei> <decoder> <vergleich.yuv>
+ * Aufruf: video_test <datei> <decoder> <vergleich.yuv> [Halbbilder: 0 = keine, 1 = oberes zuerst, 2 = unteres zuerst]
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,14 +34,14 @@ static int64_t f_seek(void *opaque, int64_t offset, int whence) {
 
 typedef struct {
     FILE *ref;
-    int w, h, frames, extra;
+    int w, h, frames, extra, fields, wrong;
     double worst;
     uint8_t *y, *u, *v, *want;
 } Check;
 
 static void take(DnaVideo *d, Check *c) {
     int64_t pts;
-    int32_t info[5] = {0};
+    int32_t info[6] = {0};
     int size = c->w * c->h;
     while (dna_video_receive(d, &pts)) {
         if (dna_video_convert(d, c->y, size, c->u, c->v, size / 4, info) != 1) {
@@ -52,6 +52,7 @@ static void take(DnaVideo *d, Check *c) {
             fprintf(stderr, "Bild %d hat %dx%d\n", c->frames, info[0], info[1]);
             exit(1);
         }
+        if (info[5] != c->fields) c->wrong++;
         if (fread(c->want, 1, size * 3 / 2, c->ref) != (size_t)size * 3 / 2) {
             c->extra++;
             continue;
@@ -87,6 +88,7 @@ int main(int argc, char **argv) {
     AVCodecParameters *par = fmt->streams[track]->codecpar;
     c.w = par->width;
     c.h = par->height;
+    c.fields = argc > 4 ? atoi(argv[4]) : 0;
     int size = c.w * c.h;
     c.y = malloc(size);
     c.u = malloc(size / 4);
@@ -119,7 +121,8 @@ int main(int argc, char **argv) {
             dna_video_flush(d);
             printf("%-12s %s, %d Threads: %d Bilder hinein, %d gleich verglichen (%d erst beim Leeren), größte Abweichung %.2f\n",
                    argv[2], argv[1], threads, packets, c.frames, c.frames - before, c.worst);
-            ok = ok && c.frames == packets && c.extra == 0 && c.worst < 2.0;
+            if (c.wrong) printf("%-12s %s: %d Bilder mit falschen Angaben zu den Halbbildern\n", argv[2], argv[1], c.wrong);
+            ok = ok && c.frames == packets && c.extra == 0 && c.worst < 2.0 && !c.wrong;
         }
         dna_video_close(d);
     }

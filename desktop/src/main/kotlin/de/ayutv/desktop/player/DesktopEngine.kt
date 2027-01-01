@@ -7,6 +7,7 @@ import de.ayutv.player.dna.engine.DolbyVision
 import de.ayutv.player.dna.engine.DvColor
 import de.ayutv.player.dna.engine.DvColorReader
 import de.ayutv.player.dna.engine.FieldPairs
+import de.ayutv.player.dna.engine.FieldTimes
 import de.ayutv.player.dna.engine.H264Sps
 import de.ayutv.player.dna.engine.LateSkip
 import de.ayutv.player.dna.engine.PcmStretch
@@ -14,6 +15,7 @@ import de.ayutv.player.dna.engine.SoundAhead
 import de.ayutv.player.dna.engine.SteadyClock
 import de.ayutv.player.dna.engine.StreamEvent
 import de.ayutv.player.dna.engine.StreamService
+import de.ayutv.player.dna.engine.HandoverTime
 import de.ayutv.player.dna.engine.KeyTarget
 import de.ayutv.player.dna.engine.Kind
 import de.ayutv.player.dna.engine.Sample
@@ -426,6 +428,12 @@ class DesktopEngine(
     /** Bild liegt weit voraus bereit, während Ton fehlt: Er setzt wirklich aus und kommt nicht nur etwas später. */
     private fun videoFarAheadLocked() = (videoQueue.lastOrNull()?.timeUs ?: Long.MIN_VALUE) > clock.nowUs() + AUDIO_GONE_US
 
+    /**
+     * Liegen noch Bilder im Vorrat? Sonst kommen sie vom Netz zu spät, nicht vom Decoder, und Auslassen brächte nichts. Am Ende des Films ist der Vorrat auch
+     * fast leer, aber da kommt nichts mehr: Dort waren bis 0.80.5 die letzten Bilder zu spät zu sehen.
+     */
+    private fun stocked(): Boolean = inputEnded || synchronized(lock) { videoQueue.size } >= MIN_QUEUE
+
     private fun startBufferReachedLocked(): Boolean {
         if (clock.started || inputEnded) return true
         val first = minOf(videoQueue.firstOrNull()?.timeUs ?: Long.MAX_VALUE, audioQueue.firstOrNull()?.timeUs ?: Long.MAX_VALUE)
@@ -502,11 +510,13 @@ class DesktopEngine(
                     pictures.start(sample.track)
                 }
                 val jumping = pictures.jumping
-                if (pictures.skip(sample)) continue
-                // Hier geht es nach einem Sprung weiter. Was noch im Decoder steckt, ist pünktlich; danach beginnt er frisch.
-                if (jumping) decoder.drain(pictures)
+                if (pictures.skip(sample)) {
+                    if (!jumping && pictures.jumping) decoder.leave(pictures)
+                    continue
+                }
                 beforeDecode()
                 decoder.decode(sample, pictures)
+                if (pictures.recheck()) decoder.leave(pictures)
             }
         } finally {
             decoder?.release()
@@ -541,6 +551,11 @@ class DesktopEngine(
         private val decodedJump = TimelineJump()
         private val rate = RateMeter()
         private var keptNs = 0L
+        private var takenNs = 0L
+        /** Vom Decoder holen und umkopieren. */
+        private val handover = HandoverTime()
+        /** So lange vor seiner Zeit muss ein Bild aus dem Decoder kommen, damit es pünktlich zu sehen ist. Der Entflechter gibt es erst mit dem nächsten heraus. */
+        private val aheadUs: Long get() = toScreenUs + handover.us + if (deinterlacing) skip.keeper.costUs else 0
         /** Gesetzt vom Thread des Decoders; der der Anzeige fragt nur [LateSkip.replaced]. */
         @Volatile private var skip = LateSkip("")
         private val fields = FieldPairs()
@@ -568,22 +583,39 @@ class DesktopEngine(
             val t = track ?: return false
             if (sample.keyframe && t.codec == Codec.H264) sps = runCatching { VideoConfig.forTrack(t, sample.data)?.h264Info }.getOrNull() ?: sps
             val parity = sps?.let { info -> runCatching { H264Sps.fieldParity(sample.data, info) }.getOrNull() }
-            val possible = !sample.keyframe && firstShown && clock.started && !paused && synchronized(lock) { videoQueue.size } >= MIN_QUEUE
+            val possible = !sample.keyframe && maySkip()
             if (paused) skip.keeper.interrupt()
-            if (!skip.skip(sample.timeUs, sample.data, sample.keyframe, fields.next(parity), possible, if (possible) clock.nowUs() + toScreenUs else 0L,
+            if (!skip.skip(sample.timeUs, sample.data, sample.keyframe, fields.next(parity), possible, if (possible) clock.nowUs() + aheadUs else 0L,
                     System.nanoTime() / 1000, 1f, ::keyframeFrom)) return false
             dropped.incrementAndGet()
             return true
         }
 
-        /** Ein Bild kam aus dem Decoder (vor dem Entflechten). */
-        fun out(timeUs: Long) {
+        private fun maySkip() = firstShown && clock.started && !paused && stocked()
+
+        /** Nach dem Dekodieren, siehe [LateSkip.recheck]. */
+        fun recheck(): Boolean = maySkip() && skip.recheck(clock.nowUs() + aheadUs, System.nanoTime() / 1000, 1f, ::keyframeFrom)
+
+        /** Nach einem Sprung: Kommt ab jetzt zu spät, was noch im Decoder steckt? Siehe [LateSkip.restLate]. */
+        fun restLate(): Boolean = maySkip() && skip.restLate(clock.nowUs() + aheadUs, System.nanoTime() / 1000, 1f)
+
+        /** Nach einem Sprung: Was noch im Decoder steckt, käme alles zu spät und hielte nur das Schlüsselbild auf. Dann ist er zu leeren ([emptied]). */
+        fun discards(): Boolean = skip.discards()
+
+        fun emptied(tookUs: Long) {
+            dropped.addAndGet(skip.emptied(tookUs).toLong())
+        }
+
+        /** Ein Bild kam aus dem Decoder (vor dem Entflechten), der an [parallel] Bildern zugleich arbeitet. */
+        fun out(timeUs: Long, parallel: Int) {
+            skip.keeper.parallel = parallel
             if (paused) skip.keeper.interrupt()
-            skip.keeper.out(timeUs, System.nanoTime() / 1000, waiting = synchronized(monitor) { ready.size >= most - 1 }, screenUs = toScreenUs, room = most)
+            skip.keeper.out(timeUs, System.nanoTime() / 1000, waiting = synchronized(monitor) { ready.size >= most - 1 }, screenUs = aheadUs, room = most)
         }
 
         /** Wird das Bild noch gebraucht? Sonst spart sich der Decoder, es von der Grafikkarte zu holen und umzurechnen. */
         fun wanted(timeUs: Long): Boolean {
+            takenNs = System.nanoTime()
             if (!alive(gen) || timeUs < seekTargetUs - 1_000) return false
             rate.add(timeUs)?.let { frameRate = it }
             if (!firstShown || !clock.started || paused) return true
@@ -595,9 +627,9 @@ class DesktopEngine(
             }
             if (stalled(-early)) return true
             // Es käme nach seinem Ton auf den Schirm, und das nächste pünktliche ist schon unterwegs.
-            val lateUs = toScreenUs - early
+            val lateUs = toScreenUs + handover.us - early
             skip.out(timeUs, lateUs)
-            if (!skip.show(timeUs, lateUs, (System.nanoTime() - shownNs) / 1000, System.nanoTime() / 1000, fed = synchronized(lock) { videoQueue.size } >= MIN_QUEUE)) {
+            if (!skip.show(timeUs, lateUs, (System.nanoTime() - shownNs) / 1000, System.nanoTime() / 1000, fed = stocked())) {
                 dropped.incrementAndGet()
                 return false
             }
@@ -615,6 +647,7 @@ class DesktopEngine(
 
         /** Ein fertiges Bild; wartet, solange genug bereitliegen (der Decoder ist voraus – genau richtig). */
         fun add(frame: Frame) {
+            handover.add((System.nanoTime() - takenNs) / 1000)
             synchronized(monitor) {
                 val pixels = frame.yuv.width.toLong() * frame.yuv.height
                 most = skip.room(if (pixels > 1920L * 1088) READY_4K else READY, (AHEAD_BYTES / (pixels * (if (frame.yuv.layout == YuvVideo.Layout.P010) 3 else 2))).toInt(), 1f)
@@ -685,7 +718,7 @@ class DesktopEngine(
 
         /** Wartet auf die Zeit des Bildes und zeigt es. false = nicht gezeigt (zu spät, oder es wurde gespult). */
         private fun show(frame: Frame, jump: TimelineJump): Boolean {
-            if (!clock.started) clock.startFromVideo(frame.timeUs, hasAudio = audioTrack != null)
+            if (!clock.started) return begin(frame)
             // Zeitsprung (Live): Uhr neu ab diesem Bild.
             if (live && jump.check(frame.timeUs, frame.timeUs - clock.nowUs(), newestVideoUs, followsSound = clock.audio != null)) {
                 clock.reset()
@@ -703,7 +736,9 @@ class DesktopEngine(
                 if (clock.audio != null) early -= pictureDelayUs(early)
                 if (early <= SHOW_EARLY_US) break
                 // Nie genau 10 oder 20 ms: Dann schläft Java unter Windows in groben Schritten von 15 ms, sonst auf die Millisekunde genau.
-                Thread.sleep(((early - SHOW_EARLY_US) / 1000).coerceIn(1, 19).let { if (it == 10L) 9 else it })
+                // Und solange der Ton noch nicht läuft, nur kurz: Setzt er ein, gilt ab da seine Uhr, und das erste Bild kam sonst bis zu 16 ms danach.
+                val longestMs = if (clock.audio == null && audioTrack != null) 3L else 19L
+                Thread.sleep(((early - SHOW_EARLY_US) / 1000).coerceIn(1, longestMs).let { if (it == 10L) 9 else it })
             }
             val late = clock.nowUs() - frame.timeUs
             if (firstShown && stalled(late)) clock.setWall(frame.timeUs)
@@ -720,6 +755,11 @@ class DesktopEngine(
                     return false
                 }
             }
+            give(frame)
+            return true
+        }
+
+        private fun give(frame: Frame) {
             output.onFrame(frame)
             shownNs = System.nanoTime()
             renderedFrames++
@@ -727,6 +767,23 @@ class DesktopEngine(
                 firstShown = true
                 output.onBuffering(false)
             }
+        }
+
+        /**
+         * Das erste Bild ist sofort zu sehen, aber Uhr und Ton laufen erst los, wenn der Decoder vorgearbeitet hat. Gerade geöffnet braucht er für ein Bild
+         * ein Vielfaches seiner Zeit (Threads und Speicher anlegen): Bis 0.80.5 lief der Ton gleich los, und die nächsten Bilder kamen bis 78 ms zu spät.
+         */
+        private fun begin(frame: Frame): Boolean {
+            give(frame)
+            val until = System.nanoTime() + LateSkip.START_WAIT_US * 1000
+            while (alive(gen) && !clock.started && System.nanoTime() < until && synchronized(lock) { videoQueue.isNotEmpty() }) {
+                synchronized(monitor) { if (ready.size < most) monitor.wait(10) else return begun(frame) }
+            }
+            return begun(frame)
+        }
+
+        private fun begun(frame: Frame): Boolean {
+            if (alive(gen)) clock.startFromVideo(frame.timeUs, hasAudio = audioTrack != null)
             return true
         }
     }
@@ -768,10 +825,13 @@ class DesktopEngine(
         private var src: AVFilterContext? = null
         private var sink: AVFilterContext? = null
         private var graphKey = ""
+        private val fields = FieldTimes()
         /** Für diese Größe und Ablage ließ sich kein Entflechter bauen: nicht bei jedem Bild neu versuchen. */
         private var noGraphFor = ""
         val name: String
         var hardware = false; private set
+        /** An so vielen Bildern arbeitet er zugleich ([LeadKeeper.parallel]); MPEG-2 teilt sich nur die Arbeit an einem. */
+        private var threads = 1
         /** Dolby Vision Profil 5: Farbangaben je Bild (Zeit → Farben), sonst null. */
         private val dvReader: DvColorReader? =
             if (track.codec == Codec.HEVC && DolbyVision.profileOf(firstKeyframe)?.let(DolbyVision::needsDvDecoder) == true) DvColorReader() else null
@@ -809,6 +869,7 @@ class DesktopEngine(
             ctx.thread_type(3) // FF_THREAD_FRAME | FF_THREAD_SLICE
             val r = avcodec_open2(ctx, codec, null as org.bytedeco.ffmpeg.avutil.AVDictionary?)
             if (r < 0) error("Decoder startet nicht (${errorText(r)})")
+            if (ctx.active_thread_type() and 1 != 0) threads = maxOf(1, ctx.thread_count()) // FF_THREAD_FRAME
             name = "FFmpeg ${codec.name().string}" + if (hwDevice != null) " (D3D11VA)" else ""
         }
 
@@ -821,6 +882,7 @@ class DesktopEngine(
         private fun dropGraph() {
             graph?.let { avfilter_graph_free(it) }
             graph = null
+            fields.emptied()
         }
 
         fun decode(sample: Sample, out: Pictures) {
@@ -842,15 +904,38 @@ class DesktopEngine(
         fun drain(out: Pictures) {
             avcodec_send_packet(ctx, null)
             receive(out)
-            // Auch der Entflechter hält eins zurück.
-            if (graph != null && av_buffersrc_add_frame_flags(src, null, 0) >= 0) filtered(out)
+            finish(out)
             flush()
         }
 
-        private fun receive(out: Pictures) {
+        /**
+         * Es geht erst beim nächsten Schlüsselbild weiter. Was noch in ihm steckt, kommt gleich heraus, nicht erst dort: Bei Sendern ist das Schlüsselbild
+         * oft noch nicht da, und bis dahin wäre es zu spät. Kommt es ohnehin zu spät, hält es nur auf und wird weggeworfen. Danach beginnt er frisch.
+         */
+        fun leave(out: Pictures) {
+            if (!out.discards()) {
+                avcodec_send_packet(ctx, null)
+                receive(out) { out.restLate() }
+                finish(out)
+                if (!out.discards()) return flush()
+            } else finish(out)
+            val from = System.nanoTime()
+            flush()
+            out.emptied((System.nanoTime() - from) / 1000)
+        }
+
+        /** Auch der Entflechter hält ein fertiges Bild zurück. */
+        private fun finish(out: Pictures) {
+            if (graph != null && av_buffersrc_add_frame_flags(src, null, 0) >= 0) filtered(out)
+        }
+
+        /** Nimmt ab, was fertig ist, bis [enough]. */
+        private fun receive(out: Pictures, enough: () -> Boolean = { false }) {
             while (avcodec_receive_frame(ctx, frame) == 0) {
                 try {
-                    out.out(timeOf(frame))
+                    // Die Grafikkarte rechnet ein Bild nach dem anderen, auch wenn FFmpeg Threads dafür hat.
+                    val card = frame.format() == AV_PIX_FMT_D3D11 || frame.format() == AV_PIX_FMT_DXVA2_VLD
+                    out.out(timeOf(frame), if (card) 1 else threads)
                     emit(frame, out)
                 } catch (e: InterruptedException) {
                     throw e
@@ -859,15 +944,23 @@ class DesktopEngine(
                 } finally {
                     av_frame_unref(frame)
                 }
+                if (enough()) return
             }
         }
 
         private fun timeOf(f: AVFrame): Long = f.best_effort_timestamp().takeIf { it != AV_NOPTS_VALUE } ?: f.pts()
 
-        /** Was der Entflechter fertig hat. */
+        /** Was der Entflechter fertig hat: aus jedem Bild zwei, das zweite einen halben Bildabstand später. */
         private fun filtered(out: Pictures) {
             while (av_buffersink_get_frame(sink, filtered) >= 0) {
                 try {
+                    // Nur [AVFrame.pts] gilt dem einzelnen Halbbild, und zwar im Takt des Entflechters. best_effort_timestamp hat er vom ganzen Bild
+                    // übernommen: Bis 0.80.5 galten darum beide für denselben Augenblick, und aus 50 Bildern/s wurden doch nur 25.
+                    val base = av_buffersink_get_time_base(sink)
+                    val pts = filtered.pts()
+                    val timeUs = fields.timeUs(if (pts == AV_NOPTS_VALUE) FieldTimes.NONE else pts * 1_000_000L * base.num() / base.den())
+                    filtered.pts(timeUs)
+                    filtered.best_effort_timestamp(timeUs)
                     if (out.wanted(timeOf(filtered))) out.add(toFrame(filtered))
                 } finally {
                     av_frame_unref(filtered)
@@ -878,7 +971,8 @@ class DesktopEngine(
         private fun emit(decoded: AVFrame, out: Pictures) {
             var f = decoded
             val interlaced = (f.flags() and 8) != 0 // AV_FRAME_FLAG_INTERLACED
-            val split = interlaced && smoothHalfFrames
+            // Kommt zwischen Halbbildern ein ganzes, geht es denselben Weg: Der Entflechter hält immer ein Bild zurück, und das käme sonst erst nach ihm.
+            val split = smoothHalfFrames && (interlaced || graph != null)
             // Der Entflechter braucht jedes Bild (er rechnet aus dem davor und dem danach), die übrigen nur, wer sie noch zeigen kann.
             if (!split && !out.wanted(timeOf(f))) return
             if (f.format() == AV_PIX_FMT_D3D11 || f.format() == AV_PIX_FMT_DXVA2_VLD) {
@@ -920,6 +1014,9 @@ class DesktopEngine(
                 sink = sinkCtx
                 graphKey = key
             }
+            val timeUs = timeOf(f)
+            f.pts(timeUs)
+            fields.picture(timeUs)
             return av_buffersrc_add_frame_flags(src, f, AV_BUFFERSRC_FLAG_KEEP_REF) >= 0
         }
 

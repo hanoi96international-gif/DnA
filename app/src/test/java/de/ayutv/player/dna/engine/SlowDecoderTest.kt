@@ -23,15 +23,21 @@ class SlowDecoderTest {
      * [speed] = Tempo (1.0 = Echtzeit) bei allen Bildern, jedes [refs]-te ist ein Bezugsbild (1 = alle), alle [gop] Bilder ein Schlüsselbild,
      * vor dem noch Bilder der Gruppe davor liegen (offen, wie bei Sendern üblich). Gewertet wird ab Bild [from]. [pace] = Abspieltempo ab Bild [paceFrom];
      * bei den Bildern [oddAt] geht die Uhr eine halbe Sekunde nach (der Ton stellt sie nach dem Start neu). [brake] = wie beim Decoder des Geräts
-     * ([LeadKeeper.enough]). Er gibt erst etwas heraus, wenn [depth] Bilder in ihm stecken, und arbeitet an [parallel] zugleich.
+     * ([LeadKeeper.enough]). Er gibt erst etwas heraus, wenn [depth] Bilder in ihm stecken, und arbeitet an [parallel] zugleich:
+     * Jedes dauert dann so viel länger, nach dem Leeren kommt das erste also entsprechend spät. Die ersten, mit denen er in Gang kommt, [coldStart]-mal so lange.
+     * [empties] = nach einem Sprung wird er geleert ([LateSkip.discards]), das dauert [flushUs]; der des Geräts erst, wenn kein fertiges Bild mehr wartet.
+     * Der eigene und der von Windows ([roomy]) geben sonst nach einem Sprung erst alles heraus, was noch in ihnen steckt, und fangen dann neu an.
+     * Im Vorrat liegt, was bis [aheadUs] nach der Uhr dran ist (bei Sendern wenig: Das nächste Schlüsselbild ist oft noch nicht da).
      */
     private fun play(
         speed: Double, intervalUs: Long = 20_000, refs: Int = 2, gop: Int = 100, slots: Int = 8, outputs: Int = 5, frames: Int = 3_000,
         from: Int = 150, stallAt: Int = -1, stallUs: Long = 0, roomy: Boolean = false, screenUs: Long = 0, freeUs: Long = 80_000,
         pace: Float = 1f, paceFrom: Int = 0, oddAt: IntRange = IntRange.EMPTY, seed: Long = 11,
-        brake: Boolean = !roomy, depth: Int = 1, parallel: Int = 1,
+        brake: Boolean = !roomy, depth: Int = 1, parallel: Int = 1, aheadUs: Long = Long.MAX_VALUE, empties: Boolean = true, flushUs: Long = 0,
+        coldStart: Int = 1,
     ): Result {
         val skip = LateSkip(Codec.H264.mime)
+        if (roomy) skip.keeper.parallel = parallel
         val random = java.util.Random(seed)
         val order = ArrayList<Int>()
         for (group in 0 until frames / refs) {
@@ -41,6 +47,9 @@ class SlowDecoderTest {
         fun isRef(n: Int) = n % refs == refs - 1
         fun isKey(n: Int) = isRef(n) && n / refs % (gop / refs) == 0
         val inside = ArrayDeque<Int>()
+        /** Wann seine Threads frei werden, und wann welches Bild fertig ist. */
+        val threads = LongArray(parallel) { Long.MIN_VALUE }
+        val doneAt = HashMap<Int, Long>()
         val waiting = java.util.PriorityQueue<Int>()
         val held = ArrayDeque<Long>()
         val late = java.util.TreeMap<Int, Long>()
@@ -49,7 +58,6 @@ class SlowDecoderTest {
         var jumps = 0
         var wasJumping = false
         var next = 0
-        var now = -250_000L
         val meanCost = intervalUs / speed / pace
         fun dueAt(n: Int) = minOf(n, paceFrom) * intervalUs + (maxOf(0, n - paceFrom) * intervalUs / pace).toLong()
         val turnUs = paceFrom * intervalUs
@@ -57,16 +65,38 @@ class SlowDecoderTest {
         fun paceAt(us: Long) = if (us < turnUs) 1f else pace
         val dear = if (refs == 1) 1.0 else 1.25
         val cheap = if (refs == 1) 1.0 else (refs - 1.25) / (refs - 1)
+        // Die Uhr läuft mit dem ersten fertigen Bild los. Mit Threads dauert das, und dann sind gleich mehrere fertig.
+        var now = if (parallel == 1) -250_000L else -(meanCost * parallel * dear * coldStart).toLong()
+        var drains = false
+        fun empty(jumped: Boolean) {
+            if (!skip.discards() || !empties) {
+                if (jumped && roomy) drains = inside.isNotEmpty()
+                return
+            }
+            if (brake && held.isNotEmpty()) now = maxOf(now, held.last())
+            now += flushUs
+            skip.emptied(flushUs)
+            inside.clear()
+            // Angefangene rechnet er noch zu Ende, das gehört zu [flushUs].
+            threads.fill(now)
+            waiting.clear()
+        }
+        /** Das früheste Schlüsselbild im Vorrat ab der genannten Zeit. */
+        fun keyFrom(fromUs: Long) = (next until minOf(order.size, next + 400)).firstOrNull {
+            isKey(order[it]) && order[it] * intervalUs >= fromUs && (aheadUs == Long.MAX_VALUE || dueAt(order[it]) - aheadUs < now)
+        }?.let { order[it] * intervalUs } ?: Long.MIN_VALUE
         while (true) {
-            while (inside.size < slots && next < order.size && !(brake && now > 0 && skip.keeper.enough(now, paceAt(now)))) {
+            // Was noch nicht gesendet ist, kann er nicht bekommen.
+            fun arrived() = next < order.size && (aheadUs == Long.MAX_VALUE || dueAt(order[next]) - aheadUs <= now)
+            while (!drains && inside.size < slots && arrived() && !(brake && now > 0 && skip.keeper.enough(now, paceAt(now)))) {
                 val at = next++
                 val n = order[at]
                 val gone = skip.skip(n * intervalUs, if (isKey(n)) key else if (isRef(n)) needed else free, isKey(n), FieldPairs.Part.WHOLE,
-                    possible = !isKey(n) && now > 0, clockAt(now + screenUs), now, paceAt(now)) { fromUs ->
-                    (at + 1 until minOf(order.size, at + 400)).firstOrNull { isKey(order[it]) && order[it] * intervalUs >= fromUs }?.let { order[it] * intervalUs } ?: Long.MIN_VALUE
-                }
-                if (skip.jumping && !wasJumping) jumps++
+                    possible = !isKey(n) && now > 0, clockAt(now + screenUs), now, paceAt(now), ::keyFrom)
+                val jumped = skip.jumping && !wasJumping
+                if (jumped) jumps++
                 wasJumping = skip.jumping
+                empty(jumped)
                 if (gone) continue
                 // Alles, worauf es sich bezieht, muss da sein – sonst sind Blöcke zu sehen.
                 if (!isKey(n)) {
@@ -76,14 +106,20 @@ class SlowDecoderTest {
                 }
                 decoded += n
                 inside += n
+                if (parallel > 1) {
+                    val thread = threads.indices.minBy { threads[it] }
+                    threads[thread] = maxOf(now, threads[thread]) + (meanCost * parallel * (if (isRef(n)) dear else cheap) * (if (at < parallel) coldStart else 1) * if (at == 0) 1.0 else 0.75 + random.nextDouble() * 0.5).toLong()
+                    doneAt[n] = threads[thread]
+                }
             }
-            if (inside.size < depth && next < order.size) {
-                now += 5_000
+            if (!drains && (inside.size < depth || inside.isEmpty()) && next < order.size) {
+                now += if (aheadUs == Long.MAX_VALUE) 5_000 else 2_000
                 continue
             }
-            val together = maxOf(1.0, parallel.toDouble() / maxOf(1, inside.size))
             val n = inside.removeFirstOrNull() ?: break
-            now += (meanCost * together * (if (isRef(n)) dear else cheap) * (0.75 + random.nextDouble() * 0.5)).toLong()
+            if (inside.isEmpty()) drains = false
+            if (parallel > 1) now = maxOf(now, doneAt.getValue(n))
+            else now += (meanCost * (if (isRef(n)) dear else cheap) * (0.75 + random.nextDouble() * 0.5)).toLong()
             if (n == stallAt) now += stallUs
             waiting += n
             while (waiting.isNotEmpty() && (inside.isEmpty() || waiting.peek()!! < inside.min())) {
@@ -103,9 +139,18 @@ class SlowDecoderTest {
                     shownAt = maxOf(now, due)
                 }
             }
+            if (empties && now > 0 && skip.restLate(clockAt(now + screenUs), now, paceAt(now))) {
+                empty(jumped = false)
+                drains = false
+            } else if (empties && now > 0 && skip.recheck(clockAt(now + screenUs), now, paceAt(now), ::keyFrom)) {
+                jumps++
+                wasJumping = true
+                empty(jumped = true)
+            }
         }
         // Hinter dem letzten Schlüsselbild kommt keins mehr, bei dem es weitergehen könnte.
         val counted = late.subMap(from, frames - gop)
+        if (counted.isEmpty()) return Result(0, 0, 0, frames - gop - from, Long.MAX_VALUE, jumps, 0, Long.MAX_VALUE)
         var stand = 0L
         var last = dueAt(from)
         for ((n, l) in counted) {
@@ -160,10 +205,13 @@ class SlowDecoderTest {
         }) { name, now -> now.worstUs < 10_000 && now.standUs < 2_000_000 && now.share > name.substringBefore(',').toDouble() * 0.85 }
     }
 
-    /** Solange sein Tempo noch nicht gemessen ist, sind ein paar der ersten Bilder zu spät, dann nie wieder. */
+    /** Auch solange sein Tempo noch nicht gemessen ist, ist kein Bild hinter dem Ton zu sehen, und das elfte kommt nicht später als vorher. */
     @Test
-    fun theFirstSecondIsBoundedToo() {
-        check(listOf(0.6, 0.48, 0.3).map { "ab dem ersten Bild, Decoder $it" to play(it, from = 0) }) { _, now -> now.worstUs < 250_000 && now.lateOnes <= 3 }
+    fun theFirstSecondIsInTimeToo() {
+        check(listOf(1.0, 0.9, 0.8, 0.7, 0.6, 0.48, 0.3, 0.2).flatMap { speed -> listOf(20_000L to 2, 20_000L to 1, 40_000L to 2, 40_000L to 1).map { (interval, refs) ->
+            "ab dem ersten Bild, Decoder $speed, ${1_000_000 / interval} Bilder/s, jedes $refs. mit Bezug" to
+                (1L..20L).map { play(speed, interval, refs = refs, gop = 50, from = 0, frames = 400, seed = it) }.maxBy { it.worstUs }
+        } }) { _, now -> now.worstUs < 10_000 }
     }
 
     /** Ein Hänger ist kein langsamer Decoder: nicht springen. Bis er aufgeholt ist, bleiben die späten Bilder weg. */
@@ -171,14 +219,19 @@ class SlowDecoderTest {
     fun whoeverKeepsUpNeverJumps() {
         val cases = listOf(1, 2, 3).flatMap { refs ->
             // Ohne entbehrliche Bilder hilft unter Echtzeit nichts anderes als springen. Knapp darüber auch: Er bräuchte Sekunden.
-            listOf(0.8, 0.9, 1.0, 1.05, 1.5, 3.0).filter { refs > 1 || it > 1.05 }
-                .map { "jedes $refs. mit Bezug, Decoder $it, einmal 300 ms Hänger" to play(it, refs = refs, gop = 96, stallAt = 1_001, stallUs = 300_000) }
+            listOf(0.8, 0.9, 1.0, 1.05, 1.5, 3.0).filter { refs > 1 || it > 1.05 }.map { speed ->
+                val runs = (1L..20L).map { play(speed, refs = refs, gop = 96, stallAt = 1_001, stallUs = 300_000, seed = it) }
+                println("jedes $refs. mit Bezug, Decoder $speed: ${runs.sumOf { it.lateOnes }} späte Bilder in 20 Läufen, ${runs.count { it.jumps > 0 }}-mal gesprungen, längstens ${runs.maxOf { it.standUs } / 1000} ms")
+                "jedes $refs. mit Bezug, Decoder $speed, einmal 300 ms Hänger" to runs
+            }
         }
         // Ein Decoder unter Echtzeit holt 300 ms nicht in einer halben Sekunde auf: Dort steht das Bild etwas länger, statt neben dem Ton zu laufen.
-        check(cases) { name, now -> 
+        val bad = cases.filterNot { (name, runs) ->
             val slow = "Decoder 0." in name || "Decoder 1.0," in name
-            now.jumps == 0 && now.lateOnes <= (if (slow) 1 else 0) && now.standUs < if (slow) 1_100_000 else 550_000
+            // Ist unter Echtzeit das Schlüsselbild früher da als er mit dem Aufholen fertig, ist der Sprung der kürzere Weg.
+            runs.all { (slow || it.jumps == 0) && it.lateOnes == 0 && it.standUs < if (slow) 1_600_000 else 550_000 }
         }
+        assertTrue(bad.joinToString("\n") { (name, runs) -> "$name: ${runs.maxBy { it.worstUs }}; ${runs.maxBy { it.standUs }}" }, bad.isEmpty())
     }
 
     /**
@@ -268,6 +321,29 @@ class SlowDecoderTest {
         }
     }
 
+    /**
+     * Filme haben oft nur alle 10 s ein Schlüsselbild. Nach einem Hänger galt deshalb „keins in Reichweite“, und alle Bilder waren zu spät zu sehen,
+     * bis er aufgeholt hatte – obwohl das keine Sekunde dauert.
+     */
+    @Test
+    fun aHiccupInAFilmWithRareKeyframes() {
+        check(listOf(1, 2, 3).flatMap { refs -> listOf(1.0, 1.2, 1.5, 3.0).filter { refs > 1 || it > 1.2 }.map { speed ->
+            "Schlüsselbild alle 10 s, jedes $refs. mit Bezug, Decoder $speed, einmal 300 ms Hänger" to (1L..20L).map {
+                play(speed, intervalUs = 40_000, refs = refs, gop = 252, frames = 1_200, stallAt = 601, stallUs = 300_000, seed = it)
+            }.maxBy { it.worstUs }
+        } }) { _, now -> now.lateOnes == 0 && now.standUs < 1_100_000 && now.share > 0.9 }
+    }
+
+    /** Ein Sender geht auf: Im Vorrat liegt noch kein zweites Schlüsselbild, und wie weit es weg ist, weiß niemand. */
+    @Test
+    fun aChannelWithoutTheNextKeyframeYet() {
+        check(listOf(1.0, 0.9, 0.7, 0.6, 0.48, 0.3).flatMap { speed -> listOf(20_000L to 2, 20_000L to 1, 40_000L to 2, 40_000L to 1).map { (interval, refs) ->
+            "Sender, Decoder $speed, ${1_000_000 / interval} Bilder/s, jedes $refs. mit Bezug" to (1L..20L).map {
+                play(speed, interval, refs = refs, gop = 50, from = 0, frames = 400, aheadUs = 800_000, seed = it)
+            }.maxBy { it.worstUs }
+        } }) { _, now -> now.worstUs < 10_000 }
+    }
+
     /** Nicht nur in einem Lauf: Kein einziges Bild ist mehr als 10 ms hinter dem Ton zu sehen, auch nicht kurz nach dem Start. */
     @Test
     fun noSinglePictureIsLate() {
@@ -283,14 +359,82 @@ class SlowDecoderTest {
      */
     @Test
     fun openingAChannelReachesTheNextKeyframe() {
-        for (speed in listOf(0.42, 0.45, 0.47)) {
-            fun eleventh(brake: Boolean) = (1L..30L).map { play(speed, gop = 50, from = 0, slots = 11, outputs = 4, frames = 400, seed = it, brake = brake).elevenUs / 1000 }.sorted()
-            val before = eleventh(false)
-            val now = eleventh(true)
-            println("Decoder $speed, elftes Bild: ohne Bremse nach ${before[15]} bis ${before.last()} ms, mit nach ${now[15]} bis ${now.last()} ms")
-            assertTrue("ohne Bremse geht es auch: Der Test prüft nichts", before.last() > 1_900)
+        for (speed in listOf(0.42, 0.45, 0.47)) for (flushUs in listOf(0L, 40_000L)) {
+            fun eleventh(brake: Boolean, empties: Boolean) = (1L..30L).map {
+                play(speed, gop = 50, from = 0, slots = 11, outputs = 4, frames = 400, seed = it, brake = brake, empties = empties, flushUs = flushUs).elevenUs / 1000
+            }.sorted()
+            val before = eleventh(brake = false, empties = false)
+            val now = eleventh(brake = true, empties = true)
+            println("Decoder $speed, Leeren dauert ${flushUs / 1000} ms, elftes Bild: ohne Bremse und Wegwerfen nach ${before[15]} bis ${before.last()} ms, mit nach ${now[15]} bis ${now.last()} ms")
+            assertTrue("es geht auch ohne: Der Test prüft nichts", before.last() > 1_900)
             assertTrue("Decoder $speed: $now", now.last() < 1_400)
         }
+    }
+
+    /**
+     * Der Sender aus dem Rundgang vom 01.01. (1080p50, Schlüsselbild jede Sekunde, elf Bilder auf Vorrat im Decoder): Bei 62 % Tempo waren 74 Bilder in 5 s
+     * zu sehen, obwohl allein die Bezugsbilder 125 sind und er sie gerade schafft. Verlangt sind wie dort 60 % dessen, was der Decoder kann.
+     */
+    @Test
+    fun aFastChannelShowsWhatTheDecoderManages() {
+        for (speed in listOf(0.62, 0.7, 0.8, 0.9)) {
+            fun all(from: Int, frames: Int) = (1L..40L).map { play(speed, gop = 50, from = from, frames = frames, slots = 11, outputs = 4, seed = it, aheadUs = 3_000_000, screenUs = 30_000, freeUs = 50_000) }
+            val opening = all(0, 300)
+            val later = all(150, 1_200)
+            val name = "Decoder $speed: beim Öffnen im Mittel ${opening.sumOf { it.shown } / 40} von 250, später ${later.sumOf { it.shown } / 40} von ${later[0].of}, Halt höchstens ${later.maxOf { it.standUs } / 1000} ms"
+            println(name)
+            assertTrue(name, opening.sumOf { it.shown } / 40 >= 250 * speed * 0.6 && later.sumOf { it.shown } / 40 >= later[0].of * speed * 0.7)
+            assertTrue("$name: zu späte Bilder", (opening + later).all { it.lateOnes == 0 })
+        }
+    }
+
+    /** Ein Decoder mit [threads] wie der eigene und der von Windows, ein Schlüsselbild je Sekunde, gewertet ab dem ersten Bild. */
+    private fun threaded(threads: Int, speed: Double, interval: Long, refs: Int, coldStart: Int = 1, gop: Int = (1_000_000 / interval).toInt() / 2 * 2) = (1L..20L).map {
+        play(speed, interval, refs = refs, gop = gop, from = 0, slots = threads, outputs = 6, frames = 500, seed = it, roomy = true, depth = threads, parallel = threads,
+            flushUs = 20_000, coldStart = coldStart)
+    }
+
+    /**
+     * Ein Rechner mit 4 bis 16 Threads: Jeder arbeitet an einem eigenen Bild, das dauert dann so viel Mal länger, und gleich mehrere werden auf einmal fertig.
+     * Bis 0.80.5 galt der Abstand zum vorigen als Arbeitszeit. Nach dem Öffnen und nach jedem Sprung kamen die Bilder deshalb bis zu 2 s zu spät.
+     */
+    @Test
+    fun manyThreadsStayWithTheSoundToo() {
+        val bad = ArrayList<String>()
+        for (threads in listOf(4, 8, 16)) for (speed in listOf(0.3, 0.38, 0.5, 0.65, 0.8, 0.95)) for ((interval, refs) in listOf(20_000L to 2, 40_000L to 1)) {
+            val runs = threaded(threads, speed, interval, refs)
+            val pictureMs = (threads * interval / speed / 1_000).toLong()
+            val shown = runs.sumOf { it.shown }.toDouble() / runs.sumOf { it.of }
+            val name = "$threads Threads, Decoder $speed, ${1_000_000 / interval} Bilder/s, ein Bild dauert $pictureMs ms: ${(shown * 100).toInt()} % gezeigt, " +
+                "${runs.sumOf { it.lateOnes }} späte, Halt höchstens ${runs.maxOf { it.standUs } / 1000} ms"
+            println(name)
+            // Dauert ein einziges über eine Sekunde, steht das Bild mitunter drei, und dann ist ein spätes besser als keins ([KeyTarget.MAX_WAIT_US]).
+            val late = pictureMs < 1_000 && runs.any { it.lateOnes > 0 }
+            if (late || runs.maxOf { it.standUs } > (2 * pictureMs + 2_000) * 1000 || shown < speed * if (pictureMs < 1_000) 0.5 else 0.3) bad += name
+        }
+        assertTrue(bad.joinToString("\n"), bad.isEmpty())
+    }
+
+    /** Die ersten Bilder dauern dreimal so lange (Speicher, Threads anlegen). Wer danach mitkommt, darf beim Öffnen nicht als zu langsam gelten und springen. */
+    @Test
+    fun aColdStartIsNotASlowDecoder() {
+        for (threads in listOf(4, 8, 16)) for (speed in listOf(1.5, 2.0, 3.0)) for ((interval, refs) in listOf(20_000L to 2, 20_000L to 1, 40_000L to 1)) {
+            val runs = threaded(threads, speed, interval, refs, coldStart = 3, gop = (4_000_000 / interval).toInt())
+            val name = "$threads Threads, Decoder $speed, ${1_000_000 / interval} Bilder/s, jedes $refs. mit Bezug: " +
+                "${runs.count { it.jumps > 0 }} von 20 gesprungen, mindestens ${runs.minOf { it.shown }} von ${runs[0].of} gezeigt, ${runs.sumOf { it.lateOnes }} späte"
+            println(name)
+            assertTrue(name, runs.all { it.jumps == 0 && it.lateOnes == 0 })
+        }
+    }
+
+    /** Auch wo das Leeren dauert, ist hinterher kein Bild zu spät: Das Schlüsselbild wird danach gewählt. */
+    @Test
+    fun emptyingADecoderTakesTime() {
+        check(listOf(0.9, 0.7, 0.6, 0.48, 0.3).flatMap { speed -> listOf(20_000L to 2, 40_000L to 1).flatMap { (interval, refs) -> listOf(true, false).map { brake ->
+            "Leeren dauert 60 ms, Decoder $speed, ${1_000_000 / interval} Bilder/s, ${if (brake) "des Geräts" else "eigener"}" to (1L..20L).map {
+                play(speed, interval, refs = refs, gop = 50, from = 0, frames = 600, slots = 11, roomy = !brake, brake = brake, flushUs = 60_000, seed = it)
+            }.maxBy { it.worstUs }
+        } } }) { _, now -> now.worstUs < 10_000 }
     }
 
     /** Die Bremse trifft nur, wer nicht nachkommt – auch nicht die, die erst mit neun Bildern etwas herausgeben oder an neun zugleich arbeiten. */

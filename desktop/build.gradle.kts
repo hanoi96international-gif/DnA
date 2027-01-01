@@ -146,6 +146,7 @@ sourceSets {
             // Gleichmäßiges Bild und Ton zu seiner Zeit: dieselben Regeln wie auf dem Fire TV.
             "de/ayutv/player/dna/engine/SteadyClock.kt",
             "de/ayutv/player/dna/engine/LateSkip.kt",
+            "de/ayutv/player/dna/engine/HandoverTime.kt",
             "de/ayutv/player/dna/engine/LeadKeeper.kt",
             "de/ayutv/player/dna/engine/SparePictures.kt",
             "de/ayutv/player/dna/engine/InterlaceFlow.kt",

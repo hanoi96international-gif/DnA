@@ -159,6 +159,23 @@ data class VideoConfig(
             return false
         }
 
+        /** Dasselbe wie [H264Sps.bottomFirst] für MPEG-2: aus der Bild-Erweiterung. */
+        internal fun mpeg2BottomFirst(data: ByteArray): Boolean? {
+            var i = 0
+            while (i + 7 < data.size) {
+                if (data[i].toInt() == 0 && data[i + 1].toInt() == 0 && data[i + 2].toInt() == 1) {
+                    // Startcode B5, Kennung 8: nach den Vektorbereichen picture_structure (1 oberes, 2 unteres, 3 beide) und top_field_first.
+                    if (data[i + 3].toInt() and 0xFF == 0xB5 && (data[i + 4].toInt() and 0xF0) shr 4 == 8) return when (data[i + 6].toInt() and 3) {
+                        1 -> false
+                        2 -> true
+                        else -> data[i + 7].toInt() and 0x80 == 0
+                    }
+                    i += 4
+                } else i++
+            }
+            return null
+        }
+
         private fun hevcType(nal: ByteArray) = (nal[0].toInt() shr 1) and 0x3F
 
         /**
@@ -289,6 +306,29 @@ internal object H264Sps {
         if (info.separateColour) r.bits(2)
         r.bits(info.frameNumBits)
         return if (r.bits(1) == 1) r.bits(1) else null
+    }
+
+    /**
+     * Gehört das untere der beiden Halbbilder in [data] zuerst gezeigt? null = steht nicht darin. Kommen sie einzeln, ist es das erste; stecken beide in
+     * einem Bild, nennt dessen Kopf ihren Abstand, sofern der Parametersatz [pps] das ankündigt (er zählt nur, wenn im Bild keiner steht).
+     */
+    fun bottomFirst(data: ByteArray, info: Info, pps: ByteArray?): Boolean? {
+        if (!info.interlaced) return null
+        fieldParity(data, info)?.let { return it == 1 }
+        if (info.pocLsbBits == 0) return null
+        val at = nalAt(data) { it == 1 || it == 5 }
+        if (at < 0) return null
+        fun set(from: ByteArray): ExpGolomb? = nalAt(from) { it == 8 }.takeIf { it >= 0 }?.let { ExpGolomb(unescape(from.copyOfRange(it, minOf(from.size, it + 16))), 1) }
+        val p = set(data) ?: pps?.let { set(it) } ?: return null
+        p.ue(); p.ue(); p.bits(1) // pps id, sps id, entropy_coding_mode
+        if (p.bits(1) == 0) return null
+        val r = ExpGolomb(unescape(data.copyOfRange(at, minOf(data.size, at + 40))), 1)
+        r.ue(); r.ue(); r.ue() // first_mb, slice_type, pps id
+        if (info.separateColour) r.bits(2)
+        r.bits(info.frameNumBits + 1) // frame_num, field_pic_flag
+        if (data[at].toInt() and 0x1F == 5) r.ue()
+        r.bits(info.pocLsbBits)
+        return r.se().takeIf { it != 0 }?.let { it < 0 }
     }
 
     /** Parametersatz aus einem Bild mit Startcodes (nur vor der ersten Scheibe gesucht), null = keiner darin oder kaputt. */

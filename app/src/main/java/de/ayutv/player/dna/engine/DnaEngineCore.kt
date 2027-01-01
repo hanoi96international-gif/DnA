@@ -1477,6 +1477,12 @@ class DnaEngineCore(
     }
 
     /**
+     * Liegen noch Bilder im Vorrat? Sonst kommen sie vom Netz zu spät, nicht vom Decoder, und Auslassen brächte nichts. Am Ende des Films ist der Vorrat auch
+     * fast leer, aber da kommt nichts mehr: Dort waren bis 0.80.5 die letzten Bilder zu spät zu sehen.
+     */
+    private fun stocked(): Boolean = inputEnded || synchronized(lock) { videoQueue.size } >= HURRY_MIN_QUEUE
+
+    /**
      * [forAudio]: Der Ton prüft, ob ab dem ersten gezeigten Bild genug Vorrat da ist. Der Bild-Decoder (der dieses erste
      * Bild erst liefert) prüft wie bisher ab dem ersten Bild im Vorrat.
      */
@@ -1953,8 +1959,9 @@ class DnaEngineCore(
             val old = NativeVideo.preferred(config.mime)
             decoder = NativeVideo.open(config.mime, extra, if (old) config.width else 0, if (old) config.height else 0, 1920, 1080, threads)
                 ?: throw IllegalStateException("FFmpeg ${config.mime} öffnet nicht")
+            lateSkip.keeper.parallel = decoder.parallel
             videoDecoderName = "FFmpeg-Software" + if (dvReader != null) DV_NAME else ""
-            DnaLog.i(TAG, "Video: eigener Software-Decoder (FFmpeg) ${config.mime} ${config.width}×${config.height} ${config.bitDepth} Bit, $threads Threads")
+            DnaLog.i(TAG, "Video: eigener Software-Decoder (FFmpeg) ${config.mime} ${config.width}×${config.height} ${config.bitDepth} Bit, $threads Threads, ${decoder.parallel} Bilder zugleich")
             listener.onInfo("DNA Engine · FFmpeg-Software")
             presentThread = Thread({ presentLoop() }, "dna-soft-present").apply {
                 priority = Thread.MAX_PRIORITY
@@ -1983,6 +1990,8 @@ class DnaEngineCore(
                     val pts = decoder.receive()
                     if (pts != NativeVideo.NO_FRAME) {
                         take(pts)
+                        // Die Probe, die er noch nicht annahm, liegt vor dem Sprungziel.
+                        if (recheck()) pending = null
                         continue
                     }
                     if (farBehind) {
@@ -2013,12 +2022,7 @@ class DnaEngineCore(
                         continue
                     }
                     needKey = false
-                    if (sample !== refused) {
-                        val jumping = lateSkip.jumping
-                        if (skipLate(sample)) continue
-                        // Hier geht es nach dem Sprung weiter. Was noch im Decoder steckt, ist pünktlich; danach beginnt er frisch.
-                        if (jumping) drain()
-                    }
+                    if (sample !== refused && skipLate(sample)) continue
                     refused = null
                     noteAspect(sample)
                     readColors(sample)
@@ -2049,10 +2053,13 @@ class DnaEngineCore(
             }
         }
 
-        /** Holt alles aus dem Decoder, was er noch zurückhält (je Kern ein Bild), und leert ihn. */
+        /** Holt alles aus dem Decoder, was er noch zurückhält (je Kern ein Bild), und leert ihn. Nach einem Sprung nur, solange noch eins davon pünktlich ist. */
         private fun drain() {
             decoder.drain()
-            while (alive()) take(decoder.receive().takeIf { it != NativeVideo.NO_FRAME } ?: break)
+            while (alive()) {
+                take(decoder.receive().takeIf { it != NativeVideo.NO_FRAME } ?: break)
+                if (maySkip() && lateSkip.restLate(skipClockUs(), System.nanoTime() / 1000, playSpeed)) return throwAway()
+            }
             decoder.flush()
         }
 
@@ -2088,19 +2095,15 @@ class DnaEngineCore(
          * siehe [LeadKeeper]). Bis 0.80.5 fiel erst weg, was schon 120 ms zu spät fertig war.
          */
         private fun skipLate(sample: Sample): Boolean {
-            val possible = !sample.keyframe && firstFrameShown && clock.started && !paused && !buffering &&
-                synchronized(lock) { videoQueue.size } >= HURRY_MIN_QUEUE
+            val possible = !sample.keyframe && maySkip()
             val jumping = lateSkip.jumping
             val gone = lateSkip.skip(sample.timeUs, sample.data, sample.keyframe, fieldPairs.next(fieldParity(config, sample.data)), possible,
-                if (possible) clock.nowUs() + avSyncUs + (toScreenUs * playSpeed).toLong() else 0L, System.nanoTime() / 1000, playSpeed, ::keyframeFrom)
+                if (possible) skipClockUs() else 0L, System.nanoTime() / 1000, playSpeed, ::keyframeFrom)
             if (!gone) return false
             droppedFrames++
             if (lateSkip.jumping) {
                 dropToKey++
-                if (!jumping) {
-                    keyJumps++
-                    noteLate(1)
-                }
+                if (!jumping) leave()
                 return true
             }
             skipping = true
@@ -2109,6 +2112,46 @@ class DnaEngineCore(
             noteLate(1)
             return true
         }
+
+        /** Nach jedem fertigen Bild, siehe [LateSkip.recheck]. true = es geht erst beim nächsten Schlüsselbild weiter. */
+        private fun recheck(): Boolean {
+            if (!maySkip() || !lateSkip.recheck(skipClockUs(), System.nanoTime() / 1000, playSpeed, ::keyframeFrom)) return false
+            leave()
+            return true
+        }
+
+        /** Abstand der Bilder, für das zweite Halbbild. */
+        private val fieldFlow = InterlaceFlow()
+        private var fieldsNoted = false
+        /** Umrechnen in den Vorrat. */
+        private val converting = HandoverTime()
+        /** Zeichnen auf die Bildfläche. */
+        private val painting = HandoverTime()
+        /** So lange vor seiner Zeit muss ein Bild aus dem Decoder kommen, damit es pünktlich zu sehen ist. */
+        private val aheadUs: Long get() = toScreenUs + converting.us + painting.us
+
+        private fun skipClockUs() = clock.nowUs() + avSyncUs + (aheadUs * playSpeed).toLong()
+
+        /**
+         * Es geht erst beim nächsten Schlüsselbild weiter. Was noch im Decoder steckt, kommt gleich heraus, nicht erst dort: Bei Sendern ist das Schlüsselbild
+         * oft noch nicht da, und bis dahin wäre es zu spät. Danach beginnt er frisch.
+         */
+        private fun leave() {
+            keyJumps++
+            noteLate(1)
+            if (lateSkip.discards()) throwAway() else drain()
+        }
+
+        /** Was noch im Decoder steckt, käme alles zu spät: weg damit, es hielte nur das Schlüsselbild auf. */
+        private fun throwAway() {
+            val from = System.nanoTime()
+            decoder.flush()
+            val gone = lateSkip.emptied((System.nanoTime() - from) / 1000)
+            droppedFrames += gone
+            dropToKey += gone
+        }
+
+        private fun maySkip(): Boolean = firstFrameShown && clock.started && !paused && !buffering && stocked()
 
         /** Dolby Vision: die Farben dieser Probe für ihr Bild merken. */
         private fun readColors(sample: Sample) {
@@ -2121,8 +2164,9 @@ class DnaEngineCore(
 
         /** Fertiges Bild übernehmen: zu spät gleich verwerfen (spart das Umrechnen), sonst umrechnen in den Vorrat. */
         private fun take(ptsUs: Long) {
+            fieldFlow.output(ptsUs)
             if (paused || buffering) lateSkip.keeper.interrupt()
-            lateSkip.keeper.out(ptsUs, System.nanoTime() / 1000, waiting = synchronized(frameLock) { ready.size } >= room - 1, screenUs = toScreenUs, room = room)
+            lateSkip.keeper.out(ptsUs, System.nanoTime() / 1000, waiting = synchronized(frameLock) { ready.size } >= room - 1, screenUs = aheadUs, room = room)
             if (ptsUs < seekTargetUs - 1_000) {
                 decoder.drop()
                 return
@@ -2131,11 +2175,11 @@ class DnaEngineCore(
                 val earlyUs = ((ptsUs - clock.nowUs() - avSyncUs) / playSpeed).toLong()
                 // Sprung im Live-Strom: Die Anzeige stellt die Uhr neu.
                 val jumped = live && decodedJump.check(ptsUs, earlyUs, newestVideoUs, clock.followsAudio)
-                val lateUs = toScreenUs - earlyUs
+                val lateUs = aheadUs - earlyUs
                 lateSkip.out(ptsUs, lateUs)
                 // Es käme nach seinem Ton auf den Schirm, und das nächste pünktliche ist schon unterwegs.
                 if (!jumped && !lateSkip.show(ptsUs, lateUs, (SystemClock.elapsedRealtime() - lastShownMs) * 1000, System.nanoTime() / 1000,
-                        fed = synchronized(lock) { videoQueue.size } >= HURRY_MIN_QUEUE)
+                        fed = stocked())
                 ) {
                     decoder.drop()
                     droppedFrames++
@@ -2178,6 +2222,7 @@ class DnaEngineCore(
                 if (halfOut == true) DnaLog.i(TAG, "FFmpeg-Software: HDR10 auf HDR-Display – Ausgabe als echtes HDR (10 Bit)")
             }
             // Dolby Vision immer mit 10 Bit: Die Umrechnung zieht dunkle Töne weit auseinander.
+            val from = System.nanoTime()
             val frame = if (halfOut == true || dvReader != null) decoder.convertHalf(target) ?: decoder.convert(target) else decoder.convert(target)
             if (frame == null) {
                 if (target != null) synchronized(frameLock) { spare.addLast(target) }
@@ -2185,7 +2230,15 @@ class DnaEngineCore(
             }
             frameBytes = maxOf(1, frame.y.capacity() + frame.u.capacity() + frame.v.capacity())
             frame.ptsUs = ptsUs
+            val split = frame.fields != 0 && this@DnaEngineCore.config.deinterlace && fieldFlow.intervalUs >= InterlaceFlow.DOUBLE_BELOW_US
+            frame.secondUs = if (split) fieldFlow.intervalUs / 2 else 0L
+            if (frame.fields != 0 && !fieldsNoted) {
+                fieldsNoted = true
+                DnaLog.i(TAG, "FFmpeg-Software: Halbbilder, ${if (frame.fields == 1) "oberes" else "unteres"} zuerst – " +
+                    if (split) "auf der Grafikkarte zu doppelt so vielen Bildern umgerechnet" else "nicht umgerechnet")
+            }
             frame.dolbyVision = if (dvReader != null) dvColors.remove(ptsUs) ?: dvLast else null
+            converting.add((System.nanoTime() - from) / 1000)
             synchronized(frameLock) {
                 ready.addLast(frame)
                 frameLock.notifyAll()
@@ -2304,18 +2357,19 @@ class DnaEngineCore(
             val ptsUs = frame.ptsUs
             if (!alive() || ptsUs < seekTargetUs - 1_000) return
             val audioPlayable = audioTrack?.let { canPlayAudio(it.codec) } == true
-            if (!clock.started && !owned(gen) { clock.startFromVideo(ptsUs, hasAudio = audioPlayable) }) return
+            val starts = !firstFrameShown && !clock.started
+            if (!starts && !clock.started && !owned(gen) { clock.startFromVideo(ptsUs, hasAudio = audioPlayable) }) return
             while (alive() && firstFrameShown && (paused || buffering)) Thread.sleep(20)
             if (!alive()) return
-            var earlyUs = ((ptsUs - clock.nowUs() - avSyncUs) / playSpeed).toLong()
-            if (live && shownJump.check(ptsUs, earlyUs, newestVideoUs, clock.followsAudio)) {
+            var earlyUs = if (starts) 0L else ((ptsUs - clock.nowUs() - avSyncUs) / playSpeed).toLong()
+            if (live && !starts && shownJump.check(ptsUs, earlyUs, newestVideoUs, clock.followsAudio)) {
                 DnaLog.i(TAG, "FFmpeg-Software: Zeitsprung im Strom (${earlyUs / 1000} ms neben der Uhr) – Uhr neu ab diesem Bild")
                 if (!owned(gen) { clock.reset(); clock.startFromVideo(ptsUs, hasAudio = audioPlayable) }) return
                 earlyUs = 0
             }
             val sinceShownMs = SystemClock.elapsedRealtime() - lastShownMs
             // Beim Umrechnen verspätet: Ist nach einem Sprung schon ein pünktliches unterwegs, dann das.
-            val replaced = toScreenUs - earlyUs > LateSkip.LATEST_US && lateSkip.replaced(ptsUs) && sinceShownMs < KeyTarget.MAX_WAIT_US / 1000
+            val replaced = toScreenUs + painting.us - earlyUs > LateSkip.LATEST_US && lateSkip.replaced(ptsUs) && sinceShownMs < KeyTarget.MAX_WAIT_US / 1000
             if (firstFrameShown && (replaced || earlyUs < -LATE_US && sinceShownMs < MIN_FRAME_GAP_NS / 1_000_000)) {
                 droppedFrames++
                 dropLate++
@@ -2336,18 +2390,50 @@ class DnaEngineCore(
             val wantedNs = System.nanoTime() + earlyUs.coerceAtLeast(0) * 1000
             val targetNs = grid.at(ptsUs, wantedNs, playSpeed)
             displaySync.onFrame(ptsUs, wantedNs, targetNs)
-            renderer.draw(frame, targetNs)
+            painting.add(renderer.draw(frame, targetNs, halves = frame.secondUs > 0))
             lastShownMs = SystemClock.elapsedRealtime()
             renderedFrames++
             shownUs = ptsUs
             if (!firstFrameShown) {
-                if (!owned(gen) { if (videoStartUs == Long.MIN_VALUE) videoStartUs = ptsUs }) return
+                if (!alive()) return
                 firstFrameShown = true
                 DnaLog.i(TAG, "FFmpeg-Software: erstes Bild gezeigt (${frame.width}×${frame.height}, ${if (renderer.dolbyVision) "Dolby Vision umgerechnet" + (if (renderer.hdr) ", echtes HDR" else "") else if (frame.transfer == 16) (if (renderer.hdr) "echtes HDR10" else "HDR10 → SDR") else "SDR"})")
                 listener.onFirstFrame()
                 startMark("erstes Bild gezeigt")
+                if (starts) awaitReserve()
+                if (!owned(gen) {
+                        clock.startFromVideo(ptsUs, hasAudio = audioPlayable)
+                        if (videoStartUs == Long.MIN_VALUE) videoStartUs = ptsUs
+                    }) return
                 if (!audioPlayable) owned(gen) { setBuffering(false) }
                 else awaitAudioStart(gen)
+            }
+            if (frame.secondUs > 0) showSecond(renderer, frame)
+        }
+
+        /** Das zweite Halbbild, einen halben Bildabstand nach dem ersten. Käme es zu spät, bleibt es weg, sonst hielte es auch das nächste Bild auf. */
+        private fun showSecond(renderer: GlYuvRenderer, frame: NativeVideo.Frame) {
+            val ptsUs = frame.ptsUs + frame.secondUs
+            while (alive() && !paused && !buffering) {
+                val earlyUs = ((ptsUs - clock.nowUs() - avSyncUs) / playSpeed).toLong()
+                // Zu spät, oder die Uhr steht seit dem ersten Halbbild woanders.
+                if (toScreenUs - earlyUs > LateSkip.LATEST_US || earlyUs > SECOND_WAIT_MAX_US) return
+                if (earlyUs <= SOFT_DRAW_AHEAD_US) {
+                    renderer.drawSecond(frame, grid.at(ptsUs, System.nanoTime() + earlyUs * 1000, playSpeed))
+                    return
+                }
+                synchronized(frameLock) { if (alive()) frameLock.wait(((earlyUs - SOFT_DRAW_AHEAD_US) / 1000).coerceAtLeast(1)) }
+            }
+        }
+
+        /**
+         * Das erste Bild ist schon zu sehen, aber Uhr und Ton laufen erst los, wenn der Decoder vorgearbeitet hat. Gerade geöffnet braucht er für ein Bild
+         * ein Vielfaches seiner Zeit (Threads und Speicher anlegen), und die nächsten kämen zu spät.
+         */
+        private fun awaitReserve() {
+            val until = System.nanoTime() + LateSkip.START_WAIT_US * 1000
+            while (alive() && !clock.started && System.nanoTime() < until && synchronized(lock) { videoQueue.isNotEmpty() }) {
+                synchronized(frameLock) { if (ready.size < room) frameLock.wait(10) else return }
             }
         }
 
@@ -2373,6 +2459,15 @@ class DnaEngineCore(
         private val surfaceForRate: Surface? = surface
         private val codec: MediaCodec
         private val freeInputs = ArrayDeque<Int>()
+        /** Fertige Bilder, die auf ihre Zeit warten: die Nummern ihrer Ausgabepuffer. */
+        private val held = HashSet<Int>()
+        /** Er wird geleert, sobald keins mehr wartet. Bis dahin bekommt er nichts: Es wäre mit weg. */
+        private var throwing = false
+        /** So oft wurde er geleert: Die Nummern seiner Puffer von davor gelten nicht mehr. */
+        private var emptied = 0
+        /** Rückrufe von vor dem Leeren können noch unterwegs sein. */
+        private var emptying = 0
+        private var emptiedLogNs = 0L
         private val syncMode = android.os.Build.VERSION.SDK_INT < 31
         private var dropRasl = config.mime == Codec.HEVC.mime
         /** Als Dolby-Vision-Decoder eingerichtet (bekommt RPU und Bild unverändert). */
@@ -2693,20 +2788,80 @@ class DnaEngineCore(
         private var outputsSeen = 0
 
         private fun inputAvailable(index: Int) {
-            if (released) return
+            if (released || emptying > 0) return
             freeInputs.addLast(index)
             guarded { pump() }
         }
 
         private fun outputAvailable(index: Int, ptsUs: Long, flags: Int) {
-            if (released) return
+            if (released || emptying > 0) return
             if (outputsSeen++ == 0) DnaLog.i(TAG, "$name: erste Ausgabe nach ${SystemClock.elapsedRealtime() - fedAtMs} ms ($inputsQueued Proben hinein)")
             if (flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
                 guarded { codec.releaseOutputBuffer(index, false) }
                 return
             }
             guarded { render(index, ptsUs) }
+            if (!released) guarded { recheck() }
             if (braked && !syncMode && !released) guarded { pump() }
+        }
+
+        /** Nach jedem fertigen Bild, siehe [LateSkip.recheck] und [LateSkip.restLate]. */
+        private fun recheck() {
+            if (gen != generation || skipToKey || !maySkip()) return
+            val clockUs = clock.nowUs() + avSyncUs + (toScreenUs * playSpeed).toLong()
+            if (lateSkip.restLate(clockUs, System.nanoTime() / 1000, playSpeed)) return throwAway()
+            if (!lateSkip.recheck(clockUs, System.nanoTime() / 1000, playSpeed, ::keyframeFrom)) return
+            keyJumps++
+            noteSlow(toKey = true)
+            throwAway()
+        }
+
+        /**
+         * Was noch im Decoder steckt, käme nach dem Sprung alles zu spät und hielte nur das Schlüsselbild auf: Er wird geleert ([LateSkip.discards]).
+         * Beim Öffnen nimmt er bis zu 16 Bilder an, bevor sein Tempo bekannt ist, und rechnete daran bis zu 2 s.
+         */
+        private fun throwAway() {
+            if (lateSkip.discards()) throwing = true
+            // Fertige, die noch auf ihre Zeit warten, sind pünktlich und wären mit weg. Alle auf einmal freigeben geht nicht: Die Umrechnung der
+            // Halbbilder nimmt nur eins an.
+            if (!throwing || held.isNotEmpty()) return
+            throwing = false
+            val from = System.nanoTime()
+            codec.flush()
+            emptied++
+            freeInputs.clear()
+            endOfStreamQueued = false
+            if (!syncMode) {
+                // Wie Media3: Was schon gemeldet, aber noch nicht zugestellt ist, nennt Puffer, die es nicht mehr gibt. Erst danach kommen neue.
+                emptying++
+                if (videoHandler?.post { emptying-- } != true) emptying--
+                codec.start()
+            }
+            interlace?.emptied()
+            val tookUs = (System.nanoTime() - from) / 1000
+            val gone = lateSkip.emptied(tookUs)
+            droppedFrames += gone
+            dropToKey += gone
+            skippedToKey += gone
+            if (emptied == 1 || from - emptiedLogNs > 60_000_000_000L) {
+                emptiedLogNs = from
+                DnaLog.i(TAG, "$name geleert (${tookUs / 1000} ms): $gone Bilder darin kämen zu spät, weiter beim nächsten Schlüsselbild")
+            }
+        }
+
+        /** Das fertige Bild noch einmal prüfen, wenn seine Zeit näher ist. Wird der Decoder vorher geleert, gibt es den Puffer nicht mehr. */
+        private fun later(index: Int, ptsUs: Long, ms: Long) {
+            val of = emptied
+            held += index
+            videoHandler?.postDelayed({
+                if (!released && of == emptied) {
+                    held.remove(index)
+                    guarded {
+                        render(index, ptsUs, first = false)
+                        if (!released) throwAway()
+                    }
+                }
+            }, ms)
         }
 
         private fun formatChanged(format: MediaFormat) {
@@ -2804,7 +2959,7 @@ class DnaEngineCore(
         /** Proben an freie Eingabepuffer geben. */
         fun pump() {
             // Schon gespult oder umgeschaltet: Der Vorrat gehört dem nächsten Decoder.
-            while (!released && gen == generation && freeInputs.isNotEmpty()) {
+            while (!released && gen == generation && !throwing && freeInputs.isNotEmpty()) {
                 // Er kommt nicht nach und hat genug vor sich: weiter mit dem nächsten fertigen Bild (oder wenn keins kommt).
                 if (firstFrameShown && !tunneled && clock.started && !paused && !buffering && !catchUpHold && lateSkip.keeper.enough(System.nanoTime() / 1000, playSpeed)) {
                     braked = true
@@ -2824,6 +2979,12 @@ class DnaEngineCore(
                     return
                 }
                 val part = if (interlace != null) fieldPairs.next(fieldParity(config, sample.data)) else FieldPairs.Part.WHOLE
+                // Nennt ein Schlüsselbild keine Reihenfolge, gilt die vorige weiter.
+                if (sample.keyframe) deinterlacer?.let { gl ->
+                    val upperFirst = bottomFirst(config, sample.data)?.not() ?: return@let
+                    if (gl.topFirst != upperFirst) DnaLog.i(TAG, "$name: Halbbilder, ${if (upperFirst) "oberes" else "unteres"} zuerst")
+                    gl.topFirst = upperFirst
+                }
                 if (skipToKey) {
                     // Zeitsprung zurück im Strom (Live: Neuverbinden): Das Ziel gilt nicht mehr – nächstes Schlüsselbild.
                     if (skipPrevUs != Long.MIN_VALUE && sample.timeUs < skipPrevUs - JUMP_US) skipTargetUs = Long.MIN_VALUE
@@ -2842,13 +3003,14 @@ class DnaEngineCore(
                 }
                 // Käme es zu spät heraus und bezieht sich kein anderes Bild darauf: gar nicht erst dekodieren (siehe LateSkip).
                 val useless = lateSkip.useless
-                val possible = maySkip(sample)
+                val possible = !sample.keyframe && maySkip()
                 val jumping = lateSkip.jumping
                 if (lateSkip.skip(sample.timeUs, sample.data, sample.keyframe, part, possible,
                         if (possible) clock.nowUs() + avSyncUs + (toScreenUs * playSpeed).toLong() else 0L, System.nanoTime() / 1000, playSpeed, ::keyframeFrom)
                 ) {
                     if (lateSkip.jumping && !jumping) keyJumps++
                     noteSkipped(toKey = lateSkip.jumping)
+                    throwAway()
                     continue
                 }
                 if (lateSkip.useless && !useless) {
@@ -2960,7 +3122,7 @@ class DnaEngineCore(
                 // Angehalten: Bild bis zum Weiterspielen zurückhalten (das erste wird trotzdem gezeigt).
                 if (first) lateSkip.keeper.out(ptsUs, System.nanoTime() / 1000, waiting = true)
                 lateSkip.keeper.interrupt()
-                videoHandler?.postDelayed({ if (!released) guarded { render(index, ptsUs, first = false) } }, 20)
+                later(index, ptsUs, 20)
                 return
             }
             val clockUs = clock.nowUs()
@@ -2972,7 +3134,7 @@ class DnaEngineCore(
                 skipLandedUs = Long.MIN_VALUE
                 lastOutNs = 0L
                 offsetBaseUs = Long.MIN_VALUE
-                videoHandler?.post { if (!released) guarded { render(index, ptsUs, first = false) } }
+                later(index, ptsUs, 0)
                 return
             }
             // Ab dem Schlüsselbild des letzten Sprungs gilt wieder alles (auch ein neuer Sprung).
@@ -3020,7 +3182,7 @@ class DnaEngineCore(
             when {
                 // Halt, aber dieses Bild ist seiner Zeit schon voraus: zurückhalten, bis die Uhr wieder läuft und es dran ist.
                 catchUpHold && firstFrameShown && earlyUs > 0 ->
-                    videoHandler?.postDelayed({ if (!released) guarded { render(index, ptsUs, first = false) } }, 5)
+                    later(index, ptsUs, 5)
                 // Während des Halts: jedes späte Bild sofort zeigen – die Uhr steht, das Bild läuft im Takt des Decoders weiter.
                 catchUpHold && firstFrameShown -> {
                     deinterlacer?.expect(ptsUs, nowNs, pictureIntervalUs)
@@ -3032,7 +3194,7 @@ class DnaEngineCore(
                 }
                 // Es käme nach seinem Ton auf den Schirm, und das nächste pünktliche ist schon unterwegs: nicht zeigen (siehe LateSkip.show).
                 first && firstFrameShown && !tunneled && !lateSkip.show(ptsUs, lateUs, (nowNs - lastRenderNs) / 1000, nowNs / 1000,
-                    fed = synchronized(lock) { videoQueue.size } >= HURRY_MIN_QUEUE) -> {
+                    fed = stocked()) -> {
                     droppedFrames++
                     if (lateSkip.replaced(ptsUs)) {
                         dropToKey++
@@ -3089,7 +3251,7 @@ class DnaEngineCore(
                     codec.releaseOutputBuffer(index, false)
                 }
                 firstFrameShown && earlyUs > holdUs ->
-                    videoHandler?.postDelayed({ if (!released) guarded { render(index, ptsUs, first = false) } }, ((earlyUs - holdUs) / 1000).coerceIn(1, 500))
+                    later(index, ptsUs, ((earlyUs - holdUs) / 1000).coerceIn(1, 500))
                 else -> {
                     val wantedNs = nowNs + earlyUs.coerceIn(0, HOLD_US) * 1000
                     val deint = deinterlacer
@@ -3181,13 +3343,12 @@ class DnaEngineCore(
         private var hurryLogged = false
 
         /** Darf diese Probe wegfallen, wenn sie zu spät käme? Ist der Vorrat leer, liegt es am Strom: Auslassen brächte nichts. */
-        private fun maySkip(sample: Sample): Boolean =
-            !tunneled && !sample.keyframe && firstFrameShown && clock.started && !paused && !buffering && !catchUpHold &&
-                synchronized(lock) { videoQueue.size } >= HURRY_MIN_QUEUE
+        private fun maySkip(): Boolean =
+            !tunneled && firstFrameShown && clock.started && !paused && !buffering && !catchUpHold &&
+                stocked()
 
         /** Ein Bild ohne Bezug fiel weg, oder ([toKey]) eins, weil es erst beim nächsten Schlüsselbild weitergeht. */
         private fun noteSkipped(toKey: Boolean) {
-            val nowNs = System.nanoTime()
             droppedFrames++
             if (toKey) {
                 dropToKey++
@@ -3196,6 +3357,12 @@ class DnaEngineCore(
                 dropNonRef++
                 droppedNonRef++
             }
+            noteSlow(toKey)
+        }
+
+        /** Er kommt nicht nach: ins Protokoll, und wenn es anhält, mehr Arbeitstakt verlangen. */
+        private fun noteSlow(toKey: Boolean) {
+            val nowNs = System.nanoTime()
             lastSkipNs = nowNs
             decoderSpeedPercent = speedPercent()
             if (!hurryInput) {
@@ -4975,6 +5142,16 @@ class DnaEngineCore(
             return runCatching { H264Sps.fieldParity(data, sps) }.getOrNull()
         }
 
+        /** Gehört in diesem Bild das untere Halbbild zuerst gezeigt? null = nicht erkennbar. */
+        private fun bottomFirst(cfg: VideoConfig, data: ByteArray): Boolean? = runCatching {
+            when {
+                !cfg.interlaced -> null
+                cfg.mime == Codec.H264.mime -> cfg.h264Info?.let { H264Sps.bottomFirst(data, it, cfg.csd1) }
+                cfg.mime == Codec.MPEG2_VIDEO.mime -> VideoConfig.mpeg2BottomFirst(data)
+                else -> null
+            }
+        }.getOrNull()
+
         private fun rememberVariant(key: String, variant: Int) {
             if (workingVariant[key] == variant) return
             workingVariant[key] = variant
@@ -5025,6 +5202,8 @@ class DnaEngineCore(
         private const val START_LEAD_IDLE_MS = 90L
         /** Eigener Decoder: so früh vor seiner Zeit wird ein Bild gezeichnet. */
         private const val SOFT_DRAW_AHEAD_US = 24_000L
+        /** Länger wartet das zweite Halbbild nicht auf seine Zeit: Es gehört höchstens 20 ms hinter das erste. */
+        private const val SECOND_WAIT_MAX_US = 100_000L
         /** Eigener Decoder kommt nicht nach: So oft wird trotzdem ein (spätes) Bild umgerechnet und gezeigt. */
         private const val SOFT_LATE_SHOW_MS = 250L
         /** Zu späte Bilder mit mehr Abstand gelten als neuer Schub (für [dropDetail]). */

@@ -62,12 +62,16 @@ internal object NativeVideo {
         var ptsUs: Long = 0L
         /** Ebenen als Halbfließkomma (10 Bit für HDR, 2 Bytes je Wert) statt 8 Bit. */
         var half: Boolean = false
+        /** Zwei Halbbilder, zeilenweise verwoben: 1 = das obere zuerst, 2 = das untere, 0 = ein ganzes Bild. */
+        var fields: Int = 0
+        /** So viel später als [ptsUs] gehört das zweite Halbbild gezeigt (µs), vom Aufrufer gesetzt. 0 = gar nicht. */
+        var secondUs: Long = 0L
         /** Dolby Vision Profil 5: Farben dieses Bildes, vom Aufrufer gesetzt. */
         var dolbyVision: DvColor? = null
     }
 
     class Decoder internal constructor(private var handle: Long) {
-        private val info = IntArray(5)
+        private val info = IntArray(6)
         private val empty: ByteBuffer = ByteBuffer.allocateDirect(1)
 
         fun send(data: ByteArray, ptsUs: Long): Int = if (handle == 0L) SEND_ERROR else nativeSend(handle, data, data.size, ptsUs)
@@ -101,6 +105,7 @@ internal object NativeVideo {
             frame.colorSpace = info[2]
             frame.transfer = info[3]
             frame.fullRange = info[4] == 1
+            frame.fields = info[5]
             frame.y = y
             frame.u = u
             frame.v = v
@@ -141,12 +146,16 @@ internal object NativeVideo {
             frame.colorSpace = info[2]
             frame.transfer = info[3]
             frame.fullRange = info[4] == 1
+            frame.fields = info[5]
             frame.y = y
             frame.u = u
             frame.v = v
             frame.half = true
             return frame
         }
+
+        /** An so vielen Bildern arbeitet er zugleich ([LeadKeeper.parallel]). */
+        val parallel: Int = nativeParallel(handle)
 
         fun drop() { if (handle != 0L) nativeDrop(handle) }
         fun hurry(level: Int) { if (handle != 0L) nativeHurry(handle, level) }
@@ -169,6 +178,7 @@ internal object NativeVideo {
     }
 
     @JvmStatic private external fun nativeOpen(codec: String, extra: ByteArray?, width: Int, height: Int, maxW: Int, maxH: Int, threads: Int): Long
+    @JvmStatic private external fun nativeParallel(handle: Long): Int
     @JvmStatic private external fun nativeSend(handle: Long, data: ByteArray, len: Int, pts: Long): Int
     @JvmStatic private external fun nativeReceive(handle: Long): Long
     @JvmStatic private external fun nativeConvert(handle: Long, y: ByteBuffer, u: ByteBuffer, v: ByteBuffer, info: IntArray): Int

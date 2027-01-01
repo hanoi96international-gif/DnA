@@ -103,7 +103,7 @@ static void decode(const uint8_t *d, int64_t size) {
             if (pkt->stream_index == v && dv) {
                 dna_video_send(dv, pkt->data, pkt->size, i);
                 int64_t pts;
-                int32_t info[5];
+                int32_t info[6];
                 while (dna_video_receive(dv, &pts)) {
                     if (dna_video_convert_half(dv, y, sizeof(y), u, w, sizeof(u), info) == -2) dna_video_convert(dv, y, 320 * 180, u, w, 160 * 90, info);
                     dna_video_drop(dv);

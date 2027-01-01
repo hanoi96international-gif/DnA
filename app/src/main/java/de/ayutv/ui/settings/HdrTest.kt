@@ -120,7 +120,7 @@ private class HdrPainter : SurfaceHolder.Callback {
                 renderer = runCatching { GlYuvRenderer(surface, hdr = wanted != null, variant = wanted ?: HdrVariant.PQ10) }.getOrNull()
                 shown = wanted
             }
-            runCatching { renderer?.draw(if (wanted != null) halfFrame else byteFrame, System.nanoTime()) }
+            runCatching { renderer?.draw(if (wanted != null) halfFrame else byteFrame, System.nanoTime(), halves = false) }
             Thread.sleep(150)
         }
         runCatching { renderer?.release() }

@@ -28,7 +28,8 @@ int dna_video_receive(DnaVideo *v, int64_t *pts);
 
 /**
  * Gehaltenes Bild umrechnen in y/u/v (dicht gepackt, Breite = Zeilenlänge). info[0..1]: Ausgabegröße, info[2]:
- * Farbraum (AVColorSpace), info[3]: Übertragung (AVColorTransferCharacteristic), info[4]: 1 = voller Wertebereich.
+ * Farbraum (AVColorSpace), info[3]: Übertragung (AVColorTransferCharacteristic), info[4]: 1 = voller Wertebereich, info[5]: zwei
+ * Halbbilder zeilenweise verwoben, 1 = das obere gehört zuerst gezeigt, 2 = das untere (0 = ein ganzes Bild).
  * Rückgabe: 1 = umgerechnet (Bild freigegeben), 0 = Ebenen zu klein (info nennt die nötige Größe), -1 = Fehler.
  */
 int dna_video_convert(DnaVideo *v, uint8_t *y, int y_cap, uint8_t *u, uint8_t *vv, int uv_cap, int32_t *info);
@@ -56,6 +57,8 @@ void dna_video_flush(DnaVideo *v);
 
 /** Es kommt vorerst nichts mehr: dna_video_receive liefert auch die zurückgehaltenen Bilder. Weiter erst nach dna_video_flush. */
 void dna_video_drain(DnaVideo *v);
+/** An so vielen Bildern arbeitet er zugleich: 1, wenn sich nur die Arbeit an einem Bild aufteilen lässt (MPEG-2, VC-1). */
+int dna_video_parallel(DnaVideo *v);
 int dna_video_width(DnaVideo *v);
 int dna_video_height(DnaVideo *v);
 void dna_video_close(DnaVideo *v);
