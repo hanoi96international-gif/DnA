@@ -1,4 +1,4 @@
-# Übergabe und To-do (Stand 01.01.2027, 12:00 Uhr MEZ)
+# Übergabe und To-do (Stand 01.01.2027, 12:10 Uhr MEZ)
 
 Veröffentlicht ist **0.80.5**. In Arbeit ist **0.81.0** (versionCode 220) auf dem Zweig **`claude/exciting-hamilton-sk4mye`**, alles eingecheckt und
 hochgeladen. **0.81.0 ist nicht veröffentlicht.** Der Nutzer dazu: „Vor 0.81.0 muss wirklich alles endgültig behoben sein“, und als goldene
@@ -43,6 +43,8 @@ Höchstwert, nicht im Mittel.**
 | 27 | Selbst gezeichnete Bilder (eigener Decoder, 1080i, Dolby Vision, HDR): Das Zeichnen begann fest 24 bzw. 8 ms vorher. Bei einem Film mit 24 Hz ist das nach der Rechnung immer einen Bildwechsel (42 ms) zu spät, bei 50 Hz oft | behoben (`DisplayPace.aheadUs`, richtet sich nach dem Fernseher), Test `theLeadFitsTheScreen`. Gerechnet, nicht auf einem Gerät gemessen |
 | 28 | Windows: Die Oberfläche (skiko) löst alle 30 s `System.gc()` aus, der Player stand dabei 15 bis 19 ms | behoben (`-XX:+ExplicitGCInvokesConcurrent`), Test `MemoryCleanupTest` |
 | 29 | Windows: Ein Zähler, der nur Abfragen zählt, galt als Bildwechsel: auf einem zweiten Bildschirm ein Bild zu spät | behoben (`ScreenClock.counted`), Test `aCounterOfQueriesSaysNothing` |
+| 30 | Windows: In 2 von 20 Filmen gingen die ersten neun Bilder 16 ms zu früh ab. Die Vorabmessung am stehenden ersten Bild wartete jedes Mal auf das vorige Zeichnen | behoben (`PictureDelay.Still.gapMs`), Test `waitingForThePictureBeforeDoesNotCount`. Messung mit 20 Filmen läuft (53129357738) |
+| 31 | Prüfaufbau: Zwei langsame Geräte brachen vor dem Test ab, Android hielt die Sperre der Netzregeln | behoben (`iptables -w` in `ci/run-slow-device.sh`) |
 
 „Eingebaut“ heißt: verdrahtet, Unit-Tests grün. **Auf einem echten Fire TV ist von 0.81.0 noch nichts gelaufen.**
 
@@ -128,8 +130,9 @@ Offene Pull Requests gibt es nicht. Der Zweig `cool-feynman` (DNA-OS) ist ein ei
 
 ## Prüfungen
 
-- Läufe auf `7785a78`: Build gewöhnlich 53126625953, `alle` 53126627672, `vorrat` 53126632616, `filmton` 53126637509, `bild` 53126570059, Windows 53126572120,
-  Windows-Ton 53126572095.
+- Läufe auf `7785a78`: Build gewöhnlich 53126625953, `alle` 53126627672, `vorrat` 53126632616, `filmton` 53126637509, Windows 53126572120 (grün).
+  In `alle` ist `slow (keys)`, in `filmton` ist `slow (filmton4)` rot, beide wegen Nr. 31. Neu auf `40ab0ac`: `keys` 53129406295, `filmton` 53129408472.
+- `bild` auf `0f83155`: 53126924896. Auf `917ff7e`: Windows 53129359182, Windows-Ton mit 20 Filmen 53129357738.
 - `LateSkip.notes` schreibt jede Entscheidung mit ihrer Zeit mit; `SlowPictureTest` legt sie ins Protokoll (`slow (bild1–3)`). `Z` = eigener Decoder hat gezeichnet,
   `Y` = Umrechnen auf der Grafik. Damit lässt sich ein Gerätelauf am Rechner nachrechnen.
 - `windows-ton.yml` misst Bild und Ton unter Windows am wirklichen Ausgang: virtuelle Tonkarte (`ci/windows-tonkarte.ps1`), Aufnahme dessen, was
