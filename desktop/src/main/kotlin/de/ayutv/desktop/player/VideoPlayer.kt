@@ -560,15 +560,13 @@ class VideoPlayer(
     private fun measureWay(done: () -> Unit) {
         val short = way
         if (short == null || delay.measured) return done()
-        val took = ArrayList<Long>()
+        val still = delay.Still()
         val timer = javax.swing.Timer(20, null)
         timer.addActionListener {
             if (short === way && engine?.awaitsPicture == true) {
                 val from = System.nanoTime()
                 short.now()
-                took += (System.nanoTime() - from) / 1000
-                if (took.size < 3) return@addActionListener
-                delay.expect(took.sorted()[1])
+                if (!still.add((System.nanoTime() - from) / 1000)) return@addActionListener
             }
             timer.stop()
             done()

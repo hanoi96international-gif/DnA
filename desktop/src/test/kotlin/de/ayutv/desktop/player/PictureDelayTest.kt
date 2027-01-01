@@ -48,7 +48,11 @@ class PictureDelayTest {
     fun theFirstPictureTellsHowLongTheNextOnesTake() {
         delay.rate = 50
         assertTrue(!delay.measured)
-        delay.expect(6_000)
+        val still = delay.Still()
+        // So lief es auf dem Prüfrechner: Die ersten warteten noch auf einen freien Platz.
+        for (waiting in listOf(18_600L, 13_500L, 8_400L, 6_300L)) assertTrue(!still.add(waiting))
+        assertTrue(!delay.measured)
+        assertTrue(still.add(6_000))
         assertTrue(delay.measured)
         assertEquals("ein halber Bildwechsel mehr, direkt gezeigt ein ganzer, zusammengesetzt anderthalb", 36_000, delay.us)
         repeat(4) { delay.given(0, 9_000_000) }
@@ -56,8 +60,19 @@ class PictureDelayTest {
         delay.given(0, 9_000_000)
         assertEquals(39_000, delay.us)
         // Später zählt nur noch Gemessenes.
-        delay.expect(1_000)
+        delay.Still().let { later -> repeat(2) { later.add(1_000) } }
         assertEquals(39_000, delay.us)
+    }
+
+    /** Wird es nie gleichmäßig, hält das den Film nicht auf: Nach acht Bildern gilt das kürzeste. */
+    @Test
+    fun anUnsteadyStartEndsToo() {
+        delay.rate = 50
+        val still = delay.Still()
+        val took = listOf(9_000L, 15_000L, 5_000L, 12_000L, 7_000L, 18_000L, 11_000L)
+        for (us in took) assertTrue(!still.add(us))
+        assertTrue(still.add(20_000))
+        assertEquals(35_000, delay.us)
     }
 
     /** Der kurze Weg greift in die Oberfläche ein: Ändert eine neue Fassung das, fällt es hier auf. */

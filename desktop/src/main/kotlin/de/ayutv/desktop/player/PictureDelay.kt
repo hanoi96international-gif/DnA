@@ -47,8 +47,22 @@ internal class PictureDelay {
     /** Ist bekannt, wie lange der kurze Weg dauert? */
     val measured: Boolean get() = toWindows.us > 0
 
-    /** So lange (µs) dauerte er am stehenden ersten Bild. Gilt, bis genug laufende gemessen sind. */
-    @Synchronized fun expect(us: Long) = toWindows.expect(us)
+    /**
+     * Misst den kurzen Weg am stehenden ersten Bild, das dafür noch ein paarmal gezeichnet wird. Gleich nach dem Öffnen wartet das Zeichnen mit: Die Fläche
+     * hat zwei Plätze, und Windows gibt den einen erst beim nächsten Zusammensetzen frei. Auf dem Prüfrechner 19, 14, 9 und dann 4 ms (01.01.) – der mittlere
+     * Wert davon schickte die ersten zwölf Bilder bis 15 ms zu früh ab. Fest steht es, wenn zwei hintereinander gleich lang brauchen.
+     */
+    inner class Still {
+        private val took = ArrayList<Long>()
+
+        /** Einmal Zeichnen brauchte [us]. true = es steht fest und gilt, bis genug laufende gemessen sind. */
+        fun add(us: Long): Boolean {
+            took += us
+            if (took.size < STILL_MOST && (took.size < 2 || abs(us - took[took.size - 2]) > STEADY_US)) return false
+            synchronized(this@PictureDelay) { toWindows.expect(took.min()) }
+            return true
+        }
+    }
 
     private var errorNs = 0L
 
@@ -129,6 +143,9 @@ internal class PictureDelay {
 
     private companion object {
         const val FEW = 5
+        /** Gleich lang, und so oft höchstens (je 20 ms). */
+        const val STEADY_US = 1_500L
+        const val STILL_MOST = 8
         const val EVERY = 25L
         const val MAX_US = 60_000L
         const val KEEP_SIDE_NS = 500_000L
