@@ -47,7 +47,7 @@ class SlowDecoderTest {
      * [passing] = was dort keinen Platz hat, geht ungezeigt weg ([EarlyHandover.passes]), statt ihn aufzuhalten.
      * Die Bildfläche gibt einen Platz schon [latchUs] früher frei, als das Bild zu sehen ist. [worksOn] = er rechnet auch ohne freien Ausgabepuffer am nächsten Bild
      * und braucht ihn erst, um es herauszugeben.
-     * Die Bilder [hard] kosten [hardBy]-mal so viel.
+     * Die Bilder [hard] kosten [hardBy]-mal so viel. Bei jedem [stumbles]-ten Bild im Mittel stockt er 60 bis 120 ms und holt das mit den nächsten wieder auf.
      * Im Vorrat liegt, was bis [aheadUs] nach der Uhr dran ist (bei Sendern wenig: Das nächste Schlüsselbild ist oft noch nicht da).
      */
     private fun play(
@@ -56,7 +56,7 @@ class SlowDecoderTest {
         pace: Float = 1f, paceFrom: Int = 0, oddAt: IntRange = IntRange.EMPTY, seed: Long = 11,
         brake: Boolean = !roomy, depth: Int = 1, parallel: Int = 1, aheadUs: Long = Long.MAX_VALUE, empties: Boolean = true, flushUs: Long = 0,
         coldStart: Int = 1, seamless: Boolean = true, stream: List<Pair<Int, Char>>? = null, surface: Int = 0, early: Boolean = true, reorder: Int = 0, passing: Boolean = true,
-        latchUs: Long = 0, worksOn: Boolean = false, hard: IntRange = IntRange.EMPTY, hardBy: Double = 1.0,
+        latchUs: Long = 0, worksOn: Boolean = false, hard: IntRange = IntRange.EMPTY, hardBy: Double = 1.0, stumbles: Int = 0,
     ): Result {
         val skip = LateSkip(Codec.H264.mime)
         if (roomy) skip.keeper.parallel = parallel
@@ -114,6 +114,8 @@ class SlowDecoderTest {
         // Die Uhr läuft mit dem ersten fertigen Bild los. Mit Threads dauert das, und dann sind gleich mehrere fertig.
         var now = if (parallel == 1) -250_000L else -(meanCost * parallel * dear * coldStart).toLong()
         var drains = false
+        /** So viel hat er nach einem Stocken noch aufzuholen. */
+        var owedUs = 0L
         /** Das früheste Schlüsselbild im Vorrat ab der genannten Zeit. */
         fun keyFrom(fromUs: Long) = (next until minOf(order.size, next + 400)).firstOrNull {
             isKey(order[it]) && order[it] * intervalUs >= fromUs && (aheadUs == Long.MAX_VALUE || dueAt(order[it]) - aheadUs < now)
@@ -179,7 +181,16 @@ class SlowDecoderTest {
             }
             if (!worksOn) awaitPlace()
             if (parallel > 1) now = maxOf(now, doneAt.getValue(n))
-            else now += (meanCost * (if (isRef(n)) dear else cheap) * (if (n in hard) hardBy else 1.0) * (0.75 + random.nextDouble() * 0.5)).toLong()
+            else {
+                val costUs = (meanCost * (if (isRef(n)) dear else cheap) * (if (n in hard) hardBy else 1.0) * (0.75 + random.nextDouble() * 0.5)).toLong()
+                val sooner = minOf(owedUs, costUs * 6 / 10)
+                owedUs -= sooner
+                now += costUs - sooner
+                if (stumbles > 0 && random.nextInt(stumbles) == 0) (60_000L + random.nextInt(60_000)).let {
+                    now += it
+                    owedUs += it
+                }
+            }
             if (n == stallAt) now += stallUs
             waiting += n
             while (waiting.isNotEmpty() && if (reorder > 0 && next < order.size) waiting.size > reorder else inside.isEmpty() || waiting.peek()!! < inside.min()) {
@@ -544,6 +555,31 @@ class SlowDecoderTest {
                 val name = "$what, $places Plätze, $screen, Decoder $speed: $now statt $before von 250, ${runs.sumOf { it.lateOnes }} zu spät, Halt höchstens ${runs.maxOf { it.standUs } / 1000} ms"
                 println(name)
                 if (runs.any { it.lateOnes > 0 } || now < before * 0.95 || now < least || runs.maxOf { it.standUs } > 1_100_000) bad += name
+            }
+        }
+        assertTrue(bad.joinToString("\n"), bad.isEmpty())
+    }
+
+    /**
+     * Auf dem Testgerät stockt der Decoder alle paar Bilder um 60 bis 120 ms und holt es gleich wieder auf. Nach jedem Stocken sah der Rest der Bildgruppe zu spät aus, und
+     * das Bild sprang bis zu 0,96 s weit zum nächsten Schlüsselbild, obwohl die Bilder davor noch 50 bis 120 ms vor ihrer Zeit fertig wurden. Dort waren alle Plätze
+     * gleich wieder voll, und er stand (Gerätetest 01.01.: 53 von 250 Bildern).
+     */
+    @Test
+    fun aStumblingDecoderGoesOn() {
+        val bad = ArrayList<String>()
+        // So viele sind es mindestens, auch im ungünstigsten Fall. Was fehlt, liegt an den vier Plätzen: Stockt er 120 ms und es warten nur Bilder für 80, kommen welche zu spät.
+        for ((what, stream, leasts) in listOf(Triple("Film", film, listOf(56, 69, 88, 107, 132, 141, 178, 198, 204)), Triple("Gerätetest", deviceTest, listOf(46, 56, 71, 88, 110, 131, 178, 198, 204)))) {
+            for ((screen, latchUs, worksOn) in listOf(Triple("B", 30_000L, false), Triple("C", 30_000L, true))) for ((speed, least) in listOf(0.42, 0.5, 0.6, 0.7, 0.8, 0.9, 1.1, 1.3, 1.6).zip(leasts)) {
+                val runs = (1L..30L).map {
+                    play(speed, gop = 50, from = 150, frames = 1_600, slots = 11, outputs = 1, seed = it, aheadUs = 3_000_000, screenUs = 24_000, stream = stream, surface = 3, reorder = 2,
+                        latchUs = latchUs, worksOn = worksOn, stumbles = 20)
+                }
+                val shown = runs.sumOf { it.shown } * 250 / runs.sumOf { it.of }
+                val stands = runs.map { it.standUs / 1000 }
+                val name = "$what, $screen, Decoder $speed: $shown von 250, ${runs.sumOf { it.lateOnes }} zu spät, steht im Mittel bis ${stands.average().toInt()}, höchstens ${stands.max()} ms"
+                println(name)
+                if (runs.any { it.lateOnes > 0 } || shown < least) bad += name
             }
         }
         assertTrue(bad.joinToString("\n"), bad.isEmpty())

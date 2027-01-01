@@ -74,7 +74,7 @@ internal class LateSkip(mime: String) {
         val gone = decide(timeUs, data, keyframe, part, possible, clockUs, nowUs, playSpeed, nextKey)
         val what = if (!gone) "+" else if (!jumping) "-" else if (jumped) "." else "J"
         val kind = if (keyframe) "K" else if (spare.spare(data)) "b" else "B"
-        log("$what$kind${timeUs / 1000} t${nowUs / 1000}" + (if (possible) " u${clockUs / 1000} v${lead?.div(1000)} i$inside" else "") + if (what == "J") " z${targetUs / 1000}${if (discard) " leer" else ""}" else "")
+        log("$what$kind${timeUs / 1000} t${nowUs / 1000}" + (if (possible) " u${clockUs / 1000} v${lead?.div(1000)} i$inside" else "") + if (what == "J") " z${targetUs / 1000}${if (discard) " leer" else ""} p$places" else "")
         return gone
     }
 
@@ -136,7 +136,7 @@ internal class LateSkip(mime: String) {
      */
     fun recheck(clockUs: Long, nowUs: Long, playSpeed: Float, nextKey: (Long) -> Long): Boolean =
         (!jumping && !useless && lastUs != NONE && keeper.worthless(clockUs, nowUs, playSpeed) && jump(lastUs, clockUs, nowUs, playSpeed, nextKey)).also {
-            if (it) notes?.invoke("N${lastUs / 1000} t${nowUs / 1000} u${clockUs / 1000} z${targetUs / 1000}")
+            if (it) notes?.invoke("N${lastUs / 1000} t${nowUs / 1000} u${clockUs / 1000} z${targetUs / 1000} p$places")
         }
 
     /**
@@ -279,6 +279,7 @@ internal class LateSkip(mime: String) {
             outOfReach = minOf(standUs, caughtUpUs) > maxOf(KeyTarget.MAX_WAIT_US, -lead)
             // Ist der Rückstand schneller aufgeholt, als das Schlüsselbild kommt, geht es ohne Sprung.
             if (outOfReach || caughtUpUs < standUs) return false
+            if (hasTime(after + ((key - timeUs) / playSpeed).toLong())) return false
         } else {
             // So viel Vorlauf verliert er in der nächsten Bildgruppe. Den jetzt mit ein paar Bildern zu holen, erspart dort einen langen
             // Halt: Fiele er am Anfang der Gruppe zurück, stünde das Bild bis zu ihrem Ende.
@@ -305,6 +306,18 @@ internal class LateSkip(mime: String) {
      */
     var places = 0
 
+    /**
+     * Ein Sprung zum Schlüsselbild, das dann [earlyUs] vor seiner Zeit fertig wäre, drängt nicht: So viel Vorlauf nützt ihm nichts, wenn nur [places] Bilder warten
+     * können. Danach steht er ohnehin, also kann er dieses Bild genauso gut noch fertig machen. Ist es wirklich zu spät, ist nichts verloren.
+     *
+     * Meist ist es das nicht: Stockt ein Decoder kurz und holt es gleich wieder auf, sieht für einen Augenblick alles zu spät aus. Das Testgerät sprang deshalb bis zu
+     * 0,96 s weit, obwohl die Bilder davor noch 50 bis 120 ms vor ihrer Zeit kamen (Gerätetest 01.01.: 53 von 250 Bildern).
+     */
+    private fun hasTime(earlyUs: Long): Boolean {
+        val eachUs = keeper.neededCostUs
+        return places > 0 && eachUs > 0 && earlyUs - eachUs > (places + SPARE_PLACES) * eachUs + keyLeadUs
+    }
+
     /** Ab hier ist ein Schlüsselbild zu schaffen, käme das Bild [timeUs] mit dem Vorlauf [lead] heraus. */
     private fun reachable(timeUs: Long, lead: Long, playSpeed: Float): Long =
         maxOf(timeUs + 1, timeUs + ((keyLeadUs + JUMP_LEAD_US - lead) * playSpeed).toLong())
@@ -315,7 +328,7 @@ internal class LateSkip(mime: String) {
     companion object {
         /**
          * Mitschrift für die Gerätetests, null = keine. Je Bild: + hinein, - weggelassen, J Sprung, . übersprungen (K Schlüsselbild, B mit, b ohne Bezug), N Sprung
-         * nach einem fertigen Bild, R Rest weggeworfen, L geleert; = heraus. Zeiten in ms: t jetzt, u Uhr, v Vorlauf, i Bilder im Decoder, z Ziel.
+         * nach einem fertigen Bild, R Rest weggeworfen, L geleert; = heraus. Zeiten in ms: t jetzt, u Uhr, v Vorlauf, i Bilder im Decoder, z Ziel, p Plätze ([places]).
          */
         @Volatile var notes: ((String) -> Unit)? = null
         private const val NONE = Long.MIN_VALUE
@@ -339,6 +352,8 @@ internal class LateSkip(mime: String) {
         private const val RESERVE_US = 30_000L
         /** So weit arbeitet ein zu langsamer Decoder vor, wenn er selbst keine Grenze hat ([room]). */
         private const val ROOM_US = 1_500_000L
+        /** So viele Bilder mehr, als Plätze da sind: Was er sich vor dem Sprung nimmt, darf der nächsten Gruppe nicht fehlen. */
+        private const val SPARE_PLACES = 3
         private const val TRUST = 50
         private const val START_TRUST = 10
         private const val UNKNOWN = 9.0

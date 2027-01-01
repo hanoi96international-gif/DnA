@@ -934,9 +934,14 @@ internal class LeadKeeper(
             // Waren es zuletzt mehr Bezugsbilder, dauern sie im Schnitt auch ohne schwere Szene länger.
             val before = mean * (1 + DEARER * maxOf(0.0, needed.toDouble() / k - (allNeeded - needed).toDouble() / (n - k)))
             if (now < before * SLOWER) continue
+            // Auch so kommt er noch leicht mit: Dann ist es gleich, und die paar Bilder danach sagen zu wenig. Ein Decoder mit 250 % galt so nach drei kurzen Hängern für
+            // doppelt so langsam wie nötig, warf weg, was in ihm steckte, und das Bild stand über eine Sekunde.
+            if (now * pace < intervalUs * EASILY) continue
             val spread = kotlin.math.sqrt(maxOf(0.0, (allSquares - squares) / (n - k) - mean * mean))
             // So ungleich kommen sie nur, wenn er an mehreren zugleich arbeitet: Dann sagt der Abstand wenig über das einzelne.
             if (spread > mean * UNEVEN) continue
+            // In einer schweren Szene dauern die meisten länger, nicht nur ein paar: Stockt er zwei-, dreimal kurz hintereinander, kommen die dazwischen sogar schneller.
+            if ((1..k).count { gaps[((gapCount - it) % WINDOW).toInt()] > before * MOSTLY } * 2 <= k) continue
             if (now - before > SURE * maxOf(1.0, spread * kotlin.math.sqrt(1.0 / counted + 1.0 / (n - k)))) slower = true
         }
         return if (slower) best else 0
@@ -1048,6 +1053,10 @@ internal class LeadKeeper(
         /** So viele mittlere Fehler über dem bisherigen, und mindestens das [SLOWER]-fache. */
         private const val SURE = 3.5
         private const val SLOWER = 1.2
+        /** Um so viel länger dauern dann mehr als die Hälfte. */
+        private const val MOSTLY = 1.1
+        /** Braucht er höchstens so viel der Zeit, kommt er leicht mit. */
+        private const val EASILY = 0.7
         /** So ungleich (mittlere Abweichung zu Mittelwert) sind die Abstände nur, wenn er an mehreren zugleich arbeitet. */
         private const val UNEVEN = 0.6
         /** Um so viel mehr Arbeit macht ein Bezugsbild als ein anderes, im Vergleich zum Durchschnitt. */
