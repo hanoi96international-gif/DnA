@@ -15,8 +15,8 @@ class PictureLeadTest {
     fun aDecoderThatWorksAheadNeedsNoSilence() {
         val lead = PictureLead(fromUs = 1_000 * ms, sinceMs = 0)
         assertEquals(Start.WAIT, lead.start(1_020 * ms, 10, 10, plenty))
-        assertEquals(Start.WAIT, lead.start(1_060 * ms, 60, 70, plenty))
-        assertEquals(Start.SOUND, lead.start(1_080 * ms, 90, 90, plenty))
+        assertEquals(Start.WAIT, lead.start(1_060 * ms, 30, 40, plenty))
+        assertEquals(Start.SOUND, lead.start(1_080 * ms, 45, 45, plenty))
     }
 
     /** Er steht, bis ihm die App das zweite Bild abnimmt: Warten bringt nichts, dann beginnt der Ton mit Stille. */
@@ -48,23 +48,50 @@ class PictureLeadTest {
         assertEquals(Start.SOUND, PictureLead(fromUs = 0, sinceMs = 0).start(80 * ms, 0, 0, plenty))
     }
 
+    /** Langsamer als der Strom: Mit vier Bildern ist er gleich wieder im Rückstand, er soll sieben haben. */
+    @Test
+    fun aSlowDecoderNeedsMore() {
+        val lead = PictureLead(fromUs = 0, sinceMs = 0)
+        fun more(newest: Long, atMs: Long) = lead.moreUs(newest * ms, atMs, leftUs = 150 * ms, silentUs = 300 * ms, plenty)
+        assertEquals(0L, more(20, 0))
+        for (n in 2L..6L) assertEquals("Bild $n", 0L, more(n * 20, 100 + n * 30))
+        assertNull(more(140, 310))
+    }
+
+    /** Der Anfang fiel ihm schwer, oder er stand, bis die App ein Bild abnahm: Das sagt nichts über sein Tempo. */
+    @Test
+    fun aFastDecoderIsNotHeldUpByItsSlowStart() {
+        val stood = PictureLead(fromUs = 0, sinceMs = 0)
+        assertEquals(Start.SILENCE, stood.start(20 * ms, 10, 300, plenty))
+        fun more(lead: PictureLead, newest: Long, atMs: Long) = lead.moreUs(newest * ms, atMs, leftUs = 150 * ms, silentUs = 300 * ms, plenty)
+        assertEquals(0L, more(stood, 20, 10))
+        assertEquals(0L, more(stood, 40, 320))
+        assertEquals(0L, more(stood, 60, 332))
+        assertNull(more(stood, 80, 344))
+        // Zwei schwere Bilder, dann läuft er: ein, zwei Bilder später als sonst.
+        val cold = PictureLead(fromUs = 0, sinceMs = 0)
+        for ((newest, at) in listOf(20L to 10L, 40L to 200L, 60L to 330L, 80L to 342L, 100L to 354L)) assertEquals("Bild bei $newest", 0L, more(cold, newest, at))
+        assertNull(more(cold, 120, 366))
+    }
+
     /** Die Stille dauert, bis er vorausliegt: vorher wird nachgelegt, bevor sie ausgeht, danach kommt der Ton. */
     @Test
     fun theSilenceLastsUntilTheDecoderLeads() {
         val lead = PictureLead(fromUs = 0, sinceMs = 0)
-        assertEquals(0L, lead.moreUs(20 * ms, leftUs = 150 * ms, silentUs = 150 * ms, plenty))
+        assertEquals(0L, lead.moreUs(20 * ms, 0, leftUs = 150 * ms, silentUs = 150 * ms, plenty))
         var silent = 150 * ms
         var now = 0L
-        // Bild2, Runde 1: Die ersten drei Bilder nach dem Loslassen dauerten 130, 136 und 20 ms.
-        fun newest() = if (now >= 286 * ms) 80 * ms else if (now >= 266 * ms) 60 * ms else if (now >= 130 * ms) 40 * ms else 20 * ms
+        // Bild2, Runde 1: Die ersten drei Bilder nach dem Loslassen dauerten 130, 136 und 20 ms. Danach ist er schneller als der Strom.
+        val readyMs = listOf(0L, 130L, 266L, 286L, 298L, 310L, 322L, 334L)
+        fun count() = readyMs.count { it * ms <= now }
         while (true) {
-            val more = lead.moreUs(newest(), silent - now, silent, plenty) ?: break
+            val more = lead.moreUs(count() * 20 * ms, readyMs[count() - 1], silent - now, silent, plenty) ?: break
             silent += more
             assertEquals("Nie geht sie aus", true, silent - now >= 95 * ms)
             now += 5 * ms
         }
-        assertEquals("Der Ton beginnt, sobald er vorausliegt", 290 * ms, now)
-        assertEquals("und die Stille davor reicht genau bis dahin", true, silent in 385 * ms..410 * ms)
+        assertEquals("Der Ton beginnt, sobald er vorausliegt", 310 * ms, now)
+        assertEquals("und die Stille davor reicht genau bis dahin", true, silent in 405 * ms..430 * ms)
     }
 
     /** Radio mit einem Standbild je Sekunde: Das nächste ist noch nicht einmal gesendet, darauf wartet der Ton nicht. */
@@ -72,7 +99,7 @@ class PictureLeadTest {
     fun nobodyWaitsForPicturesThatAreNotThereYet() {
         val lead = PictureLead(fromUs = 500 * ms, sinceMs = 0)
         assertEquals(Start.SOUND, lead.start(500 * ms, 0, 0, receivedUs = 500 * ms))
-        assertNull(lead.moreUs(500 * ms, leftUs = 50 * ms, silentUs = 150 * ms, receivedUs = 500 * ms))
+        assertNull(lead.moreUs(500 * ms, 0, leftUs = 50 * ms, silentUs = 150 * ms, receivedUs = 500 * ms))
         // Zwei sind da, 40 ms auseinander: auf das zweite.
         assertEquals(Start.WAIT, lead.start(500 * ms, 0, 0, receivedUs = 540 * ms))
         assertEquals(Start.SOUND, lead.start(540 * ms, 0, 0, receivedUs = 540 * ms))
@@ -81,6 +108,6 @@ class PictureLeadTest {
     /** Ein Decoder, der stehen bleibt, hält den Ton nicht auf. */
     @Test
     fun theSilenceEnds() {
-        assertNull(PictureLead(fromUs = 0, sinceMs = 0).moreUs(20 * ms, leftUs = 50 * ms, silentUs = PictureLead.MOST_US, plenty))
+        assertNull(PictureLead(fromUs = 0, sinceMs = 0).moreUs(20 * ms, 0, leftUs = 50 * ms, silentUs = PictureLead.MOST_US, plenty))
     }
 }

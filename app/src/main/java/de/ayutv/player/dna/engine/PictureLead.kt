@@ -14,17 +14,26 @@ package de.ayutv.player.dna.engine
  * sechs nachgerechneten Läufen im Rückstand, nötig gewesen wären 177 bis 553 ms. Deshalb geht sie weiter, bis er [LEAD_US] vorausliegt, höchstens [MOST_US]. Jede Verlängerung
  * verschiebt alles, was noch kommt. Nur was schon auf der Bildfläche liegt, ist dann etwas vor seinem Ton zu sehen, und der ist ja noch gar nicht zu hören.
  *
+ * Einem Decoder, der langsamer ist als der Strom, reicht das nicht: Bis sein Tempo feststeht und die entbehrlichen Bilder wegfallen ([LeadKeeper]), hat er die 80 ms
+ * verbraucht, und der Rest der ersten Sekunde kommt zu spät (Gerätetest 01.01., Tempo 62 bis 68 %: 6 bis 10 statt 18 Bilder). Waren die letzten Bilder langsamer
+ * fertig, als sie zu sehen sind, soll er [SLOW_LEAD_US] vorausliegen. Ein schneller, dem nur der Anfang schwerfiel, hat das nach zwei, drei Bildern widerlegt.
+ *
  * Ein Sender ohne Ton hat dieselbe Schwierigkeit und keine Stille: Dort wartet die Uhr selbst.
  *
  * Reine Logik ohne Android. [fromUs] = Zeit des ersten Bildes, [sinceMs] = seitdem ist es zu sehen. Überall: receivedUs = Zeit des Bildes, das zuletzt vom Sender
- * kam. Weiter voraus kann kein Decoder sein (Radio mit einem Standbild je Sekunde), dann wartet niemand.
+ * kam. Weiter voraus kann kein Decoder sein (Radio mit einem Standbild je Sekunde), dann wartet niemand. Nicht synchronisiert: alles auf einem Thread.
  */
 internal class PictureLead(val fromUs: Long, private val sinceMs: Long) {
     enum class Start { WAIT, SOUND, SILENCE }
 
+    /** Die letzten fertigen Bilder: ihre Zeit im Strom und wann sie fertig waren. Nur die aus einem Stück: Solange er stand, hat er nicht gerechnet. */
+    private val pictures = ArrayDeque<Pair<Long, Long>>()
+    private var heardUs = Long.MIN_VALUE
+    private var silent = false
+
     /** Womit beginnt die Tonausgabe, und schon jetzt? [newestUs] = das letzte fertige Bild, seit [newestMs]. */
     fun start(newestUs: Long, newestMs: Long, nowMs: Long, receivedUs: Long): Start = when {
-        leads(newestUs, receivedUs) -> Start.SOUND
+        leads(newestUs, newestMs, receivedUs) -> Start.SOUND
         nowMs - sinceMs > WAIT_MS || nowMs - newestMs > IDLE_MS -> Start.SILENCE
         else -> Start.WAIT
     }
@@ -33,17 +42,37 @@ internal class PictureLead(val fromUs: Long, private val sinceMs: Long) {
      * Es ist schon still: um so viel (µs) länger. null = jetzt der Ton, 0 = gleich noch einmal fragen. [leftUs] = Stille, die noch nicht gespielt ist, [silentUs] =
      * alle bisher.
      */
-    fun moreUs(newestUs: Long, leftUs: Long, silentUs: Long, receivedUs: Long): Long? = when {
-        leads(newestUs, receivedUs) || silentUs >= MOST_US -> null
-        leftUs < KEEP_US -> PIECE_US
-        else -> 0L
+    fun moreUs(newestUs: Long, newestMs: Long, leftUs: Long, silentUs: Long, receivedUs: Long): Long? {
+        if (!silent) {
+            // Was schon da ist, lag bereit, während er stand.
+            pictures.clear()
+            heardUs = newestUs
+        }
+        silent = true
+        return when {
+            leads(newestUs, newestMs, receivedUs) || silentUs >= MOST_US -> null
+            leftUs < KEEP_US -> PIECE_US
+            else -> 0L
+        }
     }
 
-    private fun leads(newestUs: Long, receivedUs: Long) = newestUs - fromUs >= minOf(LEAD_US, receivedUs - fromUs)
+    private fun leads(newestUs: Long, newestMs: Long, receivedUs: Long): Boolean {
+        if (newestUs > heardUs) pictures += newestUs to newestMs
+        heardUs = maxOf(heardUs, newestUs)
+        if (pictures.size > RECENT) pictures.removeFirst()
+        return newestUs - fromUs >= minOf(if (slow()) SLOW_LEAD_US else LEAD_US, receivedUs - fromUs)
+    }
+
+    /** Für die letzten Bilder brauchte er länger, als sie zu sehen sind. Kommen zwei kurz nacheinander heraus, zählen sie zusammen. */
+    private fun slow(): Boolean = pictures.size > 2 && (pictures.last().second - pictures.first().second) * 1_000 > pictures.last().first - pictures.first().first
 
     companion object {
         /** So viel Vorlauf soll das Bild haben, bevor der erste Ton spielt. Arbeitet er von selbst weiter, wird darauf höchstens so lange gewartet. */
         const val LEAD_US = 80_000L
+        /** Und so viel einer, der langsamer ist als der Strom. */
+        const val SLOW_LEAD_US = 140_000L
+        /** Aus so vielen Bildern steht das fest. */
+        private const val RECENT = 4
         const val WAIT_MS = 250L
         /** Kommt so lange kein weiteres Bild, hat der Decoder alles vorgelegt, was er kann. */
         const val IDLE_MS = 90L

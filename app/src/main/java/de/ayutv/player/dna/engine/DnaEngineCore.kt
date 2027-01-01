@@ -3939,7 +3939,7 @@ class DnaEngineCore(
         owned(gen) {
             while (true) {
                 val lead = soundlessLead ?: break
-                val moreUs = lead.moreUs(newestOutUs, ((lead.fromUs - clock.nowUs()) / playSpeed).toLong(), soundlessUs, newestVideoUs)
+                val moreUs = lead.moreUs(newestOutUs, newestOutMs, ((lead.fromUs - clock.nowUs()) / playSpeed).toLong(), soundlessUs, newestVideoUs)
                 if (moreUs == 0L) break
                 if (moreUs != null) {
                     soundlessUs += moreUs
@@ -4295,7 +4295,7 @@ class DnaEngineCore(
                 // Neu angefangen (Zeitsprung im Bild): Was dann gilt, rechnet die Uhr neu.
                 val leftMs = clock.audio?.leftMs() ?: break
                 if (!paused) {
-                    val moreUs = lead.moreUs(newestOutUs, (leftMs * 1_000 / playSpeed).toLong(), us(silent), newestVideoUs) ?: break
+                    val moreUs = lead.moreUs(newestOutUs, newestOutMs, (leftMs * 1_000 / playSpeed).toLong(), us(silent), newestVideoUs) ?: break
                     if (moreUs > 0) {
                         val more = framesIn(moreUs, rate)
                         if (!owned(gen) { clock.runUpLonger(more * 1_000_000L / rate) }) return

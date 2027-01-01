@@ -131,10 +131,11 @@ class SlowDecoderTest {
         val lead = PictureLead(0, now / 1000)
         var silentAt = now
         var newestOut = 0L
+        var newestOutAt = now
         /** Der Ton-Faden, bis [until]: Die Stille geht weiter, solange der Decoder nicht vorausliegt. */
         fun lengthen(until: Long) {
             while (silent && silentAt <= until) {
-                val more = lead.moreUs(newestOut, soundAt - silentAt, soundAt + runUpUs!!, receivedUs = Long.MAX_VALUE)
+                val more = lead.moreUs(newestOut, newestOutAt / 1_000, soundAt - silentAt, soundAt + runUpUs!!, receivedUs = Long.MAX_VALUE)
                 if (more == null) silent = false else soundAt += more
                 silentAt += 5_000
             }
@@ -245,7 +246,10 @@ class SlowDecoderTest {
                 if (worksOn) awaitPlace()
                 val done = waiting.poll()!!
                 lengthen(now)
-                newestOut = maxOf(newestOut, done * intervalUs)
+                if (done * intervalUs > newestOut) {
+                    newestOut = done * intervalUs
+                    newestOutAt = now
+                }
                 while (held.isNotEmpty() && held.first() <= now) held.removeFirst()
                 val room = if (roomy) skip.room(outputs, 100, paceAt(now)) else outputs
                 if (!roomy && surface == 0 && held.size >= room) now = maxOf(now, held.removeFirst())
@@ -815,6 +819,29 @@ class SlowDecoderTest {
                     "(höchstens ${now.maxOf { it.silentUs } / 1000}), davor zu sehen ${now.maxOf { it.ahead }}"
                 println(name)
                 if (now.mean() < least || late > 0) bad += name
+            }
+        assertTrue(bad.joinToString("\n"), bad.isEmpty())
+    }
+
+    /**
+     * Genau wenn der erste Ton kommt, steht der Decoder 90 bis 170 ms still (drei Läufe vom 01.01. mit Mitschrift): Mit 80 ms Vorlauf waren danach alle Bilder zu spät, bis
+     * er eine ganze Bildgruppe weiter wieder anfing, zu sehen waren 6 bis 10 von 50. Verlangt ist dasselbe wie auf dem Gerät: 60 % von dem, was sein Tempo hergibt.
+     */
+    @Test
+    fun aStumbleWithTheFirstSoundDoesNotCostTheFirstSecond() {
+        val bad = ArrayList<String>()
+        for ((start, cold) in listOf("warm" to emptyList(), "bild1" to listOf(57, 95, 85), "bild2" to listOf(130, 136, 20)))
+            for (stallUs in listOf(0L, 90_000L, 150_000L)) for (speed in listOf(0.5, 0.62, 0.7, 0.8, 0.9, 1.05, 1.2, 1.6)) {
+                val runs = (1L..30L).map {
+                    play(speed, gop = 50, from = 0, frames = 100, slots = 11, outputs = 1, seed = it, aheadUs = 3_000_000, screenUs = 24_000, stream = deviceTest, surface = 4, reorder = 2,
+                        latchUs = 30_000, worksOn = true, runUpUs = PictureLead.RUN_UP_US, lengthens = true, coldUs = cold.map { it * 1_000L }, stallAt = if (stallUs > 0) 8 else -1, stallUs = stallUs)
+                }
+                val shown = runs.sumOf { it.shown } / runs.size
+                val silentMs = runs.sumOf { it.silentUs } / runs.size / 1000
+                val name = "$start, Decoder $speed, steht ${stallUs / 1000} ms: $shown von 50 in der ersten Sekunde, still $silentMs ms"
+                println(name)
+                // Ein schneller, der schon in Gang ist, beginnt so früh wie bisher.
+                if (shown < 50 * minOf(speed, 1.0) * 0.6 || cold.isEmpty() && speed >= 1.2 && silentMs > 240) bad += name
             }
         assertTrue(bad.joinToString("\n"), bad.isEmpty())
     }
