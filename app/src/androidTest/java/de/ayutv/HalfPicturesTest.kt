@@ -21,6 +21,9 @@ import kotlin.math.abs
  * Halbbilder (1080i): In einem Bild stecken zwei, zeilenweise verwoben. Auf dem Bildschirm darf immer nur eines davon zu sehen sein, sonst hat alles
  * Bewegte Kämme. Hier ist das obere hell und das untere dunkel, mit eigenen Farben: Jede Zeile muss zum gewählten gehören, auch die oberste und
  * die unterste, und in der richtigen Reihenfolge. Der eigene Decoder zeigte bis 0.80.5 beide zugleich.
+ *
+ * Jede Art von Bild hat ihr eigenes Programm auf der Grafikkarte ([de.ayutv.player.dna.engine.GlPrograms]): Jedes muss sich übersetzen lassen und die richtigen
+ * Farben zeigen, auch HDR für einen normalen Bildschirm, ganz und als Halbbild.
  */
 @RunWith(AndroidJUnit4::class)
 class HalfPicturesTest {
@@ -75,6 +78,45 @@ class HalfPicturesTest {
         (y - 0.344 * (u - 128) - 0.714 * (v - 128)).toInt().coerceIn(0, 255),
         (y + 1.772 * (u - 128)).toInt().coerceIn(0, 255),
     )
+
+    /** BT.2020-Licht (Rot, Grün, Blau, 1 = Weiß) in BT.709, mit [curve] und Gamma 2.2 für den Bildschirm. */
+    private fun ordinary(light: List<Double>, curve: (Double) -> Double): Triple<Int, Int, Int> {
+        val (r, g, b) = light
+        val l = listOf(1.6605 * r - 0.5876 * g - 0.0728 * b, -0.1246 * r + 1.1329 * g - 0.0083 * b, -0.0182 * r - 0.1006 * g + 1.1187 * b)
+            .map { (Math.pow(curve(it.coerceAtLeast(0.0)).coerceIn(0.0, 1.0), 1 / 2.2) * 255).toInt() }
+        return Triple(l[0], l[1], l[2])
+    }
+
+    /** HDR10 (PQ), 203 Nits = Weiß, Spitzen bis 1000 Nits weich abgerundet. */
+    private fun fromPq(c: List<Double>): Triple<Int, Int, Int> = ordinary(c.map {
+        val p = Math.pow(it / 255.0, 1 / 78.84375)
+        Math.pow((p - 0.8359375).coerceAtLeast(0.0) / (18.8515625 - 18.6875 * p), 1 / 0.1593017578125) * 10_000 / 203
+    }) { l -> l * (1 + l / (1000.0 / 203).let { it * it }) / (1 + l) }
+
+    /** Die weiten Farben von BT.2020 mit gewöhnlicher Helligkeit. */
+    private fun fromWide(c: List<Double>): Triple<Int, Int, Int> = ordinary(c.map { Math.pow(it / 255.0, 2.2) }) { it }
+
+    @Test
+    fun ownDecoderShowsEveryKindInItsColours() {
+        val reader = screen()
+        val renderer = GlYuvRenderer(reader.surface)
+        try {
+            val (y, u, v) = Triple(130, 120, 140)
+            // BT.2020, voller Wertebereich.
+            val bright = listOf(y + 1.4746 * (v - 128), y - 0.1646 * (u - 128) - 0.5714 * (v - 128), y + 1.8814 * (u - 128))
+            for ((what, transfer, expected) in listOf(Triple("HDR10", 16, fromPq(bright)), Triple("HLG", 18, fromWide(bright)))) {
+                val frame = NativeVideo.Frame(width, height, 9, transfer, true, plane(width, height, y, y), plane(width / 2, height / 2, u, u), plane(width / 2, height / 2, v, v))
+                renderer.draw(frame, System.nanoTime(), halves = false)
+                expected.let { (r, g, b) -> assertRows("$what, ganzes Bild", reader.nextRows(), r, g, b) }
+                frame.fields = 1
+                renderer.draw(frame, System.nanoTime(), halves = true)
+                expected.let { (r, g, b) -> assertRows("$what, Halbbild", reader.nextRows(), r, g, b) }
+            }
+        } finally {
+            renderer.release()
+            reader.close()
+        }
+    }
 
     @Test
     fun ownDecoderShowsOneHalfAtATime() {
@@ -131,6 +173,15 @@ class HalfPicturesTest {
                 }
             }
             assertEquals(4, deinterlacer.takeStats().first)
+            // HDR10 für einen normalen Bildschirm, als Halbbilder.
+            deinterlacer.pq = true
+            deinterlacer.topFirst = true
+            val halves = listOf(listOf(140, 130, 120), listOf(90, 100, 110))
+            for (y in 0 until height) for (x in 0 until width) halves[y % 2].let { (r, g, b) -> picture.setPixel(x, y, Color.rgb(r, g, b)) }
+            val canvas = surface.lockCanvas(null)
+            canvas.drawBitmap(picture, 0f, 0f, null)
+            surface.unlockCanvasAndPost(canvas)
+            for (half in halves) fromPq(half.map { it.toDouble() }).let { (r, g, b) -> assertRows("HDR10, Halbbild $half", next(), r, g, b) }
         } finally {
             deinterlacer.release()
             reader.close()

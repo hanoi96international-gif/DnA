@@ -33,7 +33,10 @@ internal class GlYuvRenderer(
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var context: EGLContext = EGL14.EGL_NO_CONTEXT
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
-    private var program = 0
+    private val programs = GlPrograms<Kind> { kind ->
+        if (dolbyVision) GlDolbyVision.planesProgram(variant.takeIf { hdr }).also { dvUniforms = GlDolbyVision.Uniforms(it) }
+        else GlDolbyVision.link(VERTEX, fragment(kind))
+    }
     private val textures = IntArray(3)
     private var texW = 0
     private var texH = 0
@@ -41,12 +44,6 @@ internal class GlYuvRenderer(
     /** So lange dauerte beim letzten Bild das Hochladen. */
     var uploadUs = 0L
         private set
-    private var aPos = 0
-    private var uMatrix = 0
-    private var uOffset = 0
-    private var uMode = 0
-    private var uField = 0
-    private var uH = 0
     private val quad: FloatBuffer = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
         .apply { put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)); position(0) }
     private var released = false
@@ -79,14 +76,8 @@ internal class GlYuvRenderer(
         check(eglSurface != EGL14.EGL_NO_SURFACE) { "eglCreateWindowSurface ${EGL14.eglGetError()}" }
         check(EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)) { "eglMakeCurrent" }
 
-        program = if (dolbyVision) GlDolbyVision.planesProgram(variant.takeIf { hdr }).also { dvUniforms = GlDolbyVision.Uniforms(it) } else GlDolbyVision.link(VERTEX, FRAGMENT)
-        aPos = GLES20.glGetAttribLocation(program, "aPos")
-        uMatrix = GLES20.glGetUniformLocation(program, "uMatrix")
-        uOffset = GLES20.glGetUniformLocation(program, "uOffset")
-        uMode = GLES20.glGetUniformLocation(program, "uMode")
-        uField = GLES20.glGetUniformLocation(program, "uField")
-        uH = GLES20.glGetUniformLocation(program, "uH")
-        GLES20.glUseProgram(program)
+        // Gleich das übliche: Geht das nicht, soll es hier auffallen.
+        programs.use(Kind())
         GLES20.glGenTextures(3, textures, 0)
         for (k in 0 until 3) {
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + k)
@@ -95,7 +86,6 @@ internal class GlYuvRenderer(
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-            GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "sTex$k"), k)
         }
         GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
         val e = GLES20.glGetError()
@@ -147,12 +137,17 @@ internal class GlYuvRenderer(
         EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_WIDTH, sw, 0)
         EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_HEIGHT, sh, 0)
         GLES20.glViewport(0, 0, sw[0], sh[0])
-        GLES20.glUseProgram(program)
-        dvUniforms?.set(frame.dolbyVision ?: DvColor.DEFAULT) ?: colors(frame)
-        GLES20.glUniform1f(uField, field.toFloat())
-        GLES20.glUniform1f(uH, frame.height.toFloat())
-        GLES20.glEnableVertexAttribArray(aPos)
-        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, quad)
+        val program = programs.use(if (dolbyVision) Kind() else Kind(colors(frame), field >= 0))
+        dvUniforms?.set(frame.dolbyVision ?: DvColor.DEFAULT) ?: run {
+            GLES20.glUniformMatrix3fv(program["uMatrix"], 1, false, matrix(frame), 0)
+            GLES20.glUniform3fv(program["uOffset"], 1, offset(frame), 0)
+        }
+        if (field >= 0) {
+            GLES20.glUniform1f(program["uField"], field.toFloat())
+            GLES20.glUniform1f(program["uH"], frame.height.toFloat())
+        }
+        GLES20.glEnableVertexAttribArray(program.corner)
+        GLES20.glVertexAttribPointer(program.corner, 2, GLES20.GL_FLOAT, false, 0, quad)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         EGLExt.eglPresentationTimeANDROID(display, eglSurface, VsyncSampler.adjust(presentNs))
         // Bis hier ist nur der Auftrag erteilt, zu sehen ist das Bild erst fertig gezeichnet (siehe [DisplayPace.finish]).
@@ -163,18 +158,11 @@ internal class GlYuvRenderer(
         return tookUs
     }
 
-    private fun colors(frame: NativeVideo.Frame) {
-        GLES20.glUniformMatrix3fv(uMatrix, 1, false, matrix(frame), 0)
-        GLES20.glUniform3fv(uOffset, 1, offset(frame), 0)
-        // 0 = SDR, 1 = PQ (HDR10) → SDR, 2 = BT.2020-Farben (HLG/SDR in BT.2020) → BT.709, 3 = HDR10 unverändert
-        // (Fläche ist BT.2020/PQ, das Display zeigt echtes HDR).
-        val mode = when {
-            hdr && frame.transfer == TRC_PQ -> if (variant.linear) 4 else 3
-            frame.transfer == TRC_PQ -> 1
-            frame.colorSpace == CS_BT2020_NCL || frame.colorSpace == CS_BT2020_CL || frame.transfer == TRC_HLG -> 2
-            else -> 0
-        }
-        GLES20.glUniform1i(uMode, mode)
+    private fun colors(frame: NativeVideo.Frame): Colors = when {
+        hdr && frame.transfer == TRC_PQ -> if (variant.linear) Colors.LIGHT else Colors.AS_IS
+        frame.transfer == TRC_PQ -> Colors.PQ
+        frame.colorSpace == CS_BT2020_NCL || frame.colorSpace == CS_BT2020_CL || frame.transfer == TRC_HLG -> Colors.WIDE
+        else -> Colors.SDR
     }
 
     /** YUV → RGB (Spalten für GLSL), je nach Farbraum und Wertebereich. */
@@ -216,6 +204,23 @@ internal class GlYuvRenderer(
             }
         }
     }
+
+    /** Was mit den Farben des Bildes geschieht. */
+    internal enum class Colors {
+        /** Nichts weiter. */
+        SDR,
+        /** PQ (HDR10) für einen normalen Bildschirm. */
+        PQ,
+        /** BT.2020-Farben (HLG oder SDR) für einen normalen Bildschirm. */
+        WIDE,
+        /** HDR10 unverändert: Die Werte sind schon PQ-kodiert in BT.2020, die Fläche auch. */
+        AS_IS,
+        /** HDR10 als Licht relativ zum SDR-Weiß (203 nits = 1.0), Spitzen darüber: lineare BT.2020-Fläche. */
+        LIGHT,
+    }
+
+    /** [half]: nur eines der beiden Halbbilder. */
+    internal data class Kind(val colors: Colors = Colors.SDR, val half: Boolean = false)
 
     companion object {
         private const val EGL_OPENGL_ES3_BIT = 0x40
@@ -297,13 +302,8 @@ void main() {
 }
 """
 
-        /**
-         * Halbbilder wie in [GlDeinterlacer]: Jede Ausgabezeile liegt zwischen zwei Zeilen des gewählten Halbbilds und wird aus beiden gemischt.
-         *
-         * PQ → SDR: PQ-Kennlinie in Licht (1.0 = 10 000 nits), SDR-Weiß bei 203 nits, Spitzen weich abgerundet
-         * (erweiterter Reinhard, ausgelegt auf 1000 nits), BT.2020 → BT.709, Gamma 2.2.
-         */
-        private const val FRAGMENT = """
+        /** Das Programm für genau diese Art von Bild (siehe [GlPrograms]), nur mit dem, was sie braucht. */
+        internal fun fragment(kind: Kind): String = """
 #ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else
@@ -314,12 +314,35 @@ uniform sampler2D sTex1;
 uniform sampler2D sTex2;
 uniform mat3 uMatrix;
 uniform vec3 uOffset;
-uniform int uMode;
+varying vec2 vPos;
+""" + (if (kind.half) HALF_PICTURE else WHOLE_PICTURE) + when (kind.colors) {
+            Colors.SDR, Colors.AS_IS -> """
+vec3 shown(vec3 rgb) { return rgb; }
+"""
+            Colors.PQ -> PQ_LIGHT + PQ_TO_SDR + """
+vec3 shown(vec3 rgb) { return pqToSdr(rgb); }
+"""
+            Colors.WIDE -> TO_709 + """
+vec3 shown(vec3 rgb) { return pow(clamp(TO709 * pow(rgb, vec3(2.2)), 0.0, 1.0), vec3(1.0 / 2.2)); }
+"""
+            Colors.LIGHT -> PQ_LIGHT + """
+vec3 shown(vec3 rgb) { return pqToLight(rgb); }
+"""
+        } + """
+void main() {
+    gl_FragColor = vec4(shown(clamp(uMatrix * (picture() - uOffset), 0.0, 1.0)), 1.0);
+}
+"""
+
+        private const val WHOLE_PICTURE = """
+vec3 picture() { return vec3(texture2D(sTex0, vPos).r, texture2D(sTex1, vPos).r, texture2D(sTex2, vPos).r); }
+"""
+
+        /** Wie in [GlDeinterlacer]: Jede Ausgabezeile liegt zwischen zwei Zeilen des gewählten Halbbilds (0 = oberes) und wird aus beiden gemischt. */
+        private const val HALF_PICTURE = """
 uniform float uField;
 uniform float uH;
-varying vec2 vPos;
 float plane(sampler2D s, float h) {
-    if (uField < 0.0) return texture2D(s, vPos).r;
     float f = (vPos.y * h - 0.5 - uField) / 2.0;
     float r = floor(f);
     float last = h - 2.0 + uField;
@@ -327,31 +350,28 @@ float plane(sampler2D s, float h) {
     float b = texture2D(s, vec2(vPos.x, (clamp(r * 2.0 + 2.0 + uField, uField, last) + 0.5) / h)).r;
     return mix(a, b, f - r);
 }
+vec3 picture() { return vec3(plane(sTex0, uH), plane(sTex1, uH * 0.5), plane(sTex2, uH * 0.5)); }
+"""
+
+        private const val TO_709 = """
 const mat3 TO709 = mat3(1.6605, -0.1246, -0.0182, -0.5876, 1.1329, -0.1006, -0.0728, -0.0083, 1.1187);
-vec3 pqToLinear(vec3 e) {
+"""
+
+        /** PQ-Kennlinie → Licht, 1.0 = SDR-Weiß (203 nits). */
+        internal const val PQ_LIGHT = """
+vec3 pqToLight(vec3 e) {
     vec3 p = pow(max(e, 0.0), vec3(1.0 / 78.84375));
-    vec3 n = max(p - 0.8359375, 0.0) / (18.8515625 - 18.6875 * p);
-    return pow(n, vec3(1.0 / 0.1593017578125));
+    return pow(max(p - 0.8359375, 0.0) / (18.8515625 - 18.6875 * p), vec3(1.0 / 0.1593017578125)) * (10000.0 / 203.0);
 }
-void main() {
-    vec3 yuv = vec3(plane(sTex0, uH), plane(sTex1, uH * 0.5), plane(sTex2, uH * 0.5)) - uOffset;
-    vec3 rgb = clamp(uMatrix * yuv, 0.0, 1.0);
-    if (uMode == 1) {
-        vec3 l = pqToLinear(rgb) * (10000.0 / 203.0);
-        l = max(TO709 * l, 0.0);
-        float w = 1000.0 / 203.0;
-        l = l * (1.0 + l / (w * w)) / (1.0 + l);
-        rgb = pow(clamp(l, 0.0, 1.0), vec3(1.0 / 2.2));
-    } else if (uMode == 3) {
-        // HDR10: Werte sind schon PQ-kodiert in BT.2020 – genau so auf die PQ-Fläche.
-    } else if (uMode == 4) {
-        // Lineare BT.2020-Fläche: Licht relativ zum SDR-Weiß (203 nits = 1.0), Spitzen darüber.
-        rgb = pqToLinear(rgb) * (10000.0 / 203.0);
-    } else if (uMode == 2) {
-        vec3 l = pow(rgb, vec3(2.2));
-        rgb = pow(clamp(TO709 * l, 0.0, 1.0), vec3(1.0 / 2.2));
-    }
-    gl_FragColor = vec4(uMode == 4 ? rgb : clamp(rgb, 0.0, 1.0), 1.0);
+"""
+
+        /** PQ → SDR: in Licht, BT.2020 → BT.709, Spitzen weich abgerundet (erweiterter Reinhard, ausgelegt auf 1000 nits), Gamma 2.2. Braucht [PQ_LIGHT]. */
+        internal const val PQ_TO_SDR = TO_709 + """
+vec3 pqToSdr(vec3 rgb) {
+    vec3 l = max(TO709 * pqToLight(rgb), 0.0);
+    float w = 1000.0 / 203.0;
+    l = l * (1.0 + l / (w * w)) / (1.0 + l);
+    return pow(clamp(l, 0.0, 1.0), vec3(1.0 / 2.2));
 }
 """
     }

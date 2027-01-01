@@ -2459,6 +2459,7 @@ class DnaEngineCore(
             lastShownMs = SystemClock.elapsedRealtime()
             renderedFrames++
             shownUs = ptsUs
+            noteShown(earlyUs, tookUs)
             if (!firstFrameShown) {
                 if (!alive()) return
                 firstFrameShown = true
@@ -2474,6 +2475,30 @@ class DnaEngineCore(
                 else awaitAudioStart(gen)
             }
             if (frame.secondUs > 0) showSecond(renderer, frame)
+        }
+
+        // Fürs Protokoll (nur Anzeige-Thread).
+        private var notedMs = 0L
+        private var notedEarlyUs = 0L
+        private var notedCount = 0
+        private var longestDrawUs = 0L
+
+        /** Alle 5 s eine Zeile, wie beim Decoder des Geräts. Bis 0.80.5 stand vom eigenen nirgends, wie gleichmäßig er lief und was das Zeichnen kostete. */
+        private fun noteShown(earlyUs: Long, tookUs: Long) {
+            notedEarlyUs += earlyUs
+            notedCount++
+            longestDrawUs = maxOf(longestDrawUs, tookUs)
+            if (notedMs == 0L) notedMs = lastShownMs
+            if (lastShownMs - notedMs < 5_000) return
+            val seconds = (lastShownMs - notedMs) / 1000.0
+            DnaLog.routine(TAG, "Bild: im Mittel ${notedEarlyUs / notedCount / 1000} ms vor seiner Zeit gezeichnet, ${"%.0f".format(java.util.Locale.GERMANY, notedCount / seconds)} je Sekunde, " +
+                "Zeichnen ${display.paintUs / 1000} ms, längstes ${longestDrawUs / 1000} ms, gezeigt $renderedFrames, verworfen $droppedFrames" +
+                dropDetail().let { if (it.isEmpty()) "" else " ($it)" } +
+                ", Vorrat ${synchronized(lock) { videoQueue.size }} Bilder, ${synchronized(frameLock) { ready.size }} von $room fertig")
+            notedMs = lastShownMs
+            notedEarlyUs = 0
+            notedCount = 0
+            longestDrawUs = 0
         }
 
         /** Das zweite Halbbild, einen halben Bildabstand nach dem ersten. Käme es zu spät, bleibt es weg, sonst hielte es auch das nächste Bild auf. */

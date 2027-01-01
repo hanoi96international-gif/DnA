@@ -48,7 +48,9 @@ internal class GlDeinterlacer(
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var context: EGLContext = EGL14.EGL_NO_CONTEXT
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
-    private var program = 0
+    private val programs = GlPrograms<Kind> { kind ->
+        if (dolbyVision) GlDolbyVision.externalProgram(hdr).also { dvUniforms = GlDolbyVision.Uniforms(it) } else GlDolbyVision.link(VERTEX, fragment(kind))
+    }
     private var texture = 0
     private lateinit var surfaceTexture: SurfaceTexture
     /** Hierhin dekodiert der Decoder. */
@@ -58,12 +60,6 @@ internal class GlDeinterlacer(
     private val transform = FloatArray(16)
     private val quad: FloatBuffer = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
         .apply { put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)); position(0) }
-    private var aPos = 0
-    private var uTex = 0
-    private var uH = 0
-    private var uParity = 0
-    private var uPq = 0
-
     private var dvUniforms: GlDolbyVision.Uniforms? = null
     /** Farbangaben je Bildzeit (µs), bis das Bild aus dem Decoder kommt; danach gelten die letzten weiter. */
     private val dvColors = ConcurrentHashMap<Long, DvColor>()
@@ -121,12 +117,9 @@ internal class GlDeinterlacer(
         check(eglSurface != EGL14.EGL_NO_SURFACE) { "eglCreateWindowSurface ${EGL14.eglGetError()}" }
         check(EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context)) { "eglMakeCurrent" }
 
-        program = if (dolbyVision) GlDolbyVision.externalProgram(hdr).also { dvUniforms = GlDolbyVision.Uniforms(it) } else GlDolbyVision.link(VERTEX, FRAGMENT)
-        aPos = GLES20.glGetAttribLocation(program, "aPos")
-        uTex = GLES20.glGetUniformLocation(program, "uTex")
-        uH = GLES20.glGetUniformLocation(program, "uH")
-        uParity = GLES20.glGetUniformLocation(program, "uParity")
-        uPq = GLES20.glGetUniformLocation(program, "uPq")
+        // Gleich alle, die kommen können: Geht eins nicht, soll es hier auffallen.
+        if (deinterlace) programs.use(Kind(half = true))
+        programs.use(Kind())
 
         val tex = IntArray(1)
         GLES20.glGenTextures(1, tex, 0)
@@ -227,16 +220,17 @@ internal class GlDeinterlacer(
 
     /** Liefert, wie lange es seit [from] dauerte, bis das Bild fertig gezeichnet war (µs), wenn es mit [finish] darauf wartet, sonst 0. */
     private fun present(parity: Float, atNs: Long, from: Long, finish: Boolean): Long {
-        GLES20.glUseProgram(program)
+        val program = programs.use(if (dolbyVision) Kind() else Kind(half = parity >= 0f, pq = pq))
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texture)
-        GLES20.glUniformMatrix4fv(uTex, 1, false, transform, 0)
-        GLES20.glUniform1f(uH, videoHeight.coerceAtLeast(2).toFloat())
-        GLES20.glUniform1f(uParity, parity)
-        GLES20.glUniform1f(uPq, if (pq) 1f else 0f)
+        GLES20.glUniformMatrix4fv(program["uTex"], 1, false, transform, 0)
+        if (parity >= 0f) {
+            GLES20.glUniform1f(program["uH"], videoHeight.coerceAtLeast(2).toFloat())
+            GLES20.glUniform1f(program["uParity"], parity)
+        }
         dvUniforms?.set(dvLast)
-        GLES20.glEnableVertexAttribArray(aPos)
-        GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, quad)
+        GLES20.glEnableVertexAttribArray(program.corner)
+        GLES20.glVertexAttribPointer(program.corner, 2, GLES20.GL_FLOAT, false, 0, quad)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         EGLExt.eglPresentationTimeANDROID(display, eglSurface, VsyncSampler.adjust(atNs))
         // Bis hier ist nur der Auftrag erteilt (siehe [DisplayPace.finish]).
@@ -288,6 +282,9 @@ internal class GlDeinterlacer(
         check(e == GLES20.GL_NO_ERROR) { "$what: GL-Fehler $e" }
     }
 
+    /** [half]: nur eines der beiden Halbbilder. [pq]: HDR10 für einen normalen Bildschirm. */
+    internal data class Kind(val half: Boolean = false, val pq: Boolean = false)
+
     companion object {
         /** Für [expect]: sofort zeigen, auch zu spät. */
         const val AT_ONCE = 0L
@@ -302,12 +299,8 @@ void main() {
 }
 """
 
-        /**
-         * Bob mit linearer Zwischenzeile: Für das gewählte Halbbild (Zeilen [uParity], +2, +4 …) liegt jede Ausgabezeile
-         * zwischen zwei Zeilen dieses Halbbilds und wird aus beiden gemischt – so entsteht ein volles Bild ohne Kammeffekt.
-         * Gelesen wird immer genau in Zeilenmitte (keine Mischung mit dem anderen Halbbild). uParity < 0: unverändert.
-         */
-        private const val FRAGMENT = """
+        /** Das Programm für genau diese Art von Bild (siehe [GlPrograms]), nur mit dem, was sie braucht. */
+        internal fun fragment(kind: Kind): String = """
 #extension GL_OES_EGL_image_external : require
 #ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
@@ -316,30 +309,30 @@ precision mediump float;
 #endif
 uniform samplerExternalOES sTex;
 uniform mat4 uTex;
+varying vec2 vPos;
+""" + (if (kind.half) HALF_PICTURE else WHOLE_PICTURE) + (if (kind.pq) GlYuvRenderer.PQ_LIGHT + GlYuvRenderer.PQ_TO_SDR + """
+void main() { gl_FragColor = vec4(pqToSdr(picture().rgb), 1.0); }
+""" else """
+void main() { gl_FragColor = picture(); }
+""")
+
+        private const val WHOLE_PICTURE = """
+vec4 picture() { return texture2D(sTex, (uTex * vec4(vPos, 0.0, 1.0)).xy); }
+"""
+
+        /**
+         * Bob mit linearer Zwischenzeile: Für das gewählte Halbbild (Zeilen [uParity], +2, +4 …) liegt jede Ausgabezeile
+         * zwischen zwei Zeilen dieses Halbbilds und wird aus beiden gemischt – so entsteht ein volles Bild ohne Kammeffekt.
+         * Gelesen wird immer genau in Zeilenmitte (keine Mischung mit dem anderen Halbbild).
+         */
+        private const val HALF_PICTURE = """
 uniform float uH;
 uniform float uParity;
-uniform float uPq;
-varying vec2 vPos;
-const mat3 TO709 = mat3(1.6605, -0.1246, -0.0182, -0.5876, 1.1329, -0.1006, -0.0728, -0.0083, 1.1187);
-vec4 sdr(vec4 c) {
-    if (uPq < 0.5) return c;
-    // PQ → Licht (SDR-Weiß 203 nits), BT.2020 → BT.709, Spitzen weich (1000 nits), Gamma 2.2.
-    vec3 p = pow(max(c.rgb, 0.0), vec3(1.0 / 78.84375));
-    vec3 l = pow(max(p - 0.8359375, 0.0) / (18.8515625 - 18.6875 * p), vec3(1.0 / 0.1593017578125)) * (10000.0 / 203.0);
-    l = max(TO709 * l, 0.0);
-    float w = 1000.0 / 203.0;
-    l = l * (1.0 + l / (w * w)) / (1.0 + l);
-    return vec4(pow(clamp(l, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
-}
 vec4 row(float x, float r) {
     float v = 1.0 - (r + 0.5) / uH;
     return texture2D(sTex, (uTex * vec4(x, v, 0.0, 1.0)).xy);
 }
-void main() {
-    if (uParity < 0.0) {
-        gl_FragColor = sdr(texture2D(sTex, (uTex * vec4(vPos, 0.0, 1.0)).xy));
-        return;
-    }
+vec4 picture() {
     float y = (1.0 - vPos.y) * uH - 0.5;
     float f = (y - uParity) / 2.0;
     float f0 = floor(f);
@@ -347,7 +340,7 @@ void main() {
     float last = uH - 2.0 + uParity;
     float r0 = clamp(f0 * 2.0 + uParity, uParity, last);
     float r1 = clamp(f0 * 2.0 + 2.0 + uParity, uParity, last);
-    gl_FragColor = sdr(mix(row(vPos.x, r0), row(vPos.x, r1), f - f0));
+    return mix(row(vPos.x, r0), row(vPos.x, r1), f - f0);
 }
 """
     }

@@ -43,11 +43,19 @@ object YuvVideo {
      * - [I010]: drei Ebenen mit 10 Bit (in 16 Bit, Wert in den unteren Bits). So liefert der Software-Decoder 10-Bit-HEVC
      *   (4K HDR ohne Grafikkarten-Dekodierung): keine Umwandlung nötig, die bei 4K50 den Prozessor ausbremsen würde.
      */
-    enum class Layout(val chroma: String, val planes: Int) {
-        I420("I420", 3),
-        NV12("NV12", 2),
-        P010("P010", 2),
-        I010("I010", 3),
+    enum class Layout(
+        val chroma: String,
+        val planes: Int,
+        /** 10 Bit je Wert, in zwei Bytes. */
+        val deep: Boolean,
+        /** Der höchste Codewert (255 bzw. 1023), so wie der Shader ihn liest: 0–1 bezogen auf ein bzw. zwei Bytes. */
+        val top: Float,
+    ) {
+        I420("I420", 3, false, 1f),
+        NV12("NV12", 2, false, 1f),
+        // 10 Bit in den oberen bzw. unteren Bits.
+        P010("P010", 2, true, 1023f * 64 / 65535),
+        I010("I010", 3, true, 1023f / 65535),
     }
 
     /** Farbmatrix (Luma-Anteile Rot/Blau) nach Norm. */
@@ -86,126 +94,76 @@ object YuvVideo {
 
     private fun align(value: Int, to: Int) = (value + to - 1) / to * to
 
-    /**
-     * Der Shader: drei Ebenen (Y, U, V als Graustufen), Farbmatrix, Wertebereich, HDR-Anpassung.
-     * Ausgabe in sRGB für den Bildschirm.
-     */
-    private fun sksl(dolbyVision: Boolean) = """
-uniform shader luma;
-uniform shader cb;
-uniform shader cr;
-uniform float kr;
-uniform float kb;
-uniform float fullRange;
-uniform float transfer;   // 0 = SDR, 1 = PQ, 2 = HLG
-uniform float peak;       // Spitzenhelligkeit des Inhalts (Nits) für die Tonwertanpassung
-uniform float planes;     // 0 = I420 (drei Ebenen), 1 = NV12 (Farbe verschränkt), 2 = P010 (wie NV12, 10 Bit), 3 = I010 (drei Ebenen, 10 Bit)
-uniform float2 lumaSize;  // Bildpunkte der Helligkeit (NV12/P010)
-uniform float2 chromaSize; // Bildpunkte der Farbe (NV12/P010)
-
-float3 pqToNits(float3 e) {
-    float3 p = pow(clamp(e, 0.0, 1.0), float3(1.0 / 78.84375));
-    float3 num = max(p - 0.8359375, float3(0.0));
-    float3 den = 18.8515625 - 18.6875 * p;
-    return pow(num / den, float3(1.0 / 0.1593017578125)) * 10000.0;
+    /** Helligkeit und Farbe eines Bildpunkts als `float3 picture(float2 p)` (0–1 bezogen auf 8 bzw. 16 Bit), nur das Nötige für dieses Format. */
+    private fun reading(layout: Layout): String = when (layout) {
+        // Die Grafik filtert selbst.
+        Layout.I420 -> """
+float3 picture(float2 p) {
+    return float3(luma.eval(p).r, cb.eval(p * 0.5).r, cr.eval(p * 0.5).r);
 }
-
-float3 hlgToNits(float3 e) {
-    e = clamp(e, 0.0, 1.0);
-    float3 low = e * e / 3.0;
-    float3 high = (exp((e - 0.55991073) / 0.17883277) + 0.28466892) / 12.0;
-    float3 scene = mix(low, high, step(0.5, e));
-    float ys = dot(scene, float3(0.2627, 0.6780, 0.0593));
-    return scene * pow(max(ys, 1e-6), 0.2) * 1000.0;
+"""
+        Layout.NV12 -> byte("cb") + """
+float2 chromaAt(float2 t) {
+    t = clamp(t, float2(0.0), chromaSize - 1.0);
+    return float2(cbByte(2.0 * t.x, t.y), cbByte(2.0 * t.x + 1.0, t.y));
 }
-
-float3 srgbEncode(float3 v) {
-    v = clamp(v, 0.0, 1.0);
-    return mix(v * 12.92, 1.055 * pow(v, float3(1.0 / 2.4)) - 0.055, step(0.0031308, v));
+$CHROMA_LINEAR
+float3 picture(float2 p) {
+    return float3(luma.eval(p).r, chromaLinear(p * 0.5));
 }
-
-// Ein Bildpunkt (ganzzahlig) einer Ebene als Graustufe; die Ebenen werden dafür ohne Filter gelesen.
-float texY(float x, float y) {
-    return luma.eval(float2(x + 0.5, y + 0.5)).r;
-}
-
-float texC(float x, float y) {
-    return cb.eval(float2(x + 0.5, y + 0.5)).r;
-}
-
-float texV(float x, float y) {
-    return cr.eval(float2(x + 0.5, y + 0.5)).r;
-}
-
-// Helligkeit am Bildpunkt t: NV12 ein Byte, P010 zwei Bytes (Low, High), Ergebnis 0..1 bezogen auf 8 bzw. 16 Bit.
+"""
+        Layout.P010, Layout.I010 -> word("luma") + word("cb") + (if (layout == Layout.I010) word("cr") else "") + """
 float lumaAt(float2 t) {
     t = clamp(t, float2(0.0), lumaSize - 1.0);
-    if (planes < 1.5) return texY(t.x, t.y);
-    return (texY(2.0 * t.x + 1.0, t.y) * 255.0 * 256.0 + texY(2.0 * t.x, t.y) * 255.0) / 65535.0;
+    return lumaWord(2.0 * t.x, t.y);
 }
 
 float2 chromaAt(float2 t) {
     t = clamp(t, float2(0.0), chromaSize - 1.0);
-    if (planes < 1.5) return float2(texC(2.0 * t.x, t.y), texC(2.0 * t.x + 1.0, t.y));
-    if (planes > 2.5) {
-        // I010: U und V in eigenen Ebenen, je zwei Bytes.
-        float iu = texC(2.0 * t.x + 1.0, t.y) * 255.0 * 256.0 + texC(2.0 * t.x, t.y) * 255.0;
-        float iv = texV(2.0 * t.x + 1.0, t.y) * 255.0 * 256.0 + texV(2.0 * t.x, t.y) * 255.0;
-        return float2(iu, iv) / 65535.0;
-    }
-    float u = texC(4.0 * t.x + 1.0, t.y) * 255.0 * 256.0 + texC(4.0 * t.x, t.y) * 255.0;
-    float v = texC(4.0 * t.x + 3.0, t.y) * 255.0 * 256.0 + texC(4.0 * t.x + 2.0, t.y) * 255.0;
-    return float2(u, v) / 65535.0;
+    return ${if (layout == Layout.P010) "float2(cbWord(4.0 * t.x, t.y), cbWord(4.0 * t.x + 2.0, t.y))" else "float2(cbWord(2.0 * t.x, t.y), crWord(2.0 * t.x, t.y))"};
 }
 
-// Bilinear wie die Grafikkarte, aber selbst gerechnet (verschränkte Werte dürfen nicht gemischt werden).
 float lumaLinear(float2 p) {
     float2 q = p - 0.5;
     float2 i = floor(q);
     float2 f = q - i;
     return mix(mix(lumaAt(i), lumaAt(i + float2(1.0, 0.0)), f.x), mix(lumaAt(i + float2(0.0, 1.0)), lumaAt(i + float2(1.0, 1.0)), f.x), f.y);
 }
+$CHROMA_LINEAR
+float3 picture(float2 p) {
+    return float3(lumaLinear(p), chromaLinear(p * 0.5));
+}
+"""
+    }
 
+    /** Ein Bildpunkt (ganzzahlig) der Ebene [plane] als Graustufe; sie wird dafür ohne Filter gelesen. Je Ebene eine eigene Funktion: Übergeben lässt sie sich nicht. */
+    private fun byte(plane: String) = """
+float ${plane}Byte(float x, float y) {
+    return $plane.eval(float2(x + 0.5, y + 0.5)).r;
+}
+"""
+
+    /** Zwei Bytes der Ebene [plane] als ein Wert, das untere zuerst. */
+    private fun word(plane: String) = byte(plane) + """
+float ${plane}Word(float x, float y) {
+    return (${plane}Byte(x + 1.0, y) * 255.0 * 256.0 + ${plane}Byte(x, y) * 255.0) / 65535.0;
+}
+"""
+
+    /** Bilinear wie die Grafikkarte, aber selbst gerechnet: Verschränkte Werte dürfen nicht gemischt werden. */
+    private const val CHROMA_LINEAR = """
 float2 chromaLinear(float2 p) {
     float2 q = p - 0.5;
     float2 i = floor(q);
     float2 f = q - i;
     return mix(mix(chromaAt(i), chromaAt(i + float2(1.0, 0.0)), f.x), mix(chromaAt(i + float2(0.0, 1.0)), chromaAt(i + float2(1.0, 1.0)), f.x), f.y);
 }
+"""
 
-${if (dolbyVision) DvShader.SOURCE else ""}
-half4 main(float2 p) {
-    float y;
-    float u;
-    float v;
-    if (planes < 0.5) {
-        y = luma.eval(p).r;
-        u = cb.eval(p * 0.5).r;
-        v = cr.eval(p * 0.5).r;
-    } else {
-        y = lumaLinear(p);
-        float2 c = chromaLinear(p * 0.5);
-        u = c.x;
-        v = c.y;
-    }
-    // In Codewerte umrechnen: 8 Bit 0–255, P010 0–1023 (10 Bit in den oberen Bits von 16), I010 0–1023 (untere Bits).
-    float scale = planes > 2.5 ? 65535.0 : (planes > 1.5 ? 65535.0 / 64.0 : 255.0);
-    float k = planes > 1.5 ? 4.0 : 1.0;
-    float top = planes > 1.5 ? 1023.0 : 255.0;
-${if (dolbyVision) "    return half4(half3(srgbEncode(dvSdr(dvLight(float3(y, u, v) * scale / top)))), 1.0);" else ""}
-    // Begrenzter Bereich (16–235/240, bei 10 Bit 64–940/960) ist bei Fernsehen üblich.
-    float Y = fullRange > 0.5 ? y * scale / top : (y * scale - 16.0 * k) / (219.0 * k);
-    float U = fullRange > 0.5 ? (u * scale - 128.0 * k) / top : (u * scale - 128.0 * k) / (224.0 * k);
-    float V = fullRange > 0.5 ? (v * scale - 128.0 * k) / top : (v * scale - 128.0 * k) / (224.0 * k);
-    float kg = 1.0 - kr - kb;
-    float R = Y + 2.0 * (1.0 - kr) * V;
-    float B = Y + 2.0 * (1.0 - kb) * U;
-    float G = (Y - kr * R - kb * B) / kg;
-    float3 rgb = float3(R, G, B);
-    if (transfer < 0.5) return half4(half3(clamp(rgb, 0.0, 1.0)), 1.0);
-
-    // HDR: in Licht (Nits) zurückrechnen, BT.2020 → BT.709, Tonwerte auf SDR (Weiß = 203 Nits) abbilden.
-    float3 nits = transfer < 1.5 ? pqToNits(rgb) : hlgToNits(rgb);
+    /** HDR: in Licht (Nits) zurückrechnen, BT.2020 → BT.709, Tonwerte auf SDR (Weiß = 203 Nits) abbilden. */
+    private const val TO_SDR = """
+half4 shown(float3 rgb) {
+    float3 nits = toNits(rgb);
     float3 lin = float3(
         1.6605 * nits.r - 0.5876 * nits.g - 0.0728 * nits.b,
         -0.1246 * nits.r + 1.1329 * nits.g - 0.0083 * nits.b,
@@ -228,14 +186,87 @@ ${if (dolbyVision) "    return half4(half3(srgbEncode(dvSdr(dvLight(float3(y, u,
 }
 """
 
-    /** Übersetzter Shader; null, wenn die Grafik das nicht kann (dann nimmt der Player den RGB-Weg). */
-    val effect: RuntimeEffect? by lazy { runCatching { RuntimeEffect.makeForShader(sksl(dolbyVision = false)) }.getOrNull() }
-    /** Derselbe mit der Umrechnung für Dolby Vision Profil 5; nur bei solchen Filmen übersetzt. */
-    val dolbyVisionEffect: RuntimeEffect? by lazy {
-        runCatching { RuntimeEffect.makeForShader(sksl(dolbyVision = true)) }
-            .onFailure { de.ayutv.desktop.Log.warn("Dolby Vision: ${it.message}") }.getOrNull()
+    private const val SRGB = """
+float3 srgbEncode(float3 v) {
+    v = clamp(v, 0.0, 1.0);
+    return mix(v * 12.92, 1.055 * pow(v, float3(1.0 / 2.4)) - 0.055, step(0.0031308, v));
+}
+"""
+
+    /** Aus den Farben des Bildes die des Bildschirms (sRGB) als `half4 shown(float3 rgb)`. */
+    private fun showing(transfer: Transfer): String = when (transfer) {
+        Transfer.SDR -> """
+half4 shown(float3 rgb) {
+    return half4(half3(clamp(rgb, 0.0, 1.0)), 1.0);
+}
+"""
+        Transfer.PQ -> """
+float3 toNits(float3 e) {
+    float3 p = pow(clamp(e, 0.0, 1.0), float3(1.0 / 78.84375));
+    float3 num = max(p - 0.8359375, float3(0.0));
+    float3 den = 18.8515625 - 18.6875 * p;
+    return pow(num / den, float3(1.0 / 0.1593017578125)) * 10000.0;
+}
+$SRGB$TO_SDR"""
+        Transfer.HLG -> """
+float3 toNits(float3 e) {
+    e = clamp(e, 0.0, 1.0);
+    float3 low = e * e / 3.0;
+    float3 high = (exp((e - 0.55991073) / 0.17883277) + 0.28466892) / 12.0;
+    float3 scene = mix(low, high, step(0.5, e));
+    float ys = dot(scene, float3(0.2627, 0.6780, 0.0593));
+    return scene * pow(max(ys, 1e-6), 0.2) * 1000.0;
+}
+$SRGB$TO_SDR"""
     }
-    val available: Boolean get() = effect != null
+
+    /**
+     * Der Shader für genau dieses Bild: Ebenen lesen, Farbmatrix, Wertebereich, HDR-Anpassung. Ausgabe in sRGB für den Bildschirm.
+     *
+     * Je Format und Farbart ein eigener, nicht einer mit Abfragen: Zeichnet der Prozessor (kein Grafiktreiber, Fernzugriff), rechnet er für jeden
+     * Bildpunkt beide Zweige jeder Abfrage aus. Bis 0.80.5 las er so auch ein gewöhnliches Bild in allen vier Formaten und mit der HDR-Umrechnung (ein Bild in 1280×720 in
+     * NV12: 211 statt 57 ms).
+     */
+    internal fun sksl(layout: Layout, transfer: Transfer, dolbyVision: Boolean): String {
+        return """
+uniform shader luma;
+uniform shader cb;
+uniform shader cr;
+uniform float2 lumaSize;   // Bildpunkte der Helligkeit
+uniform float2 chromaSize; // Bildpunkte der Farbe
+uniform float3 zero;       // Farbmatrix und Wertebereich, siehe [YuvFrame.toRgb]
+uniform float3 red;
+uniform float3 green;
+uniform float3 blue;
+uniform float peak;        // Spitzenhelligkeit des Inhalts (Nits) für die Tonwertanpassung
+${reading(layout)}
+""" + (if (dolbyVision) SRGB + DvShader.SOURCE + """
+half4 main(float2 p) {
+    return half4(half3(srgbEncode(dvSdr(dvLight(picture(p) / ${layout.top})))), 1.0);
+}
+""" else showing(transfer) + """
+half4 main(float2 p) {
+    float3 yuv = picture(p) - zero;
+    return shown(float3(dot(red, yuv), dot(green, yuv), dot(blue, yuv)));
+}
+""")
+    }
+
+    private val effects = java.util.concurrent.ConcurrentHashMap<String, java.util.Optional<RuntimeEffect>>()
+
+    /**
+     * Übersetzter Shader für dieses Bild, jeder einmal beim ersten Mal; null, wenn die Grafik das nicht kann (dann nimmt der Player den RGB-Weg).
+     * [dolbyVision]: mit der Umrechnung für Profil 5.
+     */
+    fun effect(layout: Layout, transfer: Transfer, dolbyVision: Boolean = false): RuntimeEffect? {
+        val kind = if (dolbyVision) "$layout Dolby Vision" else "$layout $transfer"
+        return effects.computeIfAbsent(kind) {
+            java.util.Optional.ofNullable(runCatching { RuntimeEffect.makeForShader(sksl(layout, transfer, dolbyVision)) }
+                .onFailure { de.ayutv.desktop.Log.warn("Shader $kind: ${it.message}") }.getOrNull())
+        }.orElse(null)
+    }
+
+    val available: Boolean by lazy { Layout.entries.all { layout -> Transfer.entries.all { effect(layout, it) != null } } }
 
     /** Ebene aus dem Puffer des Decoders kopieren (eine Kopie im nativen Speicher, ohne Umweg über Java). */
     fun copyPlane(source: ByteBuffer, pitch: Int, width: Int, height: Int): Image {
@@ -313,10 +344,29 @@ class YuvFrame(
 ) : AutoCloseable {
     val matrix: YuvVideo.Matrix = YuvVideo.matrixFor(height, transfer)
 
+    /** Die Werte für Schwarz und Grau und dann Rot, Grün und Blau aus den drei gelesenen Werten (Y, U, V), für den Shader: einmal je Bild statt je Bildpunkt gerechnet. */
+    private fun toRgb(): List<FloatArray> {
+        val one = layout.top / (if (layout.deep) 1023f else 255f) * (if (layout.deep) 4f else 1f)
+        val kr = matrix.kr
+        val kb = matrix.kb
+        // Begrenzter Bereich (16–235/240, bei 10 Bit 64–940/960) ist bei Fernsehen üblich.
+        val ys = 1f / if (fullRange) layout.top else 219f * one
+        val cs = 1f / if (fullRange) layout.top else 224f * one
+        val rv = 2f * (1f - kr) * cs
+        val bu = 2f * (1f - kb) * cs
+        val kg = 1f - kr - kb
+        return listOf(
+            floatArrayOf(if (fullRange) 0f else 16f * one, 128f * one, 128f * one),
+            floatArrayOf(ys, 0f, rv),
+            floatArrayOf(ys, -kb * bu / kg, -kr * rv / kg),
+            floatArrayOf(ys, bu, 0f),
+        )
+    }
+
     /** In [dstWidth] × [dstHeight] zeichnen. [fit]: 0 = ganzes Bild (schwarze Ränder), 1 = Bild füllen (Ränder abschneiden), 2 = strecken. */
     fun draw(canvas: Canvas, dstWidth: Float, dstHeight: Float, fit: Int = 0) {
-        val dv = dolbyVision?.takeIf { YuvVideo.dolbyVisionEffect != null }
-        val effect = (if (dv != null) YuvVideo.dolbyVisionEffect else YuvVideo.effect) ?: return
+        val dv = dolbyVision?.takeIf { YuvVideo.effect(layout, transfer, dolbyVision = true) != null }
+        val effect = YuvVideo.effect(layout, transfer, dolbyVision = dv != null) ?: return
         if (dstWidth <= 0f || dstHeight <= 0f) return
         val wider = dstWidth / dstHeight > aspect
         val (shownWidth, shownHeight) = when {
@@ -329,19 +379,16 @@ class YuvFrame(
         val left = (dstWidth - shownWidth) / 2f
         val top = (dstHeight - shownHeight) / 2f
         val builder = RuntimeShaderBuilder(effect)
-        // I420: die Grafikkarte filtert; NV12/P010: Bytes unverändert lesen, der Shader filtert selbst.
-        val sampling = if (layout == YuvVideo.Layout.I420) SamplingMode.LINEAR else SamplingMode.DEFAULT
-        builder.child("luma", y.makeShader(FilterTileMode.CLAMP, FilterTileMode.CLAMP, sampling, null))
-        builder.child("cb", u.makeShader(FilterTileMode.CLAMP, FilterTileMode.CLAMP, sampling, null))
-        builder.child("cr", (v ?: u).makeShader(FilterTileMode.CLAMP, FilterTileMode.CLAMP, sampling, null))
+        // Ein Byte je Wert und eine Ebene für sich: die Grafikkarte filtert. Sonst Bytes unverändert lesen, der Shader filtert selbst.
+        val lumaSampling = if (layout.deep) SamplingMode.DEFAULT else SamplingMode.LINEAR
+        val chromaSampling = if (layout == YuvVideo.Layout.I420) SamplingMode.LINEAR else SamplingMode.DEFAULT
+        builder.child("luma", y.makeShader(FilterTileMode.CLAMP, FilterTileMode.CLAMP, lumaSampling, null))
+        builder.child("cb", u.makeShader(FilterTileMode.CLAMP, FilterTileMode.CLAMP, chromaSampling, null))
+        builder.child("cr", (v ?: u).makeShader(FilterTileMode.CLAMP, FilterTileMode.CLAMP, chromaSampling, null))
         builder.uniform("lumaSize", width.toFloat(), height.toFloat())
         builder.uniform("chromaSize", ((width + 1) / 2).toFloat(), ((height + 1) / 2).toFloat())
-        builder.uniform("kr", matrix.kr)
-        builder.uniform("kb", matrix.kb)
-        builder.uniform("fullRange", if (fullRange) 1f else 0f)
-        builder.uniform("transfer", transfer.ordinal.toFloat())
+        for ((name, v) in listOf("zero", "red", "green", "blue") zip toRgb()) builder.uniform(name, v[0], v[1], v[2])
         builder.uniform("peak", peakNits)
-        builder.uniform("planes", layout.ordinal.toFloat())
         if (dv != null) {
             builder.uniform(DvShader.LUMA, dv.luma)
             builder.uniform(DvShader.CHROMA, dv.chroma)

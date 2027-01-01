@@ -6,6 +6,7 @@ import org.jetbrains.skia.ColorType
 import org.jetbrains.skia.ImageInfo
 import org.jetbrains.skia.Surface
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -32,7 +33,81 @@ class YuvVideoTest {
         assertTrue("erwartet ${expected.toList()}, ist ${actual.toList()}", expected.indices.all { kotlin.math.abs(expected[it] - actual[it]) <= tolerance })
 
     @Test
-    fun shaderCompiles() = assertTrue(YuvVideo.available)
+    fun everyShaderCompiles() {
+        assertTrue(YuvVideo.available)
+        for (layout in YuvVideo.Layout.entries) {
+            for (transfer in YuvVideo.Transfer.entries) assertTrue("$layout $transfer", YuvVideo.effect(layout, transfer) != null)
+            assertTrue("$layout Dolby Vision", YuvVideo.effect(layout, YuvVideo.Transfer.SDR, dolbyVision = true) != null)
+        }
+    }
+
+    /**
+     * Ohne Grafiktreiber zeichnet der Prozessor, und der rechnet für jeden Bildpunkt beide Zweige jeder Abfrage aus. Steht im Shader etwas, das dieses Bild nicht
+     * braucht, kommen einzelne Bilder zu spät auf den Schirm (Messung auf dem Testgerät: 9 bis 26 ms fürs Zeichnen).
+     */
+    @Test
+    fun aPictureOnlyPaysForWhatItNeeds() {
+        for (layout in YuvVideo.Layout.entries) for (transfer in YuvVideo.Transfer.entries) {
+            val source = YuvVideo.sksl(layout, transfer, dolbyVision = false).lines().joinToString("\n") { it.substringBefore("//") }
+            val what = "$layout $transfer"
+            val hdr = transfer != YuvVideo.Transfer.SDR
+            assertEquals("$what: Farbkurve", hdr, "pow(" in source)
+            assertEquals("$what: nur die eigene Kurve", transfer == YuvVideo.Transfer.HLG, "exp(" in source)
+            assertEquals("$what: zwei Bytes je Wert", layout.deep, "Word(" in source)
+            assertEquals("$what: Farbe selbst mischen", layout != YuvVideo.Layout.I420, "chromaLinear(" in source)
+            // Nur die Rundung heller Stellen hängt am einzelnen Bildpunkt.
+            assertEquals("$what: Abfragen", if (hdr) 1 else 0, source.split("if (").size - 1)
+            assertFalse("$what: Dolby Vision", "dvLight" in source)
+        }
+    }
+
+    /** Dasselbe Bild in allen Formaten, vergrößert, verkleinert und so groß wie es ist: überall dieselben Bildpunkte, auch zwischen den Zeilen. */
+    @Test
+    fun allLayoutsScaleAlike() {
+        val w = 64
+        val h = 36
+        val random = java.util.Random(7)
+        fun codes(pw: Int, ph: Int) = Array(ph) { IntArray(pw) { 40 + random.nextInt(170) } }
+        val luma = codes(w, h)
+        val cb = codes(w / 2, h / 2)
+        val cr = codes(w / 2, h / 2)
+        fun picture(layout: YuvVideo.Layout): YuvFrame {
+            val (pitches, lines) = YuvVideo.planes(w, h, layout)
+            val shift = if (layout == YuvVideo.Layout.P010) 8 else 2
+            fun plane(index: Int, rows: List<List<Int>>): org.jetbrains.skia.Image {
+                val bytes = ByteArray(pitches[index] * lines[index])
+                rows.forEachIndexed { y, row ->
+                    row.forEachIndexed { x, code ->
+                        if (!layout.deep) bytes[y * pitches[index] + x] = code.toByte() else {
+                            bytes[y * pitches[index] + 2 * x] = (code shl shift).toByte()
+                            bytes[y * pitches[index] + 2 * x + 1] = (code shl shift shr 8).toByte()
+                        }
+                    }
+                }
+                return YuvVideo.planeFrom(bytes, pitches[index], YuvVideo.byteWidth(layout, index, w), rows.size)
+            }
+            val u = cb.map { it.toList() }
+            val v = cr.map { it.toList() }
+            val apart = layout.planes == 3
+            return YuvFrame(plane(0, luma.map { it.toList() }), plane(1, if (apart) u else u.zip(v) { a, b -> a.zip(b).flatMap { it.toList() } }), if (apart) plane(2, v) else null,
+                w, h, w.toFloat() / h, YuvVideo.Transfer.SDR, layout = layout)
+        }
+        fun pixels(layout: YuvVideo.Layout, outW: Int, outH: Int): ByteArray {
+            val surface = Surface.makeRaster(ImageInfo(outW, outH, ColorType.RGBA_8888, ColorAlphaType.PREMUL))
+            picture(layout).use { it.draw(surface.canvas, outW.toFloat(), outH.toFloat()) }
+            return org.jetbrains.skia.Bitmap.makeFromImage(surface.makeImageSnapshot())
+                .readPixels(ImageInfo(outW, outH, ColorType.RGBA_8888, ColorAlphaType.PREMUL), outW * 4, 0, 0)!!
+        }
+        for ((outW, outH) in listOf(64 to 36, 160 to 90, 48 to 27)) {
+            val expected = pixels(YuvVideo.Layout.I420, outW, outH)
+            for (layout in YuvVideo.Layout.entries) {
+                val actual = pixels(layout, outW, outH)
+                val worst = actual.indices.maxBy { kotlin.math.abs((actual[it].toInt() and 0xFF) - (expected[it].toInt() and 0xFF)) }
+                val off = kotlin.math.abs((actual[worst].toInt() and 0xFF) - (expected[worst].toInt() and 0xFF))
+                assertTrue("$layout in $outW×$outH: $off daneben bei ${worst / 4 % outW}/${worst / 4 / outW}", off <= 2)
+            }
+        }
+    }
 
     @Test
     fun limitedRangeWhiteBlackGrey() {
@@ -175,7 +250,6 @@ class YuvVideoTest {
 
     @Test
     fun dolbyVisionShaderMatchesTheCalculation() {
-        assertTrue("Shader für Dolby Vision", YuvVideo.dolbyVisionEffect != null)
         // Kurven mit mehreren Abschnitten, damit jede Zeile des Shaders etwas zu tun hat.
         val poly = { a: Double, b: Double, c: Double -> DvColor.Companion.Curve(doubleArrayOf(a, b, c)) }
         val mmr = DvColor.Companion.Curve(DoubleArray(3), 0.02, arrayOf(
