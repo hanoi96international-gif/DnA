@@ -44,8 +44,11 @@ internal class PictureDelay {
         else -> 0
     }.coerceAtMost(MAX_US)
 
-    /** Der kurze Weg ist oft genug gemessen. */
+    /** Ist bekannt, wie lange der kurze Weg dauert? */
     val measured: Boolean get() = toWindows.us > 0
+
+    /** So lange (µs) dauerte er am stehenden ersten Bild. Gilt, bis genug laufende gemessen sind. */
+    @Synchronized fun expect(us: Long) = toWindows.expect(us)
 
     private var errorNs = 0L
 
@@ -111,6 +114,10 @@ internal class PictureDelay {
             private set
         val full: Boolean get() = count >= last.size
 
+        fun expect(value: Long) {
+            if (us == 0L) us = value.coerceAtLeast(1)
+        }
+
         fun add(value: Long) {
             last[(count++ % last.size).toInt()] = value
             if (count < FEW) return
@@ -120,11 +127,10 @@ internal class PictureDelay {
         }
     }
 
-    companion object {
-        /** So viele Messungen braucht es mindestens. */
+    private companion object {
         const val FEW = 5
-        private const val EVERY = 25L
-        private const val MAX_US = 60_000L
-        private const val KEEP_SIDE_NS = 500_000L
+        const val EVERY = 25L
+        const val MAX_US = 60_000L
+        const val KEEP_SIDE_NS = 500_000L
     }
 }

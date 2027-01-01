@@ -387,8 +387,10 @@ class WindowsSoundTest {
             override fun beforeFrameRender() { begun += System.nanoTime() }
             override fun afterFrameRender() { given += System.nanoTime() }
         }
+        /** Anfang und Ende jedes Zeichnens. Beim ersten fragt die Oberfläche zweimal an, bevor das erste fertig ist. */
+        fun all(): List<Pair<Long, Long>> = begun.toList().let { from -> given.map { to -> from.last { it <= to } to to } }
         /** Dauer in ms: mittlere und längste. */
-        fun took(): String = begun.zip(given).map { (it.second - it.first) / 1e6 }.sorted().let { "%.1f, längstens %.1f ms".format(it[it.size / 2], it.last()) }
+        fun took(): String = all().map { (it.second - it.first) / 1e6 }.sorted().let { "%.1f, längstens %.1f ms".format(it[it.size / 2], it.last()) }
     }
 
     private fun window(drawing: Drawing, content: @Composable () -> Unit): ComposeWindow {
@@ -476,8 +478,17 @@ class WindowsSoundTest {
             println("$name: aufgenommen ${drawn.size}, übergeben ${drawing.given.size}, eins braucht im Mittel ${drawing.took()}, ${screen.pictures} auf dem Bildschirm, " +
                 "davon nicht gelesen ${screen.missed}, ${changes.size} Wechsel, ${player.pictureDelayUs / 1000.0} ms früher abgegeben, Rechenkerne ${Runtime.getRuntime().availableProcessors()}")
             val first = heard(recorder.right[before])
-            println("$name: am längsten gezeichnet (ms nach dem ersten Klick): " + drawing.begun.zip(drawing.given).sortedByDescending { it.second - it.first }.take(8)
+            println("$name: am längsten gezeichnet (ms nach dem ersten Klick): " + drawing.all().sortedByDescending { it.second - it.first }.take(8)
                 .joinToString("; ") { (from, to) -> "%.0f ms bei %.0f (%s)".format((to - from) / 1e6, (from - first) / 1e6, stalls.during(from, to)) })
+            // So lange steht das erste Bild, bis sein Ton kommt: Die Oberfläche meldet es, niemand wartet die Frist ab.
+            val stood = (first - 240e6 - drawing.given.first { it >= drawn[0].second }) / 1e6
+            println("$name: Ton ${"%.0f".format(stood)} ms nach dem ersten Bild")
+            assertTrue("$name: Ton erst $stood ms nach dem ersten Bild", stood < 400)
+            // Das erste Bild steht schon, ab dem zweiten läuft der Ton. Hier wechselt noch nichts zu sehen, gerechnet ist es ab der Übergabe.
+            val early = (1..12).map { n -> (drawing.given.first { it >= drawn[n].second } + fixedScreenUs * 1_000 - (first - 240e6 + n * 20e6)) / 1e6 }
+            report("$name, zweites bis dreizehntes Bild", early)
+            assertTrue("$name: Anfang $early", early.all { abs(it) < 10 })
+            assertTrue("$name: ${changes.size} von 24 Wechseln", changes.size == 24)
             return report(name, recorder.right.drop(before).subList(0, 23).map { click ->
                 val heard = heard(click)
                 (changes.minBy { abs(it - heard) } - heard) / 1e6

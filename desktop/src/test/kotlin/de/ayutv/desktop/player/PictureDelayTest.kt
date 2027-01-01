@@ -43,6 +43,23 @@ class PictureDelayTest {
         assertEquals(60_000, delay.us)
     }
 
+    /** Am stehenden ersten Bild gemessen: Das gilt vom zweiten an, bis genug laufende gemessen sind. */
+    @Test
+    fun theFirstPictureTellsHowLongTheNextOnesTake() {
+        delay.rate = 50
+        assertTrue(!delay.measured)
+        delay.expect(6_000)
+        assertTrue(delay.measured)
+        assertEquals("ein halber Bildwechsel mehr, direkt gezeigt ein ganzer, zusammengesetzt anderthalb", 36_000, delay.us)
+        repeat(4) { delay.given(0, 9_000_000) }
+        assertEquals(36_000, delay.us)
+        delay.given(0, 9_000_000)
+        assertEquals(39_000, delay.us)
+        // Später zählt nur noch Gemessenes.
+        delay.expect(1_000)
+        assertEquals(39_000, delay.us)
+    }
+
     /** Der kurze Weg greift in die Oberfläche ein: Ändert eine neue Fassung das, fällt es hier auf. */
     @Test
     fun theWaitForTheScreenCanBeSwitchedOff() = assertTrue(ShortWay.possible())

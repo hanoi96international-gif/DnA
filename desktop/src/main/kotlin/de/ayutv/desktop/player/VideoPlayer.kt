@@ -537,24 +537,43 @@ class VideoPlayer(
     fun drawn(frame: YuvFrame) {
         delay.drawn(frame)
         val e = engine ?: return
-        // Fertig ist es, wenn der Oberflächen-Thread danach wieder frei ist: Beim ersten wartet er, bis das Programm für die Grafikkarte übersetzt ist.
-        if (e.awaitsPicture && frame === currentFrame()) ui {
-            if (e.awaitsPicture) {
-                measureWay()
-                e.pictureSeen()
-            }
+        if (!e.awaitsPicture || frame !== currentFrame()) return
+        if (drawnOnce !== frame) {
+            // Bei Windows ist es damit noch nicht: Beim ersten übersetzt es erst das Programm für die Grafikkarte. Noch einmal gezeichnet wird aber erst,
+            // wenn es angekommen ist.
+            drawnOnce = frame
+            ui { frameTick++ }
+        } else if (!measuring) {
+            measuring = true
+            ui { measureWay { measuring = false; drawnOnce = null; e.pictureSeen() } }
         }
     }
 
-    /** Wie lange braucht ein Bild bis zu Windows? Gemessen am stehenden ersten, bevor der Ton läuft: Sonst kämen die nächsten nach ihrem Ton. */
-    private fun measureWay() {
-        val short = way ?: return
-        repeat(PictureDelay.FEW) {
-            if (delay.measured) return
-            val from = System.nanoTime()
-            short.now()
-            delay.given(from)
+    // Nur Oberflächen-Thread.
+    private var drawnOnce: YuvFrame? = null
+    private var measuring = false
+
+    /**
+     * Wie lange braucht ein Bild bis zu Windows? Gemessen am stehenden ersten, bevor der Ton läuft: Sonst kämen die nächsten nach ihrem Ton. Mit dem
+     * Abstand wirklicher Bilder, denn schneller hintereinander bremst Windows (16 statt 5 ms).
+     */
+    private fun measureWay(done: () -> Unit) {
+        val short = way
+        if (short == null || delay.measured) return done()
+        val took = ArrayList<Long>()
+        val timer = javax.swing.Timer(20, null)
+        timer.addActionListener {
+            if (short === way && engine?.awaitsPicture == true) {
+                val from = System.nanoTime()
+                short.now()
+                took += (System.nanoTime() - from) / 1000
+                if (took.size < 3) return@addActionListener
+                delay.expect(took.sorted()[1])
+            }
+            timer.stop()
+            done()
         }
+        timer.start()
     }
     /** Der kurze Weg ins Fenster, solange es dieses Video zeigt. */
     @Volatile internal var way: ShortWay? = null
