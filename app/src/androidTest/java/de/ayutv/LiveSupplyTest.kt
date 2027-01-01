@@ -9,7 +9,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import de.ayutv.data.db.PlaylistEntity
 import de.ayutv.data.db.PlaylistType
 import de.ayutv.player.PlayerActivity
-import de.ayutv.player.dna.engine.AudioWindow
 import de.ayutv.player.dna.engine.DnaEngineCore
 import de.ayutv.player.dna.engine.DnaEnginePlayer
 import de.ayutv.player.dna.engine.SenderCheck
@@ -49,8 +48,7 @@ class LiveSupplyTest {
         return result.get()
     }
 
-    /** [tooFast]: Die Tonausgabe des Geräts verbrauchte den Ton viel schneller als in Echtzeit, die Runde sagt nichts über den Nachschub. */
-    private class Round(val name: String, val playedPercent: Int, val stops: Int, val explained: List<String>, val tooFast: Boolean)
+    private class Round(val name: String, val playedPercent: Int, val stops: Int, val explained: List<String>)
 
     /** [beside]: läuft neben der Wiedergabe mit. */
     private fun play(name: String, round: Int, beside: (() -> Unit)? = null): Round {
@@ -96,18 +94,8 @@ class LiveSupplyTest {
             if (stops > 0) places.lines().forEach { Log.i(TAG, "  $it") }
             // Das Protokoll hat eine feste Länge: Nach Zeilen gezählt fand sich hier nichts mehr, sobald es voll war.
             val explained = DnaEngineCore.journal().takeLastWhile { "Neuer Stream" !in it }.filter { "Nachschub in" in it || "Vorrat leer" in it }
-            return Round(name, percent, stops, explained + "Tonausgabe: $pace", stops > 0 && outputTooFast(pace, explained))
+            return Round(name, percent, stops, explained + "Tonausgabe: $pace")
         }
-    }
-
-    /**
-     * Lief der Vorrat leer, weil die Tonausgabe des Emulators vorauslief? Am 31.12. war sie einmal nach 26 s um 2,1 s voraus, der Sender kommt aber nur
-     * in Echtzeit und hat 2 s Vorlauf: Dann ist nichts mehr da, was die App liefern könnte. Das zählt nur, wenn sie es selbst so meldet (gespielte
-     * Proben) und sie bei jedem Leerlaufen schon so weit voraus war.
-     */
-    private fun outputTooFast(pace: AudioWindow?, explained: List<String>): Boolean {
-        val dry = explained.filter { "Vorrat leer" in it }.map { AHEAD.find(it)?.groupValues?.get(1)?.toLong() ?: 0L }
-        return (pace?.outputAheadMs ?: 0) >= TOO_FAST_MS && dry.isNotEmpty() && dry.all { it >= TOO_FAST_MS }
     }
 
     /**
@@ -149,14 +137,7 @@ class LiveSupplyTest {
         val rounds = ArrayList<Round>()
         val lines = arrayListOf(line("ohne Player, vorher"))
         for (round in 1..ROUNDS) for (name in listOf("HD Test 50fps", "Wackelige Leitung")) {
-            var played = play(name, round)
-            // Noch einmal, bis die Tonausgabe mitspielt. Tut sie es nie, bleibt die Runde rot.
-            var again = 0
-            while (played.tooFast && again++ < AGAIN) {
-                Log.i(TAG, "Runde $round $name zählt nicht, die Tonausgabe lief voraus: noch einmal")
-                played = play(name, round)
-            }
-            rounds += played
+            rounds += play(name, round)
         }
         lines += line("ohne Player, nachher")
         // Und während der Wiedergabe: Bekommt eine zweite Verbindung dann mehr als die der App, bremst die App; bekommt auch sie kaum etwas, das
@@ -178,10 +159,6 @@ class LiveSupplyTest {
         const val WATCH_MS = 30_000L
         const val LINE_MS = 4_000L
         const val ROUNDS = 6
-        const val AGAIN = 3
-        /** Die Hälfte des Vorlaufs, den der Testserver gibt. */
-        const val TOO_FAST_MS = 1_000L
-        val AHEAD = Regex("Ton ([+-]\\d+) ms")
         /** Fäden vom Netz bis zum Vorrat der Engine. */
         val SUPPLY = setOf("dna-ts-rec", "dna-ts-client", "dna-net-prefetch", "dna-net")
     }

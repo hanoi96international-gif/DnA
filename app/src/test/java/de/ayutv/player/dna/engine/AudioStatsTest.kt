@@ -122,15 +122,4 @@ class AudioStatsTest {
         // Zu langsam wird nichts entschuldigt.
         assertEquals(0.70, output(set = 1.0417, played = 0.70).paceWithoutCatchUp(0.70), 0.001)
     }
-
-    /** Live-Vorrat im Emulator (31.12., vorrat3): In 30,2 s spielte die Tonausgabe 102 %, obwohl sie davon 2,1 s stand, also 2,7 s mehr als in Echtzeit. */
-    @Test
-    fun aRunningOutputThatIsTooFastIsMeasuredWithoutItsPause() {
-        val from = stats(stamp = 1_000)
-        val to = stats(stamp = 1_000 + 48L * 30_782, stampNanos = 1_000_000_000L + 30_179_000_000L, held = 2_101, speed = 0.97f)
-        assertEquals(2_704.0, to.since(from, 30_179)!!.outputAheadMs!!.toDouble(), 2.0)
-        assertEquals("genau in Echtzeit", 0.0, window(1.0).outputAheadMs!!.toDouble(), 1.0)
-        assertTrue("zu langsam", window(0.66).outputAheadMs!! < -1_600)
-        assertNull("ohne Zeitstempel nicht messbar", stats(stamp = -1).since(stats(stamp = -1), 5_000)!!.outputAheadMs)
-    }
 }

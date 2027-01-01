@@ -54,6 +54,10 @@ Höchstwert, nicht im Mittel.**
 | 38 | Gruppen, Länder, Kindersicherung, Playlist ein/aus: Ein zweiter schneller Druck hieß noch einmal „aus“, wenn die Seite nicht nachkam | behoben (`GroupBook.toggle`, `PlaylistSwitch`; Windows `toggleGroup`, `togglePlaylist`), Tests `everyPressSwitchesWhatIsTrueNow`, `PlaylistSwitchTest`, `pressingTwiceLeavesItOn` |
 | 39 | Playlist ausgeschaltet, während sie hinter einer anderen wartete: Sie lud trotzdem, Sendungen standen doppelt im TV-Guide. Gleich wieder eingeschaltet, blieb sie ohne Programm. Windows lud beim Einschalten gar nichts (Programm bis 8 h später) | behoben (`PlaylistRepository.Order`, `Sync.switchedOn`), Tests `switchedOffInTheQueueItDoesNotLoad`, `switchingOffStopsLoadingAndOnBringsEverything` |
 | 40 | Gerätetests: `dna_engine` rot (134 Bilder aus dem Decoder, 93 gezeigt) auf `40ab0ac` und `1eb8c4a` | dieselbe Ursache wie Nr. 32, mit dem Fix neu zu prüfen. Rote Abschnitte des Rundgangs legen jetzt jede Bild-Entscheidung ins Ergebnis |
+| 41 | Kurzes Stocken galt als zu langsamer Decoder: Die App sprang voreilig zum Schlüsselbild, obwohl die Zeit gereicht hätte (`bild1` bis `bild3`, wohl auch `dna_engine` 43 statt 63 Bilder) | behoben (`LateSkip.hasTime`, `LeadKeeper.slowerSince`, `95a8d9a`), Test `aStumblingDecoderGoesOn` mit festen Mindestzahlen |
+| 42 | **Spulen, Umschalten: 8 bis 11 s kein Bild** (`dna_timeshift`). Der alte Bild-Faden gab seinen Decoder noch frei, der neue Strom hielt ihn für seinen eigenen und legte keinen an | behoben (`PictureThread` je Strom, `4e9138d`), Test `SeekWhileBusyTest`. Windows war richtig |
+| 43 | Windows, Java Sound: Der Ausgang meldet seine Stelle zeitweise 10 ms zu weit vorn, auf einem von drei Rechnern bis zu jedes siebte Mal, bis 1,5 s lang | behoben (`SoundPosition`, `ca312ca`), an sieben Messreihen nachgerechnet: 99,7 % der Zeit auf 3 ms genau |
+| 44 | Prüfaufbau: `MemoryCleanupTest` selten rot, das Objekt lag nicht immer im alten Speicher | behoben (`7ae7d36`) |
 
 „Eingebaut“ heißt: verdrahtet, Unit-Tests grün. **Auf einem echten Fire TV ist von 0.81.0 noch nichts gelaufen.**
 
@@ -125,8 +129,8 @@ Höchstwert, nicht im Mittel.**
 
 ## Die Punkte der vorigen Übergaben
 
-1. **Live-Vorrat lief selten leer** (53034021740, vorrat3): Die Tonausgabe des Emulators lief 2,1 s voraus, der Sender hat 2 s Vorlauf.
-   `LiveSupplyTest` wiederholt eine solche Runde (gemessen an den gespielten Proben); jedes andere Leerlaufen bleibt rot. Seither alle vier Teile grün; mit Punkt 3 oben bestätigen.
+1. **Live-Vorrat lief selten leer** (53034021740, vorrat3): Die Tonausgabe des Emulators lief 2,1 s voraus, der Sender hat 2 s Vorlauf. Seither in 18
+   Läufen mit 216 Runden nicht wieder vorgekommen. `LiveSupplyTest` durfte eine solche Runde wiederholen; diese Ausnahme ist gestrichen, jedes Leerlaufen ist rot.
 2. **Große Playlists: erledigt und belegt** (53033503781, `slow (liste)`).
 3. **„Nur verschlüsselt: An“ 9 s bis zum Bild** (beide `keys`-Läufe): Fehler des Tests. Alle drei Sender zeigen denselben Film, `SenderCheck` hielt ihn
    für einen Ersatzfilm. Der Test vergisst das jetzt vor jedem Öffnen; „An“ und „Aus“ sind seither beide grün.
