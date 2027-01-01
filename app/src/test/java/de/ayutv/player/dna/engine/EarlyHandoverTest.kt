@@ -53,6 +53,46 @@ class EarlyHandoverTest {
         assertEquals(8, handover.waiting(0))
     }
 
+    /**
+     * Vier Plätze, der Decoder braucht 50 ms je Bild, und das Schlüsselbild hat noch eine halbe Sekunde: Von den zehn Bildern, die bis dahin fertig werden, kommen
+     * drei auf die Bildfläche, gleichmäßig verteilt. Die übrigen gehen weg, sonst stünde er.
+     */
+    @Test
+    fun theFewPlacesAreSpreadOut() {
+        // Erst muss feststehen, dass wirklich nicht mehr Platz ist.
+        for (i in 0 until 4) { handover.out(i * 50_000L, 50_000); handover.given(600_000L + i * 20_000, i * 50_000L) }
+        assertEquals(false, handover.sure)
+        handover.out(610_000, 50_000)
+        assertEquals(true, handover.sure)
+        handover.given(690_000, 610_000)
+
+        handover.given(1_500_000, 1_000_000)
+        val shown = (1..10).filter { n ->
+            val now = 1_000_000L + n * 50_000
+            handover.out(now, 50_000)
+            (!handover.passes(now, 1_500_000 + n * 30_000 - now, 50_000, 80_000)).also { if (it) handover.given(1_500_000L + n * 30_000, now) }
+        }
+        assertEquals(listOf(3, 6, 9), shown)
+        // Was bald dran ist, geht immer auf den Schirm.
+        assertEquals(false, handover.passes(1_500_000, 70_000, 50_000, 80_000))
+    }
+
+    /** Solange nicht feststeht, wie viele hineinpassen, fällt nichts weg. Und passen doch mehr hinein, gilt das. */
+    @Test
+    fun nothingGoesWhileThereMayBeRoom() {
+        for (i in 0 until 3) handover.given(600_000L + i * 20_000, i * 50_000L)
+        assertEquals(false, handover.passes(150_000, 500_000, 50_000, 80_000))
+        handover.given(660_000, 150_000)
+        // Ein fünftes kam heraus, obwohl alle vier belegt sind.
+        handover.out(200_000, 50_000)
+        assertEquals(5, handover.most)
+        assertEquals(false, handover.sure)
+        // War nur kurz alles voll, sagt das auch nichts.
+        handover.given(680_000, 560_000)
+        handover.out(610_000, 50_000)
+        assertEquals(false, handover.sure)
+    }
+
     /** Stellt der Ton die Uhr zurück, liegen alte Zeiten hinter den neuen: Sie halten nichts mehr auf. */
     @Test
     fun aClockSetBackForgetsTheOldTimes() {

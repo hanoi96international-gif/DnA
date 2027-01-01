@@ -276,6 +276,8 @@ class DnaEngineCore(
     @Volatile private var dropNonRef = 0
     /** Nicht gezeigt, weil die Anzeige nicht nachkommt (nur eigener Decoder). */
     @Volatile private var dropDisplay = 0
+    /** Pünktlich fertig, aber ungezeigt: Die Bildfläche war voll, und der Decoder hätte sonst stillgestanden ([EarlyHandover.passes]). */
+    @Volatile private var dropPassed = 0
     @Volatile private var holdCount = 0
     /** Zu späte Bilder kamen in so vielen Schüben (mehr als [LATE_BURST_GAP_NS] auseinander) … */
     @Volatile private var lateBursts = 0
@@ -431,6 +433,7 @@ class DnaEngineCore(
         keyJumps = 0
         dropNonRef = 0
         dropDisplay = 0
+        dropPassed = 0
         holdCount = 0
         lateBursts = 0
         worstLateMs = 0L
@@ -768,6 +771,7 @@ class DnaEngineCore(
         if (dropToKey > 0) parts += "bis Schlüsselbild $dropToKey" + if (keyJumps > 0) " ($keyJumps Sprünge)" else ""
         if (dropNonRef > 0) parts += "ohne Bezug $dropNonRef"
         if (dropDisplay > 0) parts += "Anzeige zu langsam $dropDisplay"
+        if (dropPassed > 0) parts += "Bildfläche voll $dropPassed"
         if (holdCount > 0) parts += "Ton-Halte $holdCount"
         // Uhr ohne Ton: Die Tonausgabe meldete ihre Stelle unglaubwürdig (siehe Clock.verify) – Bild und Ton laufen dann
         // getrennt, und was die Uhr überholt, wird verworfen.
@@ -3208,13 +3212,15 @@ class DnaEngineCore(
             lastEarlyUs = earlyUs
             val lateUs = aheadUs - earlyUs
             val atUs = System.nanoTime() / 1000
-            if (first) handover.out(atUs)
+            val costUs = lateSkip.keeper.costUs
+            if (first) handover.out(atUs, costUs)
             // Kommt er nicht nach, warten fertige Bilder auf der Bildfläche statt hier: Mancher arbeitet erst weiter, wenn sie weg sind. Nicht, solange die Uhr
             // ohne den Ton läuft: Stellt er sie neu, läge das Bild daneben.
-            val backUs = if (firstFrameShown && deinterlacer == null && !tunneled && !catchUpHold && lateSkip.keeper.tooSlow(playSpeed) && (clock.followsAudio || !audioPlayable))
-                handover.holdUs(atUs, earlyUs, held.values.count { it < ptsUs }, holdUs) else earlyUs - holdUs
+            val early = firstFrameShown && deinterlacer == null && !tunneled && !catchUpHold && lateSkip.keeper.tooSlow(playSpeed) && (clock.followsAudio || !audioPlayable)
+            val passed = first && early && held.isEmpty() && handover.passes(atUs, earlyUs, costUs, holdUs)
+            val backUs = if (passed) 0L else if (early) handover.holdUs(atUs, earlyUs, held.values.count { it < ptsUs }, holdUs) else earlyUs - holdUs
             if (first) {
-                lateSkip.keeper.out(ptsUs, atUs, waiting = backUs > 0, earlyUs, aheadUs, kept = held.size + if (backUs > 0) 1 else 0)
+                lateSkip.keeper.out(ptsUs, atUs, waiting = backUs > 0, earlyUs, aheadUs, kept = held.size + if (backUs > 0) 1 else 0, passed = passed)
                 lateSkip.out(ptsUs, lateUs)
             }
             if (first && firstFrameShown && !catchUpHold) noteLead(earlyUs)
@@ -3252,6 +3258,11 @@ class DnaEngineCore(
                 }
             }
             when {
+                passed -> {
+                    droppedFrames++
+                    dropPassed++
+                    codec.releaseOutputBuffer(index, false)
+                }
                 // Halt, aber dieses Bild ist seiner Zeit schon voraus: zurückhalten, bis die Uhr wieder läuft und es dran ist.
                 catchUpHold && firstFrameShown && earlyUs > 0 ->
                     later(index, ptsUs, 5)
@@ -3333,7 +3344,7 @@ class DnaEngineCore(
                         codec.releaseOutputBuffer(index, true)
                     } else {
                         codec.releaseOutputBuffer(index, releaseTimeNs(ptsUs, wantedNs))
-                        handover.given(wantedNs / 1000)
+                        handover.given(wantedNs / 1000, nowNs / 1000)
                         LateSkip.notes?.invoke("G${ptsUs / 1000} t${nowNs / 1_000_000} q${handover.waiting(nowNs / 1000)}/${handover.most}")
                     }
                     noteFrameRate(ptsUs)

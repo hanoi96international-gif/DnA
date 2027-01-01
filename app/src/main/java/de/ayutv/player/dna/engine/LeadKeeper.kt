@@ -532,13 +532,17 @@ internal class LeadKeeper(
      * Dieses Bild kam aus dem Decoder. [waiting] = fertige Bilder warten auf ihre Zeit, der Decoder hatte also Luft. [earlyUs] = so weit
      * vor seiner Zeit ([Long.MIN_VALUE] = nicht bekannt), [screenUs] = so viel davon vergeht noch bis zum Bildschirm. [room] = so viele
      * fertige Bilder haben Platz, und [waiting] heißt, dass der (fast) voll ist; 0 = nicht bekannt, das regelt der Decoder des Geräts. [kept] = so viele
-     * hält die App mit diesem gerade zurück, statt sie an die Bildfläche weiterzugeben.
+     * hält die App mit diesem gerade zurück, statt sie an die Bildfläche weiterzugeben. [passed] = es wird nicht gezeigt und belegt keinen Platz.
      */
-    fun out(ptsUs: Long, nowUs: Long, waiting: Boolean, earlyUs: Long = NONE, screenUs: Long = 0, room: Int = 0, kept: Int = 0) {
-        LateSkip.notes?.invoke("=${ptsUs / 1000} t${nowUs / 1000} f${if (earlyUs == NONE) "?" else (earlyUs / 1000).toString()} s${screenUs / 1000}${if (waiting) " w" else ""}${if (room > 0) " r$room" else ""} k${costUs / 1000}/${neededUs.toLong() / 1000} b${((bestSpeed ?: 0.0) * 100).toInt()}")
+    fun out(ptsUs: Long, nowUs: Long, waiting: Boolean, earlyUs: Long = NONE, screenUs: Long = 0, room: Int = 0, kept: Int = 0, passed: Boolean = false) {
+        LateSkip.notes?.invoke("=${ptsUs / 1000} t${nowUs / 1000} f${if (earlyUs == NONE) "?" else (earlyUs / 1000).toString()} s${screenUs / 1000}${if (waiting) " w" else ""}${if (room > 0) " r$room" else ""} k${costUs / 1000}/${neededUs.toLong() / 1000} b${((bestSpeed ?: 0.0) * 100).toInt()}${if (passed) " x" else ""}")
         this.screenUs = screenUs
-        lastShownUs = if (earlyUs == NONE) NONE else nowUs + earlyUs.coerceIn(0, MAX_HELD_US)
-        if (earlyUs != NONE) {
+        if (passed) {
+            while (heldUntil.isNotEmpty() && heldUntil.first() <= nowUs) heldUntil.removeFirst()
+            ready = heldUntil.size
+            lastEarlyUs = earlyUs
+        } else lastShownUs = if (earlyUs == NONE) NONE else nowUs + earlyUs.coerceIn(0, MAX_HELD_US)
+        if (earlyUs != NONE && !passed) {
             while (heldUntil.isNotEmpty() && heldUntil.first() <= nowUs) heldUntil.removeFirst()
             // Gezeigt werden sie der Reihe nach: Stand eines weiter vorn, wurde die Uhr neu gestellt.
             while (heldUntil.isNotEmpty() && heldUntil.last() > lastShownUs) heldUntil.removeLast()
