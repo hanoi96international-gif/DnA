@@ -377,7 +377,30 @@ class WindowsSoundTest {
     fun theScreenChangesWhenTheSoundIsHeard() {
         val fixed = box("Fläche")
         // Der erste Film der App braucht am längsten bis zum ersten Bild, die folgenden zeigen, wie gleichmäßig es läuft.
-        val bad = (1..ROUNDS).mapNotNull { screen("Bildschirm $it", fixed) }
+        fun run(vararg command: String) = ProcessBuilder(*command).redirectErrorStream(true).start().let { p -> p.inputStream.bufferedReader().readText().also { p.waitFor() } }
+        println("VERSUCH Plan: " + run("powercfg", "-getactivescheme").trim())
+        println("VERSUCH CPMINCORES: " + run("powercfg", "-qh", "scheme_current", "sub_processor", "CPMINCORES").lines().filter { "0x" in it }.joinToString(" ") { it.trim() })
+        println("VERSUCH CPMINCORES1: " + run("powercfg", "-qh", "scheme_current", "sub_processor", "CPMINCORES1").lines().filter { "0x" in it }.joinToString(" ") { it.trim() })
+        fun cores(least: Int) { run("powercfg", "-setacvalueindex", "scheme_current", "sub_processor", "CPMINCORES", "$least"); println("VERSUCH setzt $least: " + run("powercfg", "-setactive", "scheme_current").trim()) }
+        val code = File(File.createTempFile("dna-", "").apply { delete(); mkdirs() }, "Awake.java").apply {
+            writeText("""public class Awake { public static void main(String[] a) throws Exception {
+                for (int i = 0; i < Runtime.getRuntime().availableProcessors(); i++) { Thread t = new Thread(() -> { while (true) Thread.onSpinWait(); }); t.setDaemon(true); t.start(); }
+                System.out.println("los"); System.in.read(); } }""")
+        }
+        val bad = (1..ROUNDS).mapNotNull { n ->
+            when (n % 3) {
+                1 -> screen("Bildschirm $n unverändert", fixed)
+                2 -> { cores(100); try { screen("Bildschirm $n ohne Schlafen", fixed) } finally { cores(5) } }
+                else -> {
+                    val other = ProcessBuilder(File(System.getProperty("java.home"), "bin/java").path, code.path).redirectErrorStream(true).start()
+                    try {
+                        assertEquals("los", other.inputStream.bufferedReader().readLine())
+                        Native.load("kernel32", Processes::class.java).run { OpenProcess(0x0200, false, other.pid().toInt())!!.let { SetPriorityClass(it, 0x40); CloseHandle(it) } }
+                        screen("Bildschirm $n wachgehalten", fixed)
+                    } finally { other.destroyForcibly().waitFor() }
+                }
+            }
+        }
         assertTrue(bad.joinToString("\n"), bad.isEmpty())
     }
 
@@ -445,6 +468,25 @@ class WindowsSoundTest {
         }
     }
 
+    /** Welche Rechenkerne Windows gerade schlafen legt („parkt“). */
+    private object Cores {
+        private interface Sets : Library { fun GetSystemCpuSetInformation(info: Pointer?, size: Int, needed: IntByReference, process: Pointer?, flags: Int): Boolean }
+        private val native = Native.load("kernel32", Sets::class.java)
+        fun parked(): Int {
+            val needed = IntByReference()
+            native.GetSystemCpuSetInformation(null, 0, needed, null, 0)
+            val info = Memory(needed.value.toLong().coerceAtLeast(32))
+            if (!native.GetSystemCpuSetInformation(info, info.size().toInt(), needed, null, 0)) return -1
+            var at = 0L
+            var count = 0
+            while (at < needed.value) {
+                if (info.getByte(at + 19).toInt() and 1 != 0) count++
+                at += info.getInt(at)
+            }
+            return count
+        }
+    }
+
     /** Sieht jede Millisekunde nach, was der zeichnende Thread gerade tut: Wie viel von einem Zeichnen war nur Warten, bis Windows das vorige Bild nahm? */
     private class Looks : AutoCloseable {
         private val waiting = CopyOnWriteArrayList<Long>()
@@ -458,7 +500,8 @@ class WindowsSoundTest {
             while (on) {
                 Thread.sleep(1)
                 val stack = painter!!.stackTrace
-                synchronized(places) { places += System.nanoTime() to (stack.firstOrNull()?.let { "${it.className.substringAfterLast('.')}.${it.methodName}" } ?: "?") }
+                val parked = Cores.parked()
+                synchronized(places) { places += System.nanoTime() to "$parked schlafen, " + (stack.firstOrNull()?.let { "${it.className.substringAfterLast('.')}.${it.methodName}" } ?: "?") }
                 if (stack.take(4).any { it.methodName.startsWith("getBufferIndex") }) from += System.nanoTime()
                 else if (from.isNotEmpty()) { waiting += from; from.clear() }
             }
@@ -466,6 +509,7 @@ class WindowsSoundTest {
         /** So viele ms davon wurde gewartet, auf etwa eine genau. */
         fun waited(from: Long, to: Long): Double = waiting.filter { it in from..to }.let { if (it.isEmpty()) 0.0 else (it.last() - from) / 1e6 }
         /** Wo er in dieser Zeit war, der Reihe nach mit der Zahl der Blicke (etwa ms). */
+        fun asleep(): String = synchronized(places) { places.groupingBy { it.second.substringBefore(' ') }.eachCount() }.toSortedMap().entries.joinToString(" ") { "${it.key}:${it.value}" }
         fun where(from: Long, to: Long): String = synchronized(places) { places.filter { it.first in from..to } }.fold(ArrayList<Pair<String, Int>>()) { all, (_, at) ->
             all.apply { if (lastOrNull()?.first == at) add(removeLast().let { it.first to it.second + 1 }) else add(at to 1) }
         }.joinToString(" ") { "${it.first}:${it.second}" }
@@ -619,6 +663,7 @@ class WindowsSoundTest {
             val first = heard(recorder.right[before])
             println("$name: am längsten gezeichnet (ms nach dem ersten Klick): " + drawing.all().sortedByDescending { it.second - it.first }.take(8)
                 .joinToString("; ") { (from, to) -> "%.0f ms bei %.0f (%s, %s, war in %s)".format((to - from) / 1e6, (from - first) / 1e6, stalls.during(from, to), drawing.load(from, to), looks.where(from, to)) })
+            drawing.all().filter { it.first > first - 200e6 }.let { all -> println("$name: VERSUCH ${all.count { it.second - it.first >= 9_000_000 }} von ${all.size} ab 9 ms, ${all.count { it.second - it.first >= 13_000_000 }} ab 13 ms; schlafende Kerne (Zahl:Blicke) ${looks.asleep()}") }
             println("$name: gezeichnet im Mittel ${drawing.usual()}; andere Programme: ${others.most()}")
             // Jedes verspätete Bild mit seiner Vorgeschichte: wann gezeichnet (Anfang:Dauer) und wann Windows etwas ausgab, in ms nach seinem Ton.
             for (click in recorder.right.drop(before).subList(0, 23)) {
