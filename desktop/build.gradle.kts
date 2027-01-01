@@ -234,13 +234,16 @@ dependencies {
 /**
  * So läuft Java in der App und in den Tests. Aufgeräumt wird nebenher: Die Zeichenbibliothek verlangt es alle 30 s, sobald Bilder laufen (Skiko, FrameWatcher),
  * und sonst stand dabei jedes Mal alles 15 bis 20 ms – das Bild kam bis 14 ms nach seinem Ton (Messung 01.01.).
+ *
+ * Und Java übersetzt jede Methode, die oft läuft. Von sich aus lässt es alle über 8000 Byte aus, sie bleiben für immer langsam. Die Oberfläche des Players
+ * (PlayerScreen) hat 13.575, und sie läuft auf dem Faden, der auch die Bilder zeichnet.
  */
-val speicher = listOf("-Xmx1g", "-XX:+UseG1GC", "-XX:+ExplicitGCInvokesConcurrent")
+val javaOptionen = listOf("-Xmx1g", "-XX:+UseG1GC", "-XX:+ExplicitGCInvokesConcurrent", "-XX:-DontCompileHugeMethods")
 
 compose.desktop {
     application {
         mainClass = "de.ayutv.desktop.MainKt"
-        jvmArgs += speicher + "-Dfile.encoding=UTF-8"
+        jvmArgs += javaOptionen + "-Dfile.encoding=UTF-8"
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "DnA-TV"
@@ -265,7 +268,7 @@ compose.desktop {
 tasks.test {
     useJUnit()
     // Genau wie die App selbst: Reicht der Speicher hier nicht, reicht er dort auch nicht.
-    jvmArgs(speicher)
+    jvmArgs(javaOptionen)
     // Mit echten Modellen und mit Tonkarte: zeigen, was übersetzt bzw. gemessen wurde.
     if (System.getenv("DNA_MODELLE") != null || System.getenv("DNA_TONKARTE") != null) testLogging.showStandardStreams = true
 }

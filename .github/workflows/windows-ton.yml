@@ -33,7 +33,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-ton-${{ github.event.pull_request.number || github.ref }}
+  # Von Hand gestartete Messungen laufen bis zu einer halben Stunde: Ein Push bricht nur die Läufe anderer Pushes ab.
+  group: windows-ton-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
