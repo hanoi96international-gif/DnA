@@ -2479,7 +2479,9 @@ class DnaEngineCore(
         private val codec: MediaCodec
         private val freeInputs = ArrayDeque<Int>()
         /** Fertige Bilder, die auf ihre Zeit warten: die Nummern ihrer Ausgabepuffer. */
-        private val held = HashSet<Int>()
+        private val held = HashMap<Int, Long>()
+        /** Was schon auf der Bildfläche auf seine Zeit wartet. */
+        private val handover = EarlyHandover()
         /** Er wird geleert, sobald keins mehr wartet. Bis dahin bekommt er nichts: Es wäre mit weg. */
         private var throwing = false
         /** So oft wurde er geleert: Die Nummern seiner Puffer von davor gelten nicht mehr. */
@@ -2871,7 +2873,7 @@ class DnaEngineCore(
         /** Das fertige Bild noch einmal prüfen, wenn seine Zeit näher ist. Wird der Decoder vorher geleert, gibt es den Puffer nicht mehr. */
         private fun later(index: Int, ptsUs: Long, ms: Long) {
             val of = emptied
-            held += index
+            held[index] = ptsUs
             videoHandler?.postDelayed({
                 if (!released && of == emptied) {
                     held.remove(index)
@@ -3160,8 +3162,14 @@ class DnaEngineCore(
             if (ptsUs >= skipLandedUs) skipLandedUs = Long.MIN_VALUE
             lastEarlyUs = earlyUs
             val lateUs = toScreenUs - earlyUs
+            val atUs = System.nanoTime() / 1000
+            if (first) handover.out(atUs)
+            // Kommt er nicht nach, warten fertige Bilder auf der Bildfläche statt hier: Mancher arbeitet erst weiter, wenn sie weg sind. Nicht, solange die Uhr
+            // ohne den Ton läuft: Stellt er sie neu, läge das Bild daneben.
+            val backUs = if (firstFrameShown && deinterlacer == null && !tunneled && !catchUpHold && lateSkip.keeper.tooSlow(playSpeed) && (clock.followsAudio || !audioPlayable))
+                handover.holdUs(atUs, earlyUs, held.values.count { it < ptsUs }, holdUs) else earlyUs - holdUs
             if (first) {
-                lateSkip.keeper.out(ptsUs, System.nanoTime() / 1000, waiting = earlyUs > holdUs, earlyUs, toScreenUs)
+                lateSkip.keeper.out(ptsUs, atUs, waiting = backUs > 0, earlyUs, toScreenUs, kept = held.size + if (backUs > 0) 1 else 0)
                 lateSkip.out(ptsUs, lateUs)
             }
             if (first && firstFrameShown && !catchUpHold) noteLead(earlyUs)
@@ -3269,18 +3277,23 @@ class DnaEngineCore(
                     noteLateDrop(-earlyUs)
                     codec.releaseOutputBuffer(index, false)
                 }
-                firstFrameShown && earlyUs > holdUs ->
-                    later(index, ptsUs, ((earlyUs - holdUs) / 1000).coerceIn(1, 500))
+                firstFrameShown && backUs > 0 ->
+                    later(index, ptsUs, (backUs / 1000).coerceIn(1, 500))
                 else -> {
-                    val wantedNs = nowNs + earlyUs.coerceIn(0, HOLD_US) * 1000
+                    val wantedNs = nowNs + earlyUs.coerceIn(0, if (firstFrameShown) EarlyHandover.MAX_EARLY_US else HOLD_US) * 1000
                     val deint = deinterlacer
                     if (deint != null) {
                         // Über die GPU: jetzt freigeben, die Umrechnung zeigt beide Halbbilder zu ihren Zeitpunkten.
                         deint.expect(ptsUs, releaseTimeNs(ptsUs, wantedNs, snap = false), pictureIntervalUs)
                         codec.releaseOutputBuffer(index, true)
-                    } else codec.releaseOutputBuffer(index, releaseTimeNs(ptsUs, wantedNs))
+                    } else {
+                        codec.releaseOutputBuffer(index, releaseTimeNs(ptsUs, wantedNs))
+                        handover.given(wantedNs / 1000)
+                        LateSkip.notes?.invoke("G${ptsUs / 1000} t${nowNs / 1_000_000} q${handover.waiting(nowNs / 1000)}/${handover.most}")
+                    }
                     noteFrameRate(ptsUs)
-                    lastRenderNs = nowNs
+                    // Seitdem ist es zu sehen, nicht seit der Weitergabe.
+                    lastRenderNs = wantedNs
                     renderedFrames++
                     shownUs = ptsUs
                     if (!firstFrameShown) {

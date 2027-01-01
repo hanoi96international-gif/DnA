@@ -201,4 +201,120 @@ class LeadKeeperTest {
             }
         }
     }
+
+    /**
+     * Bezieht sich auch auf das mittlere B-Bild ein anderes, sind nach Auslassen alles Entbehrlichen immer zwei zugleich so weit: Zwischen ihnen vergeht
+     * keine Zeit, davor die doppelte. Das Tempo mit Bezugsbildern allein ist trotzdem genau so hoch wie das, was der Decoder je Bild braucht.
+     */
+    @Test
+    fun twoAtOnceTookTwiceAsLong() {
+        for (ahead in listOf(false, true)) {
+            val keeper = LeadKeeper()
+            var now = 0L
+            fun feed(group: Int) {
+                // R4 R2 f1 f3: f fällt weg.
+                for ((n, needed) in listOf(group * 4 to true, group * 4 - 2 to true, group * 4 - 3 to false, group * 4 - 1 to false)) {
+                    keeper.offer(n * 20_000L)
+                    keeper.kind(needed)
+                    if (needed) keeper.fed(n * 20_000L, now, true) else keeper.dropped()
+                }
+            }
+            feed(1)
+            for (group in 1..60) {
+                // Die nächsten hat er schon, er läuft nie leer.
+                feed(group + 1)
+                now += 2 * 48_000
+                keeper.out((group * 4 - 2) * 20_000L, now, waiting = false)
+                // Das zweite liegt zwei Bilder weiter vorn, das sieht leicht schon nach Warten aus.
+                keeper.out(group * 4 * 20_000L, now, waiting = ahead)
+            }
+            assertEquals(48_000L, keeper.costUs)
+            assertEquals("$ahead", 20.0 / (0.5 * 48), keeper.bestSpeed!!, 0.01)
+        }
+    }
+
+    /**
+     * Galten Bezugsbilder einmal für zu teuer, sprang das Bild immer ein Schlüsselbild zu weit. Danach wartete der Decoder auf uns, und solange zählte nichts: Es
+     * blieb dabei, jede zweite Sekunde stand das Bild. Auch wer wartet, braucht höchstens so lange, wie zwischen zwei Bildern vergeht.
+     */
+    @Test
+    fun aTooHighCostIsCorrectedWhileWaiting() {
+        val keeper = LeadKeeper()
+        var now = 0L
+        var n = 0
+        fun feed(n: Int) {
+            keeper.offer(n * 20_000L)
+            keeper.kind(true)
+            keeper.fed(n * 20_000L, now, true)
+        }
+        fun pictures(count: Int, each: Long, waiting: Boolean) = repeat(count) {
+            // Eins hat er immer schon, er läuft nie leer.
+            feed(n + 1)
+            now += each
+            keeper.out(n++ * 20_000L, now, waiting)
+        }
+        feed(0)
+        pictures(40, 60_000, waiting = false)
+        assertEquals(1 / 3.0, keeper.likelySpeed!!, 0.01)
+        pictures(20, 30_000, waiting = true)
+        // Eins hat er noch vor sich, dieses wäre das zweite.
+        val took = 1_000_000 - keeper.leadUs(now + 1_000_000, now, now, 1f, needed = true)!!
+        assertTrue("Vorhersage ${took / 1000} ms für zwei Bilder", took in 55_000..100_000)
+    }
+
+    /**
+     * Hält die App so viele fertige Bilder zurück, wie der Decoder überhaupt hergibt, steht er. Dieser Halt ist keine Arbeit: Gezählt sah ein Decoder mit
+     * 40 ms je Bild nach jedem Sprung aus wie einer mit 95, und das nächste Schlüsselbild galt als unerreichbar.
+     */
+    @Test
+    fun aStandstillIsNotWork() {
+        val keeper = LeadKeeper()
+        var now = 0L
+        var n = 0
+        fun feed() {
+            keeper.offer(n * 20_000L)
+            keeper.kind(true)
+            keeper.fed(n * 20_000L, now, true)
+            // Er kommt nicht nach, das nächste fällt weg.
+            keeper.dropped()
+            n++
+        }
+        repeat(3) { feed() }
+        for (i in 0 until 200) {
+            // Jedes zehnte wird zurückgehalten, und er fängt erst 70 ms später mit dem nächsten an.
+            now += if (i % 10 == 0 && i > 0) 110_000 else 40_000
+            val back = i % 10 == 9
+            keeper.out(i * 20_000L, now, waiting = back, earlyUs = if (back) 150_000 else 30_000, kept = if (back) 1 else 0)
+            feed()
+            if (i > 20) assertTrue("nach Bild $i: ${keeper.costUs / 1000} ms", keeper.costUs in 38_000..44_000)
+        }
+    }
+
+    /** Wer an mehreren Bildern zugleich arbeitet, stünde mit wenigen zum Teil still: Er bekommt so viele, wie er für volles Tempo braucht. Ein anderer nicht. */
+    @Test
+    fun theBrakeKnowsHowManyADecoderNeeds() {
+        for ((together, most) in listOf(1 to 6..6, 9 to 11..16)) {
+            val keeper = LeadKeeper()
+            var now = 0L
+            var n = 0
+            val ready = ArrayDeque<Long>()
+            val threads = LongArray(together)
+            val inside = ArrayList<Int>()
+            repeat(600) {
+                while (ready.size < 16 && !keeper.enough(now, 1f)) {
+                    keeper.offer(n * 20_000L)
+                    keeper.kind(true)
+                    keeper.fed(n++ * 20_000L, now, true)
+                    keeper.dropped()
+                    val thread = threads.indices.minBy { threads[it] }
+                    threads[thread] = maxOf(now, threads[thread]) + 40_000L * together
+                    ready += threads[thread]
+                }
+                if (it > 300) inside += ready.size
+                now = maxOf(now, ready.removeFirst())
+                keeper.out((n - ready.size - 1) * 20_000L, now, waiting = false, earlyUs = 0)
+            }
+            assertTrue("arbeitet an $together zugleich: ${inside.max()}", inside.max() in most)
+        }
+    }
 }

@@ -112,6 +112,9 @@ class HalfPicturesTest {
             // Die Größe gibt sonst der Decoder vor.
             (GlDeinterlacer::class.java.getDeclaredField("surfaceTexture").apply { isAccessible = true }.get(deinterlacer) as SurfaceTexture).setDefaultBufferSize(width, height)
             val surface = deinterlacer.inputSurface
+            // Geprüft wird, was zu sehen ist, nicht wann: Käme das zweite Halbbild zu spät, ließe er es weg, und beim ersten Bild dauert das Zeichnen ohne Grafikchip
+            // (Emulator) länger als die üblichen 20 ms dazwischen.
+            deinterlacer.expect(0, 0, intervalUs = 20_000_000)
             for (upperFirst in listOf(true, false)) {
                 deinterlacer.topFirst = upperFirst
                 val canvas = surface.lockCanvas(null)
