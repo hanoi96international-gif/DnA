@@ -26,26 +26,43 @@ class SoundPositionTest {
         }
     }
 
-    /** Windows meldet einzelne Schritte 10 ms zu früh, im Mittel jeden hundertsten, höchstens sieben in 1,5 s: Die Stelle bleibt, wo sie ist. */
+    /** Windows meldet die Stelle zeitweise einen Schritt zu weit vorn, mal einen Schritt lang, mal 1,5 s: Zu hören ist davon nichts, die Stelle bleibt, wo sie ist. */
     @Test
-    fun aStepThatComesTooEarlyCountsForNothing() {
+    fun whenTheOutputRunsAheadThePositionStays() {
         val random = java.util.Random(2)
         var worst = 0L
-        // Ganz am Anfang sind erst wenige Schritte bekannt.
-        var first = 0L
-        for (round in 1..20) {
+        for (round in 1..30) {
             val position = SoundPosition()
-            val early = (0L..2_000L).filterTo(HashSet()) { it !in 850..1_250 && random.nextInt(100) == 0 }
-            repeat(10) { early += 1_000L + random.nextInt(100) }
             var now = 0L
+            var early = 0
+            var step = 0L
             while (now < 20_000_000) {
                 now += 4_000 + random.nextInt(2_000)
-                val step = now / 10_000
-                val us = position.at((if (step in early) step + 1 else step) * 10_000, now)
-                if (now > 500_000) worst = maxOf(worst, abs(us - now)) else if (now > 50_000) first = maxOf(first, abs(us - now))
+                if (now / 10_000 != step) {
+                    step = now / 10_000
+                    if (early > 0) early-- else if (now > 500_000) when (random.nextInt(1_000)) {
+                        in 0..9 -> early = 1
+                        10 -> early = 10 + random.nextInt(140)
+                    }
+                }
+                val us = position.at((if (early > 0) step + 1 else step) * 10_000, now)
+                if (now > 200_000) worst = maxOf(worst, abs(us - now))
             }
         }
-        assertTrue("$worst µs daneben, am Anfang $first", worst < 3_000 && first < 7_000)
+        assertTrue("$worst µs daneben", worst < 3_000)
+    }
+
+    /** Begann der Film gerade dann, stimmt sie, sobald der Ausgang zurückfällt. */
+    @Test
+    fun itFallsBackTogetherWithTheOutput() {
+        val position = SoundPosition()
+        var now = 0L
+        var us = 0L
+        while (now < 2_000_000) {
+            now += 5_000
+            us = position.at((if (now < 1_000_000) now / 10_000 + 1 else now / 10_000) * 10_000, now)
+            if (now > 1_300_000) assertTrue("nach ${now / 1000} ms: ${us - now} µs daneben", abs(us - now) < 3_000)
+        }
     }
 
     @Test
