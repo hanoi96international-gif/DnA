@@ -433,6 +433,24 @@ class DesktopEngineTest {
         assertTrue("nur ${settled.size} von 250 Bildern", settled.size > 140)
     }
 
+    /**
+     * 60 Bilder/s, und der Decoder kommt mit (elf von sechzehn Millisekunden je Bild). Seine sechs fertigen Bilder reichen nur 100 ms weit: Das darf
+     * nicht nach einem langsamen Decoder aussehen, sonst fallen grundlos Bilder weg.
+     */
+    @Test
+    fun smoothPictureStaysSmooth() {
+        val shown = CopyOnWriteArrayList<Long>()
+        withSound.beforeDecode = { Thread.sleep(11) }
+        out.onPicture = { shown += it }
+        withSound.open(resource("/selftest/smooth60.mkv"), null, live = false, startUs = 0)
+        assertTrue("Ende fehlt, Stelle ${withSound.positionUs}", waitFor(25_000) { out.ended })
+        assertNull(out.error)
+        val settled = shown.count { it > 1_000_000 }
+        println("60 Bilder/s: $settled von 659 Bildern, verworfen ${withSound.droppedFrames}")
+        // Etwas Luft für einen ausgelasteten Rechner.
+        assertTrue("nur $settled von 659 Bildern", settled > 640)
+    }
+
     /** Live: Nach dem Wechsel der Tonspur fehlte der Ton, bis der Vorrat (bis 8 s) durch war. */
     @Test
     fun otherSoundTrackPlaysAtOnceInLiveTv() {

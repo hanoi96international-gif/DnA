@@ -28,11 +28,9 @@ internal class LateSkip(mime: String) {
     private var keyLeadUs = KEY_LEAD_US
     /** Zu spät, aber das nächste Schlüsselbild ist noch weit weg. */
     private var outOfReach = false
-    /** Seit wann kommt jedes Bild zu spät? */
-    private var lateSinceUs = NONE
-    /** Seit wann kommt jedes rechtzeitig? */
-    private var steadySinceUs = NONE
-    private var hiccup = false
+    /** So viele kamen zuletzt mehr pünktlich als zu spät. */
+    private var inTime = 0
+    private var pace = 1f
 
     /** Die letzte Probe fiel weg, weil es erst beim nächsten Schlüsselbild weitergeht. */
     @Volatile var jumping = false
@@ -52,6 +50,7 @@ internal class LateSkip(mime: String) {
         timeUs: Long, data: ByteArray, keyframe: Boolean, part: FieldPairs.Part, possible: Boolean, clockUs: Long, nowUs: Long, playSpeed: Float,
         nextKey: (Long) -> Long = { NONE },
     ): Boolean {
+        pace = playSpeed
         val whole = part != FieldPairs.Part.SECOND
         if (whole) keeper.offer(timeUs)
         spare.note(data, keyframe)
@@ -121,30 +120,30 @@ internal class LateSkip(mime: String) {
      */
     fun show(ptsUs: Long, lateUs: Long, sinceShownUs: Long, nowUs: Long, fed: Boolean): Boolean {
         if (lateUs <= LATEST_US) {
-            if (lateSinceUs != NONE || steadySinceUs == NONE) steadySinceUs = nowUs
-            lateSinceUs = NONE
+            inTime = minOf(inTime + 1, TRUST)
             return true
-        }
-        if (lateSinceUs == NONE) {
-            lateSinceUs = nowUs
-            hiccup = steadySinceUs != NONE && nowUs - steadySinceUs > STEADY_US
         }
         if (replaced(ptsUs)) return sinceShownUs > KeyTarget.MAX_WAIT_US
         if (!fed || outOfReach) return true
         // Kommt er mit den Bezugsbildern allein nicht nach, geht es gleich beim nächsten Schlüsselbild weiter.
-        val best = keeper.bestSpeed ?: 9.0
-        if (best < 1) return sinceShownUs > STAND_US
-        // Ein Hänger, gleich aufgeholt. Hält es an oder liegt das Bild dauernd knapp an der Grenze, liegt es an etwas anderem: Dann hilft
-        // Weglassen nicht.
-        return !hiccup || lateUs / (best - 1) > HICCUP_US || sinceShownUs > HICCUP_US || nowUs - lateSinceUs > STAND_US
+        val best = speed() / pace
+        if (best < 1) return sinceShownUs > KeyTarget.MAX_WAIT_US
+        // Ein Hänger oder ein einzelnes, gleich aufgeholt. Hält es an oder kommen mehr zu spät als pünktlich, liegt es an etwas anderem: Dann
+        // hilft Weglassen nicht.
+        if (inTime <= 0 || lateUs / (best - 1) > HICCUP_US || sinceShownUs > STAND_US) return true
+        inTime--
+        return false
     }
+
+    /** So schnell ist er ohne alles Entbehrliche. Im Zweifel der kleinere Wert: Sonst hofft man bei einem knappen Decoder aufs Aufholen. */
+    private fun speed(): Double = minOf(keeper.bestSpeed ?: UNKNOWN, keeper.likelySpeed ?: UNKNOWN)
 
     /**
      * So viele fertige Bilder dürfen auf ihre Zeit warten: [normal], höchstens [most] (Speicher). Muss der Decoder springen, soll er danach
      * vorarbeiten – mit einer Handvoll Plätzen stünde er still, kaum dass er beim Schlüsselbild ist, und das Bild bliebe öfter stehen.
      */
     fun room(normal: Int, most: Int, playSpeed: Float): Int {
-        val speed = minOf(keeper.bestSpeed ?: 9.0, keeper.likelySpeed ?: 9.0)
+        val speed = speed()
         if (speed >= playSpeed || keeper.intervalUs <= 0) return normal
         return minOf((ROOM_US * playSpeed / keeper.intervalUs).toInt(), most).coerceAtLeast(normal)
     }
@@ -156,8 +155,9 @@ internal class LateSkip(mime: String) {
     private fun jump(timeUs: Long, clockUs: Long, nowUs: Long, playSpeed: Float, nextKey: (Long) -> Long): Boolean {
         val lead = keeper.leadUs(timeUs, clockUs, nowUs, playSpeed) ?: return false
         val late = lead < JUMP_LEAD_US
-        val best = ((if (late) keeper.bestSpeed else keeper.likelySpeed) ?: return false) / playSpeed
-        if (!late && best >= 1) return false
+        val best = (if (late) speed() else keeper.likelySpeed ?: return false) / playSpeed
+        if (best >= UNKNOWN / 2) return false
+        if (!late && (best >= 1 || !keeper.precaution)) return false
         val from = if (late) maxOf(timeUs + 1, timeUs + ((keyLeadUs + JUMP_LEAD_US - lead) * playSpeed).toLong()) else timeUs + 1
         var key = nextKey(from)
         if (key == NONE) {
@@ -180,9 +180,12 @@ internal class LateSkip(mime: String) {
         } else {
             // So viel Vorlauf verliert er in der nächsten Bildgruppe. Den jetzt mit ein paar Bildern zu holen, erspart dort einen langen
             // Halt: Fiele er am Anfang der Gruppe zurück, stünde das Bild bis zu ihrem Ende.
-            val losesUs = (keyEveryUs / playSpeed * (1 / best - 1)).toLong()
+            val losesUs = (keyEveryUs / playSpeed * (1 / best - 1)).toLong() + RESERVE_US
+            // Der Vorlauf reicht auch für die nächste.
+            if (lead > losesUs + JUMP_LEAD_US) return false
             if (lead + standUs > minOf(losesUs, AHEAD_US) + keyLeadUs) return false
         }
+        keeper.jumped(late)
         targetUs = from
         jumping = true
         return true
@@ -200,14 +203,16 @@ internal class LateSkip(mime: String) {
         const val LATEST_US = 8_000L
         /** Kommt der Decoder an sich nach, steht das Bild für ein sauberes Aufholen höchstens so lange. */
         private const val STAND_US = 1_000_000L
-        /** Ist der Rückstand so schnell aufgeholt, bleiben die späten Bilder solange weg. */
+        /** Ist der Rückstand voraussichtlich so schnell aufgeholt, bleiben die späten Bilder solange weg. */
         private const val HICCUP_US = 500_000L
         /** Mehr Vorlauf fasst ein Decoder nicht (seine paar Ausgabepuffer). */
         private const val AHEAD_US = 300_000L
+        /** Im Schnitt reicht es dann; so viel dazu, weil nicht jedes Bild gleich viel Arbeit macht. */
+        private const val RESERVE_US = 30_000L
         /** So weit arbeitet ein zu langsamer Decoder vor, wenn er selbst keine Grenze hat ([room]). */
         private const val ROOM_US = 1_500_000L
-        /** So lange muss alles gepasst haben, damit ein spätes Bild ein Hänger ist. */
-        private const val STEADY_US = 2_000_000L
+        private const val TRUST = 50
+        private const val UNKNOWN = 9.0
         private const val LEAP_US = 1_000_000L
         /** So viele Bilder hintereinander müssten wegfallen und dürfen nicht: Es gibt keine entbehrlichen. */
         private const val PROOF = 25

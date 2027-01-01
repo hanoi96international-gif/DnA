@@ -579,7 +579,7 @@ class DesktopEngine(
         /** Ein Bild kam aus dem Decoder (vor dem Entflechten). */
         fun out(timeUs: Long) {
             if (paused) skip.keeper.interrupt()
-            skip.keeper.out(timeUs, System.nanoTime() / 1000, waiting = synchronized(monitor) { ready.size >= most - 1 })
+            skip.keeper.out(timeUs, System.nanoTime() / 1000, waiting = synchronized(monitor) { ready.size >= most - 1 }, screenUs = toScreenUs, room = most)
         }
 
         /** Wird das Bild noch gebraucht? Sonst spart sich der Decoder, es von der Grafikkarte zu holen und umzurechnen. */

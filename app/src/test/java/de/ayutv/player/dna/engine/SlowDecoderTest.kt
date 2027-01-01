@@ -21,11 +21,13 @@ class SlowDecoderTest {
 
     /**
      * [speed] = Tempo (1.0 = Echtzeit) bei allen Bildern, jedes [refs]-te ist ein Bezugsbild (1 = alle), alle [gop] Bilder ein Schlüsselbild,
-     * vor dem noch Bilder der Gruppe davor liegen (offen, wie bei Sendern üblich). Gewertet wird ab Bild [from].
+     * vor dem noch Bilder der Gruppe davor liegen (offen, wie bei Sendern üblich). Gewertet wird ab Bild [from]. [pace] = Abspieltempo ab Bild [paceFrom];
+     * bei den Bildern [oddAt] geht die Uhr eine halbe Sekunde nach (der Ton stellt sie nach dem Start neu).
      */
     private fun play(
         speed: Double, intervalUs: Long = 20_000, refs: Int = 2, gop: Int = 100, slots: Int = 8, outputs: Int = 5, frames: Int = 3_000,
-        from: Int = 150, stallAt: Int = -1, stallUs: Long = 0, roomy: Boolean = false,
+        from: Int = 150, stallAt: Int = -1, stallUs: Long = 0, roomy: Boolean = false, screenUs: Long = 0, freeUs: Long = 80_000,
+        pace: Float = 1f, paceFrom: Int = 0, oddAt: IntRange = IntRange.EMPTY,
     ): Result {
         val skip = LateSkip(Codec.H264.mime)
         val random = java.util.Random(11)
@@ -46,7 +48,11 @@ class SlowDecoderTest {
         var wasJumping = false
         var next = 0
         var now = -250_000L
-        val meanCost = intervalUs / speed
+        val meanCost = intervalUs / speed / pace
+        fun dueAt(n: Int) = minOf(n, paceFrom) * intervalUs + (maxOf(0, n - paceFrom) * intervalUs / pace).toLong()
+        val turnUs = paceFrom * intervalUs
+        fun clockAt(us: Long) = minOf(us, turnUs) + (maxOf(0L, us - turnUs) * pace).toLong()
+        fun paceAt(us: Long) = if (us < turnUs) 1f else pace
         val dear = if (refs == 1) 1.0 else 1.25
         val cheap = if (refs == 1) 1.0 else (refs - 1.25) / (refs - 1)
         while (true) {
@@ -54,7 +60,7 @@ class SlowDecoderTest {
                 val at = next++
                 val n = order[at]
                 val gone = skip.skip(n * intervalUs, if (isKey(n)) key else if (isRef(n)) needed else free, isKey(n), FieldPairs.Part.WHOLE,
-                    possible = !isKey(n) && now > 0, now, now, 1f) { fromUs ->
+                    possible = !isKey(n) && now > 0, clockAt(now + screenUs), now, paceAt(now)) { fromUs ->
                     (at + 1 until minOf(order.size, at + 400)).firstOrNull { isKey(order[it]) && order[it] * intervalUs >= fromUs }?.let { order[it] * intervalUs } ?: Long.MIN_VALUE
                 }
                 if (skip.jumping && !wasJumping) jumps++
@@ -76,24 +82,27 @@ class SlowDecoderTest {
             while (waiting.isNotEmpty() && (inside.isEmpty() || waiting.peek()!! < inside.min())) {
                 val done = waiting.poll()!!
                 while (held.isNotEmpty() && held.first() <= now) held.removeFirst()
-                val room = if (roomy) skip.room(outputs, 100, 1f) else outputs
+                val room = if (roomy) skip.room(outputs, 100, paceAt(now)) else outputs
                 if (held.size >= room) now = maxOf(now, held.removeFirst())
                 val pts = done * intervalUs
-                skip.keeper.out(pts, now, waiting = if (roomy) held.size >= room - 1 else pts - now > 80_000)
-                if (pts - now > 80_000) held += pts - 80_000
-                skip.out(pts, now - pts)
-                if (skip.show(pts, now - pts, if (shownAt == Long.MIN_VALUE) 0 else now - shownAt, now, fed = true)) {
-                    late[done] = now - pts
-                    shownAt = maxOf(now, pts)
+                val due = dueAt(done)
+                val early = due - now + if (done in oddAt) 500_000 else 0
+                if (roomy) skip.keeper.out(pts, now, waiting = held.size >= room - 1, screenUs = screenUs, room = room)
+                else skip.keeper.out(pts, now, waiting = early > 80_000, earlyUs = if (now < 0) Long.MIN_VALUE else early, screenUs = screenUs)
+                if (due - now > freeUs) held += due - freeUs
+                skip.out(pts, now + screenUs - due)
+                if (skip.show(pts, now + screenUs - due, if (shownAt == Long.MIN_VALUE) 0 else now - shownAt, now, fed = true)) {
+                    late[done] = now + screenUs - due
+                    shownAt = maxOf(now, due)
                 }
             }
         }
         // Hinter dem letzten Schlüsselbild kommt keins mehr, bei dem es weitergehen könnte.
         val counted = late.subMap(from, frames - gop)
         var stand = 0L
-        var last = from * intervalUs
+        var last = dueAt(from)
         for ((n, l) in counted) {
-            val at = n * intervalUs + maxOf(0L, l)
+            val at = dueAt(n) + maxOf(0L, l)
             stand = maxOf(stand, at - last)
             last = at
         }
@@ -143,10 +152,10 @@ class SlowDecoderTest {
         }) { name, now -> now.worstUs < 10_000 && now.standUs < 2_000_000 && now.share > name.substringBefore(',').toDouble() * 0.85 }
     }
 
-    /** Solange sein Tempo noch nicht gemessen ist, sind die ersten Bilder zu spät – höchstens acht, dann nie wieder. */
+    /** Solange sein Tempo noch nicht gemessen ist, sind ein paar der ersten Bilder zu spät, dann nie wieder. */
     @Test
     fun theFirstSecondIsBoundedToo() {
-        check(listOf(0.6, 0.48, 0.3).map { "ab dem ersten Bild, Decoder $it" to play(it, from = 0) }) { _, now -> now.worstUs < 250_000 && now.lateOnes <= 8 }
+        check(listOf(0.6, 0.48, 0.3).map { "ab dem ersten Bild, Decoder $it" to play(it, from = 0) }) { _, now -> now.worstUs < 250_000 && now.lateOnes <= 3 }
     }
 
     /** Ein Hänger ist kein langsamer Decoder: nicht springen. Bis er aufgeholt ist, bleiben die späten Bilder weg. */
@@ -157,7 +166,54 @@ class SlowDecoderTest {
             listOf(0.8, 0.9, 1.0, 1.05, 1.5, 3.0).filter { refs > 1 || it > 1.05 }
                 .map { "jedes $refs. mit Bezug, Decoder $it, einmal 300 ms Hänger" to play(it, refs = refs, gop = 96, stallAt = 1_001, stallUs = 300_000) }
         }
-        check(cases) { _, now -> now.jumps == 0 && now.lateOnes <= 1 && now.standUs < 550_000 }
+        // Ein Decoder unter Echtzeit holt 300 ms nicht in einer halben Sekunde auf: Dort steht das Bild etwas länger, statt neben dem Ton zu laufen.
+        check(cases) { name, now -> 
+            val slow = "Decoder 0." in name || "Decoder 1.0," in name
+            now.jumps == 0 && now.lateOnes <= (if (slow) 1 else 0) && now.standUs < if (slow) 1_100_000 else 550_000
+        }
+    }
+
+    /**
+     * Ein Decoder, der mitkommt, aber nur wenige Bilder vorlegen kann: Bei 60 Bildern/s sind drei fertige 50 ms, und 25 davon vergehen bis zum
+     * Bildwechsel. Es darf trotzdem keins wegfallen.
+     */
+    @Test
+    fun littleLeadIsNotALateDecoder() {
+        val cases = listOf(16_667L to 3, 16_667L to 4, 16_667L to 5, 20_000L to 3, 20_000L to 4, 40_000L to 2, 40_000L to 3).flatMap { (interval, outputs) ->
+            listOf(1.15, 1.5, 3.0).flatMap { speed -> listOf(0L, 25_000L).flatMap { screen -> listOf(0L, 80_000L).map { free ->
+                "${1_000_000 / interval} Bilder/s, $outputs fertige, Decoder $speed, Schirm $screen, frei $free" to play(speed, interval, slots = 4, outputs = outputs, screenUs = screen, freeUs = free)
+            } } }
+        }
+        // Der Ton stellt die Uhr nach dem Start neu; schneller abspielen; und der eigene Decoder wie der von Windows mit sechs fertigen Bildern.
+        val more = listOf(16_667L, 20_000L, 40_000L).flatMap { interval -> listOf(1.15, 1.5, 3.0).flatMap { speed ->
+            val name = "${1_000_000 / interval} Bilder/s, Decoder $speed"
+            listOf(
+                "$name, Uhr neu gestellt" to play(speed, interval, slots = 4, outputs = 3, screenUs = 25_000, freeUs = 0, oddAt = 30..32),
+                "$name, Tempo 2" to play(speed, interval, slots = 4, outputs = 6, screenUs = 25_000, freeUs = 0, pace = 2f),
+                "$name, mittendrin Tempo 2" to play(speed, interval, slots = 4, outputs = 6, screenUs = 25_000, freeUs = 0, pace = 2f, paceFrom = 1_000),
+                "$name, eigener Decoder, mittendrin Tempo 2" to play(speed, interval, slots = 4, outputs = 6, screenUs = 25_000, freeUs = 0, roomy = true, pace = 2f, paceFrom = 1_000),
+                "$name, Tempo 1.05" to play(speed, interval, slots = 4, outputs = 3, screenUs = 25_000, freeUs = 0, pace = 1.05f),
+                "$name, eigener Decoder" to play(speed, interval, slots = 4, outputs = 6, screenUs = 25_000, freeUs = 0, roomy = true),
+                "$name, jedes Bild mit Bezug" to play(speed, interval, refs = 1, slots = 4, outputs = 3, screenUs = 25_000, freeUs = 0),
+                "$name, jedes dritte mit Bezug" to play(speed, interval, refs = 3, gop = 96, slots = 4, outputs = 4, screenUs = 25_000, freeUs = 0),
+                "$name, eigener Decoder, jedes Bild mit Bezug" to play(speed, interval, refs = 1, slots = 4, outputs = 6, screenUs = 25_000, freeUs = 0, roomy = true),
+                "$name, eigener Decoder, Tempo 2" to play(speed, interval, slots = 4, outputs = 6, screenUs = 25_000, freeUs = 0, roomy = true, pace = 2f),
+            )
+        } }
+        check(cases + more) { _, now -> now.share > 0.995 && now.jumps == 0 && now.lateOnes == 0 }
+    }
+
+    /** Und ist so einer wirklich zu langsam, bleibt das Bild trotzdem beim Ton. */
+    @Test
+    fun aSlowDecoderWithLittleLeadStaysWithTheSound() {
+        val cases = listOf(16_667L to 4, 20_000L to 3, 20_000L to 4, 20_000L to 6, 40_000L to 3).flatMap { (interval, outputs) ->
+            listOf(0.97, 0.9, 0.8, 0.7, 0.5).map { speed ->
+                "$speed, ${1_000_000 / interval} Bilder/s, $outputs fertige" to
+                    play(speed, interval, gop = (2_000_000 / interval).toInt() / 2 * 2, slots = 4, outputs = outputs, screenUs = 25_000, freeUs = 0)
+            }
+        }
+        // Reichen schon die Bezugsbilder über das hinaus, was er schafft (0.5), kann er mit so wenigen Puffern nach einem Sprung kaum vorarbeiten.
+        check(cases) { name, now -> now.lateOnes == 0 && now.share > name.substringBefore(',').toDouble().let { if (it < 0.6) 0.12 else it - 0.13 } }
     }
 
     /** Kommt jedes Bild zu spät, ohne dass es am Decoder liegt, oder ist kein Schlüsselbild in Reichweite: zeigen, nicht stehen lassen. */

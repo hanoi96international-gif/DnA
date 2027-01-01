@@ -2122,7 +2122,7 @@ class DnaEngineCore(
         /** Fertiges Bild übernehmen: zu spät gleich verwerfen (spart das Umrechnen), sonst umrechnen in den Vorrat. */
         private fun take(ptsUs: Long) {
             if (paused || buffering) lateSkip.keeper.interrupt()
-            lateSkip.keeper.out(ptsUs, System.nanoTime() / 1000, waiting = synchronized(frameLock) { ready.size } >= room - 1)
+            lateSkip.keeper.out(ptsUs, System.nanoTime() / 1000, waiting = synchronized(frameLock) { ready.size } >= room - 1, screenUs = toScreenUs, room = room)
             if (ptsUs < seekTargetUs - 1_000) {
                 decoder.drop()
                 return
@@ -2965,7 +2965,7 @@ class DnaEngineCore(
             lastEarlyUs = earlyUs
             val lateUs = toScreenUs - earlyUs
             if (first) {
-                lateSkip.keeper.out(ptsUs, System.nanoTime() / 1000, waiting = earlyUs > holdUs)
+                lateSkip.keeper.out(ptsUs, System.nanoTime() / 1000, waiting = earlyUs > holdUs, earlyUs, toScreenUs)
                 lateSkip.out(ptsUs, lateUs)
             }
             if (first && firstFrameShown && !catchUpHold) noteLead(earlyUs)
