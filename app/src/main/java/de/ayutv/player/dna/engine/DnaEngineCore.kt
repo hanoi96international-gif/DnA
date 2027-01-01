@@ -2436,7 +2436,7 @@ class DnaEngineCore(
             // Bis kurz vor der Anzeigezeit warten (nicht länger als 0,5 s am Stück, dann neu rechnen). Gezeichnet wird etwas vorher: Das
             // Zeichnen dauert, und die Bildfläche hält das Bild bis zu seinem Bildwechsel zurück. Bis 0.80.5 begann es erst 2 ms
             // vorher, da war der Bildwechsel oft schon vorbei – das Bild stand einen Bildwechsel zu kurz, das davor zu lang.
-            val drawAheadUs = display.aheadUs(SOFT_DRAW_AHEAD_US, toScreenUs, pictureUs, playSpeed)
+            val drawAheadUs = display.aheadUs(toScreenUs, pictureUs, playSpeed)
             while (firstFrameShown && alive() && earlyUs > drawAheadUs) {
                 // Kein Schlafen: [release] weckt, denn beim Verlassen wartet der Hauptthread auf diesen hier.
                 synchronized(frameLock) { if (alive()) frameLock.wait(((earlyUs - drawAheadUs) / 1000).coerceIn(1, 500)) }
@@ -2479,7 +2479,7 @@ class DnaEngineCore(
                 val earlyUs = ((ptsUs - clock.nowUs() - avSyncUs) / playSpeed).toLong()
                 // Zu spät, oder die Uhr steht seit dem ersten Halbbild woanders. Auch dieses muss erst gezeichnet werden.
                 if (display.tooLate(toScreenUs + display.paintUs - earlyUs, pictureUs, playSpeed) || earlyUs > SECOND_WAIT_MAX_US) return
-                val drawAheadUs = display.aheadUs(SOFT_DRAW_AHEAD_US, toScreenUs, pictureUs, playSpeed)
+                val drawAheadUs = display.aheadUs(toScreenUs, pictureUs, playSpeed)
                 if (earlyUs <= drawAheadUs) {
                     renderer.drawSecond(frame, grid.at(ptsUs, System.nanoTime() + earlyUs * 1000, playSpeed))
                     return
@@ -5285,8 +5285,6 @@ class DnaEngineCore(
         private const val START_LEAD_WAIT_MS = 250L
         /** Kommt so lange kein weiteres Bild, hat der Decoder alles vorgelegt, was er kann. */
         private const val START_LEAD_IDLE_MS = 90L
-        /** Eigener Decoder: so früh vor seiner Zeit wird ein Bild gezeichnet. */
-        private const val SOFT_DRAW_AHEAD_US = 24_000L
         /** Länger wartet das zweite Halbbild nicht auf seine Zeit: Es gehört höchstens 20 ms hinter das erste. */
         private const val SECOND_WAIT_MAX_US = 100_000L
         /** Eigener Decoder kommt nicht nach: So oft wird trotzdem ein (spätes) Bild umgerechnet und gezeigt. */

@@ -1,4 +1,4 @@
-# Übergabe und To-do (Stand 01.01.2027, 05:30 Uhr MEZ)
+# Übergabe und To-do (Stand 01.01.2027, 12:00 Uhr MEZ)
 
 Veröffentlicht ist **0.80.5**. In Arbeit ist **0.81.0** (versionCode 220) auf dem Zweig **`claude/exciting-hamilton-sk4mye`**, alles eingecheckt und
 hochgeladen. **0.81.0 ist nicht veröffentlicht.** Der Nutzer dazu: „Vor 0.81.0 muss wirklich alles endgültig behoben sein“, und als goldene
@@ -33,6 +33,16 @@ Höchstwert, nicht im Mittel.**
 | 17 | Eigener Decoder (Android), 1080i (etwa 4:2:2 oder 10 Bit, das kein Gerät kann): Kämme, 25 statt 50 Bilder/s, Farben beider Halbbilder gemischt | behoben, native Tests und Shader geprüft; auf dem Emulator: `HalfPicturesTest`, Film „Avitest Halbbilder in 4:2:2“ |
 | 18 | Decoder des Geräts, Halbbilder mit dem unteren zuerst (DV, manche SD-Sender): Bild zitterte; oberste und unterste Zeile kamen vom falschen Halbbild | behoben (`H264Sps.bottomFirst`, `mpeg2BottomFirst`), Test `FieldOrderTest` |
 | 19 | Anhalten (Android): Die angezeigte Stelle sprang um die Anlaufzeit des Tons zurück (bis 250 ms, `keys` auf `a7bacea`), weil die Uhr fürs Bild so lange zurückgeht | behoben (`LastPosition`); Windows war richtig |
+| 20 | Windows: Uhr und Ton liefen los, bevor das erste Bild da war | behoben: Beide warten auf das erste Bild |
+| 21 | Zu langsamer Decoder: Nach einem Sprung leerte sich der eigene und der von Windows, das kostete Bilder | behoben (`Splice`): Es geht nahtlos weiter. Ausnahme H.264 ohne IDR |
+| 22 | Decoder des Geräts: Die App hielt fertige Bilder zurück, und mancher Decoder stand solange still (35 von 250 Bildern gezeigt, geschafft hätte er weit über 100) | behoben (`EarlyHandover`): Sie warten auf der Bildfläche, mit ihrer Anzeigezeit |
+| 23 | Decoder des Geräts: Kam ein Bild heraus, das nur auf die Reihenfolge gewartet hatte, ging die Zeit davor verloren. Aus 29 ms je Bild wurden 14, er galt als doppelt so schnell wie nötig | behoben (`LeadKeeper.workFromUs`), die Aufnahme von GitHub nachgerechnet; Test `aDecoderThatKeepsTheOrderIsNotFaster`: bei halbem Tempo 97 statt 41 Bilder, bei 90 % 215 statt 197 |
+| 24 | Ein Vorlauf, der nur gleich blieb, weil Bilder wegfielen, galt als voller Decoder, und alles Gelernte wurde vergessen | behoben (`sinceDrop`), derselbe Test |
+| 25 | Eigener Decoder: Zeichnen auf einem langsamen Gerät (bis 2,5 s je Bild auf dem Testgerät) rechnete niemand ein, Bilder bis 7 s zu spät (Nachbau) | behoben (`DisplayPace`), Test `SlowDisplayTest`: höchstens 10 ms zu spät, gleich viele Bilder |
+| 26 | Umrechnen auf der Grafik (1080i, Dolby Vision, HDR): jedes Bild fest 8 ms vorher, ohne die Zeit zum Zeichnen; zweites Halbbild nur bei Tempo 1 richtig | behoben (`GlDeinterlacer`, `InterlaceFlow.secondAtNs`). **Für das Fire TV wichtig, dort noch nicht gelaufen** |
+| 27 | Selbst gezeichnete Bilder (eigener Decoder, 1080i, Dolby Vision, HDR): Das Zeichnen begann fest 24 bzw. 8 ms vorher. Bei einem Film mit 24 Hz ist das nach der Rechnung immer einen Bildwechsel (42 ms) zu spät, bei 50 Hz oft | behoben (`DisplayPace.aheadUs`, richtet sich nach dem Fernseher), Test `theLeadFitsTheScreen`. Gerechnet, nicht auf einem Gerät gemessen |
+| 28 | Windows: Die Oberfläche (skiko) löst alle 30 s `System.gc()` aus, der Player stand dabei 15 bis 19 ms | behoben (`-XX:+ExplicitGCInvokesConcurrent`), Test `MemoryCleanupTest` |
+| 29 | Windows: Ein Zähler, der nur Abfragen zählt, galt als Bildwechsel: auf einem zweiten Bildschirm ein Bild zu spät | behoben (`ScreenClock.counted`), Test `aCounterOfQueriesSaysNothing` |
 
 „Eingebaut“ heißt: verdrahtet, Unit-Tests grün. **Auf einem echten Fire TV ist von 0.81.0 noch nichts gelaufen.**
 
@@ -95,6 +105,9 @@ Höchstwert, nicht im Mittel.**
 - Steht das Gerät selbst kurz, sind einzelne Bilder zu spät; danach ist das Bild wieder beim Ton.
 - Schafft ein Decoder weniger, als die unentbehrlichen Bilder brauchen (etwa unter 55 bis 60 %), hilft nur der Sprung zum Schlüsselbild.
 - Viele Threads und sehr wenig Tempo (16 Threads unter etwa 38 %: ein Bild braucht über 1 s): Dann steht das Bild bis 5 s, und einzelne kommen zu spät.
+- Ist der Decoder zu langsam, liegen bis zu 0,5 s fertige Bilder schon auf der Bildfläche. Nach „Pause“ laufen sie noch durch; zurückholen lässt Android sie nicht.
+- Braucht ein Gerät für ein einziges Bild länger als das Bild dauert, zeigt es nur so viele, wie es zeichnen kann. Die sind dann pünktlich.
+- H.264 ohne IDR-Bilder kann nicht nahtlos springen: Der eigene Decoder leert sich dort weiter vor jedem Sprung.
 - Kommen Schlüsselbilder nur alle 4 bis 10 s, steht ein überforderter Decoder höchstens 3 s, danach sind Bilder zu spät.
 - Was Fernseher oder Soundbar selbst verzögern, meldet Android nicht immer. Dasselbe gilt für Bildschirme am PC.
 
@@ -115,7 +128,10 @@ Offene Pull Requests gibt es nicht. Der Zweig `cool-feynman` (DNA-OS) ist ein ei
 
 ## Prüfungen
 
-- Volle Unit-Tests der App (7cd2f1d): grün. Windows: 208 Tests, 0 Fehler, 3 übersprungen (brauchen ein echtes VPN oder Übersetzungsmodell).
+- Läufe auf `7785a78`: Build gewöhnlich 53126625953, `alle` 53126627672, `vorrat` 53126632616, `filmton` 53126637509, `bild` 53126570059, Windows 53126572120,
+  Windows-Ton 53126572095.
+- `LateSkip.notes` schreibt jede Entscheidung mit ihrer Zeit mit; `SlowPictureTest` legt sie ins Protokoll (`slow (bild1–3)`). `Z` = eigener Decoder hat gezeichnet,
+  `Y` = Umrechnen auf der Grafik. Damit lässt sich ein Gerätelauf am Rechner nachrechnen.
 - `windows-ton.yml` misst Bild und Ton unter Windows am wirklichen Ausgang: virtuelle Tonkarte (`ci/windows-tonkarte.ps1`), Aufnahme dessen, was
   Windows ausgibt, und der Bildschirm über Desktop Duplication (`WindowsSoundTest`).
 - Lokal bauen: `ANDROID_HOME=/opt/android-sdk ./gradlew …`; Windows ist ein eigener Bau (`-p desktop`) und braucht JDK 17

@@ -170,10 +170,9 @@ internal class GlDeinterlacer(
     val paintUs: Long get() = pace.paintUs
 
     /**
-     * So lange vor seiner Zeit muss ein Bild hier sein, um pünktlich zu sehen zu sein (µs). Bis 0.80.5 waren es feste 8 ms: Bis es gezeichnet war, hatte Android den
-     * passenden Bildwechsel meist schon vorbereitet, und es kam einen später – ohne dass das jemand mitrechnete.
+     * So lange vor seiner Zeit muss ein Bild hier sein, um pünktlich zu sehen zu sein (µs).
      */
-    val aheadUs: Long get() = pace.aheadUs(DRAW_AHEAD_US, VsyncSampler.toScreenUs, intervalUs, playSpeed)
+    val aheadUs: Long get() = pace.aheadUs(VsyncSampler.toScreenUs, intervalUs, playSpeed)
 
     /** So viel der Bilder schafft die Grafik (%). */
     val speedPercent: Int get() = pace.percent(intervalUs, playSpeed)
@@ -292,8 +291,6 @@ internal class GlDeinterlacer(
     companion object {
         /** Für [expect]: sofort zeigen, auch zu spät. */
         const val AT_ONCE = 0L
-        /** So früh vor seiner Zeit wird gezeichnet, wenn das nicht länger dauert als üblich: wie beim eigenen Decoder. */
-        private const val DRAW_AHEAD_US = 24_000L
         private const val TAG = "DnaDeinterlace"
 
         private const val VERTEX = """

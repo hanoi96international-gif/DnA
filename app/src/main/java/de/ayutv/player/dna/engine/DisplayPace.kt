@@ -65,11 +65,12 @@ internal class DisplayPace {
         if (!tooSlow(intervalUs, playSpeed)) 100 else (intervalUs * 100 / (busyUs * playSpeed)).toInt().coerceIn(1, 100)
 
     /**
-     * So lange vor seiner Zeit beginnt das Zeichnen. In [usual] steckt schon das übliche. Eine langsame Anzeige fängt noch etwas früher an: Ihr nächstes Bild darf
-     * schon bereitliegen, während das davor zu sehen ist, sonst vergeht jede Lücke ungenutzt.
+     * So lange vor seiner Zeit beginnt das Zeichnen: Es muss fertig sein, wenn Android den Bildwechsel vorbereitet ([toScreenUs]). Fest 24 ms (eigener Decoder) und
+     * 8 ms (Grafik) reichten nicht: Bei 50 Hz war der passende Bildwechsel oft schon vorbei, bei 24 Hz immer, und das Bild kam einen später. Eine langsame Anzeige
+     * fängt noch etwas früher an: Ihr nächstes Bild darf schon bereitliegen, während das davor zu sehen ist, sonst vergeht jede Lücke ungenutzt.
      */
-    fun aheadUs(usual: Long, toScreenUs: Long, intervalUs: Long, playSpeed: Float): Long =
-        if (tooSlow(intervalUs, playSpeed)) maxOf(usual, painting.us + spareUs + toScreenUs + EARLIER * (intervalUs / playSpeed).toLong()) else usual + maxOf(0, painting.us - USUAL_PAINT_US)
+    fun aheadUs(toScreenUs: Long, intervalUs: Long, playSpeed: Float): Long =
+        toScreenUs + maxOf(painting.us, USUAL_PAINT_US) + if (tooSlow(intervalUs, playSpeed)) spareUs + EARLIER * (intervalUs / playSpeed).toLong() else 0
 
     /**
      * Wäre ein Bild, das [lateUs] zu spät fertig würde, schon zu spät zum Zeichnen? Ist sie zu langsam, liegt das nächste schon bereit, und jede ms Verspätung
@@ -145,6 +146,7 @@ internal class DisplayPace {
         const val FAR_US = 2_000_000L
         /** So viele Bilder darf sie vorarbeiten. */
         const val EARLIER = 2
+        /** So lange dauert das Zeichnen mindestens, auch solange es noch nicht gemessen ist. */
         const val USUAL_PAINT_US = 5_000L
         /** So viele mehr, damit auch bei ungleich langem Zeichnen eins bereitliegt. */
         const val SPARE = 3

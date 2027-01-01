@@ -86,7 +86,7 @@ class SlowDisplayTest {
                     showing = -1
                     continue
                 }
-                paintAhead = if (aware) (display.aheadUs(24_000, toScreen, 20_000, 1f) / 1000).toInt() else 24
+                paintAhead = if (aware) (display.aheadUs(toScreen, 20_000, 1f) / 1000).toInt() else 24
                 if (showing * 20 - now <= paintAhead) {
                     paintLeft = paintMs.toDouble()
                     paintFrom = now
@@ -176,10 +176,28 @@ class SlowDisplayTest {
         assertTrue(!display.tooSlow(20_000, 1f))
         assertEquals(1, (0 until 8).count { display.finish(20_000, 1f).also { finished -> display.shown(12_000, if (finished) 30_000 else 0, if (finished) 31_000 else 20_000) } })
         assertEquals(30_000, display.paintUs)
-        assertEquals(49_000, display.aheadUs(24_000, 25_000, 20_000, 1f))
+        assertEquals(55_000, display.aheadUs(25_000, 20_000, 1f))
         // Ist das Zeichnen allein zu langsam, wird auf jedes Bild gewartet.
         repeat(20) { display.shown(12_000, 70_000, 71_000) }
         assertTrue((0 until 8).all { display.finish(20_000, 1f).also { display.shown(12_000, 70_000, 71_000) } })
+    }
+
+    /**
+     * Android nimmt ein Bild für den Bildwechsel, den es einen vorher vorbereitet. Wer dann noch zeichnet, ist erst einen später zu sehen: Mit festen 24 ms war das bei
+     * einem Film mit 24 Hz jedes Bild, 42 ms hinter seinem Ton. Bei jedem Tempo des Fernsehers ist das Zeichnen rechtzeitig fertig.
+     */
+    @Test
+    fun theLeadFitsTheScreen() {
+        for (hz in listOf(23.976, 24.0, 25.0, 29.97, 30.0, 50.0, 59.94, 60.0, 120.0)) for (paintMs in listOf(1, 5, 12, 25)) {
+            val period = (1_000_000 / hz).toLong()
+            val display = DisplayPace()
+            fun ready(): Long = display.aheadUs(period * 3 / 2, 41_708, 1f) - paintMs * 1_000
+            if (paintMs <= 5) assertTrue("$hz Hz, noch nicht gemessen: ${ready()}", ready() >= period)
+            repeat(40) { display.shown(500, paintMs * 1_000L, paintMs * 1_000L + 500) }
+            assertTrue("$hz Hz, $paintMs ms: ${ready()}", ready() >= period)
+            // Aber nicht so früh, dass keine Fläche mehr frei ist: Zwei warten, eine ist zu sehen.
+            if (paintMs <= 5) assertTrue("$hz Hz, $paintMs ms: ${display.aheadUs(period * 3 / 2, 41_708, 1f)}", hz > 60 || display.aheadUs(period * 3 / 2, 41_708, 1f) <= period * 2)
+        }
     }
 
     /** Dekodiert wird nur, was sie auch zeigen kann – und immer, worauf sich ein anderes Bild bezieht. */
