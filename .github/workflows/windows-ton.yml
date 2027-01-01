@@ -20,6 +20,10 @@ on:
       - ".github/workflows/windows-ton.yml"
       - "ci/windows-tonkarte.ps1"
   workflow_dispatch:
+    inputs:
+      runden:
+        description: So viele Filme nacheinander auf dem Bildschirm messen
+        default: "3"
 
 permissions:
   contents: read
@@ -48,6 +52,7 @@ jobs:
         shell: bash
         env:
           DNA_TONKARTE: 1
+          DNA_RUNDEN: ${{ inputs.runden || 3 }}
         run: ./gradlew -p desktop test --tests '*WindowsSoundTest*' --console=plain
       - name: Testergebnisse
         if: always()

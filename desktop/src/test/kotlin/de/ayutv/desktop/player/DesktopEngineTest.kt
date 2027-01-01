@@ -493,6 +493,40 @@ class DesktopEngineTest {
         assertTrue("es fehlen Bilder: $first", shown[39].first - shown[0].first in 770_000..800_000)
     }
 
+    /**
+     * Das allererste Bild braucht unter Windows bis zu 950 ms, bis es zu sehen ist. Bis 0.80.5 lief der Ton solange schon, und alle Bilder dieser Zeit
+     * fielen aus. Jetzt wartet er, und danach fehlt keins.
+     */
+    @Test
+    fun theSoundWaitsUntilTheFirstPictureIsSeen() {
+        val shown = CopyOnWriteArrayList<Triple<Long, Long, Long>>()
+        withSound.reportsPicture = { true }
+        out.onPicture = {
+            shown += Triple(it, withSound.positionUs - it, System.nanoTime())
+            if (shown.size == 1) kotlin.concurrent.thread {
+                Thread.sleep(700)
+                withSound.pictureSeen()
+            }
+        }
+        withSound.open(resource("/selftest/halves.ts"), null, live = false, startUs = 0)
+        assertTrue("${out.error} ${out.infos}", waitFor(15_000) { shown.size >= 40 })
+        val waitedMs = (shown[1].third - shown[0].third) / 1_000_000
+        val first = shown.take(40).map { (at, late) -> "${at / 1000}:${late / 1000}" }
+        println("Erstes Bild nach 700 ms zu sehen: das zweite kam nach $waitedMs ms, $first")
+        assertTrue("das zweite Bild kam nach $waitedMs ms", waitedMs in 700..850)
+        assertTrue("zu spät: $first", shown.take(40).count { it.second > 10_000 } <= 1)
+        assertTrue("es fehlen Bilder: $first", shown[39].first - shown[0].first in 770_000..800_000)
+    }
+
+    /** Ist das Fenster verdeckt oder wird es gerade umgebaut, meldet niemand das erste Bild: Der Ton kommt trotzdem. */
+    @Test
+    fun aPictureNobodyReportsDoesNotHoldTheSound() {
+        withSound.reportsPicture = { true }
+        withSound.open(resource("/selftest/halves.ts"), null, live = false, startUs = 0)
+        assertTrue("${out.error} ${out.infos}", waitFor(15_000) { out.pcmFrames.get() > 24_000 })
+        assertTrue("Bilder: ${out.frames.get()}", waitFor(3_000) { out.frames.get() > 20 })
+    }
+
     /** Live: Nach dem Wechsel der Tonspur fehlte der Ton, bis der Vorrat (bis 8 s) durch war. */
     @Test
     fun otherSoundTrackPlaysAtOnceInLiveTv() {

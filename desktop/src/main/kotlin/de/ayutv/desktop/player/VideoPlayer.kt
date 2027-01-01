@@ -105,7 +105,11 @@ class VideoPlayer(
     internal val delay = PictureDelay().also { d ->
         engine?.pictureDelayUs = { d.leadUs(it) }
         engine?.meanDelayUs = { d.us }
+        engine?.reportsPicture = { gpuVideo && windowOpen() }
     }
+
+    /** Ist ein Fenster da, das gezeichnet wird? */
+    private fun windowOpen() = java.awt.Window.getWindows().any { it.isShowing && ((it as? java.awt.Frame)?.extendedState ?: 0) and java.awt.Frame.ICONIFIED == 0 }
 
     val available: Boolean get() = engine != null
 
@@ -530,7 +534,28 @@ class VideoPlayer(
     private val yuv = java.util.concurrent.atomic.AtomicReference<YuvFrame?>(null)
     fun currentFrame(): YuvFrame? = yuv.get()
     /** Die Oberfläche hat [frame] gezeichnet. */
-    fun drawn(frame: YuvFrame) = delay.drawn(frame)
+    fun drawn(frame: YuvFrame) {
+        delay.drawn(frame)
+        val e = engine ?: return
+        // Fertig ist es, wenn der Oberflächen-Thread danach wieder frei ist: Beim ersten wartet er, bis das Programm für die Grafikkarte übersetzt ist.
+        if (e.awaitsPicture && frame === currentFrame()) ui {
+            if (e.awaitsPicture) {
+                measureWay()
+                e.pictureSeen()
+            }
+        }
+    }
+
+    /** Wie lange braucht ein Bild bis zu Windows? Gemessen am stehenden ersten, bevor der Ton läuft: Sonst kämen die nächsten nach ihrem Ton. */
+    private fun measureWay() {
+        val short = way ?: return
+        repeat(PictureDelay.FEW) {
+            if (delay.measured) return
+            val from = System.nanoTime()
+            short.now()
+            delay.given(from)
+        }
+    }
     /** Der kurze Weg ins Fenster, solange es dieses Video zeigt. */
     @Volatile internal var way: ShortWay? = null
     /** So viel früher gibt die Engine die Bilder ab, damit sie zu ihrem Ton auf dem Bildschirm sind (µs). */

@@ -20,6 +20,7 @@ import com.sun.jna.WString
 import com.sun.jna.ptr.IntByReference
 import com.sun.jna.ptr.LongByReference
 import com.sun.jna.ptr.PointerByReference
+import com.sun.management.GarbageCollectionNotificationInfo
 import de.ayutv.desktop.ui.VideoView
 import de.ayutv.player.dna.engine.Track
 import okhttp3.OkHttpClient
@@ -37,8 +38,12 @@ import org.junit.Test
 import org.junit.rules.TestRule
 import org.junit.runners.model.Statement
 import java.io.File
+import java.lang.management.ManagementFactory
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ConcurrentHashMap
+import javax.management.NotificationEmitter
+import javax.management.NotificationListener
+import javax.management.openmbean.CompositeData
 import javax.swing.SwingUtilities
 import kotlin.concurrent.thread
 import kotlin.math.abs
@@ -58,7 +63,7 @@ class WindowsSoundTest {
             override fun evaluate() {
                 var problem: Throwable? = null
                 val run = thread(name = "test", isDaemon = true) { problem = runCatching { base.evaluate() }.exceptionOrNull() }
-                run.join(120_000)
+                run.join(120_000L + ROUNDS * 20_000L)
                 if (run.isAlive) {
                     Thread.getAllStackTraces().filter { it.value.isNotEmpty() }.forEach { (t, stack) -> println("${t.name}\n    " + stack.take(12).joinToString("\n    ")) }
                     throw AssertionError("${description.methodName} hängt")
@@ -339,8 +344,39 @@ class WindowsSoundTest {
     @Test
     fun theScreenChangesWhenTheSoundIsHeard() {
         val fixed = box("Fläche")
-        val worst = screen("Bildschirm", fixed)
-        assertTrue("Bildschirm $worst ms neben dem Ton", abs(worst) < 10)
+        // Der erste Film der App braucht am längsten bis zum ersten Bild, die folgenden zeigen, wie gleichmäßig es läuft.
+        val worst = (1..ROUNDS).map { screen("Bildschirm $it", fixed) }
+        assertTrue("Bildschirm $worst ms neben dem Ton", worst.all { abs(it) < 10 })
+    }
+
+    /** Was den Rechner aufhielt: Pausen der Speicherbereinigung und Lücken, in denen selbst ein Thread mit höchstem Vorrang nicht drankam (ns). */
+    private class Stalls : AutoCloseable {
+        private val found = CopyOnWriteArrayList<Triple<Long, Long, String>>()
+        private val zeroNs = System.nanoTime() - ManagementFactory.getRuntimeMXBean().uptime * 1_000_000
+        @Volatile private var on = true
+        private val listener = NotificationListener { n, _ ->
+            if (n.type == GarbageCollectionNotificationInfo.GARBAGE_COLLECTION_NOTIFICATION) GarbageCollectionNotificationInfo.from(n.userData as CompositeData).let {
+                found += Triple(zeroNs + it.gcInfo.startTime * 1_000_000, zeroNs + it.gcInfo.endTime * 1_000_000, "${it.gcName} ${it.gcInfo.duration} ms")
+            }
+        }
+        private val beans = ManagementFactory.getGarbageCollectorMXBeans().filterIsInstance<NotificationEmitter>().onEach { it.addNotificationListener(listener, null, null) }
+        private val watch = thread(name = "lücken", priority = Thread.MAX_PRIORITY) {
+            var last = System.nanoTime()
+            while (on) {
+                Thread.sleep(1)
+                val now = System.nanoTime()
+                if (now - last > 6_000_000) found += Triple(last, now, "Lücke ${(now - last) / 1_000_000} ms")
+                last = now
+            }
+        }
+
+        fun during(from: Long, to: Long): String = found.filter { it.first < to && it.second > from }.joinToString(", ") { it.third }.ifEmpty { "nichts" }
+
+        override fun close() {
+            on = false
+            watch.join()
+            beans.forEach { it.removeNotificationListener(listener) }
+        }
     }
 
     /** Wann die Oberfläche ein Bild zu zeichnen beginnt und wann es an Windows übergeben ist. */
@@ -421,12 +457,13 @@ class WindowsSoundTest {
         val changes = CopyOnWriteArrayList<Long>()
         val scale = window.graphicsConfiguration.defaultTransform.scaleX
         val screen = WindowsScreen(((window.x + window.width / 2) * scale).toInt(), ((window.y + window.height / 2) * scale).toInt()) { _, ns -> changes += ns }
+        val stalls = Stalls()
         try {
             SwingUtilities.invokeAndWait { player.play(clickFilm().path, null, 0) }
             waitFor(30_000, "Klicks: ${recorder.right.size - before}, Fehler ${player.error}") { recorder.right.size >= before + 23 }
             Thread.sleep(300)
             screen.problem?.let { throw it }
-            val steps = recorder.right.drop(before).subList(2, 23).map { click ->
+            val steps = recorder.right.drop(before).subList(0, 23).map { click ->
                 val heard = heard(click)
                 val seen = changes.minBy { abs(it - heard) }
                 // Das Bild zum Klick: das, das der Zeit nach am ehesten seins ist.
@@ -438,11 +475,15 @@ class WindowsSoundTest {
             println("$name: abgegeben gegen Ton/aufgenommen/begonnen/übergeben/zu sehen, ms: ${steps.joinToString("  ")}")
             println("$name: aufgenommen ${drawn.size}, übergeben ${drawing.given.size}, eins braucht im Mittel ${drawing.took()}, ${screen.pictures} auf dem Bildschirm, " +
                 "davon nicht gelesen ${screen.missed}, ${changes.size} Wechsel, ${player.pictureDelayUs / 1000.0} ms früher abgegeben, Rechenkerne ${Runtime.getRuntime().availableProcessors()}")
-            return report(name, recorder.right.drop(before).subList(2, 23).map { click ->
+            val first = heard(recorder.right[before])
+            println("$name: am längsten gezeichnet (ms nach dem ersten Klick): " + drawing.begun.zip(drawing.given).sortedByDescending { it.second - it.first }.take(8)
+                .joinToString("; ") { (from, to) -> "%.0f ms bei %.0f (%s)".format((to - from) / 1e6, (from - first) / 1e6, stalls.during(from, to)) })
+            return report(name, recorder.right.drop(before).subList(0, 23).map { click ->
                 val heard = heard(click)
                 (changes.minBy { abs(it - heard) } - heard) / 1e6
             }).second
         } finally {
+            stalls.close()
             screen.close()
             closing.removeLast().invoke()
             SwingUtilities.invokeAndWait { player.release() }
@@ -454,5 +495,7 @@ class WindowsSoundTest {
         const val SILENT = 2
         const val LOUD = 0.15f
         const val FIRST_MS = 100L
+        /** So viele Filme nacheinander auf dem Bildschirm. */
+        val ROUNDS = System.getenv("DNA_RUNDEN")?.toIntOrNull() ?: 3
     }
 }

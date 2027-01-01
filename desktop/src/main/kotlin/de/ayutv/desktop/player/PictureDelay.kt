@@ -44,6 +44,9 @@ internal class PictureDelay {
         else -> 0
     }.coerceAtMost(MAX_US)
 
+    /** Der kurze Weg ist oft genug gemessen. */
+    val measured: Boolean get() = toWindows.us > 0
+
     private var errorNs = 0L
 
     /**
@@ -117,10 +120,11 @@ internal class PictureDelay {
         }
     }
 
-    private companion object {
+    companion object {
+        /** So viele Messungen braucht es mindestens. */
         const val FEW = 5
-        const val EVERY = 25L
-        const val MAX_US = 60_000L
-        const val KEEP_SIDE_NS = 500_000L
+        private const val EVERY = 25L
+        private const val MAX_US = 60_000L
+        private const val KEEP_SIDE_NS = 500_000L
     }
 }

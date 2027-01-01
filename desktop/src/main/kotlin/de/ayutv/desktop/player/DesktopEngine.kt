@@ -112,6 +112,16 @@ class DesktopEngine(
     /** Dasselbe im Mittel: Ein Bild, das knapper fertig ist, kommt nach seinem Ton auf den Bildschirm. */
     @Volatile var meanDelayUs: () -> Long = { 0 }
     private val toScreenUs: Long get() = if (clock.audio != null) meanDelayUs() else 0
+    /** Sagt die Oberfläche gerade Bescheid ([pictureSeen]), wenn das erste Bild zu sehen ist? */
+    @Volatile var reportsPicture: () -> Boolean = { false }
+    /** Das erste Bild ist abgegeben, aber noch nicht zu sehen. */
+    @Volatile var awaitsPicture = false; private set
+
+    /** Das erste Bild ist auf dem Bildschirm (jeder Thread). */
+    fun pictureSeen() {
+        awaitsPicture = false
+    }
+
     /** Klangregelung je Band (dB, 10 Bänder 31 Hz … 16 kHz), null = aus. */
     @Volatile var equalizer: FloatArray? = null
     /** Nachtmodus/Dialoge: Dynamik zusammendrücken. */
@@ -770,19 +780,23 @@ class DesktopEngine(
         }
 
         /**
-         * Das erste Bild ist sofort zu sehen, aber Uhr und Ton laufen erst los, wenn der Decoder vorgearbeitet hat. Gerade geöffnet braucht er für ein Bild
-         * ein Vielfaches seiner Zeit (Threads und Speicher anlegen): Bis 0.80.5 lief der Ton gleich los, und die nächsten Bilder kamen bis 78 ms zu spät.
+         * Das erste Bild geht sofort hinaus, aber Uhr und Ton laufen erst los, wenn es zu sehen ist und der Decoder vorgearbeitet hat. Gerade geöffnet
+         * braucht er für ein Bild ein Vielfaches seiner Zeit (Threads und Speicher anlegen): Bis 0.80.5 lief der Ton gleich los, und die nächsten Bilder
+         * kamen bis 78 ms zu spät. Ebenso das Zeichnen: Für das allererste Bild übersetzt Windows erst das Programm für die Grafikkarte. Gemessen waren
+         * das 230 bis 950 ms, in denen der Ton schon lief und alle weiteren Bilder ausfielen.
          */
         private fun begin(frame: Frame): Boolean {
+            awaitsPicture = reportsPicture()
             give(frame)
-            val until = System.nanoTime() + LateSkip.START_WAIT_US * 1000
-            while (alive(gen) && !clock.started && System.nanoTime() < until && synchronized(lock) { videoQueue.isNotEmpty() }) {
-                synchronized(monitor) { if (ready.size < most) monitor.wait(10) else return begun(frame) }
+            val from = System.nanoTime()
+            while (alive(gen) && !clock.started) {
+                val waitedUs = (System.nanoTime() - from) / 1000
+                val seen = !awaitsPicture || waitedUs >= SEEN_WAIT_US
+                val ahead = waitedUs >= LateSkip.START_WAIT_US || synchronized(lock) { videoQueue.isEmpty() } || synchronized(monitor) { ready.size >= most }
+                if (seen && ahead) break
+                synchronized(monitor) { monitor.wait(5) }
             }
-            return begun(frame)
-        }
-
-        private fun begun(frame: Frame): Boolean {
+            awaitsPicture = false
             if (alive(gen)) clock.startFromVideo(frame.timeUs, hasAudio = audioTrack != null)
             return true
         }
@@ -1570,6 +1584,8 @@ class DesktopEngine(
         private const val AHEAD_BYTES = 200L * 1024 * 1024
         /** So kurz vor seiner Zeit geht ein Bild an die Oberfläche: Sie zeichnet es erst zum nächsten Bildwechsel. */
         private const val SHOW_EARLY_US = 2_000L
+        /** Meldet die Oberfläche das erste Bild nicht (Fenster gerade verdeckt oder umgebaut), geht es so lange nach ihm trotzdem los. */
+        private const val SEEN_WAIT_US = 1_500_000L
         /** Mit weniger Bildern im Vorrat ist nicht der Decoder schuld, wenn eins zu spät kommt, sondern das Netz. */
         private const val MIN_QUEUE = 3
         private const val STALL_PICTURES = 5
