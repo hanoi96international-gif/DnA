@@ -14,7 +14,20 @@ import kotlin.test.assertTrue
  */
 class MemoryCleanupTest {
     /** So oft stand alles, bis der ganze Speicher durchsucht war. */
-    private fun fullStops() = ManagementFactory.getGarbageCollectorMXBeans().first { it.name == "G1 Old Generation" }.collectionCount
+    private fun fullStops() = runs("G1 Old Generation")
+    private fun runs(name: String) = ManagementFactory.getGarbageCollectorMXBeans().first { it.name == name }.collectionCount
+
+    @Volatile private var sink: Any? = null
+
+    /**
+     * Danach liegt alles bisher Angelegte im alten Speicher: Spätestens nach [OLD_AFTER] Läufen zieht jedes Objekt dorthin um. Bis 0.81.0 zählte der Test
+     * seinen Müll statt der Läufe. Waren es genau 15, lag das Objekt schon drüben und sein Beobachter noch nicht, und dann findet es erst das nächste Aufräumen
+     * (nachgestellt: bei 15 Läufen in 10 von 10 Fällen, sonst nie). In der App folgt das 30 s später, hier war der Test selten rot.
+     */
+    private fun growOld() {
+        val until = runs("G1 Young Generation") + OLD_AFTER + 2
+        while (runs("G1 Young Generation") < until) repeat(200) { sink = ByteArray(10_000) }
+    }
 
     @Test
     fun cleaningUpDoesNotStopThePicture() {
@@ -22,12 +35,17 @@ class MemoryCleanupTest {
         val freed = CountDownLatch(1)
         var old: Any? = ByteArray(64)
         Cleaner.create().register(old!!) { freed.countDown() }
-        repeat(20) { Array(200) { ByteArray(1_000_000) }.size }
+        growOld()
         val before = fullStops()
         @Suppress("UNUSED_VALUE")
         old = null
         System.gc()
         assertTrue(freed.await(10, TimeUnit.SECONDS), "Das Objekt blieb liegen.")
         assertEquals(before, fullStops(), "Beim Aufräumen stand alles.")
+    }
+
+    private companion object {
+        /** So viele Läufe übersteht ein Objekt höchstens im jungen Speicher (-XX:MaxTenuringThreshold, mehr kennt Java nicht). */
+        const val OLD_AFTER = 15
     }
 }
