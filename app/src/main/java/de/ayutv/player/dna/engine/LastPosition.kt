@@ -5,6 +5,9 @@ package de.ayutv.player.dna.engine
  *
  * Stelle, Zeitpunkt, „läuft“ und Tempo gehören zusammen und werden in einem Stück veröffentlicht. Bis 0.75.1 waren es vier einzelne
  * Werte: Las der Hauptthread mittendrin, rechnete er die neue Stelle ab dem alten Zeitpunkt weiter, und die Anzeige sprang vor.
+ *
+ * Die Uhr fürs Bild geht beim Anhalten um die Zeit zurück, die der Ton zum Wiedereinsetzen braucht (bis 0,25 s, siehe [AudioPause]): Das Bild wartet so
+ * auf ihn. Die Anzeige geht das nichts an. Bis 0.80.5 sprang sie mit, und mit ihr die Stelle, an der angehalten wurde (`keys` 01.01.: 252 ms zurück).
  */
 internal class LastPosition {
     private class Value(val us: Long, val nanos: Long, val running: Boolean, val speed: Float) {
@@ -13,8 +16,13 @@ internal class LastPosition {
 
     @Volatile private var value: Value? = null
 
+    /** Die Uhr steht zur Zeit [nowNanos] auf [us]. Liegt sie ein Stück hinter der Anzeige, wartet diese, statt zurückzugehen. */
     fun note(us: Long, nowNanos: Long, running: Boolean, speed: Float) {
-        value = Value(us, nowNanos, running, speed)
+        val before = value
+        if (before != null && !before.running && !running) return
+        val aheadUs = if (before != null && running && speed > 0) before.at(nowNanos) - us else 0L
+        value = if (aheadUs in 1..WAIT_MAX_US) Value(us + aheadUs, nowNanos + (aheadUs * 1000 / speed).toLong(), true, speed)
+        else Value(us, nowNanos, running, speed)
     }
 
     fun clear() {
@@ -38,5 +46,10 @@ internal class LastPosition {
     fun go(nowNanos: Long) {
         val v = value ?: return
         if (!v.running) value = Value(v.us, nowNanos, true, v.speed)
+    }
+
+    private companion object {
+        /** Weiter zurück ist ein Zeitsprung im Strom. */
+        const val WAIT_MAX_US = 2 * AudioPause.MAX_DRAIN_US
     }
 }

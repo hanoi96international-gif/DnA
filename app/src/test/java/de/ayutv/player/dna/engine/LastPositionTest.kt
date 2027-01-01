@@ -38,6 +38,50 @@ class LastPositionTest {
         assertEquals(2_100_000L, p.at(80 * s + s / 2, 2 * s))
     }
 
+    /** `keys` 01.01.: Die Uhr fürs Bild ging beim Anhalten um die 250 ms zurück, die der Ton zum Wiedereinsetzen braucht, und die Anzeige sprang mit. */
+    @Test
+    fun theClockWaitingForTheSoundDoesNotMoveTheShownPosition() {
+        val p = LastPosition()
+        val ms = 1_000_000L
+        p.note(6_487_000, 10 * s, running = true, speed = 1f)
+        p.stop(10 * s, 2 * s)
+        for (later in 0L..30L) {
+            p.note(6_237_000, 10 * s + later * 100 * ms, running = false, speed = 1f)
+            assertEquals(6_487_000L, p.at(10 * s + later * 100 * ms, 2 * s))
+        }
+        // Weiter: Die Anzeige wartet, bis die Uhr wieder dort ist, und läuft dann mit ihr.
+        p.go(13 * s)
+        var shown = 6_487_000L
+        for (later in 0L..60L) {
+            val now = 13 * s + later * 10 * ms
+            val clock = 6_237_000 + later * 10_000
+            p.note(clock, now, running = true, speed = 1f)
+            val at = p.at(now, 2 * s)!!
+            assertTrue("zurück: $at nach $shown", at >= shown)
+            assertEquals(maxOf(6_487_000L, clock), at)
+            shown = at
+        }
+    }
+
+    /** Auch ohne neuen Wert (Bild- und Ton-Thread beschäftigt) läuft die wartende Anzeige von selbst weiter, sobald die Uhr dort ist. */
+    @Test
+    fun aWaitingPositionStartsByItself() {
+        val p = LastPosition()
+        p.note(5_000_000, 10 * s, running = true, speed = 2f)
+        p.note(4_800_000, 10 * s, running = true, speed = 2f)
+        assertEquals(5_000_000L, p.at(10 * s + 100_000_000L, 2 * s))
+        assertEquals(5_200_000L, p.at(10 * s + 200_000_000L, 2 * s))
+    }
+
+    /** Ein Zeitsprung im Sender ist kein Warten: Die Anzeige geht mit. */
+    @Test
+    fun aRealJumpBackIsShownAtOnce() {
+        val p = LastPosition()
+        p.note(50_000_000, 10 * s, running = true, speed = 1f)
+        p.note(20_000_000, 10 * s, running = true, speed = 1f)
+        assertEquals(20_000_000L, p.at(10 * s, 2 * s))
+    }
+
     /** Bis 0.75.1 vier einzelne Werte: neue Stelle, alter Zeitpunkt – der Hauptthread rechnete zu weit. */
     @Test
     fun aReaderNeverSeesHalfAnUpdate() {
