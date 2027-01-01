@@ -1824,6 +1824,8 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                 showFile(language, file, text)
             }
             var applied: SubtitleTiming? = null
+            // Nur ein knapper Treffer: Er gilt, aber gemerkt wird er erst, wenn mehr Ton ihn klar bestätigt (SpeechSync.marginal).
+            var marginal = false
             var lastHeard = -1
             while (true) {
                 // Bis zum ersten Treffer alle 5 s prüfen, danach alle 10 s nach.
@@ -1838,10 +1840,11 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                 if (heard == lastHeard) continue
                 lastHeard = heard
                 val position = player.positionMs
-                val timing = withContext(Dispatchers.Default) {
+                val (timing, unsure) = withContext(Dispatchers.Default) {
                     val signal = player.speech.signal(position - WINDOW_MS, position + 5_000)
-                    (if (heard < SpeechSync.MIN_SECONDS) null else SpeechSync.trusted(SpeechSync.estimateAt(signal, cues, position), cues)?.timing)
-                        ?: few?.takeIf { applied == null }?.fit(position, SpeechSync.voiceScores(signal, cues, SPARSE_MIN_SECONDS))?.timing
+                    val fit = if (heard < SpeechSync.MIN_SECONDS) null else SpeechSync.trusted(SpeechSync.estimateAt(signal, cues, position), cues)
+                    if (fit != null) fit.timing to SpeechSync.marginal(fit)
+                    else few?.takeIf { applied == null }?.fit(position, SpeechSync.voiceScores(signal, cues, SPARSE_MIN_SECONDS))?.timing to false
                 }
                 if (timing == null) {
                     if (applied == null) subtitleSync = "$heard s Ton geprüft, noch kein eindeutiger Takt – prüft weiter"
@@ -1849,10 +1852,17 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
                 }
                 // Nur neu einblenden, wenn sich an der aktuellen Stelle wirklich etwas ändert.
                 val now = applied
-                if (now != null && kotlin.math.abs(timing.toVideo(position) - now.toVideo(position)) < 400) continue
+                if (now != null && kotlin.math.abs(timing.toVideo(position) - now.toVideo(position)) < 400) {
+                    if (marginal && !unsure) {
+                        marginal = false
+                        rememberTiming(vod, now, language)
+                    }
+                    continue
+                }
                 showSubtitles(vod, language, file, text, timing)
                 applied = timing
-                rememberTiming(vod, timing, language)
+                marginal = unsure
+                if (!unsure) rememberTiming(vod, timing, language)
                 val shift = "%+.1f s".format(java.util.Locale.GERMAN, timing.offsetMs / 1000.0) + if (timing.ratio != 1.0) ", Bildrate angepasst" else ""
                 subtitleSync = "Am Ton ausgerichtet ($shift)"
                 toast("Untertitel am Ton ausgerichtet ($shift)")

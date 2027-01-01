@@ -136,7 +136,7 @@ for film in 1001 1002 1003 1004 2001 2002 2003; do want="$want movie/test/test/$
 for film in 3001 3002 3003 3004; do want="$want movie/test/test/$film.avi"; done
 if command -v espeak-ng > /dev/null; then
   for name in "" _spur _ohne_angabe _fremd; do want="$want gesprochen$name.mkv"; done
-  for name in genau versatz schnitt falsch; do want="$want untertitel/$name.srt"; done
+  for name in genau versatz schnitt falsch knapp; do want="$want untertitel/$name.srt"; done
 fi
 missing=""
 for file in $want; do [ -s "$file" ] || missing="$missing $file"; done

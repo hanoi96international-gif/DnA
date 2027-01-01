@@ -3834,6 +3834,7 @@ class PlayerActivity : ComponentActivity() {
         lastComparePlayedMs = -COMPARE_ROUND_GAP_MS
         sameTimingFiles = false
         wrongFileChecked = false
+        speechMarginal = false
         dropComparedAlternatives()
         externalCues = cues
         externalTexts = texts
@@ -4495,7 +4496,7 @@ class PlayerActivity : ComponentActivity() {
             subtitleStatus = (if (bySpeech) "Untertitel am Ton ausgerichtet (" else "Untertitel automatisch angepasst (") +
                 formatShift(timing.offsetMs + subtitleDelayMs) + (if (timing.ratio != 1.0) ", Bildrate korrigiert" else "") + ")"
         }
-        saveTiming()
+        if (!onlyMarginal) saveTiming()
     }
 
     /**
@@ -4521,7 +4522,7 @@ class PlayerActivity : ComponentActivity() {
             while (isActive && externalLanguage != null) {
                 // Bis zum ersten Treffer alle 2 s prüfen (so früh wie möglich), danach alle 20 s nachprüfen – steht die Lage,
                 // seltener (siehe SpeechRecheck).
-                val step = if (subtitleAutoSynced) SpeechRecheck.CHECK_MS else SPEECH_FIRST_CHECK_MS
+                val step = if (subtitleSettled) SpeechRecheck.CHECK_MS else SPEECH_FIRST_CHECK_MS
                 delay(step)
                 updateAudioAhead()
                 val p = player ?: continue
@@ -4573,7 +4574,7 @@ class PlayerActivity : ComponentActivity() {
                 val seekFrom = seekRecheckFrom
                 val afterSeek = seekFrom >= 0 && position - seekFrom >= SEEK_RECHECK_MS
                 // Jede Runde rechnet mit 15 Minuten Ton: nicht öfter als nötig, auch nicht, während nach einem Sprung noch Ton fehlt.
-                if (!afterSeek && playedMs - lastRoundPlayedMs < SpeechRecheck.gapMs(subtitleAutoSynced, speechStable, playedMs)) continue
+                if (!afterSeek && playedMs - lastRoundPlayedMs < speechGapMs(playedMs)) continue
                 lastRoundPlayedMs = playedMs
                 lastHeard = heard
                 speechRounds++
@@ -4613,7 +4614,7 @@ class PlayerActivity : ComponentActivity() {
                 // Zeile für Zeile (gespeichert oder am Ton), und der Ton zeigt hier klar etwas anderes: Dann gilt der Ton.
                 val here = subtitleTimeAt(position)
                 val off = if (fit == null) 0L else abs(fit.timing.toVideo(here) - (elasticTiming?.toVideo(here) ?: subtitleTiming.toVideo(here)))
-                if (fit != null && signal.voice && elasticTiming != null && !manualSync && off >= ELASTIC_OFF_MS) {
+                if (fit != null && signal.voice && !SpeechSync.marginal(fit) && elasticTiming != null && !manualSync && off >= ELASTIC_OFF_MS) {
                     subLog("Gespeicherte Ausrichtung passt hier nicht zum Ton (${fit.timing}) – neu ausgerichtet")
                     elasticTiming = null
                     elasticFromSpeech = false
@@ -4625,8 +4626,11 @@ class PlayerActivity : ComponentActivity() {
                 // Am erkannten Gespräch schwankt die Messung um bis zu 0,3 s: Dafür nicht nachstellen.
                 val tolerance = if (signal.voice) VOICE_TOLERANCE_MS else SpeechRecheck.SAME_MS
                 val sure = if (signal.voice) VOICE_SURE_VOTES else SEEK_RECHECK_VOTES
-                if (afterSeek && fit != null && fit.votes >= sure) {
+                if (afterSeek && fit != null && fit.votes >= sure && !SpeechSync.marginal(fit)) {
+                    val confirmed = onlyMarginal
+                    speechMarginal = false
                     applyFit(fit.timing, bySpeech = true, toleranceMs = 250, afterSeek = true)
+                    if (confirmed) saveTiming()
                     speechSyncInfo = "Nach dem Spulen am Ton nachgeprüft (${clock(position)})"
                     continue
                 }
@@ -4637,9 +4641,16 @@ class PlayerActivity : ComponentActivity() {
                     // Bestätigt die Runde die jetzige Lage (gleich wie beim Übernehmen gemessen)? Dann seltener nachprüfen.
                     speechStable = if (subtitleAutoSynced && (syncedBySpeech || elasticTiming != null) && !afterSeek && off < tolerance) speechStable + 1 else 0
                     subLog("Am Ton ausgerichtet: ${fit.timing} (Güte ${fit.votes / 10.0}, ${window} s Ton, passt ${percent ?: "?"} %" +
-                        (if (speechStable > 1) ", unverändert seit $speechStable Prüfungen, nächste in ${SpeechRecheck.gapMs(true, speechStable, playedMs) / 1000} s" else "") + ")")
-                    if (elasticTiming == null) applyFit(fit.timing, bySpeech = true, toleranceMs = tolerance)
+                        (if (SpeechSync.marginal(fit)) ", knapp" else "") + (if (speechStable > 1) ", unverändert seit $speechStable Prüfungen, nächste in ${speechGapMs(playedMs) / 1000} s" else "") + ")")
+                    if (elasticTiming == null) {
+                        // Ein knapper Treffer steht erst, wenn mehr Ton ihn klar bestätigt oder keine andere Datei besser passt.
+                        val confirmed = onlyMarginal && !SpeechSync.marginal(fit)
+                        if (!SpeechSync.marginal(fit)) speechMarginal = false else if (!subtitleAutoSynced || off >= tolerance) speechMarginal = true
+                        applyFit(fit.timing, bySpeech = true, toleranceMs = tolerance)
+                        if (confirmed) saveTiming()
+                    }
                     val certainty = when {
+                        onlyMarginal -> "vorläufig"
                         fit.votes >= sure + 20 -> "sehr sicher"
                         fit.votes >= sure -> "sicher"
                         else -> "ausreichend sicher"
@@ -4684,7 +4695,7 @@ class PlayerActivity : ComponentActivity() {
                 // 8 Minuten Ton vor, und alle Runden samt „falsche Datei“ fielen in derselben Sekunde (Kurzbericht 22.11.,
                 // Undisputed IV: drei Vergleiche in 8 s, dann aufgegeben – die Datei lag nur 24 s daneben).
                 val compareDue = COMPARE_ROUNDS_SECONDS.getOrNull(compareRounds)
-                if (fit == null && compareDue != null && window >= compareDue && !subtitleAutoSynced && externalTexts == null &&
+                if ((fit == null || onlyMarginal) && compareDue != null && window >= compareDue && !subtitleSettled && externalTexts == null &&
                     !sameTimingFiles && playedMs - lastComparePlayedMs >= COMPARE_ROUND_GAP_MS
                 ) {
                     compareRounds++
@@ -4813,6 +4824,18 @@ class PlayerActivity : ComponentActivity() {
         else -> "ohne Spracherkennung"
     }
 
+    /** Die Lage kam aus einem knappen Treffer am Ton ([SpeechSync.marginal]), und noch keiner hat sie klar bestätigt. */
+    private var speechMarginal = false
+    /** Sie steht nur darauf: weder Spur noch Hand noch Abgleich Zeile für Zeile. Sie wird gezeigt, aber nicht gemerkt, und die anderen Dateien bleiben im Rennen. */
+    private val onlyMarginal: Boolean
+        get() = speechMarginal && subtitleAutoSynced && syncedBySpeech && !syncedByReference && !manualSync && !externalExact && elasticTiming == null && subtitleDelayMs == 0L
+    private val subtitleSettled: Boolean get() = subtitleAutoSynced && !onlyMarginal
+    /** Abstand bis zur nächsten Runde. Eine vorläufige Lage wird anfangs so oft geprüft wie gar keine, dann im 20-s-Takt: Sie steht ja schon im Bild. */
+    private fun speechGapMs(playedMs: Long): Long = when {
+        subtitleSettled -> SpeechRecheck.gapMs(true, speechStable, playedMs)
+        else -> SpeechRecheck.gapMs(subtitleAutoSynced && playedMs >= SpeechRecheck.EAGER_MS, 0, playedMs)
+    }
+
     /** Gespielte Zeit beim letzten Eintrag „noch kein Takt“ (höchstens einmal je [NO_FIT_LOG_MS]). */
     private var lastNoFitLogMs = -NO_FIT_LOG_MS
 
@@ -4857,7 +4880,7 @@ class PlayerActivity : ComponentActivity() {
         fun files() = listOf(currentCues) + alternatives.map { (_, cues) -> cues.map { it.start to it.end } }
         // Noch keine klar vorn: alle fehlenden weiteren Treffer gleichzeitig laden und bewerten (früher nacheinander).
         if (alternatives.size < limit && speechWork { SpeechSync.pickBest(signal, files(), evaluations) } == null && externalLanguage == language &&
-            !subtitleAutoSynced
+            !subtitleSettled
         ) {
             val loaded = container.subtitles.downloadAlternatives(request.key, language, settings, filmInfo(), limit - alternatives.size)
             val parsed = withContext(Dispatchers.Default) {
@@ -4894,11 +4917,12 @@ class PlayerActivity : ComponentActivity() {
         val compared = alternatives.size
         // Während des Vergleichs eine andere Datei gewählt (Liste geleert): nichts übernehmen.
         if (alternatives.size != evaluations.size - 1) return false
-        if (externalLanguage != language || subtitleAutoSynced || best == null || best == 0) {
+        if (externalLanguage != language || subtitleSettled || best == null || best == 0) {
             // Unklar: Die geladenen Dateien bleiben für die nächste Runde mit mehr Ton. Sonst verwerfen.
-            if (best != null || externalLanguage != language || subtitleAutoSynced) dropComparedAlternatives()
-            if (best == 0 && current != null && externalLanguage == language && !subtitleAutoSynced) {
+            if (best != null || externalLanguage != language || subtitleSettled) dropComparedAlternatives()
+            if (best == 0 && current != null && externalLanguage == language && !subtitleSettled) {
                 // Die geladene Datei liegt im Vergleich klar vorn: ihre Lage übernehmen.
+                speechMarginal = false
                 applyFit(current.timing, bySpeech = true, toleranceMs = 0)
                 speechSyncInfo = "Am Ton ausgerichtet (im Vergleich mit $compared weiteren Dateien)"
                 // false: Die Prüfung am Ton läuft für diese Datei weiter (nachprüfen, nach dem Spulen).
@@ -8653,8 +8677,8 @@ class PlayerActivity : ComponentActivity() {
         private const val SEEK_RECHECK_MS = 90_000L
         /** … und nur ein sicherer Takt (wie „sicher“ in der Anzeige) ändert eine Ausrichtung von Hand. */
         private const val SEEK_RECHECK_VOTES = 80
-        /** Dasselbe mit erkannter Sprache (gemessen: fremde Dateien höchstens 5,6, ab 5 Minuten Ton 5,1). */
-        private const val VOICE_SURE_VOTES = 60
+        /** Dasselbe mit erkannter Sprache; fragliche Lagen brauchen mehr ([SpeechSync.marginal]). */
+        private const val VOICE_SURE_VOTES = 70
         /** So weit darf eine gespeicherte Ausrichtung Zeile für Zeile neben dem Ton liegen. */
         private const val ELASTIC_OFF_MS = 1_500L
         private const val VOICE_TOLERANCE_MS = 400L

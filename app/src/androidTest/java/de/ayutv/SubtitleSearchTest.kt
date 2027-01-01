@@ -376,6 +376,16 @@ class SubtitleSearchTest {
         assertTrue("Erst nach $ms ms", ms < 30_000)
     }
 
+    /**
+     * Die Datei eines anderen Films passt am Ton gerade noch. Gerätetest 31.12.: Mit Güte 5,0 galt sie als ausgerichtet, und die richtige Datei, die
+     * auch zur Wahl stand, wurde den ganzen Film lang nicht mehr verglichen.
+     */
+    @Test
+    fun aNarrowMatchDoesNotKeepTheWrongFile() {
+        val ms = play("ton-knappe-datei", "gesprochen.mkv", listOf("knapp", "versatz"), 300_000)
+        assertTrue("Erst nach $ms ms", ms < 30_000)
+    }
+
     private companion object {
         const val TAG = "AyuUntertitel"
     }

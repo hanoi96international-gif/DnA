@@ -427,6 +427,15 @@ object SpeechSync {
     fun trusted(local: Local, cues: List<Pair<Long, Long>>): SubtitleSync.Fit? =
         local.fit?.takeIf { !suspect(it.timing) || confirmed(matchPercent(local.signal, cues, it.timing)) }
 
+    /**
+     * Knapper Treffer: So gut passt vereinzelt auch die Datei eines anderen Films. Er darf gelten, aber nie als endgültig: Gerätetest 31.12., eine fremde
+     * Datei lag bei +11,3 s mit Güte 5,0 und 48 %. Danach galt sie als ausgerichtet, und die passende daneben wurde nie mehr verglichen.
+     *
+     * Gemessen an drei Filmen, 3.600 Versuche mit fremden Dateien: In der Nähe kamen sie bis 6,3, weit weg oder mit anderer Bildrate ([suspect]: mehr
+     * zufällige Gipfel) bis 8,0. Die richtige liegt meist über 8,5 und kommt mit mehr Ton höher.
+     */
+    fun marginal(fit: SubtitleSync.Fit): Boolean = fit.votes < (if (suspect(fit.timing)) SUSPECT_SURE_Z else SURE_Z) * 10
+
     /** [signal] aus [SpeechActivity.signal], [cues] Start/Ende der geladenen Untertitel (Dateizeit, ms). */
     fun estimate(signal: SpeechSignal, cues: List<Pair<Long, Long>>): SubtitleSync.Fit? = estimate(signal, cues, evaluate(signal, cues))
 
@@ -919,6 +928,9 @@ object SpeechSync {
     /** Zeile beginnt höchstens so weit neben einem Sprach-Einsatz: zählt als passend. */
     private const val MATCH_MS = 700L
     private const val MIN_Z = 6.0
+    /** Erst hiermit ist ein Treffer sicher, ein fraglicher mit dem zweiten Wert ([marginal]). */
+    private const val SURE_Z = 7.0
+    private const val SUSPECT_SURE_Z = 8.5
     /** Nahe Lage: bis ±30 s um die Dateizeit … */
     private const val NEAR_MS = 30_000L
     /** … und dort so deutlich über dem Rauschen. */
@@ -976,7 +988,7 @@ object SpeechRecheck {
         /** [offMs]: so weit liegt die am Ton gefundene Lage an der aktuellen Stelle neben der jetzigen. */
         fun judge(local: SpeechSync.Local, offMs: Long): Verdict {
             val fit = local.fit
-            if (!local.signal.voice || fit == null || fit.votes < HASH_VOTES) return Verdict.OPEN
+            if (!local.signal.voice || fit == null || SpeechSync.marginal(fit)) return Verdict.OPEN
             if (abs(offMs) < HASH_OFF_MS) return Verdict.CONFIRMED
             val before = doubt
             doubt = offMs
@@ -1010,8 +1022,6 @@ object SpeechRecheck {
     private const val NEAR_DOUBT_ROUNDS = 4
     private const val NEAR_DOUBT_PERCENT = 35
 
-    /** Sicher genug für die [HashCheck] (gemessen: fremde Dateien höchstens 5,6). */
-    private const val HASH_VOTES = 60
     private const val HASH_OFF_MS = 1_500L
     private const val HASH_SAME_MS = 600L
     /** So oft und (ohne Ergebnis) so lange läuft die [HashCheck], in gespielten ms. */

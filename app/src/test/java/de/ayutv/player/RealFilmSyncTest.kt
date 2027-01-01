@@ -107,6 +107,73 @@ class RealFilmSyncTest {
         assertTrue("nur $right von 8", right >= 7)
     }
 
+    /**
+     * Der Testfilm des Gerätetests (SubtitleSearchTest). 31.12.: Die Datei eines anderen Films lag am Ton mit Güte 5,0 und 48 % gerade noch über der
+     * Grenze, galt als ausgerichtet und blieb den ganzen Film. Solche Treffer sind vorläufig, und im Vergleich gewinnt die richtige Datei.
+     */
+    @Test
+    fun aNarrowMatchOfAnotherFilmIsNeverFinal() {
+        val voice = javaClass.getResourceAsStream("/speech/gesprochen.voice")!!.use { it.readBytes() }
+        fun file(name: String) = javaClass.getResourceAsStream("/speech/gesprochen_$name.cues")!!.use { String(it.readBytes()) }.trim().lines()
+            .map { line -> line.split(' ').let { it[0].toLong() to it[1].toLong() } }
+        val right = file("versatz")
+        for ((name, least) in listOf("falsch" to 2, "knapp" to 15)) {
+            val wrong = file(name)
+            var accepted = 0
+            for (seconds in 60..300 step 3) {
+                val signal = SpeechSignal(FloatArray(seconds * 10) { (voice[it].toInt() and 0xFF) / 255f }, voice = true)
+                val fit = SpeechSync.estimateAt(signal, wrong, 3_000).fit ?: continue
+                accepted++
+                assertTrue("$name gilt nach $seconds s als sicher: $fit", SpeechSync.marginal(fit))
+                val files = listOf(wrong, right)
+                assertEquals("$name nach $seconds s", 1, SpeechSync.pickBest(signal, files, files.map { SpeechSync.evaluate(signal, it) }))
+                assertTrue("richtige Datei nach $seconds s nur knapp", !SpeechSync.marginal(SpeechSync.estimateAt(signal, right, 3_000).fit!!))
+            }
+            // Sonst prüft der Test nichts.
+            assertTrue("$name: nur $accepted knappe Treffer", accepted >= least)
+        }
+    }
+
+    /**
+     * Mit umgerechneter Bildrate gibt es mehr zufällige Gipfel: Fremde Dateien kamen gemessen bis 8,0 und galten als sicher. Die richtige, auch mit
+     * anderer Bildrate, wird es trotzdem.
+     */
+    @Test
+    fun anotherFrameRateNeverMakesAWrongFileFinal() {
+        val spoken = Film(
+            javaClass.getResourceAsStream("/speech/gesprochen.voice")!!.use { it.readBytes() }.let { v -> FloatArray(v.size) { (v[it].toInt() and 0xFF) / 255f } },
+            emptyList(),
+        )
+        val wrong = javaClass.getResourceAsStream("/speech/gesprochen_falsch.cues")!!.use { String(it.readBytes()) }.trim().lines()
+            .map { line -> line.split(' ').let { it[0].toLong() to it[1].toLong() } }
+        fun hits(film: Film, file: List<Pair<Long, Long>>): List<SubtitleSync.Fit> = buildList {
+            for (start in 0..600 step 60) for (seconds in listOf(60, 90, 120)) {
+                if ((start + seconds) * 10 > film.voice.size) continue
+                val signal = SpeechSignal(FloatArray((start + seconds) * 10) { if (it < start * 10) Float.NaN else film.voice[it] }, voice = true)
+                SpeechSync.trusted(SpeechSync.Local(SpeechSync.estimate(signal, file), signal), file)?.let(::add)
+            }
+        }
+        val ratios = listOf(1.0, 25.0 / 23.976, 23.976 / 25.0)
+        val strangers = ratios.flatMap { ratio ->
+            hits(tears, shifted(wrong, ratio, 0)) + hits(spoken, shifted(tears.cues, ratio, 0))
+        }
+        assertTrue("nur ${strangers.size} fremde Treffer", strangers.any { it.votes >= 65 })
+        for (fit in strangers) assertTrue("fremde Datei gilt als sicher: $fit", SpeechSync.marginal(fit))
+        // Die richtige gilt von selbst als sicher, oder sie gewinnt den Vergleich mit der fremden.
+        var alone = 0
+        var total = 0
+        for (ratio in ratios.drop(1)) for (start in 0..420 step 60) {
+            val right = shifted(tears.cues, ratio, 5_000)
+            val signal = SpeechSignal(FloatArray((start + 300) * 10) { if (it < start * 10 || it >= tears.voice.size) Float.NaN else tears.voice[it] }, voice = true)
+            val fit = SpeechSync.trusted(SpeechSync.Local(SpeechSync.estimate(signal, right), signal), right) ?: continue
+            total++
+            if (!SpeechSync.marginal(fit)) { alone++; continue }
+            val files = listOf(right, shifted(wrong, ratio, 0))
+            assertEquals("ab $start s, Faktor $ratio: $fit", 0, SpeechSync.pickBest(signal, files, files.map { SpeechSync.evaluate(signal, it) }))
+        }
+        assertTrue("$alone von $total sicher", total >= 8 && alone * 2 >= total)
+    }
+
     @Test
     fun followsACutWithoutJumpingBack() {
         // Datei einer längeren Fassung: Ab Minute 5 des Films liegt dort alles 40 s später.

@@ -9,6 +9,7 @@ unregelmäßigen Abständen, dazu leises Raumrauschen. Legt im aktuellen Ordner 
   untertitel/versatz.srt  4,3 s zu spät (andere Fassung)
   untertitel/schnitt.srt  2 s zu spät, nach einer fehlenden Szene 6 s zu früh
   untertitel/falsch.srt   Datei eines anderen Films
+  untertitel/knapp.srt    Datei eines anderen Films, in der zufällig jede fünfte Zeile passt: am Ton gerade noch ein Treffer
 """
 import array, os, random, subprocess, sys, tempfile, wave
 
@@ -74,6 +75,8 @@ for (a, b, t), gap in zip(lines, gaps):
     wrong.append((at, at + b - a, "Falscher Film: " + t))
     at += b - a + gap
 srt("untertitel/falsch.srt", wrong)
+fits = [(a - 11.3, b - 11.3, "Falscher Film: " + t) for a, b, t in lines[::5] if a > 11.3]
+srt("untertitel/knapp.srt", sorted(fits + [(a + 4.51, b + 4.51, t) for a, b, t in wrong if all(a + 4.51 >= d + .2 or b + 4.51 <= c - .2 for c, d, _ in fits)]))
 srt("untertitel/spur.srt", [(a, b, f"Line {i + 1}: where is my brother?") for i, (a, b, _) in enumerate(lines)])
 subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25", "-i", "gesprochen.wav", "-t", str(TOTAL),
                 "-c:v", "libx264", "-preset", "veryfast", "-b:v", "400k", "-g", "50", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-ar", "48000",

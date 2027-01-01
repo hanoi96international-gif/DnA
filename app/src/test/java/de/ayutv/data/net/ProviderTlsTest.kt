@@ -73,6 +73,15 @@ class ProviderTlsTest {
         fun close() = socket.close()
     }
 
+    /** Das System sucht nur für den ersten einen freien Port. Hat ihn unter der zweiten Adresse gerade ein anderes Programm, beide noch einmal. */
+    private fun onSamePort(one: () -> Server, other: (port: Int) -> Server): Pair<Server, Server> {
+        repeat(20) {
+            val a = one()
+            try { return a to other(a.port) } catch (_: java.net.BindException) { a.close() }
+        }
+        error("20-mal kein Port frei, der unter beiden Adressen geht")
+    }
+
     private val panel: (String) -> Triple<Int, String, String> = { path ->
         if (".php" in path) Triple(200, "text/html", "{\"user_info\":{}}") else Triple(200, "video/mp2t", "GGG")
     }
@@ -1223,8 +1232,7 @@ class ProviderTlsTest {
         val end = Server(null, OTHER_IP, answer = panel)
         val redirect: (String) -> Triple<Int, String, String> = { if (".php" in it) panel(it) else Triple(302, "text/plain", "http://verteiler.example:${end.port}/live/token/1.ts") }
         val plain = Server(null, answer = redirect)
-        val secure = Server(first, answer = redirect)
-        val endTls = Server(second, OTHER_IP, secure.port, answer = panel)
+        val (secure, endTls) = onSamePort({ Server(first, answer = redirect) }) { port -> Server(second, OTHER_IP, port, answer = panel) }
         ProviderTls.hint(list(plain), secure.port)
         assertEquals("GGG", get(video(plain)).second)
         assertTrue("lesbar: ${plain.seen} ${end.seen}", plain.seen.isEmpty() && end.seen.isEmpty())
