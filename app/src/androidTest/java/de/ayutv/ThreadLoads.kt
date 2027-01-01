@@ -49,6 +49,43 @@ class ThreadPlaces(which: (Thread) -> Boolean) {
 }
 
 /**
+ * Sieht alle [STEP_MS] nach, wo jeder Faden steht, und sagt danach, worauf in einer bestimmten Zeit gewartet wurde ([between]). Kommt es selbst nicht
+ * dran, stand nicht ein Faden, sondern die ganze App oder das Gerät: Das steht dann als „nicht drangekommen“ dabei.
+ */
+class StallWatch : AutoCloseable {
+    private class Look(val atMs: Long, val late: Long, val places: List<String>)
+    private val looks = java.util.Collections.synchronizedList(ArrayList<Look>())
+    @Volatile private var ends = false
+    private val thread = Thread({
+        var due = SystemClock.elapsedRealtime()
+        while (!ends) {
+            val now = SystemClock.elapsedRealtime()
+            val places = Thread.getAllStackTraces().filter { (thread, _) -> thread !== Thread.currentThread() }.mapNotNull { (thread, stack) ->
+                val own = stack.firstOrNull { it.className.startsWith("de.ayutv") }
+                // Wer auf Arbeit wartet, hält niemanden auf.
+                if (stack.isEmpty() || own == null && thread.state != Thread.State.RUNNABLE && thread.state != Thread.State.BLOCKED) return@mapNotNull null
+                fun place(at: StackTraceElement) = "${at.className.substringAfterLast('.')}.${at.methodName}:${at.lineNumber}"
+                "${thread.name} ${thread.state} ${stack.take(3).joinToString(" < ", transform = ::place)}" + if (own != null) " … ${place(own)}" else ""
+            }
+            looks += Look(now, now - due, places)
+            due = SystemClock.elapsedRealtime() + STEP_MS
+            SystemClock.sleep(STEP_MS)
+        }
+    }, "stall-watch").apply { isDaemon = true; priority = Thread.MAX_PRIORITY; start() }
+
+    /** Was zwischen diesen Zeiten ([SystemClock.elapsedRealtime]) zu sehen war, Häufiges zuerst. */
+    fun between(from: Long, to: Long): List<String> {
+        val these = synchronized(looks) { looks.filter { it.atMs in from..to + STEP_MS } }
+        return listOf("${these.size}-mal nachgesehen, selbst nicht drangekommen: ${these.maxOfOrNull { it.late } ?: (to - from)} ms am Stück") +
+            these.flatMap { it.places }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(16).map { "${it.value}×: ${it.key}" }
+    }
+
+    override fun close() { ends = true; thread.join() }
+
+    private companion object { const val STEP_MS = 25L }
+}
+
+/**
  * Womit der Hauptfaden zwischen [start] und [stop] beschäftigt war: wie lange insgesamt, der längste Schritt am Stück (so lange steht das Bild)
  * und an welchen Stellen der App. Was der Test selbst dort auslöst – er liest den Bildschirm wie eine Bedienungshilfe –, steht getrennt.
  */

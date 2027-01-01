@@ -27,6 +27,9 @@ internal class WindowsScreen(x: Int, y: Int, private val changed: (bright: Boole
     private val box = Memory(24).apply { intArrayOf(x, y, 0, x + 1, y + 1, 1).forEachIndexed { i, v -> setInt(i * 4L, v) } }
     /** Wann Windows jedes davon ausgab (System.nanoTime): Da hat es die Fenster zusammengesetzt. */
     val shown = java.util.concurrent.CopyOnWriteArrayList<Long>()
+    /** Die davon, bei denen sich an dieser Stelle gar nichts neu gezeichnet hat: Windows setzte wegen etwas anderem zusammen, und dahin muss der Bereich. */
+    val others = java.util.concurrent.ConcurrentHashMap<Long, String>()
+    private val point = x to y
     @Volatile private var on = true
     @Volatile var problem: Throwable? = null
         private set
@@ -71,6 +74,8 @@ internal class WindowsScreen(x: Int, y: Int, private val changed: (bright: Boole
     private fun watch() {
         val info = Memory(48)
         val mapped = Memory(16)
+        val rects = Memory(16L * MOST_RECTS)
+        val used = com.sun.jna.ptr.IntByReference()
         val ahead = Wasapi.aheadOfJava()
         val texture = Wasapi.guid("6f15aaf2-d208-4e89-9ab4-489535d34f9c")
         val seconds = Wasapi.ticksPerSecond
@@ -87,6 +92,13 @@ internal class WindowsScreen(x: Int, y: Int, private val changed: (bright: Boole
                 pictures += since
                 missed += since - 1
                 val atNs = (at / seconds * 10_000_000 + at % seconds * 10_000_000 / seconds - ahead) * 100
+                // Mehr Bereiche, als hineinpassen: nicht zu sagen.
+                if (duplication.call(9, 16 * MOST_RECTS, rects, used) >= 0) {
+                    val dirty = (0 until used.value / 16).map { rects.getIntArray(it * 16L, 4) }
+                    if (dirty.none { (l, t, r, b) -> point.first in l until r && point.second in t until b }) {
+                        others[atNs] = dirty.joinToString("+") { (l, t, r, b) -> "${r - l}x${b - t}@$l,$t" }.ifEmpty { "nichts" }
+                    }
+                }
                 shown += atNs
                 resource.must("Texture2D", 0, texture, out)
                 val picture = Wasapi.Com(out.value)
@@ -111,5 +123,8 @@ internal class WindowsScreen(x: Int, y: Int, private val changed: (bright: Boole
         device.release()
     }
 
-    private companion object { const val TIMEOUT = 0x887A0027.toInt() }
+    private companion object {
+        const val TIMEOUT = 0x887A0027.toInt()
+        const val MOST_RECTS = 64
+    }
 }

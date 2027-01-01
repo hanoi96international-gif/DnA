@@ -255,6 +255,10 @@ class BigListTest {
         say("Gruppenseite $whenever: Sender nach $live ms, Filme nach ${SystemClock.elapsedRealtime() - began} ms (${lists.values.map { it.value.size }} Gruppen)")
         val toggled = ArrayList<Long>()
         val saved = ArrayList<Long>()
+        val stalls = ArrayList<String>()
+        val watch = StallWatch()
+        val loads = ThreadLoads.now()
+        val switching = SystemClock.elapsedRealtime()
         for (at in listOf(3, 40, 90, 150, 200)) {
             val list = lists.getValue(GroupKind.LIVE)
             val group: GroupToggle = list.value[at]
@@ -262,11 +266,15 @@ class BigListTest {
             val began = SystemClock.elapsedRealtime()
             val saving = page.launch { content.setGroupsHidden(playlist, GroupKind.LIVE, listOf(group.name), hidden = true) }
             list.first { all -> all.first { it.name == group.name }.hidden }
-            toggled += SystemClock.elapsedRealtime() - began
+            val seen = SystemClock.elapsedRealtime()
+            toggled += seen - began
+            if (seen - began > most / 4) stalls += listOf("Gruppe $at, ${seen - began} ms:") + watch.between(began, seen).map { "  $it" }
             saving.join()
             saved += SystemClock.elapsedRealtime() - began
         }
         say("Gruppe umschalten $whenever, bis das Häkchen wechselt: $toggled ms, bis es gespeichert ist: $saved ms")
+        watch.close()
+        if (stalls.isNotEmpty()) (ThreadLoads.now().since(loads, SystemClock.elapsedRealtime() - switching) + stalls).forEach { say("  $it") }
         within(most, "Gruppe umschalten $whenever", toggled.max())
         within(2_000, "Gruppe umschalten $whenever, bis es gespeichert ist", saved.max())
         within(500, "Gruppen lesen $whenever", live)
