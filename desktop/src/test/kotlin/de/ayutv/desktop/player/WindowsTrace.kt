@@ -49,18 +49,52 @@ internal class WindowsTrace : AutoCloseable {
 
     private fun number(text: String): Long = text.trim().let { if (it.startsWith("0x")) it.drop(2).toULongOrNull(16)?.toLong() else it.toLongOrNull() } ?: -1
 
+    private val table = File(dir, "alles.csv")
+    private val letters get() = if (table.inputStream().use { it.read() == 0xFF && it.read() == 0xFE }) Charsets.UTF_16 else Charsets.ISO_8859_1
+
+    /** Beendet die Mitschrift und macht sie lesbar. Ergibt, was nicht ging. */
+    private fun read(): String? {
+        stop()
+        if (table.exists()) return null
+        val (code, text) = run("tracerpt", *dir.listFiles { f -> f.extension == "etl" }!!.map { it.path }.toTypedArray(), "-o", table.path, "-of", "CSV", "-y")
+        return if (code != 0 || !table.exists()) "tracerpt geht nicht ($code): $text" else null
+    }
+
+    /**
+     * Wie pünktlich ist der Takt des nachgebildeten Bildschirms? Ihn macht ein Wecker von Windows. Setzte Windows das vorige Bild noch im selben Takt zusammen, wartet
+     * das nächste, bis der klingelt.
+     */
+    fun beats(): String {
+        read()?.let { return it }
+        val late = ArrayList<Double>()
+        val times = ArrayList<Long>()
+        var due = 0L
+        table.bufferedReader(letters).useLines { lines ->
+            for (line in lines) {
+                DUE.find(line)?.let { due = it.groupValues[1].toLong() }
+                if (due == 0L || !line.contains("DxgKrnl")) continue
+                val now = NOW.find(line)?.groupValues?.get(1)?.toLong() ?: continue
+                late += (now - due) / 1e4
+                times += now
+                due = 0
+            }
+        }
+        if (late.size < 10) return "kein Takt in der Mitschrift"
+        val apart = times.zipWithNext { a, b -> (b - a) / 1e4 }.sorted()
+        late.sort()
+        fun List<Double>.at(share: Double) = this[((size - 1) * share).toInt()]
+        return "%d Takte, nach ihrer Zeit: im Mittel %.1f, neun von zehn höchstens %.1f, längstens %.1f ms; Abstand im Mittel %.1f, einer von hundert über %.1f, längstens %.1f ms"
+            .format(late.size, late.at(.5), late.at(.9), late.last(), apart.at(.5), apart.at(.99), apart.last())
+    }
+
     /** Alles in diesen Zeiten (ns, Java), jede Zeile mit ihrer Zeit nach [zeroNs]. [given]: wann Java ein Bild übergeben hatte, damit sind beide Uhren verglichen. */
     fun lines(fromNs: Long, toNs: Long, zeroNs: Long, given: List<Long>): List<String> {
-        stop()
-        val table = File(dir, "alles.csv")
-        val (code, text) = run("tracerpt", *dir.listFiles { f -> f.extension == "etl" }!!.map { it.path }.toTypedArray(), "-o", table.path, "-of", "CSV", "-y")
-        if (code != 0 || !table.exists()) return listOf("tracerpt geht nicht ($code): $text")
-        val wide = table.inputStream().use { it.read() == 0xFF && it.read() == 0xFE }
+        read()?.let { return listOf(it) }
         val near = ArrayList<Event>()
         val presents = ArrayList<Long>()
         val owner = HashMap<Long, Long>()
         var all = 0
-        table.bufferedReader(if (wide) Charsets.UTF_16 else Charsets.ISO_8859_1).useLines { lines ->
+        table.bufferedReader(letters).useLines { lines ->
             var columns = emptyMap<String, Int>()
             for (line in lines) {
                 if (columns.isEmpty()) {
@@ -99,6 +133,9 @@ internal class WindowsTrace : AutoCloseable {
     }
 
     private companion object {
+        /** Der Takt, der jetzt dran ist, mit seiner Zeit. Gleich danach steht ([NOW]), wann das wirklich war (beides in 100 ns). */
+        val DUE = Regex("""SignalVSyncEvent[^,]*,\s*\d+,\s*\d+,\s*(\d+),""")
+        val NOW = Regex(""",\s*1146,.*0x[0-9A-Fa-f]+,\s*0x[0-9A-Fa-f]+,\s*\d+,\s*(\d{6,}),""")
         const val CLOCK = "Clock-Time"
         const val DATA = "User Data"
         /** Anfang und Ende jedes Aufrufs, Rechenzeiten und Zustände: drei Viertel aller Einträge, ohne sie passt das Übrige ins Protokoll. */

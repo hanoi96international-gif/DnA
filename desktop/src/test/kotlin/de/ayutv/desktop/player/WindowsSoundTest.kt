@@ -384,7 +384,9 @@ class WindowsSoundTest {
         val fixed = box("Fläche")
         // Der erste Film der App braucht am längsten bis zum ersten Bild, die folgenden zeigen, wie gleichmäßig es läuft.
         val bad = (1..ROUNDS).mapNotNull { n ->
-            screen("Bildschirm $n", fixed)
+            // Messung: jeder zweite Film ohne die durchgehend feine Uhr.
+            FineClock.off = TRACE && n % 2 == 0
+            screen("Bildschirm $n${if (FineClock.off) " ohne feine Uhr" else ""}", fixed)
         }
         assertTrue(bad.joinToString("\n"), bad.isEmpty())
     }
@@ -605,7 +607,7 @@ class WindowsSoundTest {
         val stalls = Stalls()
         val looks = Looks()
         val others = Others()
-        val trace = if (TRACE && traced < 3) WindowsTrace() else null
+        val trace = if (TRACE) WindowsTrace() else null
         try {
             SwingUtilities.invokeAndWait { player.play(clickFilm().path, null, 0) }
             waitFor(30_000, "Klicks: ${recorder.right.size - before}, Fehler ${player.error}") { recorder.right.size >= before + 23 }
@@ -664,7 +666,8 @@ class WindowsSoundTest {
                     shown.filter { it >= at - 1_000_000 }.take(3).joinToString(" ") { after(it) + screen.others[it]?.let { rect -> "[fremd $rect]" }.orEmpty() },
                     drawing.begun.firstOrNull { it > at }?.let(::after) ?: "?", after(next), drawing.load(at, next), stalls.during(at - 20_000_000, next)))
             }
-            taken.filter { it.second > 5 && it.first > first }.maxByOrNull { it.second }?.let { (at, ms) ->
+            trace?.let { println("$name: Takt von Windows: ${it.beats()}") }
+            if (traced < 3) taken.filter { it.second > 5 && it.first > first }.maxByOrNull { it.second }?.let { (at, ms) ->
                 trace?.lines(at - 30_000_000, at + (ms * 1e6).toLong() + 5_000_000, at, drawing.given.toList())?.let { lines ->
                     traced++
                     println("$name: was Windows dabei tat (ms nach der Übergabe):\n" + lines.take(1_500).joinToString("\n"))
