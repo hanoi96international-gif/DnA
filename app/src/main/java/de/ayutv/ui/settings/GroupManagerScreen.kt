@@ -189,11 +189,11 @@ fun GroupManagerScreen(playlist: PlaylistEntity, onBack: () -> Unit) {
                             !unlocked -> lockHint = "Zum Ändern der Sperren zuerst mit der PIN entsperren (Einstellungen → Bedienung → Kindersicherung)"
                             else -> {
                                 lockHint = null
-                                scope.launch { container.parental.setLocked(lockKey, !locked) }
+                                scope.launch { container.parental.toggleLocked(lockKey) }
                             }
                         }
                     },
-                ) { setHidden(listOf(group), hidden = !group.hidden) }
+                ) { scope.launch { content.toggleGroup(playlist.id, kind, group.name) } }
             }
         }
     }

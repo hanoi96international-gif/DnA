@@ -375,6 +375,20 @@ class AppState(val store: Store, val sync: Sync, val scope: CoroutineScope, val 
         }
     }
 
+    /**
+     * Klick auf „Aktiv“ einer Playlist. Wieder eingeschaltet, holt sie gleich, was ihr fehlt. Bis 0.80.5 kamen die Sender einer nie geladenen erst nach bis
+     * zu 15 Minuten und ihr Programm nach bis zu 8 Stunden.
+     */
+    fun switchPlaylist(id: Long) {
+        if (!store.togglePlaylist(id)) return
+        scope.launch {
+            // Ohne das verlangte VPN lädt sie mit allem anderen, sobald es wieder läuft.
+            if (withContext(Dispatchers.IO) { AppProxy.gateClosed }) return@launch
+            runCatching { sync.switchedOn(id) }.onFailure { toast(de.ayutv.data.net.NetError.tell(it)) }
+            applyProxy()
+        }
+    }
+
     private var guideJob: Job? = null
 
     /** TV-Guide nach einem Wechsel der Quelle neu laden, sobald eine Weile nichts mehr umgeschaltet wurde. */

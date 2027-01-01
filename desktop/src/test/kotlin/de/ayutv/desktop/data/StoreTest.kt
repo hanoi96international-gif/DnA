@@ -150,6 +150,16 @@ class StoreTest {
         assertEquals(listOf(Triple(Hid.s("AAEqWA=="), 1, true)), s.groupsOf(1, GroupKind.SERIES))
         s.setGroupsHidden(1, GroupKind.MOVIES, listOf(Hid.s("DwclXg==")), hide = false)
         assertEquals(2, s.movies().size)
+        // Jeder Klick schaltet um, was jetzt gilt: zweimal schnell ist wieder wie vorher.
+        for (kind in listOf(GroupKind.MOVIES, GroupKind.SERIES)) {
+            val before = s.groupsOf(1, kind)
+            val name = before.first().first
+            s.toggleGroup(1, kind, name)
+            assertEquals(!before.first().third, s.groupsOf(1, kind).first().third)
+            s.toggleGroup(1, kind, name)
+            assertEquals(before, s.groupsOf(1, kind))
+        }
+        assertEquals(listOf(false, true), List(2) { s.togglePlaylist(1) })
     }
 
     @Test

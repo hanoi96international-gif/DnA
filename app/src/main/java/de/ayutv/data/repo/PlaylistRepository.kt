@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -135,7 +136,25 @@ class PlaylistRepository(
         if (playlistId in gone.value) _state.value = SyncState.Idle
     }
 
-    val playlists: Flow<List<PlaylistEntity>> = combine(db.playlists().observeAll(), gone) { all, gone -> all.filter { it.id !in gone } }
+    private val switch = PlaylistSwitch(object : PlaylistSwitch.Target {
+        override suspend fun enabled(id: Long) = db.playlists().byId(id)?.enabled
+        override suspend fun store(id: Long, on: Boolean) {
+            db.playlists().setEnabled(id, on)
+            db.changes.touch("playlists")
+        }
+        override suspend fun leave(id: Long) {
+            offs.merge(id, 1, Int::plus)
+            stopImport(id)
+            // Ausgeschaltet: auch ihr Programm weg, sonst erscheinen Sendungen doppelt (gleiche Sender-Kennung).
+            withContext(Dispatchers.IO) { clear(id, db.programmes()::deleteSome) }
+            db.playlists().setLastEpgSync(id, 0)
+        }
+    })
+
+    // Gelesen wird nach den Schaltern: Ist einer gespeichert und deshalb nicht mehr dabei, steht er schon in der Datenbank. Umgekehrt spränge er kurz zurück.
+    val playlists: Flow<List<PlaylistEntity>> = combine(db.playlists().observeAll(), gone, switch.wishes) { _, gone, wishes ->
+        db.playlists().all().filter { it.id !in gone }.map { p -> wishes[p.id]?.let { p.copy(enabled = it) } ?: p }
+    }.distinctUntilChanged()
 
     /**
      * Playlist speichern. Gibt es denselben Zugang schon (gleicher Server und Benutzer bzw. gleiche Adresse, siehe
@@ -174,18 +193,18 @@ class PlaylistRepository(
     }
 
     /** Playlist ein- oder ausschalten. Daten bleiben erhalten; eine nie geladene Playlist wird jetzt geladen. */
-    suspend fun setEnabled(id: Long, enabled: Boolean) {
-        db.playlists().setEnabled(id, enabled)
-        db.changes.touch("playlists")
-        if (!enabled) {
-            stopImport(id)
-            // Ausgeschaltet: auch ihr Programm weg, sonst erscheinen Sendungen doppelt (gleiche Sender-Kennung).
-            withContext(Dispatchers.IO) { clear(id, db.programmes()::deleteSome) }
-            db.playlists().setLastEpgSync(id, 0)
-            return
-        }
-        val playlist = db.playlists().byId(id) ?: return
-        if (playlist.lastSync == 0L) sync(id) else if (playlist.lastEpgSync == 0L) syncEpg(id)
+    suspend fun setEnabled(id: Long, enabled: Boolean) = switched(id) { enabled }
+
+    /** Ein Druck auf den Schalter: umschalten, was jetzt gilt. */
+    suspend fun toggle(id: Long) = switched(id) { !it }
+
+    private suspend fun switched(id: Long, wanted: (Boolean) -> Boolean) {
+        if (!switch.switch(id, wanted)) return
+        // Erst der Auftrag, dann nachsehen: Wird sie dazwischen wieder ausgeschaltet, merkt es eins von beiden.
+        val order = Order(id)
+        val playlist = db.playlists().byId(id)?.takeIf { it.enabled } ?: return
+        if (playlist.lastSync == 0L) sync(id, order, withEpg = true, periodic = false, rematch = false, waiting = true)
+        else if (playlist.lastEpgSync == 0L) syncEpg(id, order, periodic = false, rematch = false, waiting = true)
     }
 
     /**
@@ -344,21 +363,36 @@ class PlaylistRepository(
      */
     @Volatile private var channelsRewritten = false
 
+    /** Wie oft jede Playlist schon ausgeschaltet wurde. */
+    private val offs = java.util.concurrent.ConcurrentHashMap<Long, Int>()
+
+    /**
+     * Ein Auftrag zu laden. Gelöscht oder ausgeschaltet heißt: Er gilt nicht mehr, auch wenn er noch hinter einer anderen Playlist wartete. Bis 0.80.5
+     * lud sie dann trotzdem, und ihre Sendungen standen doppelt im TV-Guide.
+     */
+    private inner class Order(private val id: Long) {
+        private val at = offs[id]
+        val stands get() = id !in gone.value && offs[id] == at
+    }
+
     /** Playlists, die gerade geladen werden: ein zweiter Klick auf „Aktualisieren“ startet keinen zweiten Import. */
-    private val syncing = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+    private val syncing = java.util.concurrent.ConcurrentHashMap<Long, Order>()
 
     /**
      * Senderliste, Filme und Serien laden, danach den TV-Guide. true = auch der TV-Guide war dran (auch wenn er misslang). [waiting]: Jemand
      * wartet darauf (siehe [awaited]) – das gilt auch, wenn sie im Hintergrund schon lädt.
      */
-    suspend fun sync(playlistId: Long, withEpg: Boolean = true, periodic: Boolean = false, rematch: Boolean = false, waiting: Boolean = !periodic && !rematch): Boolean {
+    suspend fun sync(playlistId: Long, withEpg: Boolean = true, periodic: Boolean = false, rematch: Boolean = false, waiting: Boolean = !periodic && !rematch): Boolean =
+        sync(playlistId, Order(playlistId), withEpg, periodic, rematch, waiting)
+
+    private suspend fun sync(playlistId: Long, order: Order, withEpg: Boolean, periodic: Boolean, rematch: Boolean, waiting: Boolean): Boolean {
         if (waiting) awaited += playlistId
-        if (!syncing.add(playlistId)) return false
+        // Ein Auftrag von vor dem Ausschalten zählt nicht: Er hört gleich auf, und wer sie wieder einschaltet, will sie haben.
+        if (syncing.compute(playlistId) { _, old -> old?.takeIf { it.stands } ?: order } !== order) return false
         return try {
-            syncNow(playlistId, withEpg, periodic, rematch)
+            syncNow(playlistId, order, withEpg, periodic, rematch)
         } finally {
-            syncing.remove(playlistId)
-            awaited -= playlistId
+            if (syncing.remove(playlistId, order)) awaited -= playlistId
         }
     }
 
@@ -366,12 +400,12 @@ class PlaylistRepository(
      * Ein Ladevorgang, den [cancelImport] für sich allein abbrechen kann. false = abgebrochen (Playlist gelöscht oder ausgeschaltet); wer
      * mehrere Playlists nacheinander lädt, macht mit der nächsten weiter.
      */
-    private suspend fun importing(playlistId: Long, work: suspend () -> Unit): Boolean = try {
+    private suspend fun importing(playlistId: Long, order: Order, work: suspend () -> Unit): Boolean = try {
         kotlinx.coroutines.coroutineScope {
             importJob = coroutineContext[kotlinx.coroutines.Job]
             importing = playlistId
-            // Gelöscht, kurz bevor es losging: [stopImport] sah da noch keinen Ladevorgang.
-            if (playlistId in gone.value) throw kotlinx.coroutines.CancellationException("Playlist gelöscht")
+            // Gelöscht oder ausgeschaltet, kurz bevor es losging: [stopImport] sah da noch keinen Ladevorgang.
+            if (!order.stands) throw kotlinx.coroutines.CancellationException("Playlist gelöscht oder ausgeschaltet")
             work()
         }
         true
@@ -384,18 +418,18 @@ class PlaylistRepository(
         importJob = null
     }
 
-    private suspend fun syncNow(playlistId: Long, withEpg: Boolean, periodic: Boolean, rematch: Boolean): Boolean {
+    private suspend fun syncNow(playlistId: Long, order: Order, withEpg: Boolean, periodic: Boolean, rematch: Boolean): Boolean {
         // Noch unter der Sperre lesen: Danach kann schon der nächste Import laufen.
         var rewritten = false
         val ok = mutex.withLock {
             // Erst hier lesen: Während auf die Sperre gewartet wurde, kann die Playlist gelöscht worden sein.
-            val playlist = db.playlists().byId(playlistId) ?: return false
+            val playlist = db.playlists().byId(playlistId)?.takeIf { order.stands } ?: return false
             channelsRewritten = false
             firstChannels = playlist.lastSync == 0L
             prepareImportClient()
             tell(playlist.id, SyncState.Running("${playlist.name}: Sender werden geladen …"))
             try {
-                importing(playlistId) {
+                importing(playlistId, order) {
                     val updated = withContext(importDispatcher) {
                         when (playlist.type) {
                             PlaylistType.M3U -> importM3u(playlist, periodic)
@@ -421,7 +455,7 @@ class PlaylistRepository(
             }
         }
         if (ok && rewritten) onImported?.invoke()
-        if (ok && withEpg) syncEpg(playlistId, periodic = periodic, rematch = rematch, waiting = playlistId in awaited)
+        if (ok && withEpg) syncEpg(playlistId, order, periodic = periodic, rematch = rematch, waiting = playlistId in awaited)
         return ok && withEpg
     }
 
@@ -817,19 +851,24 @@ class PlaylistRepository(
      */
     suspend fun syncEpg(
         playlistId: Long, periodic: Boolean = false, rematch: Boolean = false, unlessSince: Long = Long.MAX_VALUE, waiting: Boolean = !periodic && !rematch,
+    ) = syncEpg(playlistId, Order(playlistId), periodic, rematch, unlessSince, waiting)
+
+    private suspend fun syncEpg(
+        playlistId: Long, order: Order, periodic: Boolean, rematch: Boolean, unlessSince: Long = Long.MAX_VALUE, waiting: Boolean,
     ) {
         if (waiting) awaited += playlistId
         try {
-            syncEpgNow(playlistId, periodic, rematch, unlessSince)
+            syncEpgNow(playlistId, order, periodic, rematch, unlessSince)
         } finally {
             awaited -= playlistId
         }
     }
 
-    private suspend fun syncEpgNow(playlistId: Long, periodic: Boolean, rematch: Boolean, unlessSince: Long) {
+    private suspend fun syncEpgNow(playlistId: Long, order: Order, periodic: Boolean, rematch: Boolean, unlessSince: Long) {
         mutex.withLock {
-            // Erst hier lesen: Während auf die Sperre gewartet wurde, kann die Playlist geändert oder gelöscht worden sein.
-            val playlist = db.playlists().byId(playlistId) ?: return
+            // Erst hier lesen: Während auf die Sperre gewartet wurde, kann die Playlist geändert oder gelöscht worden sein. Eine ausgeschaltete
+            // bekommt kein Programm, auch nicht über „Aktualisieren“: Ihre Sendungen stünden doppelt da.
+            val playlist = db.playlists().byId(playlistId)?.takeIf { it.enabled && order.stands } ?: return
             if (playlist.lastEpgSync >= unlessSince) return
             val current = settings.current()
             // Standard: nur der eigene TV-Guide (freies EPG). Der des Anbieters hat oft falsche Zeiten
@@ -874,7 +913,7 @@ class PlaylistRepository(
             prepareImportClient()
             tell(playlist.id, SyncState.Running("${playlist.name}: TV-Guide wird geladen …"))
             try {
-                importing(playlistId) {
+                importing(playlistId, order) {
                     val visible = db.channels().visibleIds(playlist.id).toHashSet()
                     val shift = current.epgShiftHours * HOUR
                     val run = withContext(importDispatcher) {

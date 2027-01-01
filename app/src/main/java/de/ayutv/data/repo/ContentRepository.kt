@@ -653,11 +653,17 @@ class ContentRepository(
     suspend fun setGroupsHidden(playlistId: Long, kind: GroupKind, names: List<String>, hidden: Boolean) =
         book.set(names.associate { GroupKey(playlistId, kind, it) to hidden })
 
+    /** Ein Druck auf eine Gruppe: umschalten, was jetzt gilt. */
+    suspend fun toggleGroup(playlistId: Long, kind: GroupKind, name: String) = book.toggle(GroupKey(playlistId, kind, name))
+
     /** Länder nach Gruppennamen, mit Anzahl und ob sichtbar. */
     val countries: Flow<List<CountryChoice>> = book.countries
 
     /** Alle Gruppen dieser Länder (Kürzel, "" = ohne Länderkennung) ein- oder ausblenden. */
     suspend fun setCountriesVisible(visible: Map<String, Boolean>) = book.setCountries(visible)
+
+    /** Ein Druck auf ein Land: umschalten, was jetzt gilt. */
+    suspend fun toggleCountry(code: String) = book.toggleCountry(code)
 
     /** Schnellaktion aus den Listen: Gruppe in allen Playlists ausblenden, die sie enthalten. */
     suspend fun hideGroupEverywhere(kind: GroupKind, name: String) = book.hideEverywhere(kind, name)

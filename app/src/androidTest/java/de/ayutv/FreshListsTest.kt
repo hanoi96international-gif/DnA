@@ -124,13 +124,13 @@ class FreshListsTest {
 
         val locked = LockedGroup(playlist, GroupKind.LIVE, B)
         container.parental.setPin(PIN)
-        container.parental.setLocked(locked, true)
+        container.parental.toggleLocked(locked)
         container.parental.lock()
         assertEquals("Gruppe gesperrt", mapOf(A to 3), groups())
         assertEquals(emptyList<String>(), names(B))
         assertTrue(container.parental.unlock(PIN))
         assertEquals("entsperrt", mapOf(A to 3, B to 2), groups())
-        container.parental.setLocked(locked, false)
+        container.parental.toggleLocked(locked)
         assertTrue(container.parental.removePin(PIN))
 
         container.channelNumbers.set(container.db, one.key, one.name, one.number, 777)

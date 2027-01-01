@@ -316,7 +316,7 @@ fun SettingsScreen(onAddPlaylist: () -> Unit, onManageGroups: (PlaylistEntity) -
                         PlaylistRow(
                             playlist = playlist,
                             confirmingDelete = confirmDelete == playlist.id,
-                            onToggle = { container.scope.launch { container.playlists.setEnabled(playlist.id, !playlist.enabled) } },
+                            onToggle = { container.scope.launch { container.playlists.toggle(playlist.id) } },
                             onGroups = { onManageGroups(playlist) },
                             onMapGuide = { mappingFor = playlist },
                             onRename = { name -> container.scope.launch { container.playlists.rename(playlist.id, name) } },

@@ -268,6 +268,17 @@ class Store(val dir: File) {
         }
     }
 
+    /** Ein Klick auf eine Gruppe: umschalten, was jetzt gilt, nicht was das Fenster zuletzt gezeichnet hat (wie auf dem Fire TV). */
+    fun toggleGroup(playlistId: Long, kind: GroupKind, name: String) = updateUser { u ->
+        val key = "$playlistId|$name"
+        fun Set<String>.toggled() = if (key in this) this - key else this + key
+        when (kind) {
+            GroupKind.LIVE -> u.copy(hiddenGroups = u.hiddenGroups.toggled())
+            GroupKind.MOVIES -> u.copy(hiddenMovieGroups = u.hiddenMovieGroups.toggled())
+            GroupKind.SERIES -> u.copy(hiddenSeriesGroups = u.hiddenSeriesGroups.toggled())
+        }
+    }
+
     /**
      * Länder aus den Gruppennamen aller Playlists („DE | Sport“, „AT: News“, „|UK| …“), mit Anzahl der Gruppen und ob
      * gerade sichtbar (mindestens eine Gruppe des Landes nicht ausgeblendet). Gruppen ohne erkennbares Land bleiben
@@ -530,6 +541,13 @@ class Store(val dir: File) {
     fun updatePlaylist(id: Long, change: (Playlist) -> Playlist): Boolean = synchronized(lists) {
         savePlaylist(change(_playlists.value.firstOrNull { it.id == id } ?: return false))
         true
+    }
+
+    /** Ein Klick auf „Aktiv“: umschalten, was jetzt gilt. Liefert, ob sie jetzt an ist. */
+    fun togglePlaylist(id: Long): Boolean {
+        var on = false
+        updatePlaylist(id) { it.copy(enabled = !it.enabled).also { now -> on = now.enabled } }
+        return on
     }
 
     fun savePlaylist(playlist: Playlist) = synchronized(lists) {

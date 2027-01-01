@@ -98,7 +98,7 @@ private fun PlaylistRow(c: SettingsContext, p: Playlist, first: FocusRequester?)
     }
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            ActiveToggle(p.enabled, first) { app.store.updatePlaylist(p.id) { it.copy(enabled = !p.enabled) } }
+            ActiveToggle(p.enabled, first) { app.switchPlaylist(p.id) }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Label(p.name, Type.heading.copy(fontSize = 17.sp, color = if (p.enabled) Palette.text else Palette.secondary))

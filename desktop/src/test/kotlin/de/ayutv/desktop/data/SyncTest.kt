@@ -278,17 +278,84 @@ class SyncTest {
             val playlist = Playlist(1, "Alt", PlaylistType.M3U, "http://127.0.0.1:${server.address.port}/list")
             store.savePlaylist(playlist)
             val sync = Sync(store, okhttp3.OkHttpClient())
-            during = { store.savePlaylist(playlist.copy(name = "Neu", enabled = false)) }
-            sync.syncPlaylist(1)
-            val now = store.playlists.value.single()
-            assertEquals("Neu", now.name)
-            assertEquals(false, now.enabled)
-            assertTrue(now.lastSync > 0)
+            during = { store.savePlaylist(playlist.copy(name = "Neu")) }
+            assertTrue(sync.syncPlaylist(1))
+            val loaded = store.playlists.value.single()
+            assertEquals("Neu", loaded.name)
+            assertTrue(loaded.lastSync > 0)
+            // Ausgeschaltet: Sie bleibt aus, und das Laden hört auf, wie auf dem Fire TV.
+            during = { assertEquals(false, store.togglePlaylist(1)) }
+            assertEquals(false, sync.syncPlaylist(1))
+            assertEquals(loaded.copy(enabled = false), store.playlists.value.single())
+            // „Aktualisieren“ bei einer ausgeschalteten lädt sie trotzdem.
+            during = {}
+            assertTrue(sync.syncPlaylist(1))
+            assertEquals(false, store.playlists.value.single().enabled)
             during = { store.deletePlaylist(1) }
             sync.syncPlaylist(1)
             assertEquals(emptyList<Playlist>(), store.playlists.value)
             assertEquals(null, store.content.value[1])
         } finally {
+            server.stop(0)
+        }
+    }
+
+    /**
+     * Ausgeschaltet, während der Anbieter mitten in der Liste hängt oder sie noch hinter einer anderen wartet: Sie lädt nicht mehr, und die anderen kommen
+     * dran. Wieder eingeschaltet, holt sie gleich ihre Sender und ihr Programm. Bis 0.80.5 kam das Programm unter Windows erst nach bis zu 8 Stunden.
+     */
+    @Test
+    fun switchingOffStopsLoadingAndOnBringsEverything() = runBlocking {
+        val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val free = java.util.concurrent.CountDownLatch(1)
+        val hour = java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC).withMinute(0)
+        fun at(hours: Long) = hour.plusHours(hours).format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMddHHmm00 +0000"))
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = java.util.concurrent.Executors.newCachedThreadPool { Thread(it).apply { isDaemon = true } }
+        server.createContext("/") { exchange ->
+            val path = exchange.requestURI.path
+            asked += path
+            val hangs = path == "/haengt.m3u"
+            val name = path.substringAfter('/').substringBefore('.')
+            val body = if (path.endsWith(".xml")) """<tv><channel id="$name"><display-name>$name</display-name></channel><programme start="${at(0)}" stop="${at(2)}" channel="$name"><title>Film auf $name</title></programme></tv>"""
+            else "#EXTM3U x-tvg-url=\"http://127.0.0.1:${server.address.port}/$name.xml\"\n#EXTINF:-1 tvg-id=\"$name\",$name\nhttp://h/$name.ts\n"
+            exchange.sendResponseHeaders(200, 0)
+            exchange.responseBody.use { out ->
+                out.write(body.toByteArray())
+                out.flush()
+                if (hangs) free.await(60, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        }
+        server.start()
+        try {
+            val store = Store(Files.createTempDirectory("dna").toFile())
+            store.updateUser { it.copy(publicEpg = false) }
+            listOf("haengt", "eins", "zwei").forEachIndexed { i, name -> store.savePlaylist(Playlist(i + 1L, name, PlaylistType.M3U, "http://127.0.0.1:${server.address.port}/$name.m3u")) }
+            val sync = Sync(store, okhttp3.OkHttpClient())
+            val stuck = async(Dispatchers.Default) { sync.syncPlaylist(1) }
+            withTimeout(10_000) { while ("/haengt.m3u" !in asked) delay(20) }
+            val queued = async(Dispatchers.Default) { sync.syncPlaylist(2) }
+            delay(300)
+            assertEquals(false, store.togglePlaylist(2))
+            // Aus und gleich wieder an: Der hängende Abruf ist weg, und das ist kein Fehler.
+            assertEquals(false, store.togglePlaylist(1))
+            withTimeout(3_000) { assertEquals(listOf(false, false), listOf(stuck.await(), queued.await())) }
+            assertEquals(listOf("/haengt.m3u"), asked.toList())
+            assertTrue(sync.syncPlaylist(3))
+            sync.syncGuide()
+            fun titles() = store.channels().associate { c -> c.name to store.programmes(c).map { it.title } }
+            assertEquals(mapOf("zwei" to listOf("Film auf zwei")), titles())
+            assertEquals(true, store.togglePlaylist(2))
+            sync.switchedOn(2)
+            assertEquals(mapOf("eins" to listOf("Film auf eins"), "zwei" to listOf("Film auf zwei")), titles())
+            // Kurz aus und wieder an: Alles ist noch da, der Anbieter wird nicht gefragt.
+            val before = asked.size
+            store.togglePlaylist(2)
+            store.togglePlaylist(2)
+            sync.switchedOn(2)
+            assertEquals(emptyList<String>(), asked.drop(before))
+        } finally {
+            free.countDown()
             server.stop(0)
         }
     }

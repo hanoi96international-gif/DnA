@@ -349,7 +349,7 @@ private fun LazyListScope.proxyGroup(c: SettingsContext) {
             note("Über den Proxy laufen (OK schaltet um):")
             items(c.playlists, key = { "proxy-${it.id}" }) { p ->
                 val chosen = p.id in proxy.playlists
-                SettingRow(p.name, if (chosen) "über Proxy" else "direkt", "") { set { it.copy(playlists = if (chosen) it.playlists - p.id else it.playlists + p.id) } }
+                SettingRow(p.name, if (chosen) "über Proxy" else "direkt", "") { set { it.copy(playlists = if (p.id in it.playlists) it.playlists - p.id else it.playlists + p.id) } }
             }
             if (c.playlists.isNotEmpty() && c.playlists.none { it.id in proxy.playlists }) note("Noch keine Playlist gewählt: Bis dahin geht alles direkt.", Palette.live)
         }

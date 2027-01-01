@@ -219,6 +219,46 @@ class PlaylistDeleteTest {
         assertEquals(listOf(false), playlists.playlists.first().map { it.enabled })
     }
 
+    /** Zweimal schnell auf den Schalter gedrückt: wieder an. Bis 0.80.5 hieß der zweite Druck noch einmal „aus“, wenn die Seite nicht nachkam. */
+    @Test
+    fun pressingTwiceLeavesItOn() = runBlocking {
+        val id = add("liste")
+        playlists.sync(id)
+        val started = CompletableDeferred<Unit>()
+        val busy = launch(Dispatchers.IO) { db.runInTransaction { started.complete(Unit); Thread.sleep(BUSY) } }
+        started.await()
+        val first = launch(Dispatchers.Default) { playlists.toggle(id) }
+        until("Schalter aus", BUSY / 4) { playlists.playlists.first().none { it.enabled } }
+        val second = launch(Dispatchers.Default) { playlists.toggle(id) }
+        until("Schalter wieder an", BUSY / 4) { playlists.playlists.first().all { it.enabled } }
+        assertTrue("Die Datenbank war schon wieder frei", busy.isActive)
+        while (first.isActive || second.isActive || busy.isActive) {
+            assertEquals("Der Schalter sprang", listOf(true), playlists.playlists.first().map { it.enabled })
+            delay(5)
+        }
+        assertEquals(listOf(true), db.playlists().all().map { it.enabled })
+        assertEquals(CHANNELS, db.channels().countFor(id))
+    }
+
+    /** Sie wartet hinter einer anderen und wird ausgeschaltet: Dann lädt sie nicht mehr. Wieder eingeschaltet, lädt sie. */
+    @Test
+    fun switchedOffInTheQueueItDoesNotLoad() = runBlocking {
+        val stuck = add("haengt")
+        val next = add("naechste")
+        val first = launch(Dispatchers.Default) { playlists.sync(stuck) }
+        until("Laden hat begonnen", 20_000) { asked.any { "haengt" in it } }
+        val queued = launch(Dispatchers.Default) { playlists.sync(next) }
+        delay(500)
+        playlists.toggle(next)
+        playlists.delete(stuck)
+        first.join()
+        queued.join()
+        assertEquals("Trotzdem geladen", emptyList<String>(), asked.filter { "naechste" in it })
+        assertEquals(0, db.channels().countFor(next))
+        playlists.toggle(next)
+        assertEquals("Wieder an, aber nicht geladen", CHANNELS, db.channels().countFor(next))
+    }
+
     /** Die App wurde beendet, bevor alles aufgeräumt war: Der nächste Abgleich holt es nach, Einträge anderer Playlists bleiben. */
     @Test
     fun leftoversOfADeletedPlaylistGoWithTheNextSync() = runBlocking {

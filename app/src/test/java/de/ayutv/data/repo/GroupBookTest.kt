@@ -70,6 +70,35 @@ class GroupBookTest {
         try { withTimeout(10_000, block) } finally { watching.cancelAndJoin() }
     }
 
+    /** Zweimal schnell gedrückt: wieder wie vorher, auch wenn die Seite dazwischen nicht zum Zeichnen kam und ein Abgleich gerade schreibt. */
+    @Test
+    fun everyPressSwitchesWhatIsTrueNow() = watched {
+        val kinder = live(1, "Kinder")
+        import = CompletableDeferred()
+        // Die Seite steht noch auf dem ersten Stand und fragt nicht nach.
+        val presses = List(2) { launch { book.toggle(kinder) } }
+        while (!presses.all { it.isActive } || book.toggles(1, GroupKind.LIVE).first().isHidden("Kinder")) delay(1)
+        import!!.complete(Unit)
+        presses.joinAll()
+        assertFalse("nach zweimal", kinder in hidden)
+        book.toggle(kinder)
+        assertTrue("nach dreimal", kinder in hidden)
+        List(50) { launch { book.toggle(kinder) } }.joinAll()
+        assertTrue("nach 50 mal mehr", kinder in hidden)
+
+        // Ein Land: sichtbar, solange eine Gruppe zu sehen ist.
+        suspend fun german() = book.countries.first().first { it.code == "DE" }.visible
+        assertTrue(german())
+        List(2) { launch { book.toggleCountry("DE") } }.joinAll()
+        assertTrue("Land nach zweimal", german())
+        book.toggleCountry("DE")
+        assertFalse("Land nach dreimal", german())
+        assertTrue(live(1, "DE| SPORT") in hidden && live(2, "DE| SPORT") in hidden)
+        book.toggleCountry("DE")
+        assertTrue(german())
+        assertTrue("andere Gruppen unberührt", kinder in hidden && live(1, "UK| NEWS") !in hidden)
+    }
+
     private fun live(playlist: Long, name: String) = GroupKey(playlist, GroupKind.LIVE, name)
     private suspend fun shownLive() = shown.first().map { it.name to it.count }
     private val shown = book.shown(GroupKind.LIVE)

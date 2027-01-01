@@ -95,10 +95,11 @@ class ParentalControl(private val context: Context, private val db: AyuDatabase)
         applyLocks()
     }
 
-    suspend fun setLocked(group: LockedGroup, locked: Boolean) = toTheEnd {
+    /** Gruppe sperren oder freigeben: umschalten, was jetzt gilt, nicht was die Seite zuletzt gezeichnet hat (siehe [de.ayutv.data.repo.GroupBook.toggle]). */
+    suspend fun toggleLocked(group: LockedGroup) = toTheEnd {
         context.settingsDataStore.edit { prefs ->
             val set = decode(prefs[groupsKey]).toMutableSet()
-            if (locked) set += group else set -= group
+            if (!set.remove(group)) set += group
             prefs[groupsKey] = encode(set)
         }
         applyLocks()

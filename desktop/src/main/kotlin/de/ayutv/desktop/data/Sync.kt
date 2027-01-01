@@ -14,6 +14,7 @@ import de.ayutv.data.parse.XmltvParser
 import de.ayutv.data.parse.XtreamEpisode
 import de.ayutv.data.parse.XtreamParsing
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -67,12 +68,27 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
         return problems
     }
 
-    /** Eine Playlist laden. false = inzwischen gelöscht, es gibt nichts zu melden. */
-    suspend fun syncPlaylist(id: Long): Boolean = mutex.withLock {
-        val playlist = store.playlists.value.firstOrNull { it.id == id } ?: return@withLock false
+    /** Die Playlist [id] ist wieder an: laden, was ihr fehlt (Sender nur, wenn sie fällig sind, Programm nur, wenn keiner ihrer Sender eins hat). */
+    suspend fun switchedOn(id: Long, now: Long = System.currentTimeMillis()) {
+        fun playlist() = store.playlists.value.firstOrNull { it.id == id && it.enabled }
+        if (de.ayutv.data.parse.SparseSync.due((playlist() ?: return).lastSync, PLAYLIST_EVERY, now)) syncPlaylist(id)
+        if (playlist() == null) return
+        val channels = store.content.value[id]?.channels.orEmpty()
+        if (channels.isNotEmpty() && channels.none { it.key in store.rawGuide }) syncGuide()
+    }
+
+    /** Eine Playlist laden. false = inzwischen gelöscht oder ausgeschaltet, es gibt nichts zu melden. */
+    suspend fun syncPlaylist(id: Long): Boolean {
+        // Eine ausgeschaltete lädt nur, wer das ausdrücklich will. Wird sie erst danach ausgeschaltet, auch in der Warteschlange, will es niemand mehr.
+        val on = store.playlists.value.any { it.id == id && it.enabled }
+        return load(id) { all -> all.any { it.id == id && (it.enabled || !on) } }
+    }
+
+    private suspend fun load(id: Long, wanted: (List<Playlist>) -> Boolean): Boolean = mutex.withLock {
+        val playlist = store.playlists.value.takeIf(wanted)?.firstOrNull { it.id == id } ?: return@withLock false
         try {
             _status.value = "${playlist.name} wird geladen …"
-            val (content, epg) = whileItExists(id) { client ->
+            val (content, epg) = whileWanted(wanted) { client ->
                 when (playlist.type) {
                     PlaylistType.M3U -> importM3u(playlist, client)
                     PlaylistType.XTREAM -> importXtream(playlist, client)
@@ -89,7 +105,7 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
             if (!store.contentLoaded(id, content)) return@withLock false
             // Zeitzone des Servers (Xtream): die Archiv-Adressen rechnen in Serverzeit.
             val timezone = if (playlist.type == PlaylistType.XTREAM) {
-                (whileItExists(id) { client -> runCatching { account(playlist, client)?.timezone }.getOrNull().orEmpty() } ?: return@withLock false).ifEmpty { null }
+                (whileWanted(wanted) { client -> runCatching { account(playlist, client)?.timezone }.getOrNull().orEmpty() } ?: return@withLock false).ifEmpty { null }
             } else null
             // Aktuellen Stand nehmen: Umbenannt, ausgeschaltet oder neues Passwort während des Ladens bleibt so.
             store.updatePlaylist(id) { now -> now.copy(lastSync = System.currentTimeMillis(), epgUrl = now.epgUrl ?: epg, timezone = timezone ?: now.timezone) }
@@ -99,21 +115,23 @@ class Sync(private val store: Store, val http: OkHttpClient = Network.http) {
     }
 
     /**
-     * [load] ausführen, solange es die Playlist [id] gibt. Wird sie dabei gelöscht, verschwindet die Meldung sofort, ihre Abrufe enden, neue
-     * gibt es nicht, und das Ergebnis ist null – wie auf dem Fire TV. Bis 0.80.5 lud Windows sie zu Ende, und alles andere wartete so lange.
+     * [load] ausführen, solange die Playlist [wanted] ist. Wird sie dabei gelöscht oder ausgeschaltet, verschwindet die Meldung sofort, ihre Abrufe enden,
+     * neue gibt es nicht, und das Ergebnis ist null – wie auf dem Fire TV. Bis 0.80.5 lud Windows sie zu Ende, und alles andere wartete so lange.
      */
-    private suspend fun <T : Any> whileItExists(id: Long, load: (OkHttpClient) -> T): T? = coroutineScope {
-        fun exists(all: List<Playlist>) = all.any { it.id == id }
-        val calls = de.ayutv.data.net.LoadCalls { !exists(store.playlists.value) }
+    private suspend fun <T : Any> whileWanted(wanted: (List<Playlist>) -> Boolean, load: (OkHttpClient) -> T): T? = coroutineScope {
+        // Einmal aus heißt zu Ende, auch wenn sie gleich wieder eingeschaltet wurde: Ihre Abrufe sind da schon gekappt, und das wäre als Fehler erschienen.
+        val ended = java.util.concurrent.atomic.AtomicBoolean()
+        val calls = de.ayutv.data.net.LoadCalls { ended.get() || !wanted(store.playlists.value) }
         val client = http.newBuilder().addInterceptor(calls).build()
         val watch = launch(Dispatchers.Default) {
-            store.playlists.first { !exists(it) }
+            store.playlists.first { !wanted(it) }
+            ended.set(true)
             _status.value = null
             calls.cancelAll()
         }
         val loaded = withContext(Dispatchers.IO) { runCatching { load(client) } }
-        watch.cancel()
-        if (exists(store.playlists.value)) loaded.getOrThrow() else null
+        watch.cancelAndJoin()
+        if (!ended.get() && wanted(store.playlists.value)) loaded.getOrThrow() else null
     }
 
     /** Konto beim Anbieter (Xtream). Nennt er seinen HTTPS-Port, merkt sich die App ihn – bis 0.75.3 tat das nur die Fire-TV-App. */

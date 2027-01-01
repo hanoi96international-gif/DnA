@@ -99,7 +99,7 @@ fun CountryScreen(onDone: () -> Unit) {
             items(list, key = { it.code }) { c ->
                 var focused by remember { mutableStateOf(false) }
                 Surface(
-                    onClick = { apply(listOf(c.code to !c.visible)) },
+                    onClick = { container.scope.launch { content.toggleCountry(c.code) } },
                     modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
                     shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
                     colors = ClickableSurfaceDefaults.colors(containerColor = AyuColors.Surface, focusedContainerColor = AyuColors.AccentSoft),

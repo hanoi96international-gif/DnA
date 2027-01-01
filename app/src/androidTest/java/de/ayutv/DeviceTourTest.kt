@@ -744,13 +744,13 @@ class DeviceTourTest {
             val unlocked: Int
             runBlocking {
                 parental.setPin("1234")
-                parental.setLocked(group, true)
+                parental.toggleLocked(group)
                 parental.lock()
                 locked = container.content.zapList(null, false).size
                 wrong = parental.unlock("0000")
                 parental.unlock("1234")
                 unlocked = container.content.zapList(null, false).size
-                parental.setLocked(group, false)
+                parental.toggleLocked(group)
                 parental.removePin("1234")
             }
             log("parental: before=$before locked=$locked wrong_pin_accepted=$wrong unlocked=$unlocked")

@@ -69,7 +69,7 @@ fun GroupsDialog(app: AppState, playlist: Playlist, onDismiss: () -> Unit) {
                 items(shown, key = { it.first }) { (name, count, hidden) ->
                     ListRow(
                         (if (hidden) "☐  " else "☑  ") + name,
-                        onClick = { store.setGroupsHidden(playlist.id, kind, listOf(name), hide = !hidden) },
+                        onClick = { store.toggleGroup(playlist.id, kind, name) },
                         trailing = count.toString(),
                     )
                 }
@@ -116,7 +116,7 @@ fun CountryDialog(app: AppState, first: Boolean = false, onDismiss: () -> Unit) 
                     val on = c.code in keep
                     ListRow(
                         (if (on) "☑  " else "☐  ") + c.label,
-                        onClick = { keep = if (on) keep - c.code else keep + c.code },
+                        onClick = { keep = if (c.code in keep) keep - c.code else keep + c.code },
                         trailing = "${c.groups} Gruppen",
                         focusRequester = if (countries.none { it.code in dach } && c == countries.first()) firstItem else null,
                     )

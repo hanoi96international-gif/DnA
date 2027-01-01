@@ -116,11 +116,22 @@ class GroupBook(private val source: Source, private val changes: TableChanges) {
 
     /** Gruppen ein- oder ausblenden (Gruppe → ausgeblendet?). */
     suspend fun set(wanted: Map<GroupKey, Boolean>) {
-        if (wanted.isEmpty()) return
+        if (wanted.isNotEmpty()) change { wanted }
+    }
+
+    /**
+     * Ein Druck auf eine Gruppe: umschalten, was jetzt gilt. Die Seite sagte bis 0.80.5, was werden soll, und ging dabei von dem aus, was sie zuletzt
+     * gezeichnet hatte. Kam sie nicht nach, hieß der zweite Druck noch einmal „ausblenden“ statt „doch wieder zeigen“.
+     */
+    suspend fun toggle(group: GroupKey) = change { now -> mapOf(group to !now.hides(group)) }
+
+    /** [wanted] sagt zu dem Stand, der in diesem Augenblick gilt, was sich ändern soll. */
+    private suspend fun change(wanted: (View) -> Map<GroupKey, Boolean>) {
         toTheEnd {
             if (view.value == null) refresh()
-            val wish = Wish(wanted)
-            view.update { View(it!!.stored, it.wishes + wish) }
+            var wish = Wish(emptyMap())
+            view.update { now -> wish = Wish(wanted(now!!)); if (wish.changes.isEmpty()) now else View(now.stored, now.wishes + wish) }
+            if (wish.changes.isEmpty()) return@toTheEnd
             changes.touch(WISHES)
             saving.withLock {
                 // Der Reihe nach und zusammen: Wer zehn Gruppen umschaltet, während ein Abgleich schreibt, wartet danach nicht zehnmal.
@@ -161,19 +172,30 @@ class GroupBook(private val source: Source, private val changes: TableChanges) {
     /** Länder nach Gruppennamen („DE | Sport“, „UK: News“); Gruppen ohne Länderkennung als eigener Eintrag (code ""). */
     val countries: Flow<List<CountryChoice>> = combine(everything, current) { all, now ->
         byCountry(all, now).map { (country, groups) ->
-            CountryChoice(country.code, country.label, groups.size, groups.sumOf { it.second }, visible = groups.any { !now.hides(it.first) })
+            CountryChoice(country.code, country.label, groups.size, groups.sumOf { it.second }, visible = shows(groups, now))
         }.sortedWith(compareBy({ it.code.isEmpty() }, { it.code !in PREFERRED }, { -it.items }))
     }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
+    private fun shows(groups: List<Pair<GroupKey, Int>>, now: View) = groups.any { !now.hides(it.first) }
+
     /** Alle Gruppen dieser Länder ein- oder ausblenden (Kürzel → sichtbar?), in einem Schritt. */
-    suspend fun setCountries(visible: Map<String, Boolean>) = withContext(Dispatchers.Default) {
-        val now = refresh()
-        val wanted = HashMap<GroupKey, Boolean>()
-        for ((country, groups) in byCountry(everything.first(), now)) {
-            val show = visible[country.code] ?: continue
-            for ((group, _) in groups) if (now.hides(group) == show) wanted[group] = !show
+    suspend fun setCountries(visible: Map<String, Boolean>) = changeCountries { code, _ -> visible[code] }
+
+    /** Ein Druck auf ein Land: umschalten, was jetzt gilt (siehe [toggle]). */
+    suspend fun toggleCountry(code: String) = changeCountries { each, shown -> if (each == code) !shown else null }
+
+    /** [wanted]: Kürzel und ob das Land gerade zu sehen ist → soll es zu sehen sein? null = so lassen. */
+    private suspend fun changeCountries(wanted: (code: String, shown: Boolean) -> Boolean?) = withContext(Dispatchers.Default) {
+        refresh()
+        val all = everything.first()
+        change { now ->
+            val changed = HashMap<GroupKey, Boolean>()
+            for ((country, groups) in byCountry(all, now)) {
+                val show = wanted(country.code, shows(groups, now)) ?: continue
+                for ((group, _) in groups) if (now.hides(group) == show) changed[group] = !show
+            }
+            changed
         }
-        set(wanted)
     }
 
     companion object {
