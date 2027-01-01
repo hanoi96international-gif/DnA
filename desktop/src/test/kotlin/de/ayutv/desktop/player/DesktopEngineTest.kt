@@ -130,7 +130,7 @@ class DesktopEngineTest {
     @Test
     fun everySoundLiesWhereItBelongs() {
         // Die AAC-Dateien tragen den Vorlauf des Encoders nicht in sich: Er steht hier dabei (ms).
-        val files = listOf("aac_lc.mkv" to 2048 / 48.0, "aac_he.mkv" to 4096 / 48.0, "aac_he32.mkv" to 4096 / 32.0, "aac_hev2.mkv" to 6144 / 48.0, "encoder_delay.mkv" to 0.0)
+        val files = listOf("aac_lc.mkv" to 2048 / 48.0, "aac_he.mkv" to 4096 / 48.0, "aac_he32.mkv" to 4096 / 32.0, "aac_hev2.mkv" to 6144 / 48.0, "encoder_delay.mkv" to 0.0, "encoder_delay.mp4" to 0.0)
         val bad = ArrayList<String>()
         for ((name, leadMs) in files) {
             var tracks = 1

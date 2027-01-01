@@ -153,9 +153,11 @@ Offene Pull Requests gibt es nicht. Der Zweig `cool-feynman` (DNA-OS) ist ein ei
 
 ## Prüfungen
 
-- Läufe auf `7785a78`: Build gewöhnlich 53126625953, `alle` 53126627672, `vorrat` 53126632616, `filmton` 53126637509, Windows 53126572120 (grün).
-  In `alle` ist `slow (keys)`, in `filmton` ist `slow (filmton4)` rot, beide wegen Nr. 31. Neu auf `40ab0ac`: `keys` 53129406295, `filmton` 53129408472.
-- `bild` auf `0f83155`: 53126924896. Auf `917ff7e`: Windows 53129359182, Windows-Ton mit 20 Filmen 53129357738.
+- **Windows**: `3f7fbd5` Windows-Ton mit 20 Filmen 53173094433. Auf `fe471c9` grün (53171936547, 53171936563): Java Sound höchstens 1,8 ms, WASAPI 2,8 ms,
+  Bildschirm 2,7 ms, unter voller Last 3,0 ms.
+- **Geräte** auf `fe471c9`: `bild` 53171934375, `tour` 53171936991, `keys` 53171939314. Danach auf dem letzten Stand noch einmal ganz: gewöhnlich, `alle`,
+  `vorrat`, `filmton`.
+- Auf einem Gerät messen Ton und Übergabe `SoundPlaceTest` (`AyuTonlage` im Protokoll), den Start ohne Bildfläche `LateSurfaceTest` (`AyuFlaeche`).
 - `LateSkip.notes` schreibt jede Entscheidung mit ihrer Zeit mit; `SlowPictureTest` legt sie ins Protokoll (`slow (bild1–3)`). `Z` = eigener Decoder hat gezeichnet,
   `Y` = Umrechnen auf der Grafik. Damit lässt sich ein Gerätelauf am Rechner nachrechnen.
 - `windows-ton.yml` misst Bild und Ton unter Windows am wirklichen Ausgang: virtuelle Tonkarte (`ci/windows-tonkarte.ps1`), Aufnahme dessen, was
