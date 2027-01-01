@@ -16,6 +16,29 @@ class OutputReserveTest {
         assertEquals(40_000, OutputReserve.deepFrames(48_000, 10_000))
     }
 
+    /**
+     * Gerade spielt der erste Ton, und der Bild-Decoder hat noch kaum Vorlauf: Der Ton-Faden darf ihm nicht die Rechenzeit nehmen, indem er eine halbe Sekunde auf
+     * einmal dekodiert. Mehr als das Anderthalbfache dessen, was gespielt wird, ist nie zu tun, und nach einer Sekunde ist der große Vorrat trotzdem da.
+     */
+    @Test
+    fun growsBitByBit() {
+        for (rate in listOf(44_100, 48_000, 192_000)) {
+            val start = OutputReserve.startFrames(rate, 1_000)
+            val deep = OutputReserve.deepFrames(rate, 1_000)
+            assertEquals(start, OutputReserve.growFrames(start, deep, 0, rate))
+            var before = start
+            for (ms in 20L..1_500L step 20) {
+                val now = OutputReserve.growFrames(start, deep, ms, rate)
+                assertTrue("$rate Hz, $ms ms: ${now - before} Proben dazu", now >= before && now - before <= rate / 1000 * 20 / 2 + 10)
+                before = now
+            }
+            assertEquals(deep, OutputReserve.growFrames(start, deep, 1_000, rate))
+        }
+        // Nie kleiner als zum Start, auch wenn sie gar nicht größer werden kann, und eine verstellte Uhr macht nichts.
+        assertEquals(20_000, OutputReserve.growFrames(20_000, 12_000, 5_000, 48_000))
+        assertEquals(12_000, OutputReserve.growFrames(12_000, 36_000, -50, 48_000))
+    }
+
     /** Der Schlaf darf den Vorrat nie nennenswert leeren, egal wie groß die Tonausgabe wirklich wurde und wie schnell sie spielt. */
     @Test
     fun sleepingNeverEmptiesTheOutput() {
