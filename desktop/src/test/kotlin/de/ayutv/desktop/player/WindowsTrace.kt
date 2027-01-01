@@ -25,7 +25,7 @@ internal class WindowsTrace : AutoCloseable {
     init {
         val sources = File(dir, "quellen.txt").apply { writeText(SOURCES.joinToString("\r\n") { "\"$it\" 0xffffffffffffffff 0x4" }) }
         start("dna-fenster", "-pf", sources.path)
-        start("NT Kernel Logger", "-p", "Windows Kernel Trace", "(thread,cswitch,dispatcher)")
+        start("NT Kernel Logger", "-p", "Windows Kernel Trace", "(thread,dispatcher)")
     }
 
     private fun run(vararg command: String): Pair<Int, String> {
@@ -83,7 +83,7 @@ internal class WindowsTrace : AutoCloseable {
         val late = given.mapNotNull { at -> presents.minByOrNull { abs(it - at) }?.let { it - at } }.sorted().let { if (it.isEmpty()) 0L else it[it.size / 2] }
         fun name(process: Long) = if (process == own) "App" else names[process]?.ifEmpty { null } ?: "$process"
         return listOf("$all Einträge, davon ${near.size} in der Nähe, ${presents.size} Übergaben, ${owner.size} Fäden; Uhr der Mitschrift um ${"%.3f".format(late / 1e6)} ms verschoben") +
-            near.asSequence().filter { it.at - late in fromNs..toNs }.sortedBy { it.at }.mapNotNull { e ->
+            near.asSequence().filter { it.at - late in fromNs..toNs && !(it.source.endsWith("DxgKrnl") && it.id in NOISE) && it.source != SWITCHED }.sortedBy { it.at }.mapNotNull { e ->
                 val at = "%.2f".format((e.at - late - zeroNs) / 1e6)
                 if (e.source != "Thread") return@mapNotNull "$at ${e.source.removePrefix("Microsoft-Windows-")} ${e.kind} ${e.id} ${name(e.process)}/${e.thread} k${e.core} ${e.data.take(110)}"
                 // Wer auf einen Rechenkern kam oder geweckt wurde, nur für die App und das Zusammensetzen.
@@ -101,6 +101,10 @@ internal class WindowsTrace : AutoCloseable {
     private companion object {
         const val CLOCK = "Clock-Time"
         const val DATA = "User Data"
+        /** Anfang und Ende jedes Aufrufs, Rechenzeiten und Zustände: drei Viertel aller Einträge, ohne sie passt das Übrige ins Protokoll. */
+        val NOISE = setOf("20", "105", "106", "113", "182", "436")
+        /** Wechsel auf den Rechenkernen kann tracerpt nicht lesen. */
+        const val SWITCHED = "{3d6fa8d1-fe05-11d0-9dda-00c04fd7ba7c}"
         val SOURCES = listOf("Microsoft-Windows-Dwm-Core", "Microsoft-Windows-DxgKrnl", "Microsoft-Windows-DXGI")
     }
 }

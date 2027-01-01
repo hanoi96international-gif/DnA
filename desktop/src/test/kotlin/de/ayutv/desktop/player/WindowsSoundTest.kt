@@ -381,7 +381,6 @@ class WindowsSoundTest {
      */
     @Test
     fun theScreenChangesWhenTheSoundIsHeard() {
-        withoutTaskbar()
         val fixed = box("Fläche")
         // Der erste Film der App braucht am längsten bis zum ersten Bild, die folgenden zeigen, wie gleichmäßig es läuft.
         val bad = (1..ROUNDS).mapNotNull { n ->
@@ -399,7 +398,6 @@ class WindowsSoundTest {
     /** Ein anderes Programm belegt alle Rechenkerne (Update, Virenscanner): Jedes Bild kommt trotzdem, wenn sein Ton zu hören ist. Erst zum Vergleich ohne Vorrang. */
     @Test
     fun theScreenKeepsUpWhileAnotherProgramComputes() {
-        withoutTaskbar()
         val fixed = box("Fläche")
         val code = File(File.createTempFile("dna-", "").apply { delete(); mkdirs() }, "Busy.java").apply {
             writeText("""public class Busy { public static void main(String[] a) throws Exception {
@@ -590,6 +588,7 @@ class WindowsSoundTest {
     private fun screen(name: String, fixedScreenUs: Long): String? {
         recorder; reference
         waitFor(10_000, "Vergleichston fehlt") { recorder.left.size > 2 }
+        awayFromTheMinute()
         val before = recorder.right.size
         val player = VideoPlayer()
         // Der Weg eines Bildes: abgegeben, gezeichnet, an Windows übergeben, zu sehen.
@@ -600,9 +599,9 @@ class WindowsSoundTest {
         val window = window(drawing) { VideoView(player, Modifier.fillMaxSize()) }
         Thread.sleep(1_000)
         println("$name: ${window.renderApi}, ${DisplayRate.current()} Hz, schneller Bildweg ${player.gpuVideo}")
-        val changes = CopyOnWriteArrayList<Long>()
+        val seen = CopyOnWriteArrayList<Long>()
         val scale = window.graphicsConfiguration.defaultTransform.scaleX
-        val screen = WindowsScreen(((window.x + window.width / 2) * scale).toInt(), ((window.y + window.height / 2) * scale).toInt()) { _, ns -> changes += ns }
+        val screen = WindowsScreen(((window.x + window.width / 2) * scale).toInt(), ((window.y + window.height / 2) * scale).toInt()) { _, ns -> seen += ns }
         val stalls = Stalls()
         val looks = Looks()
         val others = Others()
@@ -611,6 +610,8 @@ class WindowsSoundTest {
             SwingUtilities.invokeAndWait { player.play(clickFilm().path, null, 0) }
             waitFor(30_000, "Klicks: ${recorder.right.size - before}, Fehler ${player.error}") { recorder.right.size >= before + 23 }
             Thread.sleep(300)
+            // Der Film läuft weiter, und beim Auswerten käme sonst der letzte Klick noch dazu.
+            val changes = seen.toList()
             trace?.stop()
             screen.problem?.let { throw it }
             val steps = recorder.right.drop(before).subList(0, 23).map { click ->
@@ -702,23 +703,15 @@ class WindowsSoundTest {
         }
     }
 
-    @Suppress("FunctionName")
-    private interface Windows : Library {
-        fun FindWindowW(kind: WString, name: WString?): Pointer?
-        fun ShowWindow(window: Pointer, how: Int): Boolean
-        fun IsWindowVisible(window: Pointer): Boolean
-    }
-
     /**
-     * Misst ohne Taskleiste. Der Bildschirm des Prüfrechners hat keinen Bildwechsel: Windows setzt ihn zusammen, sobald sich etwas ändert, und dann 16 ms nicht
-     * mehr. Sprang genau vor einem Bild die Uhr der Taskleiste um, kam es deshalb einen Takt später (01.01., Windows-Ton 53191502871, Film 8 und 24).
+     * Wartet, bis die nächsten 15 Sekunden keine volle Minute enthalten. Zu jeder gibt die Uhr der Taskleiste etwas aus, auch ausgeblendet. Der Bildschirm des
+     * Prüfrechners hat keinen Bildwechsel: Windows setzt ihn sofort zusammen, sobald sich etwas ändert, dann aber einen Takt lang (16 ms) nicht mehr. Kommt das Bild
+     * der App gleich nach der Uhr, nimmt Windows es erst danach. Die Mitschrift (53195985430) zeigt es, und alle neun Bilder, die auf dem freien Rechner um
+     * mehr als 6 ms verspätet waren, lagen auf einer vollen Minute. Die App kann das nicht verhindern: Wann die Uhr dran ist, sagt ihr niemand.
      */
-    private fun withoutTaskbar() {
-        val windows = Native.load("user32", Windows::class.java)
-        val bar = windows.FindWindowW(WString("Shell_TrayWnd"), null)?.takeIf(windows::IsWindowVisible) ?: return
-        closing += { windows.ShowWindow(bar, 5) }
-        windows.ShowWindow(bar, 0)
-        check(!windows.IsWindowVisible(bar)) { "Die Taskleiste ist noch da" }
+    private fun awayFromTheMinute() {
+        val second = System.currentTimeMillis() % 60_000
+        if (second !in 2_000..45_000) Thread.sleep(Math.floorMod(2_000 - second, 60_000L))
     }
 
     private companion object {
