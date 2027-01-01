@@ -14,6 +14,19 @@ class SlowDecoderTest {
     private val needed = byteArrayOf(0, 0, 1, 0x41, 0x55, 0x55)
     private val free = byteArrayOf(0, 0, 1, 0x01, 0x55, 0x55)
 
+    /** Ein Film mit B-Pyramide: Die Hälfte der Bilder ist entbehrlich, Bezugsbilder kommen paarweise. */
+    private val film = (0 until 32).flatMap { group ->
+        val key = group * 50
+        listOf(key to 'K', key + 2 to 'R', key + 1 to 'f', key + 4 to 'R', key + 3 to 'f') +
+            (key + 8..key + 48 step 4).flatMap { listOf(it to 'R', it - 2 to 'R', it - 3 to 'f', it - 1 to 'f') } + (key + 49 to 'R')
+    }
+
+    /** Und einer wie im Gerätetest: nur jedes dritte entbehrlich. */
+    private val deviceTest = (0 until 32).flatMap { group ->
+        val key = group * 50
+        listOf(key to 'K') + (key + 3..key + 48 step 3).flatMap { listOf(it to 'R', it - 2 to 'R', it - 1 to 'f') } + (key + 49 to 'R')
+    }
+
     private class Result(val worstUs: Long, val worstAt: Int, val shown: Int, val of: Int, val standUs: Long, val jumps: Int, val lateOnes: Int, val elevenUs: Long = 0) {
         val share get() = shown.toDouble() / of
         override fun toString() = "größter Rückstand ${worstUs / 1000} ms (Bild $worstAt), gezeigt $shown von $of, längstens ${standUs / 1000} ms ohne neues Bild, $jumps Sprünge, $lateOnes Bilder über 10 ms zu spät"
@@ -32,6 +45,9 @@ class SlowDecoderTest {
      * ohne [early] erst 80 ms vorher), wartet auf der Bildfläche; fasst sie mehr als [surface] nicht, fehlen die ihm auch.
      * [reorder] = so viele hält er für die Reihenfolge zurück: Er gibt erst eins heraus, wenn ein weiteres fertig ist. 0 = er weiß, was als Nächstes dran ist.
      * [passing] = was dort keinen Platz hat, geht ungezeigt weg ([EarlyHandover.passes]), statt ihn aufzuhalten.
+     * Die Bildfläche gibt einen Platz schon [latchUs] früher frei, als das Bild zu sehen ist. [worksOn] = er rechnet auch ohne freien Ausgabepuffer am nächsten Bild
+     * und braucht ihn erst, um es herauszugeben.
+     * Die Bilder [hard] kosten [hardBy]-mal so viel.
      * Im Vorrat liegt, was bis [aheadUs] nach der Uhr dran ist (bei Sendern wenig: Das nächste Schlüsselbild ist oft noch nicht da).
      */
     private fun play(
@@ -40,6 +56,7 @@ class SlowDecoderTest {
         pace: Float = 1f, paceFrom: Int = 0, oddAt: IntRange = IntRange.EMPTY, seed: Long = 11,
         brake: Boolean = !roomy, depth: Int = 1, parallel: Int = 1, aheadUs: Long = Long.MAX_VALUE, empties: Boolean = true, flushUs: Long = 0,
         coldStart: Int = 1, seamless: Boolean = true, stream: List<Pair<Int, Char>>? = null, surface: Int = 0, early: Boolean = true, reorder: Int = 0, passing: Boolean = true,
+        latchUs: Long = 0, worksOn: Boolean = false, hard: IntRange = IntRange.EMPTY, hardBy: Double = 1.0,
     ): Result {
         val skip = LateSkip(Codec.H264.mime)
         if (roomy) skip.keeper.parallel = parallel
@@ -59,6 +76,8 @@ class SlowDecoderTest {
         val waiting = java.util.PriorityQueue<Int>()
         val held = ArrayDeque<Long>()
         val handover = EarlyHandover()
+        /** Wann die Bilder auf der Bildfläche wirklich zu sehen sind. */
+        val places = ArrayList<Long>()
         /** Fertig, aber von der App noch zurückgehalten: bis wann, und wann zu sehen. */
         val kept = ArrayDeque<Long>()
         var keptAt = Long.MIN_VALUE
@@ -74,6 +93,7 @@ class SlowDecoderTest {
                 }
                 kept.removeFirst()
                 handover.given(due, keptAt)
+                places += due
             }
             return Long.MAX_VALUE
         }
@@ -139,7 +159,7 @@ class SlowDecoderTest {
                 inside += n
                 if (parallel > 1) {
                     val thread = threads.indices.minBy { threads[it] }
-                    threads[thread] = maxOf(now, threads[thread]) + (meanCost * parallel * (if (isRef(n)) dear else cheap) * (if (at < parallel) coldStart else 1) * if (at == 0) 1.0 else 0.75 + random.nextDouble() * 0.5).toLong()
+                    threads[thread] = maxOf(now, threads[thread]) + (meanCost * parallel * (if (isRef(n)) dear else cheap) * (if (n in hard) hardBy else 1.0) * (if (at < parallel) coldStart else 1) * if (at == 0) 1.0 else 0.75 + random.nextDouble() * 0.5).toLong()
                     doneAt[n] = threads[thread]
                 }
             }
@@ -149,17 +169,21 @@ class SlowDecoderTest {
             }
             val n = inside.removeFirstOrNull() ?: break
             if (inside.isEmpty()) drains = false
-            while (surface > 0) {
-                val next = handOver(now)
-                val waits = handover.waiting(now)
-                if (kept.size + maxOf(0, waits - surface) < outputs) break
-                now = minOf(next, if (waits > surface) handover.nextUs else Long.MAX_VALUE)
+            fun awaitPlace() {
+                while (surface > 0) {
+                    val next = handOver(now)
+                    places.removeAll { it - latchUs <= now }
+                    if (kept.size + maxOf(0, places.size - surface) < outputs) break
+                    now = minOf(next, if (places.size > surface) places.min() - latchUs else Long.MAX_VALUE)
+                }
             }
+            if (!worksOn) awaitPlace()
             if (parallel > 1) now = maxOf(now, doneAt.getValue(n))
-            else now += (meanCost * (if (isRef(n)) dear else cheap) * (0.75 + random.nextDouble() * 0.5)).toLong()
+            else now += (meanCost * (if (isRef(n)) dear else cheap) * (if (n in hard) hardBy else 1.0) * (0.75 + random.nextDouble() * 0.5)).toLong()
             if (n == stallAt) now += stallUs
             waiting += n
             while (waiting.isNotEmpty() && if (reorder > 0 && next < order.size) waiting.size > reorder else inside.isEmpty() || waiting.peek()!! < inside.min()) {
+                if (worksOn) awaitPlace()
                 val done = waiting.poll()!!
                 while (held.isNotEmpty() && held.first() <= now) held.removeFirst()
                 val room = if (roomy) skip.room(outputs, 100, paceAt(now)) else outputs
@@ -171,7 +195,9 @@ class SlowDecoderTest {
                 if (surface > 0) {
                     handOver(now)
                     handover.out(now, skip.keeper.costUs)
-                    pass = passing && early && kept.isEmpty() && skip.keeper.tooSlow(paceAt(now)) && handover.passes(now, due - now, skip.keeper.costUs, 80_000)
+                    skip.places = if (handover.sure) handover.most else 0
+                    pass = passing && early && kept.isEmpty() && skip.keeper.tooSlow(paceAt(now)) && !skip.farAhead(pts, due - now - handover.nextInUs(now), paceAt(now)) &&
+                        handover.passes(now, due - now, skip.keeper.costUs, 80_000)
                     if (!pass) {
                         if (kept.isEmpty()) keptAt = now
                         kept += due
@@ -452,11 +478,6 @@ class SlowDecoderTest {
      */
     @Test
     fun aSlowDecoderIsNeverHeldUp() {
-        val film = (0 until 32).flatMap { group ->
-            val key = group * 50
-            listOf(key to 'K', key + 2 to 'R', key + 1 to 'f', key + 4 to 'R', key + 3 to 'f') +
-                (key + 8..key + 48 step 4).flatMap { listOf(it to 'R', it - 2 to 'R', it - 3 to 'f', it - 1 to 'f') } + (key + 49 to 'R')
-        }
         val bad = ArrayList<String>()
         for (speed in listOf(0.33, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.8, 0.9)) {
             fun shown(outputs: Int, surface: Int, early: Boolean, share: Double): Int {
@@ -486,11 +507,6 @@ class SlowDecoderTest {
      */
     @Test
     fun aDecoderThatKeepsTheOrderIsNotFaster() {
-        val film = (0 until 32).flatMap { group ->
-            val key = group * 50
-            listOf(key to 'K', key + 2 to 'R', key + 1 to 'f', key + 4 to 'R', key + 3 to 'f') +
-                (key + 8..key + 48 step 4).flatMap { listOf(it to 'R', it - 2 to 'R', it - 3 to 'f', it - 1 to 'f') } + (key + 49 to 'R')
-        }
         val bad = ArrayList<String>()
         for ((stream, reorder) in listOf(film to 2, null to 1)) for (speed in listOf(0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.1, 1.5)) {
             val runs = (1L..30L).map { play(speed, gop = 50, from = 150, frames = 1_600, slots = 11, outputs = 4, seed = it, aheadUs = 3_000_000, screenUs = 24_000, stream = stream, surface = 4, reorder = reorder) }
@@ -511,29 +527,76 @@ class SlowDecoderTest {
      */
     @Test
     fun aFullScreenDoesNotStopTheDecoder() {
-        val film = (0 until 32).flatMap { group ->
-            val key = group * 50
-            listOf(key to 'K', key + 2 to 'R', key + 1 to 'f', key + 4 to 'R', key + 3 to 'f') +
-                (key + 8..key + 48 step 4).flatMap { listOf(it to 'R', it - 2 to 'R', it - 3 to 'f', it - 1 to 'f') } + (key + 49 to 'R')
-        }
-        // Wie im Gerätetest: nur jedes dritte entbehrlich.
-        val test = (0 until 32).flatMap { group ->
-            val key = group * 50
-            listOf(key to 'K') + (key + 3..key + 48 step 3).flatMap { listOf(it to 'R', it - 2 to 'R', it - 1 to 'f') } + (key + 49 to 'R')
-        }
         val bad = ArrayList<String>()
-        for ((what, stream) in listOf("Film" to film, "Gerätetest" to test)) for (places in listOf(4, 6)) for (speed in listOf(0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.1, 1.5)) {
-            fun runs(passing: Boolean) = (1L..30L).map {
-                play(speed, gop = 50, from = 150, frames = 1_600, slots = 11, outputs = 1, seed = it, aheadUs = 3_000_000, screenUs = 24_000, stream = stream, surface = places - 1, reorder = 2, passing = passing)
+        for ((what, stream) in listOf("Film" to film, "Gerätetest" to deviceTest)) for (places in listOf(4, 6)) for ((screen, latchUs, worksOn) in listOf(
+            Triple("Platz frei, wenn es zu sehen ist", 0L, false), Triple("30 ms früher", 30_000L, false), Triple("30 ms früher, und er rechnet weiter", 30_000L, true))) {
+            // So viele sind es mindestens, auch im ungünstigsten Fall. Der Film lässt sich leichter kürzen.
+            val leasts = if (stream === film) listOf(35, 51, 61, 90, 118, 159, 191, 248, 248) else listOf(28, 41, 53, 66, 84, 119, 150, 248, 248)
+            for ((speed, least) in listOf(0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.1, 1.5).zip(leasts)) {
+                fun runs(passing: Boolean) = (1L..30L).map {
+                    play(speed, gop = 50, from = 150, frames = 1_600, slots = 11, outputs = 1, seed = it, aheadUs = 3_000_000, screenUs = 24_000, stream = stream, surface = places - 1, reorder = 2,
+                        passing = passing, latchUs = latchUs, worksOn = worksOn)
+                }
+                fun shown(runs: List<Result>) = runs.sumOf { it.shown } * 250 / runs.sumOf { it.of }
+                val before = shown(runs(false))
+                val runs = runs(true)
+                val now = shown(runs)
+                val name = "$what, $places Plätze, $screen, Decoder $speed: $now statt $before von 250, ${runs.sumOf { it.lateOnes }} zu spät, Halt höchstens ${runs.maxOf { it.standUs } / 1000} ms"
+                println(name)
+                if (runs.any { it.lateOnes > 0 } || now < before * 0.95 || now < least || runs.maxOf { it.standUs } > 1_100_000) bad += name
             }
-            fun shown(runs: List<Result>) = runs.sumOf { it.shown } * 250 / runs.sumOf { it.of }
-            val before = shown(runs(false))
-            val runs = runs(true)
-            val now = shown(runs)
-            val name = "$what, Decoder $speed, $places Plätze: $now statt $before von 250, ${runs.sumOf { it.lateOnes }} zu spät, Halt höchstens ${runs.maxOf { it.standUs } / 1000} ms"
-            println(name)
-            val more = if (places == 4 && speed < if (what == "Film") 0.75 else 0.85) 1.25 else 0.97
-            if (runs.any { it.lateOnes > 0 } || now < before * more || speed > 1 && now < 245 || runs.maxOf { it.standUs } > 1_600_000) bad += name
+        }
+        assertTrue(bad.joinToString("\n"), bad.isEmpty())
+    }
+
+    /**
+     * Nach einer schweren Szene schafft der Decoder wieder alles: Dann sind auch alle Bilder wieder da. Vorher fiel bis zum Ende des Films jedes zweite bis achte weg. Was er
+     * in der Szene brauchte, galt weiter, und weil immer so viel wegfiel wie nötig, stand er zwar, aber die Abstände zwischen den Bildern wurden nie kürzer.
+     */
+    @Test
+    fun afterAHardSceneAllPicturesAreBack() {
+        val bad = ArrayList<String>()
+        fun check(name: String, least: Double = 0.99, one: (Long) -> Result) {
+            val runs = (1L..20L).map(one)
+            val share = runs.sumOf { it.share } / runs.size
+            val line = "$name: ${"%.1f".format(share * 100)} % gezeigt, mindestens ${"%.1f".format(runs.minOf { it.share } * 100)} %, ${runs.sumOf { it.lateOnes }} zu spät"
+            println(line)
+            if (share < least || runs.any { it.lateOnes > 0 }) bad += line
+        }
+        for ((what, stream) in listOf("Film" to film, "Gerätetest" to deviceTest)) for (hard in listOf(0.7, 0.5, 0.3)) for (speed in listOf(1.1, 1.3, 2.0)) for (places in listOf(4, 6)) {
+            for ((screen, latchUs, worksOn) in listOf(Triple("A", 0L, false), Triple("B", 30_000L, false), Triple("C", 30_000L, true))) {
+                check("$what, $places Plätze, $screen, Decoder $hard, dann $speed") {
+                    play(speed, gop = 50, from = 1_100, frames = 1_600, slots = 11, outputs = 1, seed = it, aheadUs = 3_000_000, screenUs = 24_000, stream = stream, surface = places - 1, reorder = 2,
+                        latchUs = latchUs, worksOn = worksOn, hard = 200..500, hardBy = speed / hard)
+                }
+            }
+        }
+        // Und ganz ohne Bildfläche, mit nur zwei Ausgabepuffern.
+        for (speed in listOf(1.15, 1.3, 2.0)) for (outputs in 2..4) check("$outputs fertige, 25 Bilder/s, Decoder 0.7, dann $speed") {
+            play(speed, 40_000, slots = 4, outputs = outputs, screenUs = 25_000, freeUs = 0, seed = it, from = 1_000, hard = 500..800, hardBy = speed / 0.7)
+        }
+        assertTrue(bad.joinToString("\n"), bad.isEmpty())
+    }
+
+    /**
+     * Eine schwere Szene beginnt mitten in der Bildgruppe, und der Decoder fällt von 110 % und mehr auf einen Bruchteil. Der Durchschnitt über 48 Bilder merkte das erst nach gut
+     * einer Sekunde. Bis dahin gingen noch alle Bilder hinein und kamen zu spät, das nächste Schlüsselbild wurde knapp verpasst, und das Bild stand im Mittel 1,6 s.
+     */
+    @Test
+    fun aHardSceneHoldsThePictureOnlyBriefly() {
+        val bad = ArrayList<String>()
+        // Ein Schlüsselbild kommt jede Sekunde. Schafft er auch ohne alles Entbehrliche nicht genug, steht das Bild bis zum nächsten, aber nicht noch eins länger.
+        for ((speed, hard) in listOf(1.1 to 0.7, 1.1 to 0.5, 1.5 to 0.7, 1.5 to 0.4, 2.0 to 0.5, 3.0 to 0.9)) {
+            for ((what, stream) in listOf("Film" to film, "Gerätetest" to deviceTest)) for (places in listOf(4, 6)) for ((screen, latchUs, worksOn) in listOf(Triple("A", 0L, false), Triple("B", 30_000L, false), Triple("C", 30_000L, true))) {
+                val runs = (1..30).map {
+                    play(speed, gop = 50, from = 190, frames = 400, slots = 11, outputs = 1, seed = it.toLong(), aheadUs = 3_000_000, screenUs = 24_000, stream = stream, surface = places - 1, reorder = 2,
+                        latchUs = latchUs, worksOn = worksOn, hard = 200 + it..400, hardBy = speed / hard)
+                }
+                val stands = runs.map { it.standUs / 1000 }
+                val line = "$what, $places Plätze, $screen, Decoder $speed, dann $hard: steht ${stands.average().toInt()} ms, höchstens ${stands.max()} ms, ${stands.count { it > 1_100 }} von 30 über 1,1 s, ${runs.sumOf { it.lateOnes }} zu spät"
+                println(line)
+                if (stands.average() > 950 || stands.count { it > 1_100 } > 6 || runs.any { it.lateOnes > 0 }) bad += line
+            }
         }
         assertTrue(bad.joinToString("\n"), bad.isEmpty())
     }

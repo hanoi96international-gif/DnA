@@ -3213,11 +3213,15 @@ class DnaEngineCore(
             val lateUs = aheadUs - earlyUs
             val atUs = System.nanoTime() / 1000
             val costUs = lateSkip.keeper.costUs
-            if (first) handover.out(atUs, costUs)
+            if (first) {
+                handover.out(atUs, costUs)
+                lateSkip.places = if (handover.sure) handover.most else 0
+            }
             // Kommt er nicht nach, warten fertige Bilder auf der Bildfläche statt hier: Mancher arbeitet erst weiter, wenn sie weg sind. Nicht, solange die Uhr
             // ohne den Ton läuft: Stellt er sie neu, läge das Bild daneben.
             val early = firstFrameShown && deinterlacer == null && !tunneled && !catchUpHold && lateSkip.keeper.tooSlow(playSpeed) && (clock.followsAudio || !audioPlayable)
-            val passed = first && early && held.isEmpty() && handover.passes(atUs, earlyUs, costUs, holdUs)
+            val passed = first && early && held.isEmpty() && !lateSkip.farAhead(ptsUs, earlyUs - handover.nextInUs(atUs), playSpeed) &&
+                handover.passes(atUs, earlyUs, costUs, holdUs)
             val backUs = if (passed) 0L else if (early) handover.holdUs(atUs, earlyUs, held.values.count { it < ptsUs }, holdUs) else earlyUs - holdUs
             if (first) {
                 lateSkip.keeper.out(ptsUs, atUs, waiting = backUs > 0, earlyUs, aheadUs, kept = held.size + if (backUs > 0) 1 else 0, passed = passed)

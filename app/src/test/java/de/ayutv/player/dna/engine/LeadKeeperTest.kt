@@ -322,6 +322,132 @@ class LeadKeeperTest {
         }
     }
 
+    /**
+     * Ist die Bildfläche voll, steckt im Abstand zum nächsten Bild auch das Warten. Zählte nur jeder kürzere, sank der Wert mit jedem Bild, denn mal geht es schneller,
+     * mal langsamer: Ein Decoder mit 106 % galt für 129 %, bekam alle Bilder und fiel immer weiter zurück.
+     */
+    @Test
+    fun aFullScreenDoesNotMakeItLookFaster() {
+        val keeper = LeadKeeper()
+        var now = 0L
+        for (n in 0 until 400) {
+            keeper.offer(n * 40_000L)
+            keeper.kind(true)
+            keeper.fed(n * 40_000L, now, true)
+            if (n < 3) continue
+            val full = n > 60
+            now += if (!full) 38_000 else if (n % 2 == 0) 26_000 else 54_000
+            keeper.out((n - 3) * 40_000L, now, waiting = false, earlyUs = if (full) 170_000 else 30_000)
+            if (n > 20) assertEquals("nach Bild $n", 38_000.0, keeper.costUs.toDouble(), 1_500.0)
+        }
+        // Ist er wirklich schneller geworden, zeigt es der Mittelwert.
+        for (n in 400 until 600) {
+            keeper.offer(n * 40_000L)
+            keeper.kind(true)
+            keeper.fed(n * 40_000L, now, true)
+            now += if (n % 2 == 0) 20_000 else 30_000
+            keeper.out((n - 3) * 40_000L, now, waiting = false, earlyUs = 170_000)
+        }
+        assertTrue("${keeper.costUs}", keeper.costUs < 30_000)
+    }
+
+    /** Läuft die Uhr noch nicht, liegen die fertigen Bilder da und warten auf ihren Start, und der Decoder mit. Bei zwei Plätzen zählten so 176 ms als Arbeit. */
+    @Test
+    fun waitingForTheClockIsNotWork() {
+        val keeper = LeadKeeper()
+        var now = 0L
+        fun feed(n: Int) {
+            keeper.offer(n * 40_000L)
+            keeper.kind(n % 2 == 0)
+            keeper.fed(n * 40_000L, now, n % 2 == 0)
+        }
+        // R2 f1 R4 f3: Ein Paar ist zusammen fertig, nach zweimal 20 ms.
+        for (n in listOf(2, 1, 4, 3)) feed(n)
+        for (pair in 0 until 12) {
+            now += if (pair == 2) 200_000 else 40_000
+            // Bis dahin lief die Uhr nicht.
+            val early = if (pair < 2) Long.MIN_VALUE else 30_000L
+            keeper.out((pair * 2 + 1) * 40_000L, now, waiting = false, earlyUs = early)
+            keeper.out((pair * 2 + 2) * 40_000L, now, waiting = false, earlyUs = if (pair < 2) early else early + 40_000)
+            feed(pair * 2 + 6)
+            feed(pair * 2 + 5)
+            if (keeper.costUs > 0) assertEquals("nach Paar $pair", 20_000.0, keeper.costUs.toDouble(), 2_500.0)
+        }
+        assertEquals(20_000.0, keeper.costUs.toDouble(), 2_500.0)
+    }
+
+    /**
+     * In einer schweren Szene kamen nur Bezugsbilder heraus, 60 ms jedes. Danach kommen alle, im Mittel nach 20 ms: Was ein Bezugsbild allein braucht, zeigt sich nicht
+     * mehr. Die Vorhersage rechnete weiter mit 60 und hielt pünktliche Bilder für viel zu spät.
+     */
+    @Test
+    fun theForecastForgetsAHardScene() {
+        val keeper = LeadKeeper()
+        var now = 0L
+        var n = 0
+        fun feed() {
+            keeper.offer(n * 40_000L)
+            keeper.kind(n % 2 == 0)
+            keeper.fed(n * 40_000L, now, n % 2 == 0)
+            n++
+        }
+        // Erst nur jedes zweite.
+        repeat(40) {
+            keeper.offer(n * 40_000L)
+            keeper.kind(true)
+            keeper.fed(n * 40_000L, now, true)
+            keeper.offer((n + 1) * 40_000L)
+            keeper.kind(false)
+            keeper.dropped()
+            if (it >= 2) {
+                now += 60_000
+                keeper.out((n - 4) * 40_000L, now, waiting = false)
+            }
+            n += 2
+        }
+        val first = n
+        repeat(120) {
+            feed()
+            if (n - first < 4) return@repeat
+            now += 20_000
+            keeper.out((n - 4) * 40_000L, now, waiting = false)
+        }
+        assertEquals(20_000L, keeper.costUs)
+        // Drei stecken noch in ihm, dieses wäre das vierte.
+        val took = 1_000_000 - keeper.leadUs(now + 1_000_000, now, now, 1f, needed = true)!!
+        assertTrue("Vorhersage ${took / 1000} ms für vier Bilder", took in 70_000..100_000)
+    }
+
+    /**
+     * Beginnt eine schwere Szene, muss das nach ein paar Bildern feststehen und nicht erst, wenn der Durchschnitt über 48 es zeigt. Einzelne Hänger sind keine, und auch nicht,
+     * wenn nach dem Auslassen nur noch Bezugsbilder übrig sind, die immer etwas mehr Arbeit machen.
+     */
+    @Test
+    fun theStartOfAHardSceneIsNoticedAtOnce() {
+        fun cost(after: (Int) -> Long, needed: (Int) -> Boolean = { it % 2 == 0 }): Long {
+            val keeper = LeadKeeper()
+            val random = java.util.Random(3)
+            var now = 0L
+            for (n in 0 until 92) {
+                // Ab Bild 84 die neue Szene, drei steckten da schon in ihm.
+                val k = n - 3
+                keeper.offer(n * 20_000L)
+                keeper.kind(needed(n))
+                keeper.fed(n * 20_000L, now, needed(n))
+                if (k < 0) continue
+                now += ((if (k < 80) (if (needed(k)) 21_000 else 15_000) else after(k - 80)) * (0.85 + random.nextDouble() * 0.3)).toLong()
+                keeper.out(k * 20_000L, now, waiting = false)
+            }
+            return keeper.costUs
+        }
+        // Neun Bilder, jedes braucht doppelt so lange.
+        assertEquals(36_000.0, cost({ 36_000 }).toDouble(), 4_000.0)
+        // Zwei Hänger, dazwischen alles wie vorher.
+        assertEquals(18_000.0, cost({ if (it == 2 || it == 5) 100_000 else 18_000 }).toDouble(), 5_000.0)
+        // Nur noch Bezugsbilder.
+        assertEquals(18_500.0, cost({ 22_000 }, { it % 2 == 0 || it >= 80 }).toDouble(), 2_000.0)
+    }
+
     /** Wer an mehreren Bildern zugleich arbeitet, stünde mit wenigen zum Teil still: Er bekommt so viele, wie er für volles Tempo braucht. Ein anderer nicht. */
     @Test
     fun theBrakeKnowsHowManyADecoderNeeds() {

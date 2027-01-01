@@ -9,7 +9,10 @@ package de.ayutv.player.dna.engine
  * (Gerätetest 01.01.: 35 von 250 Bildern gezeigt, geschafft hätte er weit über 100).
  *
  * Wie viele Bilder die Bildfläche fasst, sagt Android nicht. Kommt eins aus dem Decoder, obwohl dort schon [most] warten, ist noch Platz, und es dürfen mehr
- * sein. Ist keiner, steht der Decoder so wie vorher auch, und es bleibt dabei.
+ * sein. Kam lange keins, und dann eins, sobald dort ein Platz frei wurde, fasst sie genau so viele, wie solange dort lagen.
+ *
+ * Frei wird ein Platz schon, kurz bevor das Bild zu sehen ist (auf dem Testgerät 25 bis 30 ms). Kam genau dann das nächste, galten vier Plätze als fünf, und
+ * danach sah die Fläche nie wieder voll aus, während der Decoder bis 440 ms am Stück stand (Gerätetest 01.01.).
  *
  * Reine Logik ohne Android, Zeiten in µs. Nicht synchronisiert: alles auf einem Thread.
  */
@@ -23,9 +26,12 @@ internal class EarlyHandover {
     /** Mehr fasst sie wirklich nicht: Waren alle Plätze belegt, kam lange kein Bild mehr aus dem Decoder. */
     var sure = false
         private set
-    /** Seitdem sind alle Plätze belegt, und bis dahin. */
-    private var fullFromUs = NONE
-    private var fullToUs = NONE
+    /** Seit dem letzten weitergegebenen: wann, wie viele lagen dann dort, und wann wird der erste Platz frei? */
+    private var sinceUs = NONE
+    private var sinceWaiting = 0
+    private var freeUs = NONE
+    /** Auch ohne freien Platz macht er das nächste Bild noch fertig: Es kam, sobald einer frei war. */
+    private var worksOn = false
     /** So viele fielen weg, seit das letzte weitergegeben wurde ([passes]). */
     private var passed = 0
 
@@ -35,16 +41,20 @@ internal class EarlyHandover {
         return waiting.size
     }
 
-    /** Dann ist das nächste davon zu sehen, und sein Platz wird frei. */
-    val nextUs: Long get() = waiting.firstOrNull() ?: Long.MAX_VALUE
+    /** In so viel Zeit ist das nächste davon zu sehen, und sein Platz wird frei; 0 = dort wartet keins. */
+    fun nextInUs(nowUs: Long): Long = if (waiting(nowUs) == 0) 0 else waiting.first() - nowUs
 
     /** Ein Bild kam gerade aus dem Decoder. An einem arbeitet er [costUs] lang (0 = nicht bekannt). */
     fun out(nowUs: Long, costUs: Long = 0) {
-        if (waiting(nowUs) >= most) {
+        if (waiting.count { it > nowUs + LATCH_US } >= most) {
             sure = false
             if (most < MOST) most++
-        } else if (costUs > 0 && fullFromUs != NONE && fullToUs - fullFromUs > costUs * 3) sure = true
-        fullFromUs = NONE
+        } else if (costUs > 0 && sinceUs != NONE && sinceWaiting in LEAST..most && freeUs - LATCH_US - sinceUs > costUs * 2 && nowUs >= freeUs - LATCH_US) {
+            most = sinceWaiting
+            sure = true
+            worksOn = nowUs < freeUs - LATCH_US + costUs
+        }
+        sinceUs = NONE
     }
 
     /**
@@ -57,8 +67,8 @@ internal class EarlyHandover {
     fun passes(nowUs: Long, earlyUs: Long, costUs: Long, holdUs: Long): Boolean {
         val waits = waiting(nowUs)
         if (!sure || costUs <= 0 || waits == 0 || earlyUs <= holdUs) return false
-        // So viele macht er noch fertig, bis der nächste Platz frei wird.
-        val more = (waiting.first() - nowUs) / costUs
+        // So viele macht er noch fertig, bis der nächste Platz frei wird. Eins davon auch ohne Platz: Solange er daran arbeitet, steht er nicht.
+        val more = (waiting.first() - nowUs - if (worksOn) FREES_US + costUs else 0) / costUs
         if ((most - waits) * (passed + 1) > more) return false
         passed++
         return true
@@ -83,9 +93,10 @@ internal class EarlyHandover {
         waiting.addLast(shownUs)
         if (waiting.size > MOST * 4) waiting.removeFirst()
         passed = 0
-        if (nowUs != NONE && waiting(nowUs) >= most) {
-            fullFromUs = nowUs
-            fullToUs = waiting.first()
+        if (nowUs != NONE) {
+            sinceUs = nowUs
+            sinceWaiting = waiting(nowUs)
+            freeUs = waiting.firstOrNull() ?: nowUs
         }
     }
 
@@ -93,6 +104,11 @@ internal class EarlyHandover {
         private const val NONE = Long.MIN_VALUE
         private const val START = 4
         private const val MOST = 8
+        private const val LEAST = 2
+        /** So früh vor seiner Zeit wird der Platz eines Bildes wirklich frei (gemessen 25 bis 30 ms). */
+        private const val FREES_US = 30_000L
+        /** So früh gilt er als frei, wo es darum geht, wie viele hineinpassen: mit etwas Luft. */
+        private const val LATCH_US = 50_000L
         /** Früher nicht: Was dort liegt, lässt sich nicht zurückholen. Nach „Pause“ liefe das Bild sonst sichtbar weiter. */
         const val MAX_EARLY_US = 500_000L
     }

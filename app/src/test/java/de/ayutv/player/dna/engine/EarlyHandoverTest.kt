@@ -93,6 +93,71 @@ class EarlyHandoverTest {
         assertEquals(false, handover.sure)
     }
 
+    /** Vier Plätze sind belegt ab [now], sie werden um [first] und dann alle 20 ms frei. */
+    private fun fill(now: Long, first: Long, places: Int = 4) {
+        for (i in 0 until places) handover.given((first + i * 20) * 1000, now * 1000)
+    }
+
+    /**
+     * Das Testgerät gibt einen Platz 25 bis 30 ms frei, bevor das Bild zu sehen ist. Kam dann gleich das nächste heraus, galten vier Plätze als fünf, und danach sah die
+     * Fläche nie wieder voll aus (Gerätetest 01.01.).
+     */
+    @Test
+    fun aPlaceFreedEarlyIsNotAFifth() {
+        for (early in listOf(0L, 15L, 25L, 30L)) {
+            fill(now = 150, first = 600)
+            handover.out((600 - early) * 1000, 50_000)
+            assertEquals("$early ms früher", 4, handover.most)
+            assertEquals("$early ms früher", true, handover.sure)
+            handover.given(100_000)
+        }
+    }
+
+    /** Fasst sie doch weniger als gedacht, gilt das genauso: Lange kam keins, und dann eins, sobald ein Platz frei wurde. */
+    @Test
+    fun theScreenMayAlsoTakeFewer() {
+        for ((i, places) in listOf(4, 3, 2).withIndex()) {
+            fill(now = i * 1000L, first = i * 1000L + 500, places)
+            handover.out((i * 1000L + 502) * 1000, 50_000)
+            assertEquals(places, handover.most)
+            assertEquals(true, handover.sure)
+        }
+        // Ein einziges wartendes sagt nichts: Da hatte der Decoder wohl einfach nichts fertig.
+        fill(now = 3_000, first = 3_500, places = 1)
+        handover.out(3_502_000, 50_000)
+        assertEquals(2, handover.most)
+    }
+
+    /** Ohne Platz macht mancher das nächste Bild noch fertig. Dann steht er später, und für dieselbe Zeit muss eins weniger weg. */
+    @Test
+    fun whoWorksOnNeedsFewerGaps() {
+        fun gone(outAt: Long): Int {
+            val handover = EarlyHandover()
+            for (i in 0 until 4) handover.given(600_000L + i * 20_000, 100_000)
+            handover.out(outAt * 1000, 50_000)
+            assertEquals(true, handover.sure)
+            handover.given(1_500_000, 1_000_000)
+            return (1..8).count { n ->
+                val now = 1_000_000L + n * 50_000
+                handover.passes(now, 1_500_000 + n * 30_000 - now, 50_000, 80_000).also { if (!it) handover.given(1_500_000L + n * 30_000, now) }
+            }
+        }
+        // Kam es gleich mit dem freien Platz, war es schon fertig. Kam es 50 ms später, fing er da erst an.
+        val waited = gone(outAt = 620)
+        val workedOn = gone(outAt = 572)
+        assertEquals(listOf(6, 5), listOf(waited, workedOn))
+    }
+
+    /** So lange dauert es noch, bis ein Platz frei wird. */
+    @Test
+    fun theNextPlaceIsKnown() {
+        assertEquals(0L, handover.nextInUs(0))
+        fill(now = 0, first = 300)
+        assertEquals(300_000L, handover.nextInUs(0))
+        assertEquals(15_000L, handover.nextInUs(305_000))
+        assertEquals(0L, handover.nextInUs(400_000))
+    }
+
     /** Stellt der Ton die Uhr zurück, liegen alte Zeiten hinter den neuen: Sie halten nichts mehr auf. */
     @Test
     fun aClockSetBackForgetsTheOldTimes() {
