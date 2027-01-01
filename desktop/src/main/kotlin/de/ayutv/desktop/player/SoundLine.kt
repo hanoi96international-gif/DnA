@@ -46,8 +46,11 @@ internal class JavaSoundLine(private val line: SourceDataLine, /** So viele Prob
     override fun close() = line.close()
 
     companion object {
-        /** Gemessen mit virtueller Tonkarte (Windows-Prüfrechner, 31.12.2026): in zwölf Läufen 19 bis 31 ms. */
-        private const val WINDOWS_AHEAD_MS = 25
+        /**
+         * Jeder Schritt neben der Aufnahme gemessen (virtuelle Tonkarte, zwei Windows-Prüfrechner, 01.01.2027): 19,1 und 19,2 ms. Bis dahin waren es 25, der
+         * Mittelwert aus Läufen mit und ohne zu frühe Schritte ([SoundPosition]).
+         */
+        private const val WINDOWS_AHEAD_MS = 19
 
         fun open(rate: Int): JavaSoundLine {
             val format = AudioFormat(rate.toFloat(), 16, 2, true, false)

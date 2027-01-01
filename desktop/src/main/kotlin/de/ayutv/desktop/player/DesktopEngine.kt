@@ -277,7 +277,7 @@ class DesktopEngine(
     }
 
     private fun start(startUs: Long, first: Boolean) {
-        running.set(true)
+        if (!running.getAndSet(true)) Precedence.begin()
         val gen = ++generation
         seekTargetUs = startUs
         inputEnded = false
@@ -359,6 +359,7 @@ class DesktopEngine(
         videoThread = null
         pictureThread = null
         audioThread = null
+        Precedence.end()
     }
 
     fun release() {

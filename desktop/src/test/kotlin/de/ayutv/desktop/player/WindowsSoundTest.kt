@@ -30,6 +30,7 @@ import org.jetbrains.skiko.GraphicsApi
 import org.jetbrains.skiko.OS
 import org.jetbrains.skiko.SkiaLayerAnalytics
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -378,6 +379,25 @@ class WindowsSoundTest {
         // Der erste Film der App braucht am längsten bis zum ersten Bild, die folgenden zeigen, wie gleichmäßig es läuft.
         val bad = (1..ROUNDS).mapNotNull { screen("Bildschirm $it", fixed) }
         assertTrue(bad.joinToString("\n"), bad.isEmpty())
+    }
+
+    /** Ein anderes Programm belegt alle Rechenkerne (Update, Virenscanner): Jedes Bild kommt trotzdem, wenn sein Ton zu hören ist. Erst zum Vergleich ohne Vorrang. */
+    @Test
+    fun theScreenKeepsUpWhileAnotherProgramComputes() {
+        val fixed = box("Fläche")
+        val code = File(File.createTempFile("dna-", "").apply { delete(); mkdirs() }, "Busy.java").apply {
+            writeText("""public class Busy { public static void main(String[] a) throws Exception {
+                for (int i = 0; i < Runtime.getRuntime().availableProcessors(); i++) { Thread t = new Thread(() -> { while (true) Thread.onSpinWait(); }); t.setDaemon(true); t.start(); }
+                System.out.println("los"); System.in.read(); } }""")
+        }
+        val other = ProcessBuilder(File(System.getProperty("java.home"), "bin/java").path, code.path).redirectErrorStream(true).start()
+        closing += { other.destroyForcibly().waitFor() }
+        assertEquals("los", other.inputStream.bufferedReader().readLine())
+        Precedence.off = true
+        closing += { Precedence.off = false }
+        println("Unter Last, ohne Vorrang: " + (runCatching { screen("Unter Last, ohne Vorrang", fixed) }.getOrElse { it.toString() } ?: "alles pünktlich"))
+        Precedence.off = false
+        assertNull(screen("Unter Last", fixed))
     }
 
     /** Was den Rechner aufhielt: Pausen der Speicherbereinigung und Lücken, in denen selbst ein Thread mit höchstem Vorrang nicht drankam (ns). */

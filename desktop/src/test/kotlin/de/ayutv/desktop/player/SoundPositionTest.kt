@@ -26,6 +26,28 @@ class SoundPositionTest {
         }
     }
 
+    /** Windows meldet einzelne Schritte 10 ms zu früh, im Mittel jeden hundertsten, höchstens sieben in 1,5 s: Die Stelle bleibt, wo sie ist. */
+    @Test
+    fun aStepThatComesTooEarlyCountsForNothing() {
+        val random = java.util.Random(2)
+        var worst = 0L
+        // Ganz am Anfang sind erst wenige Schritte bekannt.
+        var first = 0L
+        for (round in 1..20) {
+            val position = SoundPosition()
+            val early = (0L..2_000L).filterTo(HashSet()) { it !in 850..1_250 && random.nextInt(100) == 0 }
+            repeat(10) { early += 1_000L + random.nextInt(100) }
+            var now = 0L
+            while (now < 20_000_000) {
+                now += 4_000 + random.nextInt(2_000)
+                val step = now / 10_000
+                val us = position.at((if (step in early) step + 1 else step) * 10_000, now)
+                if (now > 500_000) worst = maxOf(worst, abs(us - now)) else if (now > 50_000) first = maxOf(first, abs(us - now))
+            }
+        }
+        assertTrue("$worst µs daneben, am Anfang $first", worst < 3_000 && first < 7_000)
+    }
+
     @Test
     fun beforeTheSoundRunsItStands() {
         val position = SoundPosition()
