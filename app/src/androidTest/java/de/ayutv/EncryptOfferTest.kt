@@ -22,6 +22,7 @@ import de.ayutv.player.PlayerActivity
 import de.ayutv.player.VodRequest
 import de.ayutv.player.dna.engine.DnaEngineCore
 import de.ayutv.player.dna.engine.DnaEnginePlayer
+import de.ayutv.player.dna.engine.SenderCheck
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -58,6 +59,8 @@ class EncryptOfferTest {
     @Before
     fun setUp(): Unit = runBlocking {
         inst.setInTouchMode(false)
+        // Was ein Test davor als Ersatzfilm kennenlernte, gilt hier nicht: Sonst kam das Bild erst nach 8,3 s statt nach 1 bis 2 (Lauf vom 01.01.).
+        SenderCheck.forget()
         app.container.settings.update {
             it.copy(internetGuide = false, ownGuideOnly = false, countryChoiceDone = true, liveTimeshift = true).withEncryption(OnlyEncrypted.OFF)
         }

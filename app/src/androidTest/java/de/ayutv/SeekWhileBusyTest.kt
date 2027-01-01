@@ -15,6 +15,7 @@ import de.ayutv.data.db.PlaylistType
 import de.ayutv.player.PlayerActivity
 import de.ayutv.player.VodRequest
 import de.ayutv.player.dna.engine.DnaEnginePlayer
+import de.ayutv.player.dna.engine.SenderCheck
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertTrue
@@ -32,18 +33,23 @@ import java.util.concurrent.atomic.AtomicReference
 class SeekWhileBusyTest {
     private val inst = InstrumentationRegistry.getInstrumentation()
     private val app = ApplicationProvider.getApplicationContext<AyuApp>()
-    private var playlist = 0L
+    private val playlists = ArrayList<Long>()
 
     @Before
     fun setUp(): Unit = runBlocking {
         inst.setInTouchMode(false)
         app.container.settings.update { it.copy(internetGuide = false, ownGuideOnly = false, countryChoiceDone = true) }
-        playlist = app.container.playlists.add(PlaylistEntity(name = "Spulen", type = PlaylistType.M3U, url = "http://10.0.2.2:8000/playlist.m3u", epgUrl = null))
-        app.container.playlists.sync(playlist)
+        // Was ein Test davor als Ersatzfilm kennenlernte, gilt hier nicht.
+        SenderCheck.forget()
+        for (list in listOf("playlist", "dauer")) {
+            val id = app.container.playlists.add(PlaylistEntity(name = "Spulen $list", type = PlaylistType.M3U, url = "http://10.0.2.2:8000/$list.m3u", epgUrl = null))
+            playlists += id
+            app.container.playlists.sync(id)
+        }
     }
 
     @After
-    fun tearDown(): Unit = runBlocking { app.container.playlists.delete(playlist) }
+    fun tearDown(): Unit = runBlocking { playlists.forEach { app.container.playlists.delete(it) } }
 
     private fun <T> onMain(read: () -> T): T {
         val result = AtomicReference<T>()
@@ -106,7 +112,10 @@ class SeekWhileBusyTest {
 
     @Test
     fun theChannelGoesOnAfterRewinding() {
-        val channel = runBlocking { app.container.content.zapList(null, false, merge = false) }.first { it.playlistId == playlist && it.name == "HD Test 50fps" }
+        // Ein Sender, der wirklich weiterläuft (dauer.ts). Bis zum 01.01. war es hd50.ts, eine Datei von 90 s: Las der Zeitpuffer sie auf einem schnellen Rechner in unter 3 s aus,
+        // hielt die App den Sender zu Recht für einen Ersatzfilm und holte ihn neu. Das Bild kam dann erst nach über 5 s (zweimal am 01.01., erste Daten nach 750 und 2016 ms: die
+        // Wartezeiten von SenderCheck, 700 und 1200 ms).
+        val channel = runBlocking { app.container.content.zapList(null, false, merge = false) }.first { it.playlistId == playlists.last() }
         play(PlayerActivity.liveIntent(app, channel.key, null)) { player ->
             // Der Zeitpuffer liefert so schnell, wie die App liest – wie diese Datei.
             (1..2).map { n -> player.check("Sender $n", { openUrl("http://10.0.2.2:8000/hd50.ts"); playWhenReady = true }) { true }.also { Thread.sleep(1_500) } }
