@@ -11,6 +11,7 @@ on:
       - "app/src/main/java/de/ayutv/player/dna/engine/**"
       - ".github/workflows/windows-ton.yml"
       - "ci/windows-tonkarte.ps1"
+      - "ci/windows-ruhe.ps1"
   pull_request:
     paths:
       - "desktop/src/main/kotlin/de/ayutv/desktop/player/**"
@@ -19,6 +20,7 @@ on:
       - "app/src/main/java/de/ayutv/player/dna/engine/**"
       - ".github/workflows/windows-ton.yml"
       - "ci/windows-tonkarte.ps1"
+      - "ci/windows-ruhe.ps1"
   workflow_dispatch:
     inputs:
       runden:
@@ -53,6 +55,9 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
+      - name: Ruhe auf dem Rechner
+        shell: pwsh
+        run: ./ci/windows-ruhe.ps1
       - name: Bild und Ton am Ausgang messen
         shell: bash
         env:

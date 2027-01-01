@@ -281,10 +281,7 @@ class DesktopEngine(
     }
 
     private fun start(startUs: Long, first: Boolean) {
-        if (!running.getAndSet(true)) {
-            Precedence.begin()
-            FineClock.begin()
-        }
+        if (!running.getAndSet(true)) Precedence.begin()
         val gen = ++generation
         seekTargetUs = startUs
         inputEnded = false
@@ -366,7 +363,6 @@ class DesktopEngine(
         videoThread = null
         pictureThread = null
         audioThread = null
-        FineClock.end()
         Precedence.end()
     }
 
