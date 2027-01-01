@@ -118,4 +118,10 @@ else
     adb shell am force-stop de.ayutv
   done
 fi
+{ set +x; } 2>/dev/null
+if [ -f /tmp/entbremst.txt ]; then
+  echo "-- Neue Fäden des Emulators, die nicht mit gebremst werden (Anzahl, Name)"
+  awk '{ $1 = $2 = $3 = ""; print }' /tmp/entbremst.txt | sort | uniq -c | sort -rn | head -30
+  pgrep -f only-cores.py > /dev/null || { echo "::error::Der Wächter über die Bremse lief nicht bis zum Ende"; status=1; }
+fi
 exit $status

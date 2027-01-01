@@ -2,7 +2,8 @@
 # Bremst die Prozessorkerne des laufenden Emulators, etwa auf das Tempo eines Fire TV Sticks. Aufruf: ci/slow-device.sh 2300 (so viele
 # Millisekunden soll die Rechenprobe dauern, ungebremst sind es 550 bis 1000). Immer dasselbe Tempo: Bis zum 26.12. galten 25 % des
 # Testrechners, und die sind verschieden schnell (Rechenprobe danach 2200 bis 3400 ms). Derselbe Rundgang war dann mal grün, mal rot.
-# Nur die Kerne des Geräts: Das Zeichnen übernimmt im Emulator der Rechner (auf dem Stick der Grafikchip) und bleibt ungebremst.
+# Nur die Kerne des Geräts: Das Zeichnen übernimmt im Emulator der Rechner (auf dem Stick der Grafikchip) und bleibt ungebremst. Dafür sorgt
+# only-cores.py, denn neue Fäden erben die Bremse. Welche das waren, steht in /tmp/entbremst.txt.
 # Zwei Fehler in 0.74.8 zeigten sich nur auf einem sehr langsamen Gerät – die übrigen Läufe sind dafür zu schnell.
 set -e
 target=${1:-2300}
@@ -43,6 +44,7 @@ for tid in "${!cores[@]}"; do
   echo "$tid" | sudo tee "$group/kern$i/cgroup.threads" > /dev/null
   i=$((i + 1))
 done
+sudo setsid nohup python3 "$(dirname "$0")/only-cores.py" "$group" "${!cores[@]}" > /tmp/entbremst.txt 2>&1 < /dev/null &
 # Kurze Takte (10 ms): langsam, aber ohne lange Aussetzer. In µs je Takt, damit es sich fein genug einstellen lässt.
 share=$((10000 * before / target))
 for try in 1 2 3 4 5; do
@@ -52,7 +54,8 @@ for try in 1 2 3 4 5; do
   now=$(measure)
   echo "${#cores[@]} Kerne auf je $((share / 100)) % gebremst, Rechenprobe danach: $now ms (Ziel $target ms)"
   # Auf 7 % genau genügt.
-  [ $((now * 100)) -ge $((target * 93)) ] && [ $((now * 100)) -le $((target * 107)) ] && exit 0
+  [ $((now * 100)) -ge $((target * 93)) ] && [ $((now * 100)) -le $((target * 107)) ] && break
   share=$((share * now / target))
+  [ "$try" = 5 ] && echo "::warning::Gebremstes Gerät: Ziel $target ms nicht genau getroffen (zuletzt $now ms)"
 done
-echo "::warning::Gebremstes Gerät: Ziel $target ms nicht genau getroffen (zuletzt $now ms)"
+pgrep -f only-cores.py > /dev/null || { echo "::error::Die Bremse träfe auch das Zeichnen:"; cat /tmp/entbremst.txt; exit 1; }

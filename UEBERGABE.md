@@ -45,6 +45,12 @@ Höchstwert, nicht im Mittel.**
 | 29 | Windows: Ein Zähler, der nur Abfragen zählt, galt als Bildwechsel: auf einem zweiten Bildschirm ein Bild zu spät | behoben (`ScreenClock.counted`), Test `aCounterOfQueriesSaysNothing` |
 | 30 | Windows: In 2 von 20 Filmen gingen die ersten neun Bilder 16 ms zu früh ab. Die Vorabmessung am stehenden ersten Bild wartete jedes Mal auf das vorige Zeichnen | behoben (`PictureDelay.Still.gapMs`), Test `waitingForThePictureBeforeDoesNotCount`. Messung mit 20 Filmen läuft (53129357738) |
 | 31 | Prüfaufbau: Zwei langsame Geräte brachen vor dem Test ab, Android hielt die Sperre der Netzregeln | behoben (`iptables -w` in `ci/run-slow-device.sh`) |
+| 32 | Decoder des Geräts zu langsam: Er stand still, weil die App nicht wusste, wie viele fertige Bilder auf der Bildfläche Platz haben, und hielt Warten für Arbeit | behoben (`EarlyHandover.most` lernt in beide Richtungen, `passes`; `LeadKeeper.blocked…`), Tests `aFullScreenDoesNotStopTheDecoder`, `EarlyHandoverTest` |
+| 33 | Nach einer schweren Szene fehlte in seltenen Läufen für immer jedes dritte Bild: Ein Decoder mit 110 % galt noch als halb so schnell | behoben (`LeadKeeper.noteNeeded`, `judge`), Test `afterAHardSceneAllPicturesAreBack` (99,9 bis 100 % der Bilder zurück) |
+| 34 | Beginnt eine schwere Szene, stand das Bild 1,0 bis 1,65 s (auch in 0.80.5), weil die App es zu spät merkte | behoben (`LeadKeeper.slowerSince`): im Mittel 0,3 bis 0,85 s, Test `aHardSceneHoldsThePictureOnlyBriefly` |
+| 35 | **Zeichnen dauerte zwei- bis dreieinhalbmal so lange wie nötig**, überall, wo die App selbst zeichnet (eigener Decoder, 1080i, Dolby Vision, HDR, Windows): Ein Shader für alle Arten von Bildern, und ohne eigenen Grafikchip rechnet der Prozessor darin für jeden Bildpunkt auch alle Sonderfälle aus | behoben (`GlPrograms`, `YuvVideo.sksl`): ein kurzer je Art von Bild. Bildpunkt für Bildpunkt gleich. Full HD 102 → 33 ms (Android), 1280×720 in NV12 211 → 57 ms (Windows, ein Kern). Tests `GlProgramsTest`, `YuvVideoTest`, auf dem Gerät `HalfPicturesTest` |
+| 36 | Windows-Ton: einzelne Bilder 8 bis 15 ms zu spät, wenn der Prüfrechner kurz Kerne wegnahm. Jedes Bild kostete 19 ms Rechenzeit fürs Zeichnen | Ursache ist Nr. 35; Messung mit 20 Filmen zu wiederholen |
+| 37 | Prüfaufbau: Die Bremse des langsamen Geräts traf auch Grafikchip und Decoder, denn neue Fäden des Emulators erben sie. Ein Bild zu zeichnen dauerte 1,1 s, das erste bis 4 s (ungebremst 0,17 s). Daher `avi`-Spulen über 15 s und Gruppen ausblenden bis 755 ms | behoben (`ci/only-cores.py`); welche Fäden es waren, steht am Ende jedes `slow`-Laufs. Mit Nr. 35 neu zu messen |
 
 „Eingebaut“ heißt: verdrahtet, Unit-Tests grün. **Auf einem echten Fire TV ist von 0.81.0 noch nichts gelaufen.**
 
@@ -108,6 +114,7 @@ Höchstwert, nicht im Mittel.**
 - Schafft ein Decoder weniger, als die unentbehrlichen Bilder brauchen (etwa unter 55 bis 60 %), hilft nur der Sprung zum Schlüsselbild.
 - Viele Threads und sehr wenig Tempo (16 Threads unter etwa 38 %: ein Bild braucht über 1 s): Dann steht das Bild bis 5 s, und einzelne kommen zu spät.
 - Ist der Decoder zu langsam, liegen bis zu 0,5 s fertige Bilder schon auf der Bildfläche. Nach „Pause“ laufen sie noch durch; zurückholen lässt Android sie nicht.
+- Beginnt auf einem zu langsamen Decoder eine schwere Szene, steht das Bild im Mittel 0,3 bis 0,85 s, selten bis 1,7 s.
 - Braucht ein Gerät für ein einziges Bild länger als das Bild dauert, zeigt es nur so viele, wie es zeichnen kann. Die sind dann pünktlich.
 - H.264 ohne IDR-Bilder kann nicht nahtlos springen: Der eigene Decoder leert sich dort weiter vor jedem Sprung.
 - Kommen Schlüsselbilder nur alle 4 bis 10 s, steht ein überforderter Decoder höchstens 3 s, danach sind Bilder zu spät.
