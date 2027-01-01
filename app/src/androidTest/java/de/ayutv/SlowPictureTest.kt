@@ -13,6 +13,7 @@ import de.ayutv.player.PlayerActivity
 import de.ayutv.player.dna.engine.DnaEngineCore
 import de.ayutv.player.dna.engine.DnaEnginePlayer
 import de.ayutv.player.dna.engine.LateSkip
+import de.ayutv.player.dna.engine.SenderCheck
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertTrue
@@ -72,6 +73,9 @@ class SlowPictureTest {
         val notes = ConcurrentLinkedQueue<String>()
         LateSkip.notes = { notes.add(it) }
         val windows = ArrayList<Window>()
+        // Der Testserver schickt den Sender als Datei, und die ist gleich zu Ende: Beim zweiten Öffnen hielt die App ihn für einen Ersatzfilm und fragte
+        // dreimal nach, das erste Bild kam nach 4 s statt nach 0,9 s.
+        SenderCheck.forget()
         try {
             ActivityScenario.launch<PlayerActivity>(PlayerActivity.liveIntent(app, hd.key, null)).use { scenario ->
                 val found = AtomicReference<PlayerActivity>()

@@ -12,6 +12,7 @@ import de.ayutv.player.PlayerActivity
 import de.ayutv.player.dna.engine.AudioWindow
 import de.ayutv.player.dna.engine.DnaEngineCore
 import de.ayutv.player.dna.engine.DnaEnginePlayer
+import de.ayutv.player.dna.engine.SenderCheck
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertTrue
@@ -54,6 +55,8 @@ class LiveSupplyTest {
     /** [beside]: läuft neben der Wiedergabe mit. */
     private fun play(name: String, round: Int, beside: (() -> Unit)? = null): Round {
         val channel = runBlocking { app.container.content.zapList(null, false, merge = false) }.first { it.name == name }
+        // Wie im Rundgang: Der Sender ist hier eine Datei. Ab der zweiten Runde hielte die App ihn für einen Ersatzfilm und finge 3 s später an.
+        SenderCheck.forget()
         ActivityScenario.launch<PlayerActivity>(PlayerActivity.liveIntent(app, channel.key, null)).use { scenario ->
             val found = AtomicReference<PlayerActivity>()
             scenario.onActivity { found.set(it) }

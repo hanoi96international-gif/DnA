@@ -41,6 +41,11 @@ class DeviceTourTest {
     private val out = File(app.filesDir, "ci").apply { deleteRecursively(); mkdirs() }
     private val results = StringBuilder()
 
+    private companion object {
+        /** So viele der letzten Entscheidungen behält ein Abschnitt, rund 40 s bei 50 Bildern je Sekunde. */
+        const val DECISIONS = 4_000
+    }
+
     private fun log(line: String) {
         results.append(line).append('\n')
         File(out, "results.txt").writeText(results.toString())
@@ -72,6 +77,10 @@ class DeviceTourTest {
 
     private val watch = HangWatch(File(out, "haenger.txt"), ::log)
     private fun section(name: String, block: () -> Unit) {
+        // Jede Entscheidung, welches Bild gezeigt oder ausgelassen wird, mit ihrer Zeit: Nur damit lässt sich ein roter Abschnitt am Rechner nachrechnen
+        // (dna_engine am 01.01.: 134 Bilder aus dem Decoder, 93 gezeigt, und warum, stand nirgends).
+        val decisions = java.util.concurrent.LinkedBlockingDeque<String>(DECISIONS)
+        de.ayutv.player.dna.engine.LateSkip.notes = { while (!decisions.offerLast(it)) decisions.pollFirst() }
         try {
             watch.enter(name)
             // Der Testserver schickt Dateien, und die sind gleich zu Ende: Das merkt sich die App als Ersatzfilm. Dieselben Filme gibt es hier unter
@@ -82,7 +91,9 @@ class DeviceTourTest {
             failures++
             log("FEHLER in $name: ${t.javaClass.simpleName}: ${t.message}")
             android.util.Log.e("AyuTour", "Fehler in $name", t)
+            decisions.chunked(50).forEach { log("$name Bilder: ${it.joinToString("; ")}") }
         } finally {
+            de.ayutv.player.dna.engine.LateSkip.notes = null
             watch.leave()
         }
     }
