@@ -186,9 +186,27 @@ class DnaEngineCore(
         private set
 
     private var audioThread: Thread? = null
-    private var videoThread: HandlerThread? = null
-    private var videoHandler: Handler? = null
-    private var video: VideoDecoder? = null
+    /**
+     * Der Bild-Thread des Stroms [gen]. Ihm gehören seine Decoder, bis er sie freigegeben hat, auch wenn längst der nächste Strom läuft (gespult,
+     * umgeschaltet). Bis zum 01.01. lagen sie an einer Stelle für alle: Der neue Strom hielt den alten Decoder für seinen, solange der noch
+     * freigegeben wurde. War der Vorrat bis dahin voll, legte niemand mehr einen neuen an, und das Bild blieb weg (Rundgang: 11 s).
+     */
+    private inner class PictureThread(val gen: Int) : HandlerThread("dna-video", android.os.Process.THREAD_PRIORITY_AUDIO) {
+        val handler by lazy { Handler(looper) }
+        val core: DnaEngineCore get() = this@DnaEngineCore
+        @Volatile var video: VideoDecoder? = null
+        @Volatile var softVideo: SoftVideo? = null
+    }
+
+    /** Der des laufenden Stroms, null = angehalten. */
+    @Volatile private var videoThread: PictureThread? = null
+    /** Auf einem Bild-Thread dieser selbst, sonst der des laufenden Stroms. */
+    private val pictureThread: PictureThread? get() = ownPictureThread() ?: videoThread
+    private fun ownPictureThread(): PictureThread? = (Thread.currentThread() as? PictureThread)?.takeIf { it.core === this }
+    private val videoHandler: Handler? get() = pictureThread?.handler
+    private var video: VideoDecoder?
+        get() = pictureThread?.video
+        set(value) { pictureThread?.video = value }
 
     /** Auf dem Video-Thread: Decoder-Kandidaten und wie oft sie ohne ein Bild scheiterten. */
     private var videoCandidates: List<String> = emptyList()
@@ -497,8 +515,7 @@ class DnaEngineCore(
         // ausrichten, Listen, Übersetzung). Kurzbericht 05.12.: 3493 Bilder „zu spät“ verworfen, fast alle bei Serien,
         // deren Untertitel alle 20 s am Ton nachgeprüft wurden (Decoder 100 % Echtzeit). Die Arbeit hier ist klein (Proben
         // übergeben, Bilder zur Zeit freigeben) und nimmt anderen kaum etwas weg.
-        videoThread = HandlerThread("dna-video", android.os.Process.THREAD_PRIORITY_AUDIO).apply { start() }
-        videoHandler = Handler(videoThread!!.looper)
+        videoThread = PictureThread(gen).apply { start() }
         source.start(gen, startUs, first) { what, block -> safely(what, block) }
         audioPhase = "startet"
         watchStuck(gen)
@@ -1178,23 +1195,20 @@ class DnaEngineCore(
         audioThread?.interrupt()
         previousAudioThread = audioThread
         audioThread = null
-        val vt = videoThread
-        val vh = videoHandler
         // Freigabe läuft auf dem alten Video-Thread weiter: zählen, damit der nächste Decoder darauf warten kann.
-        if (vh != null) {
+        videoThread?.let { old ->
             val ticket = decoderReleases.begin()
-            val posted = vh.post {
+            val posted = old.handler.post {
                 try {
                     releaseVideo()
                 } finally {
                     decoderReleases.done(ticket)
-                    vt?.quitSafely()
+                    old.quitSafely()
                 }
             }
             if (!posted) decoderReleases.done(ticket)
-        } else vt?.quitSafely()
+        }
         videoThread = null
-        videoHandler = null
     }
 
     /** Alles freigeben (auch die Datenquelle eines Films). */
@@ -1604,7 +1618,8 @@ class DnaEngineCore(
 
     private fun feedVideoUnsafe() {
         // Noch ein Auftrag des alten Bild-Threads (gespult, umgeschaltet): Der Vorrat gehört schon dem neuen.
-        if (!running.get() || android.os.Looper.myLooper() !== videoHandler?.looper) return
+        val gen = ownPictureThread()?.gen ?: return
+        if (!running.get() || gen != generation) return
         val target = surface ?: return
         // Software-Decoder läuft: er holt sich die Bilder selbst (eigener Thread).
         if (softVideo != null) return
@@ -1686,24 +1701,28 @@ class DnaEngineCore(
                 tunnelFailed("Dolby Vision wird umgerechnet")
                 return
             }
+            // Zweiter Versuch nach einem belegten Decoder: erst nach der Wartezeit (Proben rufen feedVideo laufend auf).
+            if (!useSoftwareVideo && SystemClock.elapsedRealtime() < createRetryAt) return
+            // Der vorige Stream oder Player gibt seinen Decoder noch frei – der 4K-Decoder des Fire TV ist nur einmal da, und er hält die Bildfläche.
+            // Kurz darauf warten, statt mit „zu hohe Anforderungen“ zu scheitern: Sonst brach der erste Start eines
+            // 4K-Films ab und erst der zweite lief.
+            val waited = decoderReleases.await(DECODER_RELEASE_WAIT_MS)
+            if (waited > 1) DnaLog.i(TAG, "Bild: auf die Freigabe des vorigen Decoders gewartet ($waited ms)")
+            // Inzwischen wieder gespult: Der Vorrat gehört dem nächsten.
+            if (gen != generation) return
             if (useSoftwareVideo) {
-                startSoftVideo(cfg, target)
+                // Noch nicht fertig, aber auch noch nicht als hängend erkannt: gleich noch einmal nachsehen.
+                if (decoderReleases.oldestMs() > 0 && !decoderReleases.hung) videoHandler?.postDelayed({ feedVideo() }, 100)
+                else startSoftVideo(cfg, target, gen)
                 return
             }
             val name = videoCandidates.getOrNull(videoCandidateIndex) ?: run {
                 if (softVideoSupported(cfg)) {
                     useSoftwareVideo = true
-                    startSoftVideo(cfg, target)
+                    startSoftVideo(cfg, target, gen)
                 } else listener.onError("Bild-Decoder scheitern an ${cfg.mime} ${cfg.width}×${cfg.height}", fatal = true)
                 return
             }
-            // Zweiter Versuch nach einem belegten Decoder: erst nach der Wartezeit (Proben rufen feedVideo laufend auf).
-            if (SystemClock.elapsedRealtime() < createRetryAt) return
-            // Der vorige Stream oder Player gibt seinen Decoder noch frei – der 4K-Decoder des Fire TV ist nur einmal da.
-            // Kurz darauf warten, statt mit „zu hohe Anforderungen“ zu scheitern: Sonst brach der erste Start eines
-            // 4K-Films ab und erst der zweite lief.
-            val waited = decoderReleases.await(DECODER_RELEASE_WAIT_MS)
-            if (waited > 1) DnaLog.i(TAG, "Bild: auf die Freigabe des vorigen Decoders gewartet ($waited ms)")
             // Kommt der vorige gar nicht mehr zurück, ist der Decoder des Geräts blockiert. Ein weiterer daneben lieferte nur
             // leere (grüne) Bilder und riss die ganze Bildausgabe des Fire TV mit. Deshalb nie einen zweiten anlegen: Handys
             // dekodieren bis Full HD selbst. Sticks starten erst die App neu (der Player entscheidet das) und dekodieren danach selbst.
@@ -1725,7 +1744,7 @@ class DnaEngineCore(
                     if ((!isTv || hardwareBlocked()) && emergencySoftwareSupported(cfg)) {
                         emergencySoftware = true
                         useSoftwareVideo = true
-                        startSoftVideo(cfg, target)
+                        startSoftVideo(cfg, target, gen)
                         return
                     }
                     // Format, das der eigene nicht kann (VP9, AV1): dann der Software-Decoder von Android.
@@ -1744,9 +1763,10 @@ class DnaEngineCore(
                 }
             }
             decoder = try {
-                VideoDecoder(cfg, target, name, generation, fieldParity(cfg, first.data) != null)
+                VideoDecoder(cfg, target, name, gen, fieldParity(cfg, first.data) != null)
             } catch (e: Exception) {
                 DnaLog.w(TAG, "Video-Decoder $name: ${e.message}")
+                if (gen != generation) return
                 // Gerätedecoder beim Anlegen belegt: einmal kurz warten und denselben noch einmal – erst danach der nächste
                 // Kandidat (der eigene Software-Decoder schafft 4K auf dem Stick nicht).
                 if (!createRetried && isHardwareName(name)) {
@@ -1761,6 +1781,8 @@ class DnaEngineCore(
                 return
             }
             video = decoder
+            // Beim Anlegen gespult: Gleich gibt dieser Thread ihn frei.
+            if (gen != generation) return
             shownAspect = cfg.pixelAspect
             showSize(cfg.width, cfg.height)
         }
@@ -1845,9 +1867,11 @@ class DnaEngineCore(
 
     /** Alle Decoder des Geräts scheiterten: eigener Software-Decoder für diese Konfiguration. */
     @Volatile private var useSoftwareVideo = false
-    @Volatile private var softVideo: SoftVideo? = null
+    private var softVideo: SoftVideo?
+        get() = pictureThread?.softVideo
+        set(value) { pictureThread?.softVideo = value }
 
-    /** Beide Bild-Decoder (Gerät, eigener) freigeben – auf dem Video-Thread. */
+    /** Beide Bild-Decoder (Gerät, eigener) dieses Bild-Threads freigeben – nur auf ihm. */
     private fun releaseVideo() {
         video?.release()
         video = null
@@ -1876,15 +1900,16 @@ class DnaEngineCore(
         showSize(shownWidth, shownHeight)
     }
 
-    private fun startSoftVideo(cfg: VideoConfig, target: Surface) {
+    private fun startSoftVideo(cfg: VideoConfig, target: Surface, gen: Int) {
         if (softVideo != null) return
-        val soft = runCatching { SoftVideo(cfg, target, generation) }
+        val soft = runCatching { SoftVideo(cfg, target, gen) }
             .onFailure { DnaLog.w(TAG, "Software-Decoder: ${it.message}") }.getOrNull()
         if (soft == null) {
-            listener.onError("Bild-Decoder scheitern an ${cfg.mime} ${cfg.width}×${cfg.height}", fatal = true)
+            if (gen == generation) listener.onError("Bild-Decoder scheitern an ${cfg.mime} ${cfg.width}×${cfg.height}", fatal = true)
             return
         }
         softVideo = soft
+        if (gen != generation) return
         shownAspect = cfg.pixelAspect
         showSize(cfg.width, cfg.height)
     }
@@ -1973,7 +1998,7 @@ class DnaEngineCore(
             decoder = NativeVideo.open(config.mime, extra, if (old) config.width else 0, if (old) config.height else 0, 1920, 1080, threads)
                 ?: throw IllegalStateException("FFmpeg ${config.mime} öffnet nicht")
             lateSkip.keeper.parallel = decoder.parallel
-            videoDecoderName = "FFmpeg-Software" + if (dvReader != null) DV_NAME else ""
+            if (gen == generation) videoDecoderName = "FFmpeg-Software" + if (dvReader != null) DV_NAME else ""
             DnaLog.i(TAG, "Video: eigener Software-Decoder (FFmpeg) ${config.mime} ${config.width}×${config.height} ${config.bitDepth} Bit, $threads Threads, ${decoder.parallel} Bilder zugleich")
             listener.onInfo("DNA Engine · FFmpeg-Software")
             presentThread = Thread({ presentLoop() }, "dna-soft-present").apply {
@@ -2816,7 +2841,7 @@ class DnaEngineCore(
             // Erst nach dem Konstruktor (auf demselben Thread) – und nur, wenn er durchlief: Scheiterte das Anlegen danach
             // noch, war syncLoop nie gesetzt und der Aufruf beendete die App (Absturz in 0.60.1 auf dem Fire TV).
             if (syncMode) videoHandler?.post { if (!released && video === this@VideoDecoder) syncLoop.run() }
-            videoDecoderName = name + when {
+            if (gen == generation) videoDecoderName = name + when {
                 deinterlacer == null -> ""
                 convertDv -> DV_NAME
                 viaGpu -> " · über die GPU"
