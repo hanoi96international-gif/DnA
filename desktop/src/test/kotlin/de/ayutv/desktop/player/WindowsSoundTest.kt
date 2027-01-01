@@ -135,6 +135,8 @@ class WindowsSoundTest {
     private inner class Clicks(private val line: SoundLine, private val rate: Int, channel: Int, smooth: Boolean, /** Hier kommt so lange nichts nach: Der Puffer läuft leer. */ stall: LongRange = LongRange.EMPTY) {
         /** Meldungen: echte Zeit (ns) und Stelle (Proben). */
         private val seen = CopyOnWriteArrayList<Pair<Long, Double>>()
+        /** Jeder Schritt des Ausgangs selbst, wie er ihn nennt: echte Zeit (ns), als er zu sehen war, und Stelle (s). */
+        val steps = ArrayList<Pair<Long, Double>>()
 
         init {
             var on = true
@@ -161,6 +163,7 @@ class WindowsSoundTest {
                 while (on) {
                     val now = System.nanoTime()
                     val at = line.position * 1_000_000 / rate
+                    synchronized(steps) { if (steps.lastOrNull()?.second != at / 1e6) steps += now to at / 1e6 }
                     seen += now to (if (smooth) position.at(at, now / 1000) else at) / 1e6
                     Thread.sleep(4)
                 }
@@ -219,6 +222,33 @@ class WindowsSoundTest {
         val off = (2..7).map { (clicks.claimed(it) - heard(recorder.right[before + it])) / 1e6 }
         closing.removeLast().invoke()
         return report(name, off)
+    }
+
+    /**
+     * Jeder Schritt von Java Sound neben der Aufnahme: wie weit (ms) er die Stelle im Augenblick des Schritts zu früh (+) oder zu spät nennt. Damit lässt
+     * sich [SoundPosition] am Rechner nachrechnen.
+     */
+    @Test
+    fun theStepsOfJavaSound() {
+        for (round in 1..3) {
+            recorder; reference
+            val before = recorder.right.size
+            val clicks = Clicks(JavaSoundLine.open(48_000), 48_000, 1, smooth = true)
+            waitFor(60_000, "Klicks fehlen") { recorder.right.size >= before + 42 }
+            Thread.sleep(300)
+            val heard = (2..41).map { FIRST_MS / 1000.0 + it / 2.0 to heard(recorder.right[before + it]) / 1e9 }
+            val steps = synchronized(clicks.steps) { clicks.steps.toList() }
+            closing.removeLast().invoke()
+            val began = heard.first().second
+            println("Schritte von Java Sound, Runde $round (Zeit in ms: Stelle minus wirkliche Stelle in ms): " + steps.mapNotNull { (ns, at) ->
+                val t = ns / 1e9
+                val i = heard.indexOfLast { it.second <= t }
+                if (i < 0 || i == heard.lastIndex) return@mapNotNull null
+                val (p0, t0) = heard[i]
+                val (p1, t1) = heard[i + 1]
+                "${((t - began) * 1000).toInt()}:${"%.1f".format(java.util.Locale.ROOT, (at - p0 - (t - t0) * (p1 - p0) / (t1 - t0)) * 1000)}"
+            }.joinToString(" "))
+        }
     }
 
     /** Die Stelle des Tons stimmt, bei jeder Abtastrate. Java Sound zum Vergleich. */
