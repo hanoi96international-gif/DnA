@@ -110,6 +110,8 @@ class DesktopEngine(
     @Volatile var muted = false
     /** Läuft vor jedem Bild auf dem Thread des Bild-Decoders: So lässt sich im Test ein zu langsamer nachstellen. */
     @Volatile internal var beforeDecode: () -> Unit = {}
+    /** Nur für Messungen: an welcher Station das Bild zur Zeit (µs) gerade ist und was dort länger dauerte als gedacht. */
+    @Volatile internal var steps: ((what: String, timeUs: Long) -> Unit)? = null
     /** Nur für Tests ohne Windows: Der erste Decoder gilt als der der Grafikkarte. */
     @Volatile internal var pretendsCard = false
     /** Soll gerade die Grafikkarte dekodieren? */
@@ -853,6 +855,7 @@ class DesktopEngine(
             synchronized(monitor) {
                 if (alive(gen) && !closed) {
                     ready.addLast(frame)
+                    steps?.invoke("fertig", frame.timeUs)
                     monitor.notifyAll()
                     return
                 }
@@ -888,6 +891,7 @@ class DesktopEngine(
                         while (alive(gen) && (ready.isEmpty() || ready.first() === fitting)) monitor.wait(50)
                         ready.firstOrNull()?.takeIf { it !== fitting }?.also {
                             ready.removeFirst()
+                            steps?.invoke("dran, danach ${ready.size} bereit", it.timeUs)
                             showing = true
                             monitor.notifyAll()
                         }
@@ -925,13 +929,18 @@ class DesktopEngine(
                     continue
                 }
                 // Zu seinem Ton soll es auf dem Bildschirm sein, nicht erst auf dem Weg dorthin.
+                val askedNs = System.nanoTime()
                 var early = frame.timeUs - clock.nowUs()
                 if (clock.audio != null) early -= pictureDelayUs(early)
+                steps?.let { note -> (System.nanoTime() - askedNs).let { if (it > SLOW_STEP_NS) note("Uhr fragen ${it / 1_000_000} ms", frame.timeUs) } }
                 if (early <= SHOW_EARLY_US) break
                 // Nie genau 10 oder 20 ms: Dann schläft Java unter Windows in groben Schritten von 15 ms, sonst auf die Millisekunde genau.
                 // Und solange der Ton noch nicht läuft, nur kurz: Setzt er ein, gilt ab da seine Uhr, und das erste Bild kam sonst bis zu 16 ms danach.
                 val longestMs = if (clock.audio == null && audioTrack != null) 3L else 19L
-                Thread.sleep(((early - SHOW_EARLY_US) / 1000).coerceIn(1, longestMs).let { if (it == 10L) 9 else it })
+                val sleepMs = ((early - SHOW_EARLY_US) / 1000).coerceIn(1, longestMs).let { if (it == 10L) 9 else it }
+                val sleptNs = System.nanoTime()
+                Thread.sleep(sleepMs)
+                steps?.let { note -> ((System.nanoTime() - sleptNs) / 1_000_000).let { if (it > sleepMs + SLOW_STEP_NS / 1_000_000) note("geschlafen $it statt $sleepMs ms", frame.timeUs) } }
             }
             val late = clock.nowUs() - frame.timeUs
             if (firstShown && stalled(late)) clock.setWall(frame.timeUs)
@@ -953,6 +962,7 @@ class DesktopEngine(
         }
 
         private fun give(frame: Frame) {
+            steps?.invoke("ab", frame.timeUs)
             output.onFrame(frame)
             shownNs = System.nanoTime()
             renderedFrames++
@@ -1811,6 +1821,8 @@ class DesktopEngine(
         /** So viel dürfen fertige Bilder belegen, wenn der Decoder zu langsam ist und vorarbeiten soll: 48 in Full HD, 8 in 4K HDR. */
         private const val AHEAD_BYTES = 200L * 1024 * 1024
         /** So kurz vor seiner Zeit geht ein Bild an die Oberfläche: Sie zeichnet es erst zum nächsten Bildwechsel. */
+        /** Dauert ein Schritt so viel länger, steht er in [steps]. */
+        private const val SLOW_STEP_NS = 2_000_000L
         private const val SHOW_EARLY_US = 2_000L
         /** Meldet die Oberfläche das erste Bild nicht (Fenster gerade verdeckt oder umgebaut), geht es so lange nach ihm trotzdem los. */
         private const val SEEN_WAIT_US = 1_500_000L

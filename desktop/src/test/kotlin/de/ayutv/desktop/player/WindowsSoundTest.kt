@@ -622,6 +622,9 @@ class WindowsSoundTest {
         // Der Weg eines Bildes: abgegeben, gezeichnet, an Windows übergeben, zu sehen.
         val drawn = CopyOnWriteArrayList<Pair<Long, Long>>()
         player.delay.trace = { from, to -> drawn += from to to }
+        // Und jede Station davor, samt dem, was dort aufhielt.
+        val stations = java.util.concurrent.ConcurrentLinkedQueue<Triple<Long, String, Long>>()
+        player.steps = { what, timeUs -> stations += Triple(System.nanoTime(), what, timeUs) }
         player.delay.fixedScreenUs = fixedScreenUs
         val drawing = Drawing()
         val window = window(drawing) { VideoView(player, Modifier.fillMaxSize()) }
@@ -656,6 +659,7 @@ class WindowsSoundTest {
                 "davon nicht gelesen ${screen.missed}, ${changes.size} Wechsel, ${player.pictureDelayUs / 1000.0} ms früher abgegeben, Rechenkerne ${Runtime.getRuntime().availableProcessors()}")
             println("$name: %d Ausgaben von anderem, zuletzt %s".format(screen.others.size, screen.others.entries.maxByOrNull { it.key }?.value ?: "keine"))
             val first = heard(recorder.right[before])
+            println("$name: länger als gedacht (ms nach dem ersten Klick): " + stations.filter { "statt" in it.second || "Uhr" in it.second }.take(20).joinToString("; ") { (ns, what, _) -> "%.0f %s".format((ns - first) / 1e6, what) }.ifEmpty { "nichts" })
             println("$name: am längsten gezeichnet (ms nach dem ersten Klick): " + drawing.all().sortedByDescending { it.second - it.first }.take(8)
                 .joinToString("; ") { (from, to) -> "%.0f ms bei %.0f (%s, %s)".format((to - from) / 1e6, (from - first) / 1e6, stalls.during(from, to), drawing.load(from, to)) })
             println("$name: gezeichnet im Mittel ${drawing.usual()}; andere Programme: ${others.most()}")
@@ -689,6 +693,8 @@ class WindowsSoundTest {
                     ms, (at - first) / 1e6, shown.filter { it < at - 1_000_000 }.takeLast(4).joinToString(" ") { after(it) + screen.others[it]?.let { rect -> "[fremd $rect]" }.orEmpty() },
                     shown.filter { it >= at - 1_000_000 }.take(3).joinToString(" ") { after(it) + screen.others[it]?.let { rect -> "[fremd $rect]" }.orEmpty() },
                     drawing.begun.firstOrNull { it > at }?.let(::after) ?: "?", after(next), drawing.load(at, next), stalls.during(at - 20_000_000, next)))
+                println("$name: der Weg dorthin (ms nach der Übergabe, Bild): " + (stations.filter { it.first in at - 110_000_000..at + 5_000_000 }.map { (ns, what, timeUs) -> ns to "$what ${timeUs / 1000}" } +
+                    drawing.all().filter { it.first in at - 110_000_000..at + 5_000_000 }.map { (from, to) -> from to "gezeichnet %.1f ms".format((to - from) / 1e6) }).sortedBy { it.first }.joinToString("; ") { "${after(it.first)} ${it.second}" })
             }
             taken.filter { it.second > 5 }.maxByOrNull { it.second }?.let { (at, ms) ->
                 trace?.lines(at - 30_000_000, at + (ms * 1e6).toLong() + 5_000_000, at, drawing.given.toList())?.let { lines ->

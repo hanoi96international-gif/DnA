@@ -113,6 +113,10 @@ class VideoPlayer(
     private fun windowOpen() = java.awt.Window.getWindows().any { it.isShowing && ((it as? java.awt.Frame)?.extendedState ?: 0) and java.awt.Frame.ICONIFIED == 0 }
 
     val available: Boolean get() = engine != null
+    /** Nur für Messungen, siehe [DesktopEngine.steps]. */
+    internal var steps: ((what: String, timeUs: Long) -> Unit)?
+        get() = engine?.steps
+        set(value) { engine?.steps = value }
 
     private var ticks = 0
     /** Läuft bis [release]: Sonst hielte er jeden Player fest, auch die der Vorschau und der Multiview-Felder. */
@@ -231,6 +235,7 @@ class VideoPlayer(
             lastFrameAt = now
             val of = session
             ui {
+                steps?.invoke("Oberfläche", frame.timeUs)
                 if (old != null) retire(old)
                 short?.arrived()
                 if (of != session) return@ui
