@@ -464,12 +464,17 @@ class WindowsSoundTest {
 
     /** Wann Java selbst alle Threads der App anhielt, nicht nur für die Speicherbereinigung (ns, mit Grund). Steht im Protokoll, das `desktop/build.gradle.kts` einschaltet. */
     private fun holds(zeroNs: Long): List<Triple<Long, Long, String>> = File("build/halte.log").takeIf { it.exists() }?.readLines().orEmpty().mapNotNull { line ->
-        val (end, why, total) = HOLD.find(line)?.destructured ?: return@mapNotNull null
+        val (end, why, reached, total) = HOLD.find(line)?.destructured ?: return@mapNotNull null
         val to = zeroNs + end.toLong()
-        Triple(to - total.toLong(), to, "Java hielt an: $why ${total.toLong() / 1_000_000} ms")
+        Triple(to - total.toLong(), to, "Java hielt an: $why ${total.toLong() / 1_000_000} ms, davon ${reached.toLong() / 1_000_000} bis alle standen")
     }
 
-    /** Was den Rechner aufhielt: Pausen der Speicherbereinigung und Lücken, in denen selbst ein Thread mit höchstem Vorrang nicht drankam (ns). */
+    /**
+     * Was den Rechner aufhielt: Pausen der Speicherbereinigung und Lücken, in denen selbst ein Thread mit höchstem Vorrang nicht drankam (ns).
+     *
+     * Gemessen wird nur, was die App nicht stört. Bis 02.01. sah ein weiterer Thread jede Millisekunde nach, in welcher Methode der zeichnende gerade war. Java hält dafür jedes Mal alle
+     * Threads an, und einmal in rund 30 Filmen dauerte das 19 bis 28 ms: Das Bild kam 18 und 19 ms zu spät, weil gemessen wurde (53287333684, 53288317623).
+     */
     private inner class Stalls : AutoCloseable {
         private val found = CopyOnWriteArrayList<Triple<Long, Long, String>>()
         private val zeroNs = System.nanoTime() - ManagementFactory.getRuntimeMXBean().uptime * 1_000_000
@@ -501,33 +506,6 @@ class WindowsSoundTest {
             watch.join()
             beans.forEach { it.removeNotificationListener(listener) }
         }
-    }
-
-    /** Sieht jede Millisekunde nach, was der zeichnende Thread gerade tut: Wie viel von einem Zeichnen war nur Warten, bis Windows das vorige Bild nahm? */
-    private class Looks : AutoCloseable {
-        private val waiting = CopyOnWriteArrayList<Long>()
-        /** Wann der Thread wo war (ns, Methode). Nur der Blick-Thread schreibt, gelesen wird nach [close]. */
-        private val places = ArrayList<Pair<Long, String>>()
-        @Volatile private var on = true
-        private val thread = thread(name = "blick", priority = Thread.MAX_PRIORITY) {
-            var painter: Thread? = null
-            SwingUtilities.invokeAndWait { painter = Thread.currentThread() }
-            val from = ArrayList<Long>()
-            while (on) {
-                Thread.sleep(1)
-                val stack = painter!!.stackTrace
-                synchronized(places) { places += System.nanoTime() to (stack.firstOrNull()?.let { "${it.className.substringAfterLast('.')}.${it.methodName}" } ?: "?") }
-                if (stack.take(4).any { it.methodName.startsWith("getBufferIndex") }) from += System.nanoTime()
-                else if (from.isNotEmpty()) { waiting += from; from.clear() }
-            }
-        }
-        /** So viele ms davon wurde gewartet, auf etwa eine genau. */
-        fun waited(from: Long, to: Long): Double = waiting.filter { it in from..to }.let { if (it.isEmpty()) 0.0 else (it.last() - from) / 1e6 }
-        /** Wo er in dieser Zeit war, der Reihe nach mit der Zahl der Blicke (etwa ms). */
-        fun where(from: Long, to: Long): String = synchronized(places) { places.filter { it.first in from..to } }.fold(ArrayList<Pair<String, Int>>()) { all, (_, at) ->
-            all.apply { if (lastOrNull()?.first == at) add(removeLast().let { it.first to it.second + 1 }) else add(at to 1) }
-        }.joinToString(" ") { "${it.first}:${it.second}" }
-        override fun close() { on = false; thread.join() }
     }
 
     /** Wie viel jedes andere Programm in einer Zeit rechnete. */
@@ -654,7 +632,6 @@ class WindowsSoundTest {
         val screen = WindowsScreen(((window.x + window.width / 2) * scale).toInt(), ((window.y + window.height / 2) * scale).toInt()) { _, ns -> seen += ns }
         witness
         val stalls = Stalls()
-        val looks = Looks()
         val others = Others()
         val trace = if (TRACE && traced < 3) WindowsTrace() else null
         try {
@@ -677,12 +654,10 @@ class WindowsSoundTest {
             println("$name: abgegeben gegen Ton/aufgenommen/begonnen/übergeben/zu sehen, ms: ${steps.joinToString("  ")}")
             println("$name: aufgenommen ${drawn.size}, übergeben ${drawing.given.size}, eins braucht im Mittel ${drawing.took()}, ${screen.pictures} auf dem Bildschirm, " +
                 "davon nicht gelesen ${screen.missed}, ${changes.size} Wechsel, ${player.pictureDelayUs / 1000.0} ms früher abgegeben, Rechenkerne ${Runtime.getRuntime().availableProcessors()}")
-            val waits = drawing.all().map { (from, to) -> looks.waited(from, to) }.sorted()
-            println("$name: gewartet, bis Windows das vorige Bild nahm: im Mittel %.1f, neun von zehn höchstens %.1f, längstens %.1f ms; %d Ausgaben von anderem, zuletzt %s"
-                .format(waits[waits.size / 2], waits[waits.size * 9 / 10], waits.last(), screen.others.size, screen.others.entries.maxByOrNull { it.key }?.value ?: "keine"))
+            println("$name: %d Ausgaben von anderem, zuletzt %s".format(screen.others.size, screen.others.entries.maxByOrNull { it.key }?.value ?: "keine"))
             val first = heard(recorder.right[before])
             println("$name: am längsten gezeichnet (ms nach dem ersten Klick): " + drawing.all().sortedByDescending { it.second - it.first }.take(8)
-                .joinToString("; ") { (from, to) -> "%.0f ms bei %.0f (%s, %s, war in %s)".format((to - from) / 1e6, (from - first) / 1e6, stalls.during(from, to), drawing.load(from, to), looks.where(from, to)) })
+                .joinToString("; ") { (from, to) -> "%.0f ms bei %.0f (%s, %s)".format((to - from) / 1e6, (from - first) / 1e6, stalls.during(from, to), drawing.load(from, to)) })
             println("$name: gezeichnet im Mittel ${drawing.usual()}; andere Programme: ${others.most()}")
             // Jedes verspätete Bild mit seiner Vorgeschichte: wann gezeichnet (Anfang:Dauer) und wann Windows etwas ausgab, in ms nach seinem Ton.
             for (click in recorder.right.drop(before).subList(0, 23)) {
@@ -690,8 +665,8 @@ class WindowsSoundTest {
                 val off = (changes.minBy { abs(it - heard) } - heard) / 1e6
                 if (abs(off) < 8) continue
                 fun near(ns: Long) = ns > heard - 160_000_000 && ns < heard + 60_000_000
-                println("$name: %.1f ms daneben; gezeichnet ".format(off) + drawing.all().filter { near(it.first) }.joinToString(" ") { (from, to) -> "%.0f:%.1f(%.0f)".format((from - heard) / 1e6, (to - from) / 1e6, looks.waited(from, to)) } +
-                    " (in Klammern davon gewartet); ausgegeben " + screen.shown.filter(::near).joinToString(" ") { "%.0f".format((it - heard) / 1e6) + screen.others[it]?.let { at -> "[fremd $at]" }.orEmpty() } + "; Rechner stand: " + stalls.during(heard.toLong() - 160_000_000, heard.toLong() + 60_000_000))
+                println("$name: %.1f ms daneben; gezeichnet ".format(off) + drawing.all().filter { near(it.first) }.joinToString(" ") { (from, to) -> "%.0f:%.1f".format((from - heard) / 1e6, (to - from) / 1e6) } +
+                    "; ausgegeben " + screen.shown.filter(::near).joinToString(" ") { "%.0f".format((it - heard) / 1e6) + screen.others[it]?.let { at -> "[fremd $at]" }.orEmpty() } + "; Rechner stand: " + stalls.during(heard.toLong() - 160_000_000, heard.toLong() + 60_000_000))
             }
             // Wann Windows ein Bild nahm, das die App ihm übergeben hatte: sonst nach etwa 1 ms. Hält es das vorige fest, wartet das nächste Zeichnen so lange.
             val shown = screen.shown.toList()
@@ -748,7 +723,6 @@ class WindowsSoundTest {
         } finally {
             trace?.close()
             stalls.close()
-            looks.close()
             screen.close()
             closing.removeLast().invoke()
             SwingUtilities.invokeAndWait { player.release() }
@@ -769,7 +743,7 @@ class WindowsSoundTest {
     private companion object {
         /** Ein Test, der nicht fertig wurde und noch läuft. */
         @Volatile var stuck: String? = null
-        val HOLD = Regex("""^\[(\d+)ns].*Safepoint "([^"]+)".*Total: +(\d+) ns""")
+        val HOLD = Regex("""^\[(\d+)ns].*Safepoint "([^"]+)".*Reaching safepoint: +(\d+) ns.*Total: +(\d+) ns""")
         const val LOOPBACK = 0x00020000
         const val SILENT = 2
         const val LOUD = 0.15f
