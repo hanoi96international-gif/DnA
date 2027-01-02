@@ -508,6 +508,50 @@ class WindowsSoundTest {
         }
     }
 
+    /**
+     * Was den Thread der Oberfläche aufhielt: jede seiner Aufgaben über 2 ms (ns). Dauert eine schon über 4 ms, kommt dazu, in welcher Methode er gerade ist. Nur dann wird
+     * nachgesehen, und nur bei diesem einen Thread: Da ist das Bild ohnehin schon zu spät.
+     */
+    private class Interface : java.awt.EventQueue(), AutoCloseable {
+        private val long = CopyOnWriteArrayList<Triple<Long, Long, String>>()
+        private val at = java.util.concurrent.ConcurrentHashMap<Long, String>()
+        @Volatile private var since = 0L
+        @Volatile private var own: Thread? = null
+        @Volatile private var on = true
+        private val watch = thread(name = "oberfläche-wache", isDaemon = true, priority = Thread.MAX_PRIORITY) {
+            var looked = 0L
+            while (on) {
+                Thread.sleep(1)
+                val from = since
+                if (from == 0L || from == looked || System.nanoTime() - from < 4_000_000) continue
+                looked = from
+                at[from] = own?.stackTrace.orEmpty().filterNot { it.className.startsWith("java.awt.") }.take(18).joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
+            }
+        }
+
+        override fun dispatchEvent(event: java.awt.AWTEvent) {
+            val outer = since
+            val from = System.nanoTime()
+            own = Thread.currentThread()
+            since = from
+            try {
+                super.dispatchEvent(event)
+            } finally {
+                val to = System.nanoTime()
+                since = outer
+                if (to - from > 2_000_000) long += Triple(from, to, event.toString().take(160) + at.remove(from)?.let { ", dabei in $it" }.orEmpty())
+            }
+        }
+
+        fun during(from: Long, to: Long) = long.filter { it.first < to && it.second > from }
+
+        override fun close() {
+            on = false
+            watch.join()
+            SwingUtilities.invokeAndWait { pop() }
+        }
+    }
+
     /** Wie viel jedes andere Programm in einer Zeit rechnete. */
     private class Others {
         private fun now() = ProcessHandle.allProcesses().toList().associate { it.pid() to (it.info().command().orElse("?").substringAfterLast('\\') to it.info().totalCpuDuration().orElse(java.time.Duration.ZERO).toMillis()) }
@@ -635,6 +679,7 @@ class WindowsSoundTest {
         val screen = WindowsScreen(((window.x + window.width / 2) * scale).toInt(), ((window.y + window.height / 2) * scale).toInt()) { _, ns -> seen += ns }
         witness
         val stalls = Stalls()
+        val surface = Interface().also { java.awt.Toolkit.getDefaultToolkit().systemEventQueue.push(it) }
         val others = Others()
         val trace = if (TRACE && traced < 3) WindowsTrace() else null
         try {
@@ -660,6 +705,21 @@ class WindowsSoundTest {
             println("$name: %d Ausgaben von anderem, zuletzt %s".format(screen.others.size, screen.others.entries.maxByOrNull { it.key }?.value ?: "keine"))
             val first = heard(recorder.right[before])
             println("$name: länger als gedacht (ms nach dem ersten Klick): " + stations.filter { "statt" in it.second || "Uhr" in it.second }.take(20).joinToString("; ") { (ns, what, _) -> "%.0f %s".format((ns - first) / 1e6, what) }.ifEmpty { "nichts" })
+            // Jedes Bild, das pünktlich bei der Oberfläche war und trotzdem nicht gleich gezeichnet wurde.
+            val draws = drawing.all().sortedBy { it.first }
+            val waiting = stations.filter { it.second == "Oberfläche" && it.first > first - 260_000_000 }.mapNotNull { (ns, _, timeUs) ->
+                draws.firstOrNull { it.second >= ns }?.takeIf { it.first - ns > 4_000_000 }?.let { Triple(ns, it.first, timeUs) }
+            }
+            println("$name: ${waiting.size} Bilder erst über 4 ms nach der Oberfläche gezeichnet")
+            for ((ns, _, timeUs) in waiting.take(6)) {
+                fun after(at: Long) = "%.1f".format((at - ns) / 1e6)
+                val near = ns - 25_000_000..ns + 45_000_000
+                println("$name: Bild ${timeUs / 1000} wartet bei der Oberfläche, ${"%.0f".format((ns - first) / 1e6)} ms nach dem ersten Klick (ms danach): " +
+                    (stations.filter { it.first in near && (it.second == "Oberfläche" || it.second == "ab") }.map { (at, what, of) -> at to "$what ${of / 1000}" } +
+                        drawn.filter { it.second in near }.map { it.second to "aufgenommen" } + draws.filter { it.first in near }.map { (from, to) -> from to "gezeichnet %.1f ms".format((to - from) / 1e6) } +
+                        surface.during(near.first, near.last).map { (from, to, what) -> from to "AUFGABE %.1f ms: %s".format((to - from) / 1e6, what) }).sortedBy { it.first }.joinToString("; ") { "${after(it.first)} ${it.second}" } +
+                    "; Rechner stand: " + stalls.during(near.first, near.last))
+            }
             println("$name: am längsten gezeichnet (ms nach dem ersten Klick): " + drawing.all().sortedByDescending { it.second - it.first }.take(8)
                 .joinToString("; ") { (from, to) -> "%.0f ms bei %.0f (%s, %s)".format((to - from) / 1e6, (from - first) / 1e6, stalls.during(from, to), drawing.load(from, to)) })
             println("$name: gezeichnet im Mittel ${drawing.usual()}; andere Programme: ${others.most()}")
@@ -729,6 +789,7 @@ class WindowsSoundTest {
         } finally {
             trace?.close()
             stalls.close()
+            surface.close()
             screen.close()
             closing.removeLast().invoke()
             SwingUtilities.invokeAndWait { player.release() }
