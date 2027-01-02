@@ -103,7 +103,11 @@ class BetterDecoderTest {
         play {
             assertTrue("fängt mit $decoder an", !own)
             val (few, _) = measure(3_000)
+            DnaLog.clear()
             assertTrue("bleibt bei $decoder: ${state()}", waitFor(20_000) { own })
+            // Ein Schlüsselbild je Sekunde: Weiter weg liegt das nächste nie. Hatte der vorige es schon angenommen, war es weg, und das Bild stand bis zu 1,7 s.
+            val waits = DnaLog.journal().mapNotNull { Regex("weiter mit dem Schlüsselbild in (-?\\d+) ms").find(it)?.groupValues?.get(1)?.toInt() }
+            assertTrue("weiter erst nach $waits ms: ${state()}", waits.isNotEmpty() && waits.all { it <= KEY_MS + 50 })
             // Der Wechsel selbst: Die Uhr läuft weiter.
             val (_, pace) = measure(2_000)
             val (many, after) = measure(6_000)
@@ -211,5 +215,6 @@ class BetterDecoderTest {
     private companion object {
         const val TAG = "AyuBesser"
         const val SLOW_MS = 70
+        const val KEY_MS = 1_000
     }
 }

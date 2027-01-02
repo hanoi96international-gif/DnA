@@ -612,7 +612,7 @@ class DesktopEngine(
         if (!stocked()) return contest.interrupt()
         val shown = renderedFrames.toInt()
         if (decoder.card) {
-            if (contestInDoubt && contestOpen && contest.keepsUp(clock.nowUs())) {
+            if (contestOpen && contest.keepsUp(clock.nowUs()) && contestInDoubt) {
                 contestInDoubt = false
                 contestKind?.let { contests.forget(it) }
             }

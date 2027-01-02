@@ -21,6 +21,10 @@ internal class DecoderContest {
     /** Dabei zeigte er so gut wie alle Bilder: Mehr geht nicht, auch wenn der des Geräts sonst schneller ist. */
     var nearlyAll = false
         private set
+    /** Der eigene hat schon gewonnen, jetzt oder früher. */
+    private var proven = false
+    /** So viele Messungen hintereinander zeigte er danach weniger als der des Geräts. */
+    private var weak = 0
     /** So oft setzte der Ton dabei aus, je Sekunde. */
     private var deviceGaps = 0.0
     /** Wo der des Geräts zuletzt etwas auslassen musste, und wo zum Schlüsselbild gesprungen wurde. */
@@ -32,6 +36,8 @@ internal class DecoderContest {
     /** Seit wann läuft der des Geräts, und wo war der Film zuletzt? */
     private var sinceUs = NONE
     private var lastUs = NONE
+    /** Seit wann zeigt er etwas? Anders als [sinceUs] auch, wenn das Bild zwischendurch sekundenlang stand. */
+    private var openedUs = NONE
 
     /** Neuer Strom. [deviceRate]: aus einem früheren Vergleich bekannt, gleich der eigene fängt an. */
     @Synchronized
@@ -39,6 +45,8 @@ internal class DecoderContest {
         this.deviceRate = deviceRate
         ownRate = 0.0
         nearlyAll = false
+        proven = deviceRate > 0
+        weak = 0
         deviceGaps = 0.0
         interrupt()
     }
@@ -52,13 +60,17 @@ internal class DecoderContest {
         showingUs = NONE
         waitingUs = NONE
         sinceUs = NONE
+        openedUs = NONE
     }
 
-    /** Der Decoder des Geräts zeigt gerade ein Bild. true = er läuft schon so lange, ohne dass [skipped] einen Grund für einen Vergleich sah: Diesmal kommt er nach. */
+    /**
+     * Von jedem Bild, das der Decoder des Geräts fertig hat. true = er läuft schon so lange, ohne dass [skipped] einen Grund für einen Vergleich sah: Diesmal kommt er nach.
+     */
     @Synchronized
     fun keepsUp(filmUs: Long): Boolean {
         if (sinceUs == NONE || filmUs < lastUs || filmUs - lastUs > SEEK_US) sinceUs = filmUs
         lastUs = filmUs
+        if (openedUs == NONE || filmUs < openedUs) openedUs = filmUs
         return filmUs - sinceUs >= KEEPS_UP_US
     }
 
@@ -68,6 +80,9 @@ internal class DecoderContest {
      */
     @Synchronized
     fun skipped(filmUs: Long, shown: Int, gaps: Int, intervalUs: Long, jump: Boolean): Boolean {
+        // Gerade geöffnet: Die ersten Bilder dauern auch bei ihm ein Vielfaches, wie beim eigenen ([own]). Ohne das zählte nur sein
+        // schlechtester Moment: abgelöst mit 11 Bildern je Sekunde, und mit der Zahl verglich sich dann der eigene (Rundgang 02.01., 3,7 s nach dem Öffnen).
+        if (openedUs == NONE || filmUs - openedUs < SETTLE_US) return false
         val now = Mark(filmUs, shown, gaps)
         for (marks in listOf(skips, jumps)) {
             // Gespult, oder ein neuer Zähler.
@@ -93,6 +108,9 @@ internal class DecoderContest {
     /**
      * Der eigene läuft. [intervalUs]: Abstand der Bilder im Strom, soweit bekannt, [showing]: Sein erstes ist schon zu sehen.
      * true = er zeigt mehr, false = der des Geräts war besser, null = noch nicht zu sagen.
+     *
+     * Hat er einmal gewonnen, bleibt er, solange er nicht weniger zeigt als der des Geräts: Auch der Weg zurück kostet ein Stocken. Bis zum 02.01. musste er in jeder Messung um ein
+     * Fünftel besser sein und wurde mit 17 statt 15 Bildern je Sekunde abgelöst (`bild3`, c2be843). Eine einzelne schwache Messung ist meist eine schwere Szene.
      */
     @Synchronized
     fun own(filmUs: Long, shown: Int, gaps: Int, intervalUs: Long, showing: Boolean): Boolean? {
@@ -115,7 +133,12 @@ internal class DecoderContest {
         // Ein stockender Ton ist schlimmer als ein paar Bilder weniger.
         if ((gaps - start.gaps) * 1e6 / tookUs > deviceGaps + GAPS) return false
         nearlyAll = intervalUs > 0 && ownRate >= NEARLY_ALL * 1e6 / intervalUs
-        return nearlyAll || ownRate >= deviceRate * BETTER
+        if (nearlyAll || ownRate >= deviceRate * if (proven) 1.0 else BETTER) {
+            proven = true
+            weak = 0
+            return true
+        }
+        return if (proven && ++weak < WEAK) null else false
     }
 
     internal companion object {
@@ -134,6 +157,7 @@ internal class DecoderContest {
         /** Um so viel besser muss er sein, damit sich der Wechsel lohnt. */
         const val BETTER = 1.2
         const val NEARLY_ALL = 0.9
+        const val WEAK = 2
         /** So viele Aussetzer je Sekunde mehr sind noch Zufall. */
         private const val GAPS = 0.3
         /** Länger als jeder Anlass für einen Vergleich braucht. */

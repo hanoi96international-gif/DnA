@@ -128,7 +128,26 @@ class PictureLeadTest {
         fun more(silentMs: Long, steady: Boolean) = lead.moreUs(400 * ms, 0, leftUs = 50 * ms, silentUs = silentMs * ms, plenty, steady)
         assertTrue((more(300, steady = false) ?: 0) > 0)
         assertTrue((more(1_600, steady = false) ?: 0) > 0)
+        assertTrue((more(2_900, steady = false) ?: 0) > 0)
         assertNull(more(1_620, steady = true))
-        assertNull(more(2_000, steady = false))
+        assertNull(more(3_000, steady = false))
+    }
+
+    /**
+     * Gerätetest `bild3`, 02.01.: Der Ton-Faden kam 188, 200 und 160 ms nicht dran. Mit 100 ms in Reserve, nachgelegt in Stücken zu 20 ms, war die Ausgabe dabei leer. Läuft sie nicht
+     * im Takt, liegt so viel bereit, dass sie das übersteht, und aufgefüllt wird auf einmal.
+     */
+    @Test
+    fun anUnevenOutputNeverRunsDry() {
+        val lead = PictureLead(fromUs = 0, sinceMs = 0)
+        var silent = 150 * ms
+        var now = 0L
+        for (pause in listOf(10L, 10, 200, 15, 160, 12, 188, 10, 200, 200)) {
+            silent += lead.moreUs(20 * ms, 0, silent - now, silent, plenty, steady = false)!!
+            now += pause * ms
+            assertTrue("leer nach ${now / ms} ms", silent > now)
+        }
+        // Im Takt genügt wenig: Um so viel käme der erste Ton sonst später.
+        assertEquals(0L, PictureLead(fromUs = 0, sinceMs = 0).moreUs(20 * ms, 0, leftUs = 100 * ms, silentUs = 300 * ms, plenty, steady = true))
     }
 }

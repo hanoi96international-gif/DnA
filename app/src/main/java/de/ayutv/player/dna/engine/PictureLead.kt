@@ -55,9 +55,10 @@ internal class PictureLead(val fromUs: Long, private val sinceMs: Long) {
         if (!silent || newestUs > heardUs) heardAtUs = silentUs - leftUs
         silent = true
         val ready = leads(newestUs, newestMs, receivedUs) || silentUs >= MOST_US || silentUs - leftUs - heardAtUs > STUCK_US
+        val keepUs = if (steady) KEEP_US else UNEVEN_KEEP_US
         return when {
             ready && (steady || silentUs >= UNEVEN_MOST_US) -> null
-            leftUs < KEEP_US -> PIECE_US
+            leftUs < keepUs -> maxOf(keepUs - leftUs, PIECE_US)
             else -> 0L
         }
     }
@@ -86,12 +87,17 @@ internal class PictureLead(val fromUs: Long, private val sinceMs: Long) {
         const val RUN_UP_US = 150_000L
         /** Länger bleibt es nicht still, auch wenn er bis dahin nicht vorausliegt. Der langsamste gemessene brauchte 1,2 bis 1,4 s (fünf Bilder zu je 200 bis 400 ms). */
         const val MOST_US = 1_500_000L
-        /** Und so lange, wenn die Tonausgabe noch nicht im Takt läuft. */
-        const val UNEVEN_MOST_US = 2_000_000L
+        /** Und so lange, wenn die Tonausgabe noch nicht im Takt läuft: Das längste gemessene Aufholen war nach 2,9 s vorbei (`bild3`, 02.01.). */
+        const val UNEVEN_MOST_US = 3_000_000L
         /** Kommt so lange gar keins mehr, steht er, und darauf wartet niemand. Ein einzelnes der ersten dauerte bis zu 441 ms. */
         const val STUCK_US = 600_000L
         /** So viel Stille liegt immer bereit, damit die Tonausgabe nicht leer läuft; nachgelegt wird in kleinen Stücken. */
         const val KEEP_US = 100_000L
+        /**
+         * Und so viel, solange die Tonausgabe nicht im Takt läuft: Dann ist das Gerät überlastet, und auch der Ton-Faden der App kam bis zu 200 ms nicht dran. Mit 100 ms lief sie
+         * dabei leer und hatte danach noch mehr aufzuholen (`bild3`, 02.01.).
+         */
+        const val UNEVEN_KEEP_US = 260_000L
         private const val PIECE_US = 20_000L
     }
 }

@@ -204,8 +204,16 @@ internal class LeadKeeper(
         if (gapCount < MEASURE && (parallel == 1 || gapCount < THREADS_MEASURE) && (gapCount < MEASURE / 2 || intervalUs <= 0 || gapSumUs / gapCount < intervalUs * 2)) return 0L
         val n = minOf(gapCount, WINDOW.toLong()).toInt()
         // Ein einzelner Hänger ist nicht das Tempo des Decoders.
-        return if (longest > second * 5 / 2) (gapSumUs - longest) / (n - 1) else gapSumUs / n
+        return withUsual(if (longest > second * 5 / 2) (gapSumUs - longest) / (n - 1) else gapSumUs / n, n)
     }
+
+    /**
+     * Nach wenigen Bildern zählt mit, wie lange derselbe Decoder sonst braucht ([usualCostUs]): Beim Umschalten stockt das ganze Gerät. Auf dem Testgerät hielten zwei Hänger den
+     * eigenen Decoder auf, sonst schnell genug mit 17 ms je Bild. Nach sieben Bildern galten 47 ms, und das Bild sprang 0,6 s weit, während er die nächsten dreißig in 150 ms
+     * lieferte (`bild1`, 02.01.: 7 Bilder in der ersten Sekunde).
+     */
+    private fun withUsual(meanUs: Long, pictures: Int): Long =
+        if (usualCostUs <= 0 || pictures >= ENOUGH_ALONE) meanUs else (meanUs * pictures + usualCostUs * (ENOUGH_ALONE - pictures)) / ENOUGH_ALONE
 
     /** So viele Bilder stecken in ihm. */
     val pictures: Int get() = inside.size
@@ -392,7 +400,7 @@ internal class LeadKeeper(
             if (busyNeeded[i]) needed++
         }
         // Ein einzelner Hänger ist nicht das Tempo des Decoders.
-        val mean = if (max > second * 5 / 2) (sum - max) / (n - 1) else sum / n
+        val mean = withUsual(if (max > second * 5 / 2) (sum - max) / (n - 1) else sum / n, n)
         // Waren die letzten alle deutlich schneller als der lange Mittelwert, ist die schwere Szene vorbei, und er beginnt neu. Sonst sorgte ein Decoder mit 110 % noch zehn
         // Sekunden lang in jeder Bildgruppe vor und übersprang ihr Ende.
         if (n == WINDOW && meanCount > WINDOW) {
@@ -1173,6 +1181,8 @@ internal class LeadKeeper(
         val each = (if (fresh > 2 && sorted[fresh - 1] > sorted[fresh - 2] * 5 / 2) sorted.dropLast(1) else sorted).average().toLong()
         val last = if (fresh >= MEASURE) some else some + LongArray(MEASURE.toInt() - fresh) { each }
         val before = costUs
+        // Die schwere Szene zählt, nicht das, was er sonst braucht.
+        usualCostUs = 0
         gapSumUs = last.sum()
         gapCount = last.size.toLong()
         longest = 0
@@ -1308,6 +1318,8 @@ internal class LeadKeeper(
         private const val CARE = 20
         /** So viele Bilder zeigen, wie viel Vorlauf ein Decoder halten kann. */
         private const val LEARN = 24
+        /** Nach so vielen gemessenen zählt nicht mehr, wie lange er sonst braucht. */
+        private const val ENOUGH_ALONE = 24
         /** Höchstens so viele Abstände zwischen fertigen Bildern sagen im Anlauf, ob er langsam ist, und so lange gelten sie. */
         private const val STARTS = 2
         private const val LATELY_US = 1_000_000L

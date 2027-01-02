@@ -163,6 +163,8 @@ class DnaEngineCore(
 
     private val lock = Object()
     private val videoQueue = ArrayDeque<Sample>()
+    /** Nur unter [lock]. */
+    private val takenPictures = TakenPictures()
     private val audioQueue = ArrayDeque<Sample>()
     private var queuedBytes = 0L
     @Volatile private var inputEnded = false
@@ -590,7 +592,7 @@ class DnaEngineCore(
         surfaceDue = due
         val posted = videoHandler?.post {
             // Neue Bildfläche: Decoder neu (ein Wechsel per setOutputSurface ist auf manchen Geräten unzuverlässig).
-            releaseVideo()
+            releaseForNext()
             if (after != null) {
                 softDrawing.await(DETACH_WAIT_MS)
                 after()
@@ -1231,6 +1233,7 @@ class DnaEngineCore(
             // Unter der Sperre: Was die alten Threads danach noch abgeben wollen, weist [owned] ab.
             generation++
             videoQueue.clear()
+            takenPictures.forget()
             audioQueue.clear()
             spareAudio.clear()
             // Springt gerade eine andere Tonspur ein, gilt nach dem Neuverbinden wieder die gewählte: Sonst bliebe es für immer bei
@@ -1595,7 +1598,7 @@ class DnaEngineCore(
         videoHandler?.post {
             if (video == null && softVideo == null) return@post
             DnaLog.w(TAG, "Bild-Decoder neu: $reason")
-            releaseVideo()
+            releaseForNext()
             feedVideo()
         }
     }
@@ -1612,7 +1615,7 @@ class DnaEngineCore(
             if (surface == null) return@post
             DnaLog.w(TAG, "Bild: eigener Software-Decoder statt des Geräts: $reason")
             emergencySoftware = true
-            releaseVideo()
+            releaseForNext()
             useSoftwareVideo = true
             feedVideo()
         } == true
@@ -1890,6 +1893,29 @@ class DnaEngineCore(
     private fun soundGaps(): Int =
         if (android.os.Build.VERSION.SDK_INT >= 24) runCatching { currentAudioTrack?.underrunCount }.getOrNull() ?: 0 else 0
 
+    /** Die nächste Probe für den Decoder des Stroms [gen], null = keine da oder er ist abgelöst. Nur unter [lock]. */
+    private inline fun takePicture(gen: Int, still: () -> Boolean = { true }): Sample? {
+        if (gen != generation || !still()) return null
+        val sample = videoQueue.removeFirstOrNull() ?: return null
+        queuedBytes -= sample.data.size
+        takenPictures.took(sample, if (clock.started) clock.nowUs() else TakenPictures.ALL)
+        lock.notifyAll()
+        return sample
+    }
+
+    /** Auf dem Bild-Thread: Ein anderer Decoder macht in diesem Strom weiter. Was der vorige schon annahm und noch nicht dran war, bekommt der nächste ([TakenPictures]). */
+    private fun releaseForNext() {
+        val gen = ownPictureThread()?.gen
+        releaseVideo()
+        synchronized(lock) {
+            if (gen == null || gen != generation) return
+            for (sample in takenPictures.giveBack(if (clock.started) clock.nowUs() else TakenPictures.ALL).asReversed()) {
+                videoQueue.addFirst(sample)
+                queuedBytes += sample.data.size
+            }
+        }
+    }
+
     /** Auf dem Bild-Thread: den Decoder frisch anlegen und mit dem Schlüsselbild beginnen, das zur Uhr passt. */
     private fun restartAtClock(reason: String) = restartAtClock(reason, own = false) { video != null }
 
@@ -1898,10 +1924,11 @@ class DnaEngineCore(
         videoHandler?.post {
             if (!still() || !running.get()) return@post
             DnaLog.w(TAG, "Bild-Decoder neu: $reason")
-            releaseVideo()
+            releaseForNext()
             useSoftwareVideo = own
             // Bis der neue Decoder das erste Bild zeigt, vergeht ein Moment: Was dann schon vorbei ist, gar nicht erst dekodieren.
-            val limit = clock.nowUs() + RESTART_AHEAD_US
+            val nowUs = clock.nowUs()
+            val limit = nowUs + RESTART_AHEAD_US
             synchronized(lock) {
                 val target = videoQueue.lastOrNull { it.keyframe && it.timeUs <= limit }
                 while (target != null && videoQueue.first() !== target) {
@@ -1911,7 +1938,8 @@ class DnaEngineCore(
                     dropToKey++
                 }
                 lock.notifyAll()
-            }
+                videoQueue.firstOrNull { it.keyframe }?.timeUs
+            }?.let { DnaLog.i(TAG, "Bild: weiter mit dem Schlüsselbild in ${(it - nowUs) / 1000} ms") }
             feedVideo()
         }
     }
@@ -2138,8 +2166,8 @@ class DnaEngineCore(
                         }
                     }
                     val sample = pending ?: synchronized(lock) {
-                        videoQueue.takeIf { gen == generation }?.removeFirstOrNull()?.also { queuedBytes -= it.data.size; lock.notifyAll() }
-                            ?: run { lock.wait(10); null }
+                        // Gleich abgelöst: Der Vorrat gehört dem nächsten.
+                        takePicture(gen) { !released } ?: run { lock.wait(10); null }
                     }
                     if (sample == null) {
                         // Ende des Films: Der Decoder hält je Kern ein Bild zurück, ohne die fehlte das letzte Stück.
@@ -2230,7 +2258,7 @@ class DnaEngineCore(
             val now = clock.nowUs()
             var skipped = 0
             synchronized(lock) {
-                if (gen != generation) return false
+                if (gen != generation || released) return false
                 val target = KeyTarget.pick(videoQueue.asSequence().filter { it.keyframe }.map { it.timeUs }, now, SKIP_AHEAD_US, CATCH_UP_US)
                 // Liegt das nächste noch weit voraus, stünde das Bild bis dahin: lieber späte Bilder zeigen.
                 if (target == Long.MIN_VALUE || target - now > KeyTarget.MAX_WAIT_US) return false
@@ -2912,6 +2940,8 @@ class DnaEngineCore(
         }
 
         init {
+            // Auch nach dem Spulen ein neuer: Was über den vorigen gezählt ist, gilt für ihn nicht.
+            contest.interrupt()
             /**
              * [tuned]: wie Media3 (Platz für Auflösungswechsel, Echtzeit-Vorrang, bei 4K Arbeitstakt 60 Bilder/s).
              * Sonst schlicht wie VLC: nur Art, Größe, Parametersätze, Eingabepuffer. Der MediaTek-Decoder des Xiaomi 11T
@@ -3254,7 +3284,7 @@ class DnaEngineCore(
                     return
                 }
                 braked = false
-                val sample = synchronized(lock) { videoQueue.takeIf { gen == generation }?.removeFirstOrNull()?.also { queuedBytes -= it.data.size; lock.notifyAll() } }
+                val sample = synchronized(lock) { takePicture(gen) }
                 if (sample == null) {
                     if (inputEnded && !endOfStreamQueued) {
                         endOfStreamQueued = true
@@ -3709,15 +3739,17 @@ class DnaEngineCore(
         private fun noteSlow(toKey: Boolean) {
             val nowNs = System.nanoTime()
             lastSkipNs = nowNs
+            val first = !hurryInput
+            // Zuerst: Davon hängt ab, welche Messung gilt.
+            hurryInput = true
             decoderSpeedPercent = speedPercent()
-            if (!hurryInput) {
-                hurryInput = true
+            if (first) {
                 hurrySinceNs = nowNs
                 // Ins Protokoll höchstens einmal je Minute; wie viel ausgelassen wurde, steht in der Bild-Statistik („ohne Bezug ausgelassen“).
                 if (!hurryLogged || nowNs - hurryLoggedNs > 60_000_000_000L) {
                     hurryLogged = true
                     hurryLoggedNs = nowNs
-                    DnaLog.w(TAG, "$name kommt nicht nach (${speedPercent()} % Echtzeit) – lasse " +
+                    DnaLog.w(TAG, "$name kommt nicht nach (${speedText()}) – lasse " +
                         (if (toKey) "das Ende mancher Bildgruppen" else "einzelne Bilder ohne Bezug") + " aus, damit das Bild beim Ton bleibt")
                 }
             } else if (nowNs - hurrySinceNs > THROTTLED_SKIPPING_NS && !rateBoosted) {
@@ -3729,6 +3761,10 @@ class DnaEngineCore(
 
         /** Tempo des Decoders in Prozent, auch während Bilder wegfallen. */
         private fun speedPercent(): Int = (((if (hurryInput) lateSkip.keeper.showingSpeed else null) ?: decodeSpeed) * 100).toInt()
+
+        /** Fürs Protokoll. Bis 0.80.5 stand dort „100 %“, solange noch nichts gemessen war: „kommt nicht nach (100 % Echtzeit)“. */
+        private fun speedText(): String =
+            if (speedMeasured || hurryInput && lateSkip.keeper.showingSpeed != null) "${speedPercent()} % Echtzeit" else "Tempo noch nicht gemessen"
 
         private var lingerHoldNs = 0L
 
@@ -3761,7 +3797,7 @@ class DnaEngineCore(
             // danach von vorn: Bei einem Halt alle 1,3 s war das Fenster von 2 s nie voll, und es blieb bei der Messung vom Start
             // (Rundgang 31.12.: „99 %“, geschafft wurden 84 %).
             val interrupted = paused || buffering || hurryInput || holes
-            if (contestInDoubt && contestOpen && contest.keepsUp(clock.nowUs())) {
+            if (contestOpen && clock.started && !paused && !buffering && contest.keepsUp(clock.nowUs()) && contestInDoubt) {
                 contestInDoubt = false
                 contestKey?.let { contests.forget(it) }
             }
@@ -3809,7 +3845,7 @@ class DnaEngineCore(
                 codec.setParameters(android.os.Bundle().apply { putFloat(MediaFormat.KEY_OPERATING_RATE, rate) })
             }.isSuccess
             synchronized(throttledDecoders) { throttledDecoders += name }
-            DnaLog.w(TAG, "$name liefert nur ${speedPercent()} % Echtzeit bei $queued Bildern Vorrat (Bild ${-lastEarlyUs / 1000} ms zurück) – " +
+            DnaLog.w(TAG, "$name liefert zu wenig: ${speedText()} bei $queued Bildern Vorrat (Bild ${-lastEarlyUs / 1000} ms zurück) – " +
                 (if (ok) "Arbeitstakt ${rate.toInt()} Bilder/s angefordert" else "Arbeitstakt lässt sich nicht ändern") +
                 // Im laufenden Betrieb nachgefordert wirkt das nicht auf jedem Decoder (Kurzbericht 10.12.: MediaTek HEVC, schlicht
                 // eingerichtet, danach unverändert alle ~11 s Bilder zu spät) – wie er eingerichtet ist, gehört dazu.
@@ -4449,7 +4485,11 @@ class DnaEngineCore(
                 if (paused || clock.guesses) pace.reset()
                 if (!paused) {
                     // Jede Verlängerung stellt die Uhr um so viel zurück.
-                    val steady = clock.guesses || pace.steady(System.nanoTime() / 1_000, (clock.nowUs() / playSpeed).toLong() + us(silent))
+                    // Gemessen an dem, was sie wirklich geholt hat. Bis 02.01. war es die Uhr, und die glättet: Sie verdeckte, dass die Ausgabe noch aufholte (`bild3`, c2be843: in
+                    // vier von 14 Anläufen 400 bis 840 ms, der Ton lief danach anderthalbmal so schnell, und dem Bild fehlte ein Drittel).
+                    val steady = clock.guesses || pace.steady(System.nanoTime() / 1_000, ((clock.audio?.playedUs() ?: break) / playSpeed).toLong())
+                    // Dann braucht sie mehr Platz, als für den Anfang reicht ([PictureLead.UNEVEN_KEEP_US]).
+                    if (!steady) deepenOutput(t)
                     val moreUs = lead.moreUs(newestOutUs, newestOutMs, (leftMs * 1_000 / playSpeed).toLong(), us(silent), newestVideoUs, steady) ?: break
                     if (moreUs > 0) {
                         val more = framesIn(moreUs, rate)

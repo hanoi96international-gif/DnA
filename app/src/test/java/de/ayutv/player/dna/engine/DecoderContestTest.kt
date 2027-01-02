@@ -12,12 +12,19 @@ class DecoderContestTest {
 
     /** Der des Geräts springt alle [everyMs] (oder lässt nur etwas aus) und zeigt dazwischen [rate] Bilder je Sekunde. true = der eigene soll es versuchen. */
     private fun device(everyMs: Long, rate: Double, seconds: Int = 20, jump: Boolean = true): Long? {
+        // Er zeigt schon länger etwas.
+        opened()
         var ms = 1_000L
         while (ms < seconds * 1_000) {
+            contest.keepsUp(ms * 1_000)
             if (contest.skipped(ms * 1_000, (ms * rate / 1_000).toInt(), 0, 20_000, jump)) return ms
             ms += everyMs
         }
         return null
+    }
+
+    private fun opened(atUs: Long = 0) {
+        contest.keepsUp(atUs)
     }
 
     /** Der eigene ab [fromMs]: sein erstes Bild nach [firstMs], dann [rate] Bilder je Sekunde. Seine Urteile. */
@@ -87,6 +94,7 @@ class DecoderContestTest {
         contest.reset()
         assertNull(device(40, 45.0, seconds = 120, jump = false))
         contest.reset()
+        opened()
         var ms = 0L
         repeat(6) { assertFalse("derselbe Hänger", contest.skipped(5_000_000 + 40_000 * ms++, 100, 0, 20_000, jump = true)) }
     }
@@ -94,10 +102,42 @@ class DecoderContestTest {
     /** Gespult: Die Zeit des Films macht einen Satz, das zählt nicht als langsam. */
     @Test
     fun afterASeekTheCountStartsAnew() {
+        opened()
         for (i in 0 until 3) assertFalse(contest.skipped(60_000_000L + i * 1_000_000, i * 15, 0, 20_000, jump = true))
         for (i in 0 until 3) assertFalse("zurückgespult", contest.skipped(10_000_000L + i * 1_000_000, 45 + i * 15, 0, 20_000, jump = true))
         assertTrue(contest.skipped(13_000_000, 90, 0, 20_000, jump = true))
         assertEquals(15.0, contest.deviceRate, 0.5)
+    }
+
+    /**
+     * Rundgang 02.01. (`tour`, c2be843): In der ersten Sekunde nach dem Öffnen kam der Decoder des Geräts kaum zum Zug, danach zeigte er 20 Bilder je Sekunde. Gezählt wurde ab dem ersten
+     * Bild: abgelöst nach 3,3 s, mit „11 Bildern je Sekunde“.
+     */
+    @Test
+    fun theFirstSecondSaysNothing() {
+        opened(0)
+        for (ms in listOf(100L, 400, 700, 999)) assertFalse("$ms ms", contest.skipped(ms * 1_000, 1, 0, 20_000, jump = true))
+        // Ab jetzt zählt es: vier Sprünge und sein wirkliches Tempo.
+        for (i in 0 until 3) {
+            contest.keepsUp(1_200_000L + i * 900_000)
+            assertFalse(contest.skipped(1_200_000L + i * 900_000, 3 + i * 18, 0, 20_000, jump = true))
+        }
+        assertTrue(contest.skipped(3_900_000, 57, 0, 20_000, jump = true))
+        assertEquals(20.0, contest.deviceRate, 0.5)
+    }
+
+    /** Steht das Bild zwischendurch drei Sekunden, ist er deshalb nicht frisch geöffnet: Gerade der soll abgelöst werden. */
+    @Test
+    fun aStandstillIsNoNewStart() {
+        opened(0)
+        for (i in 1..3) {
+            assertFalse(contest.skipped(i * 2_600_000L, i * 10, 0, 20_000, jump = true))
+            contest.keepsUp(i * 2_600_000L + 2_500_000)
+        }
+        assertTrue("nie abgelöst", contest.skipped(4 * 2_600_000L - 100_000, 40, 0, 20_000, jump = true))
+        // Ein neuer Decoder beginnt von vorn.
+        contest.interrupt()
+        assertFalse(contest.skipped(20_000_000, 50, 0, 20_000, jump = true))
     }
 
     /** Beim nächsten Sender derselben Art fängt gleich der eigene an. Schafft er dort weniger als der des Geräts zuvor, kommt der zurück. */
@@ -109,6 +149,34 @@ class DecoderContestTest {
         assertFalse(own(10.0).first())
         contest.reset()
         assertTrue("ohne Vergleich kein Urteil", own(10.0).isEmpty())
+    }
+
+    /** `bild3` 02.01.: Der eigene zeigte 17 statt 15 Bilder je Sekunde und wurde abgelöst, „schafft nicht mehr“. Danach waren es 13. */
+    @Test
+    fun theWinnerStaysWhileItShowsMore() {
+        contest.reset(deviceRate = 15.0)
+        assertTrue(own(17.0).all { it })
+        // Genauso, wenn er eben erst gewonnen hat.
+        contest.reset()
+        device(1_000, 15.0)
+        assertTrue(own(19.0, seconds = 6).single())
+        contest.interrupt()
+        assertTrue(own(16.0, fromMs = 20_000).let { it.size >= 3 && it.all { said -> said } })
+    }
+
+    /** Eine schwere Szene ist kein Grund, zwei hintereinander schon. */
+    @Test
+    fun oneWeakMeasurementIsNotEnough() {
+        contest.reset(deviceRate = 15.0)
+        var shown = 0
+        val said = ArrayList<Boolean>()
+        // Je 4 s: gut, schwach, gut, schwach, schwach.
+        val rates = listOf(20, 20, 12, 20, 12, 12)
+        for (ms in 0..(1_000 + rates.size * 4_000) step 10) {
+            if (ms > 1_000) shown += if (ms % (1_000 / rates[((ms - 1_001) / 4_000).coerceAtMost(rates.lastIndex)]) < 10) 1 else 0
+            contest.own(ms * 1_000L, shown, 0, 20_000, showing = true)?.let { said += it }
+        }
+        assertEquals(listOf(true, true, true, false), said)
     }
 
     /** Gemerkt wird über das Ende der App hinaus, aber nicht für immer: Vielleicht war das Gerät damals nur beschäftigt. */
