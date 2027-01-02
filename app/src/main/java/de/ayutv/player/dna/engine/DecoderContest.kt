@@ -4,8 +4,8 @@ package de.ayutv.player.dna.engine
  * Kommt der Decoder des Geräts dauernd nicht nach, steht das Bild immer wieder, bis es beim nächsten Schlüsselbild weitergeht, oder ein guter Teil der Bilder fehlt. Dann
  * darf der eigene zeigen, ob er mehr schafft: Wer mehr Bilder zeigt, bleibt.
  *
- * Gerätetest 01.01. (`bild3`): Der Decoder des Geräts zeigte 77 von 250 Bildern, und mehr gab er nicht her, er hat nur vier Plätze für fertige. Der eigene dekodierte daneben
- * alle. Ob das auch auf einem bestimmten Stick so ist, sagt keine Liste, nur der Vergleich.
+ * Gerätetests 01. und 02.01. (`bild3`): Der Decoder des Geräts zeigte 65 bis 111 von 250 Bildern, der eigene daneben gleichmäßig 107 bis 118. Ob das auch auf einem bestimmten
+ * Stick so ist, sagt keine Liste, nur der Vergleich.
  *
  * Gerechnet wird in der Zeit des Films: Angehalten oder beim Puffern vergeht keine. Reine Logik. Der vorige Decoder kann noch einmal fragen, während der nächste schon läuft, daher synchronisiert.
  */
