@@ -1,0 +1,38 @@
+--------- beginning of main
+--------- beginning of system
+--------- beginning of kernel
+01-02 18:41:34.395 I/ActivityManager(  489): Force stopping de.ayutv appid=10167 user=0: start instr
+01-02 18:41:34.400 I/ActivityManager(  489): Start proc 5305:de.ayutv/u0a167 for added application de.ayutv
+01-02 18:41:35.605 I/AyuArm  ( 5305): speech_net: 5 ms je Sekunde Ton, Stille höchstens 0.041723732
+01-02 18:41:35.605 I/AyuArm  ( 5305): abis=x86_64, x86, arm64-v8a, armeabi-v7a, armeabi libs=/data/app/~~s0qPzvTvAFj7sXlNvRk7PQ==/de.ayutv-dZzrSVdsEiXOBPIM0BVifQ==/lib/arm
+01-02 18:41:35.620 I/ActivityManager(  489): Start proc 5351:de.ayutv:mt/u0a167 for service {de.ayutv/de.ayutv.data.translate.TranslationService}
+01-02 18:41:37.300 I/DnAOcr  ( 5351): Texterkennung geladen
+01-02 18:41:43.350 I/ActivityManager(  489): Killing 4442:com.google.android.projection.gearhead:car/u0a117 (adj 985): empty #17
+01-02 18:41:45.291 I/ActivityManager(  489): Killing 4469:com.google.android.setupwizard/u0a116 (adj 985): empty #17
+01-02 18:41:45.291 I/ActivityManager(  489): Killing 4402:com.google.android.projection.gearhead:shared/u0a117 (adj 985): empty #18
+01-02 18:41:51.517 I/ActivityManager(  489): Killing 3553:com.google.android.calendar/u0a146 (adj 985): empty #17
+01-02 18:41:51.517 I/ActivityManager(  489): Killing 2392:com.google.android.syncadapters.contacts/u0a142 (adj 985): empty #18
+01-02 18:41:51.518 I/AyuArm  ( 5305): round 0 de: Texterkennung ok: „Where is my brother?“ (3447 ms) | Übersetzung Deutsch ok: „Wo ist mein Bruder?“ (12462 ms, inkl. Laden) | Rechenkern: ONNX Runtime | Speicher Übersetzer: höchstens 428 MB, belegt 110 MB | Prozessor: Teil 0x802 · Features: neon vfp swp half thumb fastmult edsp vfpv3 vfpv4 idiva idivt
+01-02 18:41:51.528 I/ActivityManager(  489): Killing 4778:com.google.android.apps.pixelmigrate/u0a112 (adj 985): empty #17
+01-02 18:41:52.530 I/ActivityManager(  489): Process de.ayutv:mt (pid 5351) has died: cch+5 CEM 
+01-02 18:41:54.025 I/ActivityManager(  489): Start proc 5416:de.ayutv:mt/u0a167 for service {de.ayutv/de.ayutv.data.translate.TranslationService}
+01-02 18:42:00.192 I/ActivityManager(  489): Killing 3771:com.google.android.apps.maps/u0a137 (adj 985): empty #17
+01-02 18:42:00.218 I/ActivityManager(  489): Killing 4810:com.google.android.apps.restore/u0a121 (adj 975): empty #17
+01-02 18:42:04.056 I/ActivityManager(  489): Start proc 5457:com.google.android.setupwizard/u0a116 for service {com.google.android.setupwizard/com.google.android.setupwizard.logging.ClearcutLogsUploaderService}
+01-02 18:42:04.180 I/ActivityManager(  489): Killing 3985:com.google.android.apps.youtube.music/u0a140 (adj 975): empty #17
+01-02 18:42:09.146 I/ActivityManager(  489): Start proc 5496:com.google.android.apps.youtube.music/u0a140 for service {com.google.android.apps.youtube.music/androidx.work.impl.background.systemjob.SystemJobService}
+01-02 18:42:09.300 I/ActivityManager(  489): Killing 2893:com.android.providers.calendar/u0a84 (adj 975): empty #17
+01-02 18:42:11.118 I/AyuArm  ( 5305): round 1 es: Texterkennung ok: „Where is my brother?“ (2043 ms) | Übersetzung Spanisch ok: „¿Dónde está mi hermano?“ (15055 ms, inkl. Laden) | Rechenkern: ONNX Runtime | Speicher Übersetzer: höchstens 449 MB, belegt 111 MB | Prozessor: Teil 0x802 · Features: neon vfp swp half thumb fastmult edsp vfpv3 vfpv4 idiva idivt
+01-02 18:42:11.442 I/ActivityManager(  489): Killing 2776:com.google.android.gms.unstable/u0a122 (adj 975): empty #17
+01-02 18:42:12.130 I/ActivityManager(  489): Process de.ayutv:mt (pid 5416) has died: cch+5 CEM 
+01-02 18:42:13.625 I/ActivityManager(  489): Start proc 5626:de.ayutv:mt/u0a167 for service {de.ayutv/de.ayutv.data.translate.TranslationService}
+01-02 18:42:20.908 I/ActivityManager(  489): Start proc 5683:com.google.android.apps.wallpaper/u0a150 for broadcast {com.google.android.apps.wallpaper/com.android.wallpaper.module.DailyLoggingAlarmReceiver}
+01-02 18:42:21.946 I/ActivityManager(  489): Start proc 5730:com.android.providers.calendar/u0a84 for content provider {com.android.providers.calendar/com.android.providers.calendar.CalendarProvider2}
+01-02 18:42:24.239 I/AyuArm  ( 5305): round 2 id: Texterkennung ok: „Where is my brother?“ (862 ms) | Übersetzung Indonesisch ok: „Dimana adikku?“ (9756 ms, inkl. Laden) | Rechenkern: DnA-Rechenkern (ohne native Bibliothek) | Speicher Übersetzer: höchstens 455 MB, belegt 50 MB | Prozessor: Teil 0x802 · Features: neon vfp swp half thumb fastmult edsp vfpv3 vfpv4 idiva idivt
+01-02 18:42:25.269 I/ActivityManager(  489): Process de.ayutv:mt (pid 5626) has died: cch+5 CEM 
+01-02 18:42:25.544 I/ActivityManager(  489): Start proc 5770:com.google.android.gms.unstable/u0a122 for service {com.google.android.gms/com.google.android.gms.droidguard.DroidGuardService}
+01-02 18:42:26.745 I/ActivityManager(  489): Start proc 5817:de.ayutv:mt/u0a167 for service {de.ayutv/de.ayutv.data.translate.TranslationService}
+01-02 18:42:35.718 I/AyuArm  ( 5305): round 3 fr: Texterkennung ok: „Where is my brother?“ (891 ms) | Übersetzung Französisch ok: „Où est mon frère ?“ (8084 ms, inkl. Laden) | Rechenkern: DnA-Rechenkern (ohne native Bibliothek) | Speicher Übersetzer: höchstens 456 MB, belegt 57 MB | Prozessor: Teil 0x802 · Features: neon vfp swp half thumb fastmult edsp vfpv3 vfpv4 idiva idivt
+01-02 18:42:36.726 I/ActivityManager(  489): Process de.ayutv:mt (pid 5817) has died: cch+5 CEM 
+01-02 18:42:38.249 I/ActivityManager(  489): Force stopping de.ayutv appid=10167 user=0: finished inst
+01-02 18:42:38.249 I/ActivityManager(  489): Killing 5305:de.ayutv/u0a167 (adj 0): stop de.ayutv due to finished inst
