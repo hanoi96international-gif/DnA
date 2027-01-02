@@ -571,12 +571,13 @@ class WindowsSoundTest {
             SwingUtilities.invokeAndWait { id = cores.GetCurrentThreadId() }
             witness.watch(id, since)
             java.awt.Toolkit.getDefaultToolkit().systemEventQueue.push(this)
-            // Sieht er wirklich etwas? Einmal absichtlich aufgehalten.
+            // Sieht er wirklich etwas? Einmal absichtlich aufgehalten, bis er es meldet. Mit festen 30 ms und 50 ms danach kam die Meldung einmal in 30 Filmen nicht an (53319242352).
             val from = System.nanoTime()
-            SwingUtilities.invokeAndWait { Thread.sleep(30) }
-            Thread.sleep(50)
-            val seen = witness.looked(from, System.nanoTime())
-            check("wartet" in seen && "ntdll" in seen && "jvm" in seen) { "Der Zeuge sieht nicht, worauf die Oberfläche wartet: $seen" }
+            fun seen() = witness.looked(from, System.nanoTime())
+            fun enough() = seen().let { "wartet" in it && "ntdll" in it && "jvm" in it }
+            SwingUtilities.invokeAndWait { while (!enough() && System.nanoTime() - from < 5_000_000_000) Thread.sleep(5) }
+            check(enough()) { "Der Zeuge sieht nicht, worauf die Oberfläche wartet: ${seen()}" }
+            val seen = seen()
             if (!shown) println("Zeuge, zur Probe aufgehalten, Java ${System.getProperty("java.vm.version")}:$seen")
             shown = true
         }

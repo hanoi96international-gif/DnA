@@ -169,7 +169,8 @@ class SyncTest {
             // „…“ am Ende: mehr angekündigt, als kommt – die Verbindung reißt mittendrin ab.
             val cut = if (bytes != null && String(bytes).endsWith("…")) 10_000 else 0
             exchange.sendResponseHeaders(if (bytes == null) 500 else 200, bytes?.let { it.size.toLong() + cut } ?: -1)
-            runCatching { exchange.responseBody.use { if (bytes != null) it.write(bytes) } }
+            // Java 25 schickt den Anfang sonst nicht mehr ab, wenn weniger kommt als angekündigt.
+            runCatching { exchange.responseBody.use { if (bytes != null) { it.write(bytes); it.flush() } } }
             exchange.close()
         }
         page("/list.m3u") { "#EXTM3U\n#EXTINF:-1 tvg-id=\"eins\",Eins\nhttp://127.0.0.1/1.ts\n#EXTINF:-1 tvg-id=\"zwei\",Zwei\nhttp://127.0.0.1/2.ts\n" }

@@ -275,6 +275,8 @@ compose.desktop {
 
 tasks.test {
     useJUnit()
+    // Was nicht stimmt, steht sonst nur im Bericht, und im Protokoll bloß die Zeile.
+    testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     // Genau wie die App selbst: Reicht der Speicher hier nicht, reicht er dort auch nicht.
     jvmArgs(javaOptionen)
     // Für die Messung: Wann hielt Java selbst alles an, und wann gab es Speicher an Windows zurück (WindowsSoundTest)?
