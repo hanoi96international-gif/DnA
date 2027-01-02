@@ -117,10 +117,10 @@ class DecoderContestTest {
         var kept: Set<String> = emptySet()
         var now = 1_000_000L
         fun open() = ContestResults({ kept }, { kept = it }, { now })
-        open()["video/avc/1920x1080i/normal"] = 31.5
+        open().note("video/avc/1920x1080i/normal", 31.5, nearlyAll = true)
         assertEquals(31.5, open()["video/avc/1920x1080i/normal"]!!, 0.0)
         assertNull(open()["video/avc/1920x1080/normal"])
-        open().let { it["b"] = 0.0 }
+        open().note("b", 0.0, nearlyAll = false)
         assertEquals(0.0, open()["b"]!!, 0.0)
         assertEquals(31.5, open()["video/avc/1920x1080i/normal"]!!, 0.0)
         now += ContestResults.VALID_MS
@@ -131,8 +131,67 @@ class DecoderContestTest {
         now = 1_000_000L
         open().clear()
         assertNull(open()["b"])
-        kept = setOf("kaputt", "a@b@c")
+        kept = setOf("kaputt", "a@b@c", "a@b@c@!", "a@1.0@2")
         assertNull(open()["a"])
+    }
+
+    /**
+     * Rundgang 02.01.: Das Gerät war beschäftigt, sein Decoder zeigte 16 Bilder je Sekunde, der eigene gleich danach 23. Damit fing eine Woche lang der eigene an, mit 21 statt
+     * der 30, die der des Geräts sonst schaffte. Zeigt auch der eigene nicht alle, zählt erst der zweite Sieg hintereinander.
+     */
+    @Test
+    fun aNarrowWinHasToBeConfirmed() {
+        var kept: Set<String> = emptySet()
+        var now = 1_000_000L
+        fun open() = ContestResults({ kept }, { kept = it }, { now })
+        open().note("hd", 16.0, nearlyAll = false)
+        assertNull("der des Geräts fängt noch einmal an", open()["hd"])
+        assertTrue(open().inDoubt("hd"))
+        // Diesmal kam er ohne Vergleich nach: Es war Zufall, und der nächste Sieg ist wieder der erste.
+        open().forget("hd")
+        assertFalse(open().inDoubt("hd"))
+        open().note("hd", 16.0, nearlyAll = false)
+        assertNull(open()["hd"])
+        // Diesmal verlor der eigene.
+        open().note("hd", 0.0, nearlyAll = false)
+        assertEquals(0.0, open()["hd"]!!, 0.0)
+        open().forget("hd")
+        // Zweimal hintereinander: So viel wie der des Geräts im besseren Fall muss der eigene auch weiterhin schaffen.
+        open().note("hd", 19.0, nearlyAll = false)
+        open().note("hd", 16.0, nearlyAll = false)
+        assertEquals(19.0, open()["hd"]!!, 0.0)
+        assertFalse(open().inDoubt("hd"))
+        // Der erste Sieg ist zu lange her.
+        open().clear()
+        open().note("hd", 16.0, nearlyAll = false)
+        now += ContestResults.VALID_MS
+        open().note("hd", 16.0, nearlyAll = false)
+        assertNull(open()["hd"])
+    }
+
+    /** Zeigt der eigene so gut wie alle, gibt es nichts zu bestätigen. */
+    @Test
+    fun aClearWinCountsAtOnce() {
+        contest.reset(deviceRate = 16.0)
+        assertTrue(own(23.0).all { it })
+        assertFalse(contest.nearlyAll)
+        contest.reset(deviceRate = 16.0)
+        assertTrue(own(49.0).all { it })
+        assertTrue(contest.nearlyAll)
+        contest.reset()
+        assertFalse(contest.nearlyAll)
+    }
+
+    /** Der des Geräts läuft 20 s ohne Anlass für einen Vergleich: Diesmal kommt er nach. Spulen und Umschalten zählen dabei nicht als Zeit. */
+    @Test
+    fun theDeviceKeepsUpThisTime() {
+        fun run(fromMs: Long, ms: Long) = (fromMs until fromMs + ms step 40).any { contest.keepsUp(it * 1_000) }
+        assertFalse(run(5_000, 19_000))
+        assertFalse("nach vorn gespult", run(90_000, 19_000))
+        assertFalse("zurückgespult", run(10_000, 19_000))
+        contest.interrupt()
+        assertFalse("neu angefangen", run(29_000, 19_000))
+        assertTrue(run(48_000, 2_000))
     }
 
     /** Dieselbe Größe mit 50 statt 25 Bildern ist eine andere Aufgabe. Die Bilder stehen im Strom nicht der Reihe nach. */

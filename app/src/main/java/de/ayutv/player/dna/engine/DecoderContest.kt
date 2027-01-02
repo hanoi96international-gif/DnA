@@ -18,6 +18,9 @@ internal class DecoderContest {
     /** Und der eigene, zuletzt gemessen. */
     var ownRate = 0.0
         private set
+    /** Dabei zeigte er so gut wie alle Bilder: Mehr geht nicht, auch wenn der des Geräts sonst schneller ist. */
+    var nearlyAll = false
+        private set
     /** So oft setzte der Ton dabei aus, je Sekunde. */
     private var deviceGaps = 0.0
     /** Wo der des Geräts zuletzt etwas auslassen musste, und wo zum Schlüsselbild gesprungen wurde. */
@@ -26,12 +29,16 @@ internal class DecoderContest {
     private var from: Mark? = null
     private var showingUs = NONE
     private var waitingUs = NONE
+    /** Seit wann läuft der des Geräts, und wo war der Film zuletzt? */
+    private var sinceUs = NONE
+    private var lastUs = NONE
 
     /** Neuer Strom. [deviceRate]: aus einem früheren Vergleich bekannt, gleich der eigene fängt an. */
     @Synchronized
     fun reset(deviceRate: Double = 0.0) {
         this.deviceRate = deviceRate
         ownRate = 0.0
+        nearlyAll = false
         deviceGaps = 0.0
         interrupt()
     }
@@ -44,6 +51,15 @@ internal class DecoderContest {
         from = null
         showingUs = NONE
         waitingUs = NONE
+        sinceUs = NONE
+    }
+
+    /** Der Decoder des Geräts zeigt gerade ein Bild. true = er läuft schon so lange, ohne dass [skipped] einen Grund für einen Vergleich sah: Diesmal kommt er nach. */
+    @Synchronized
+    fun keepsUp(filmUs: Long): Boolean {
+        if (sinceUs == NONE || filmUs < lastUs || filmUs - lastUs > SEEK_US) sinceUs = filmUs
+        lastUs = filmUs
+        return filmUs - sinceUs >= KEEPS_UP_US
     }
 
     /**
@@ -98,7 +114,8 @@ internal class DecoderContest {
         ownRate = (shown - start.shown) * 1e6 / tookUs
         // Ein stockender Ton ist schlimmer als ein paar Bilder weniger.
         if ((gaps - start.gaps) * 1e6 / tookUs > deviceGaps + GAPS) return false
-        return ownRate >= deviceRate * BETTER || intervalUs > 0 && ownRate >= NEARLY_ALL * 1e6 / intervalUs
+        nearlyAll = intervalUs > 0 && ownRate >= NEARLY_ALL * 1e6 / intervalUs
+        return nearlyAll || ownRate >= deviceRate * BETTER
     }
 
     internal companion object {
@@ -119,31 +136,49 @@ internal class DecoderContest {
         const val NEARLY_ALL = 0.9
         /** So viele Aussetzer je Sekunde mehr sind noch Zufall. */
         private const val GAPS = 0.3
+        /** Länger als jeder Anlass für einen Vergleich braucht. */
+        const val KEEPS_UP_US = 20_000_000L
+        private const val SEEK_US = 2_000_000L
     }
 }
 
 /**
  * Die Ergebnisse von [DecoderContest] je Art Bild ([kind]): So viele Bilder je Sekunde zeigte der des Geräts, wenn der eigene mehr schaffte, 0 = der des Geräts blieb. Sie gelten
  * eine Woche: Jeder neue Vergleich kostet ein paar Sekunden schlechtes Bild, aber vielleicht war das Gerät damals nur beschäftigt.
+ *
+ * Zeigte auch der eigene nicht alle Bilder, zählt erst, wenn er zweimal hintereinander gewinnt. Beide werden nacheinander gemessen: War das Gerät nur beim ersten gerade
+ * beschäftigt, gewann der eigene mit 23 zu 16 Bildern je Sekunde, und danach fing bei jedem Sender er an, mit 21 statt 30 (Gerätetest 02.01., Rundgang).
  */
 internal class ContestResults(private val load: () -> Collection<String>?, private val save: (Set<String>) -> Unit, private val now: () -> Long = System::currentTimeMillis) {
-    private class Result(val rate: Double, val at: Long)
+    private class Result(val rate: Double, val at: Long, val sure: Boolean)
 
     private val known: MutableMap<String, Result> by lazy {
         java.util.concurrent.ConcurrentHashMap<String, Result>().also { map ->
             runCatching { load() }.getOrNull()?.forEach { entry ->
-                val (kind, rate, at) = entry.split('@').takeIf { it.size == 3 } ?: return@forEach
-                map[kind] = Result(rate.toDoubleOrNull() ?: return@forEach, at.toLongOrNull() ?: return@forEach)
+                val (kind, rate, at, sure) = entry.split('@').takeIf { it.size == 4 } ?: return@forEach
+                map[kind] = Result(rate.toDoubleOrNull() ?: return@forEach, at.toLongOrNull() ?: return@forEach, sure == SURE)
             }
         }
     }
 
-    /** null = noch nicht verglichen, oder es ist zu lange her. */
-    operator fun get(kind: String): Double? = known[kind]?.takeIf { now() - it.at in 0 until VALID_MS }?.rate
+    private fun valid(kind: String): Result? = known[kind]?.takeIf { now() - it.at in 0 until VALID_MS }
 
-    operator fun set(kind: String, rate: Double) {
-        known[kind] = Result(rate, now())
+    /** null = noch nicht verglichen, noch nicht sicher, oder es ist zu lange her. */
+    operator fun get(kind: String): Double? = valid(kind)?.takeIf { it.sure }?.rate
+
+    /** Der eigene gewann bisher nur einmal: Der des Geräts fängt noch einmal an. */
+    fun inDoubt(kind: String): Boolean = valid(kind)?.sure == false
+
+    /** Der des Geräts blieb mit [rate] Bildern je Sekunde hinter dem eigenen, 0 = der eigene war nicht besser. [nearlyAll]: Der eigene zeigte so gut wie alle. */
+    fun note(kind: String, rate: Double, nearlyAll: Boolean) {
+        val before = valid(kind)?.takeIf { !it.sure && rate > 0 }
+        known[kind] = Result(maxOf(rate, before?.rate ?: 0.0), now(), rate <= 0 || nearlyAll || before != null)
         keep()
+    }
+
+    /** Was von dieser Art bekannt ist, stimmt nicht (mehr): Der des Geräts kam ohne Vergleich nach, oder der eigene schaffte weniger als er. */
+    fun forget(kind: String) {
+        if (known.remove(kind) != null) keep()
     }
 
     fun clear() {
@@ -152,11 +187,12 @@ internal class ContestResults(private val load: () -> Collection<String>?, priva
     }
 
     private fun keep() {
-        runCatching { save(known.entries.mapTo(HashSet()) { "${it.key}@${it.value.rate}@${it.value.at}" }) }
+        runCatching { save(known.entries.mapTo(HashSet()) { "${it.key}@${it.value.rate}@${it.value.at}@${if (it.value.sure) SURE else "?"}" }) }
     }
 
     companion object {
         const val VALID_MS = 7L * 24 * 3_600_000
+        private const val SURE = "!"
 
         /** Art Bild, für die ein Vergleich gilt. [timesUs]: die Zeiten der ersten Bilder in beliebiger Reihenfolge, daraus ergibt sich, wie viele es je Sekunde sind. */
         fun kind(cfg: VideoConfig, timesUs: List<Long>): String {

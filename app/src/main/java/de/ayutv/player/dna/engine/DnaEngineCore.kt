@@ -1856,18 +1856,22 @@ class DnaEngineCore(
     @Volatile private var contestKey: String? = null
     /** Und er ist noch nicht entschieden. */
     @Volatile private var contestOpen = false
+    /** Der eigene gewann einmal, jetzt fängt noch einmal der des Geräts an: Kommt er nach, war es Zufall. */
+    @Volatile private var contestInDoubt = false
 
     /** Neue Art Bild: Zeigte der eigene Decoder davon schon einmal mehr, so viele je Sekunde der des Geräts. Sonst null. */
     private fun contestFor(cfg: VideoConfig): Double? {
         contest.reset()
         contestKey = null
         contestOpen = false
+        contestInDoubt = false
         // Mit 10 Bit zeigt der eigene auf Fernsehern kein HDR.
         if (contestsOff || tunnelActive || cfg.bitDepth > 8 || cfg.dolbyVisionColors || !emergencySoftwareSupported(cfg)) return null
         val key = ContestResults.kind(cfg, synchronized(lock) { videoQueue.take(CONTEST_PICTURES).map { it.timeUs } })
         val known = contests[key]
         contestKey = key
         contestOpen = known == null
+        contestInDoubt = contests.inDoubt(key)
         return known?.takeIf { it > 0 }?.also { contest.reset(it) }
     }
 
@@ -1876,7 +1880,7 @@ class DnaEngineCore(
         if (contest.deviceRate <= 0) return listener.onError(message, fatal = true)
         contest.reset()
         contestOpen = false
-        contestKey?.let { contests[it] = 0.0 }
+        contestKey?.let { contests.note(it, 0.0, nearlyAll = false) }
         restartAtClock(message, own = false, still)
     }
 
@@ -2194,9 +2198,10 @@ class DnaEngineCore(
             val rates = "${contest.ownRate.toInt()} statt ${contest.deviceRate.toInt()} Bilder je Sekunde"
             if (contestOpen) {
                 contestOpen = false
-                contestKey?.let { contests[it] = if (better) contest.deviceRate else 0.0 }
-                if (better) DnaLog.i(TAG, "FFmpeg-Software: zeigt $rates – der eigene Decoder bleibt")
-            }
+                contestKey?.let { contests.note(it, if (better) contest.deviceRate else 0.0, contest.nearlyAll) }
+                if (better) DnaLog.i(TAG, "FFmpeg-Software: zeigt $rates – der eigene Decoder bleibt" +
+                    if (contestKey?.let { contests.inDoubt(it) } == true) ", beim nächsten Sender dieser Art fängt noch einmal der des Geräts an" else "")
+            } else if (!better) contestKey?.let { contests.forget(it) }
             if (better) return
             contest.reset()
             restartAtClock("der eigene schafft nicht mehr ($rates)", own = false) { softVideo === this }
@@ -3751,6 +3756,10 @@ class DnaEngineCore(
             // danach von vorn: Bei einem Halt alle 1,3 s war das Fenster von 2 s nie voll, und es blieb bei der Messung vom Start
             // (Rundgang 31.12.: „99 %“, geschafft wurden 84 %).
             val interrupted = paused || buffering || hurryInput || holes
+            if (contestInDoubt && contestOpen && contest.keepsUp(clock.nowUs())) {
+                contestInDoubt = false
+                contestKey?.let { contests.forget(it) }
+            }
             if (!first) {
                 if (interrupted) speedMeter.interrupt()
                 return

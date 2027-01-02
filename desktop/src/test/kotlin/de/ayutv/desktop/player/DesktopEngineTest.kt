@@ -616,6 +616,22 @@ class DesktopEngineTest {
         assertTrue("beim nächsten Film nicht gleich", cardAgainstProcessor(cardMs = 110, processorMs = 4, untilMs = 3_000).none { it.second })
     }
 
+    /**
+     * Auch der Prozessor schafft nicht alle Bilder: Vielleicht war der Rechner bei der Grafikkarte nur gerade beschäftigt. Beim nächsten Film fängt noch einmal sie an. Kommt sie
+     * wieder nicht nach, gilt es ab dann.
+     */
+    @Test
+    fun aNarrowWinOfTheProcessorHasToBeConfirmed() {
+        DesktopEngine.forgetContests()
+        fun film(untilMs: Long) = cardAgainstProcessor(cardMs = 180, processorMs = 55, untilMs = untilMs).also { out.onPicture = {} }
+        for (round in 1..2) {
+            val shown = film(24_000)
+            assertTrue("Runde $round: fing nicht mit der Grafikkarte an", shown.first().second)
+            assertTrue("Runde $round: der Prozessor blieb nicht", !shown.last().second)
+        }
+        assertTrue("und dann nicht gleich der Prozessor", film(3_000).none { it.second })
+    }
+
     /** Auch der Prozessor schafft nicht mehr: Die Grafikkarte kommt zurück und bleibt. */
     @Test
     fun theGraphicsCardComesBackIfItIsBetter() {

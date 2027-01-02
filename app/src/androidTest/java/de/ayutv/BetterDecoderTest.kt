@@ -111,7 +111,16 @@ class BetterDecoderTest {
             assertTrue("$few Bilder/s vorher, $many danach: ${state()}", many > few * 1.5)
             assertTrue("und der eigene bleibt", own)
         }
-        // Beim nächsten Mal ist es bekannt.
+        // Zeigte auch er nicht alle Bilder, muss er noch einmal gewinnen: Vielleicht war das Gerät nur beschäftigt. Der Emulator schafft mit ihm mal alle, mal nicht.
+        play {
+            val first = decoder
+            assertTrue("auch beim zweiten Mal nicht besser als $first: ${state()}", waitFor(20_000) { own })
+            // So lange dauert das Urteil.
+            Thread.sleep(8_000)
+            assertTrue("und der eigene bleibt auch diesmal", own)
+            Log.i(TAG, "beim zweiten Mal zuerst $first")
+        }
+        // Jetzt ist es bekannt.
         play { assertTrue("wieder mit $decoder", own) }
     }
 

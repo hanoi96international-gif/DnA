@@ -119,6 +119,8 @@ class DesktopEngine(
     /** Art Bild, für die der Vergleich gilt, und ob er noch nicht entschieden ist. */
     @Volatile private var contestKind: String? = null
     @Volatile private var contestOpen = false
+    /** Der Prozessor gewann einmal, jetzt fängt noch einmal die Grafikkarte an: Kommt sie nach, war es Zufall. */
+    @Volatile private var contestInDoubt = false
     /** Der Prozessor dekodiert anstelle der Grafikkarte, weil er mehr schafft oder es gerade zeigen darf. */
     @Volatile private var onProcessor = false
     /** So oft war der Tonausgang leergelaufen. */
@@ -581,6 +583,7 @@ class DesktopEngine(
         contest.reset()
         contestKind = null
         contestOpen = false
+        contestInDoubt = false
         onProcessor = false
         if (!asksCard) return
         val cfg = runCatching { VideoConfig.forTrack(key.track, key.data) }.getOrNull() ?: return
@@ -588,6 +591,7 @@ class DesktopEngine(
         val known = contests[kind]
         contestKind = kind
         contestOpen = known == null
+        contestInDoubt = contests.inDoubt(kind)
         if (known == null || known <= 0) return
         contest.reset(known)
         onProcessor = true
@@ -606,6 +610,10 @@ class DesktopEngine(
         if (!stocked()) return contest.interrupt()
         val shown = renderedFrames.toInt()
         if (decoder.card) {
+            if (contestInDoubt && contestOpen && contest.keepsUp(clock.nowUs())) {
+                contestInDoubt = false
+                contestKind?.let { contests.forget(it) }
+            }
             if (!contestOpen || !decoder.hardware || !fell || !contest.skipped(clock.nowUs(), shown, soundGaps, pictures.intervalUs, jumped)) return
             onProcessor = true
             de.ayutv.desktop.Log.info("Bild: Die Grafikkarte zeigt nur ${contest.deviceRate.toInt()} Bilder je Sekunde – schafft der Prozessor mehr?")
@@ -616,9 +624,9 @@ class DesktopEngine(
         val rates = "${contest.ownRate.toInt()} statt ${contest.deviceRate.toInt()} Bilder je Sekunde"
         if (contestOpen) {
             contestOpen = false
-            contestKind?.let { contests[it] = if (better) contest.deviceRate else 0.0 }
+            contestKind?.let { contests.note(it, if (better) contest.deviceRate else 0.0, contest.nearlyAll) }
             de.ayutv.desktop.Log.info("Bild: Der Prozessor zeigt $rates – " + if (better) "er bleibt" else "zurück zur Grafikkarte")
-        }
+        } else if (!better) contestKind?.let { contests.forget(it) }
         if (better) return
         contest.reset()
         onProcessor = false

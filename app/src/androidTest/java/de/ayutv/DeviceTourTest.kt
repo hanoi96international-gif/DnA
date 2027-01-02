@@ -1927,6 +1927,9 @@ class DeviceTourTest {
         runBlocking { container.settings.update { it.copy(liveTimeshift = true) } }
         // HD mit 50 fps: Bild, laufende Uhr, flüssig; dann Zeitversatz: anhalten, weiter (genau dort), zurück, wieder live.
         liveChannels.firstOrNull { it.name == "HD Test 50fps" }?.let { hd -> section("dna_engine") {
+            // Wie beim ersten Öffnen: Die Abschnitte davor belasten den Emulator, und was sie dabei über seinen Decoder herausfanden ([DecoderContest]), galt sonst auch hier
+            // (Rundgang 02.01.: Es lief der eigene, mit 21 Bildern je Sekunde). Den Wechsel selbst prüft BetterDecoderTest.
+            de.ayutv.player.dna.engine.DnaEngineCore.forgetContests()
             val scenario = launchPlayer(PlayerActivity.liveIntent(app, hd.key, null))
             try {
                 val engine = waitFor(10_000) { dnaEngine() }
@@ -2046,6 +2049,8 @@ class DeviceTourTest {
             val ended = java.util.concurrent.atomic.AtomicInteger()
             // Die Decoder des Emulators rechnen selbst und können nicht hängen: hier zählen sie wie die eines Fire TV.
             core.emulatorCounts = true
+            // Es geht um den Decoder des Geräts. Liefe gleich der eigene, weil er hier mehr schafft, bräuchte es gar keinen Neustart.
+            core.contestsOff = true
             val ticket = core.decoderReleases.begin()
             try {
                 restart.open = { _, intent -> asked.add(intent) }
@@ -2102,6 +2107,7 @@ class DeviceTourTest {
             } finally {
                 core.decoderReleases.done(ticket)
                 core.emulatorCounts = false
+                core.contestsOff = false
                 de.ayutv.player.DecoderQuarantine.clear(app)
                 restart.open = open
                 restart.end = end
