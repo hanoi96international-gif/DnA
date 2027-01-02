@@ -16,6 +16,16 @@ class JavaSettingsTest {
         assertEquals("false", options.getVMOption("DontCompileHugeMethods").value)
     }
 
+    /** Das Verfahren, das nebenher aufräumt. Wie lange es anhält, prüft [de.ayutv.desktop.player.MemoryCleanupTest]. */
+    @Test
+    fun memoryIsCleanedUpOnTheSide() {
+        assertEquals(listOf("Shenandoah Cycles", "Shenandoah Pauses"), ManagementFactory.getGarbageCollectorMXBeans().map { it.name }.sorted())
+        val options = ManagementFactory.getPlatformMXBean(HotSpotDiagnosticMXBean::class.java)
+        assertEquals("generational", options.getVMOption("ShenandoahGCMode").value)
+        // Auch wenn die Zeichenbibliothek es verlangt.
+        assertEquals("true", options.getVMOption("ExplicitGCInvokesConcurrent").value)
+    }
+
     /**
      * Vor jeder Aufgabe der Oberfläche fragt Java, wer sie mit welchen Rechten gestellt hat. Bis 23 ging es dafür den Aufrufstapel durch und brauchte eine Sperre, unter der es
      * alle 5 s Speicher wegräumt: Der Faden, der die Bilder zeichnet, stand dann bis 150 ms. Jetzt ist die Antwort immer dieselbe, ohne nachzusehen.

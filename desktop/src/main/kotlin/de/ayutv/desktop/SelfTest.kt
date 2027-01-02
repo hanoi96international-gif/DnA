@@ -15,6 +15,7 @@ import de.ayutv.desktop.player.VideoPlayer
 import java.awt.Dimension
 import java.awt.Frame
 import java.io.File
+import java.lang.management.ManagementFactory
 import java.nio.file.Files
 import javax.swing.SwingUtilities
 import kotlin.system.exitProcess
@@ -43,6 +44,10 @@ object SelfTest {
             // Mit einem älteren Java steht der Faden, der die Bilder zeichnet, alle paar Sekunden (build.gradle.kts).
             val java = if (Runtime.version().feature() >= 24) "OK" else "FEHLER zu alt"
             lines += "java=$java ${Runtime.version()}"
+            // Mit einem anderen steht beim Aufräumen alles, und einzelne Bilder kommen zu spät (build.gradle.kts).
+            val collectors = ManagementFactory.getGarbageCollectorMXBeans().map { it.name }
+            val cleanup = if (collectors.all { it.startsWith("Shenandoah") }) "OK" else "FEHLER"
+            lines += "cleanup=$cleanup ${collectors.joinToString()}"
             val window = window()
             lines += "window=$window"
             val awake = if (!TvMode.isWindows || KeepAwake.reset(KeepAwake.Need.SCREEN) && KeepAwake.reset(KeepAwake.Need.PC)) "OK" else "FEHLER Windows nimmt es nicht an"
@@ -55,7 +60,7 @@ object SelfTest {
                 val hevc10 = resource("blue10.ts")
                 // Jeder Videoweg einmal: Automatisch, 10 Bit (P010) und Kompatibel (I420).
                 val runs = if (player.gpuVideo) listOf("AUTO" to h264, "I420" to h264, "AUTO" to hevc10, "P010" to hevc10) else listOf("AUTO" to h264)
-                ok = vault == "OK" && java == "OK" && window == "OK" && awake == "OK"
+                ok = vault == "OK" && java == "OK" && cleanup == "OK" && window == "OK" && awake == "OK"
                 player.tapAudio = true
                 for ((mode, file) in runs) {
                     player.videoLayout = mode

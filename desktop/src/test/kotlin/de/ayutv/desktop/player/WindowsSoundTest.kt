@@ -877,7 +877,7 @@ class WindowsSoundTest {
         @Volatile var shown = false
         /** Ein Test, der nicht fertig wurde und noch läuft. */
         @Volatile var stuck: String? = null
-        val RETURNED = Regex("""^\[(\d+)ns].*Concurrent Uncommit: (\S+), \d+ regions, ([\d.]+)ms""")
+        val RETURNED = Regex("""^\[(\d+)ns].*Concurrent uncommit (\S+) \(\S+\) ([\d.]+)ms""")
         val HOLD = Regex("""^\[(\d+)ns].*Safepoint "([^"]+)".*Reaching safepoint: +(\d+) ns.*Total: +(\d+) ns""")
         const val LOOPBACK = 0x00020000
         const val SILENT = 2

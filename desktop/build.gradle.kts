@@ -236,13 +236,20 @@ dependencies {
 }
 
 /**
- * So läuft Java in der App und in den Tests. Aufgeräumt wird nebenher: Die Zeichenbibliothek verlangt es alle 30 s, sobald Bilder laufen (Skiko, FrameWatcher),
- * und sonst stand dabei jedes Mal alles 15 bis 20 ms – das Bild kam bis 14 ms nach seinem Ton (Messung 01.01.).
+ * So läuft Java in der App und in den Tests. Aufgeräumt wird nebenher: Die Zeichenbibliothek verlangt es alle 30 s, sobald Bilder laufen (Skiko, FrameWatcher), und von selbst
+ * kommt es auch. Mit dem üblichen Verfahren (G1) stand dabei alles, zuletzt noch 3 bis 8 ms: Fiel das auf eine Zeichnung, kam das Bild 11 bis 21 ms nach seinem Ton (53321707841,
+ * 53337239616). Shenandoah räumt fast alles nebenher auf und hält höchstens 1 ms an, auch wenn mehr Sender und Filme im Speicher liegen (bei G1 mit 600 MB bis 60 ms).
+ *
+ * Von sich aus ließe es den Speicher dafür voll laufen (bis 830 statt 290 MB). Deshalb räumt es alle 5 s das Junge weg, gibt Leeres nach 5 s an Windows zurück und strebt 512 MB
+ * an. Darf es für kurze Zeit mehr (2 GB), muss auch beim Einlesen großer Listen niemand auf freien Speicher warten.
  *
  * Und Java übersetzt jede Methode, die oft läuft. Von sich aus lässt es alle über 8000 Byte aus, sie bleiben für immer langsam. Die Oberfläche des Players
  * (PlayerScreen) hat 13.575, und sie läuft auf dem Faden, der auch die Bilder zeichnet.
  */
-val javaOptionen = listOf("-Xmx1g", "-XX:+UseG1GC", "-XX:+ExplicitGCInvokesConcurrent", "-XX:-DontCompileHugeMethods")
+val javaOptionen = listOf("-XX:+UseShenandoahGC", "-XX:ShenandoahGCMode=generational", "-Xmx2g", "-XX:SoftMaxHeapSize=512m",
+    "-XX:+UnlockExperimentalVMOptions", "-XX:ShenandoahGuaranteedYoungGCInterval=5000", "-XX:ShenandoahUncommitDelay=5000", "-XX:-DontCompileHugeMethods",
+    // FFmpeg und die Windows-Schnittstellen sind kein Java. Ohne das warnt es bei jedem Start.
+    "--enable-native-access=ALL-UNNAMED")
 
 compose.desktop {
     application {
@@ -280,8 +287,9 @@ tasks.test {
     // Genau wie die App selbst: Reicht der Speicher hier nicht, reicht er dort auch nicht.
     jvmArgs(javaOptionen)
     // Für die Messung: Wann hielt Java selbst alles an, und wann gab es Speicher an Windows zurück (WindowsSoundTest)?
-    // Dazu, wie viel Speicher es beim Übersetzen brauchte.
-    if (System.getenv("DNA_TONKARTE") != null) jvmArgs("-Xlog:safepoint=info,gc+heap=trace:file=build/halte.log:uptimenanos", "-XX:CompileCommand=quiet", "-XX:CompileCommand=memstat,*.*")
+    // Dazu, wie viel Speicher es beim Übersetzen brauchte. Die lange Methode der Messung nahm 300 MB, die größte der App 34: Was die Messung braucht, darf das Ergebnis nicht verfälschen.
+    if (System.getenv("DNA_TONKARTE") != null) jvmArgs("-Xlog:safepoint=info,gc=info:file=build/halte.log:uptimenanos", "-XX:CompileCommand=quiet", "-XX:CompileCommand=memstat,*.*",
+        "-XX:CompileCommand=MemLimit,*WindowsSoundTest*.*,40m~stop")
     // Mit echten Modellen und mit Tonkarte: zeigen, was übersetzt bzw. gemessen wurde.
     if (System.getenv("DNA_MODELLE") != null || System.getenv("DNA_TONKARTE") != null) testLogging.showStandardStreams = true
 }
