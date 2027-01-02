@@ -1,0 +1,17 @@
+--------- beginning of main
+--------- beginning of system
+01-02 19:05:34.626 W/ActivityTaskManager(  505): Force removing ActivityRecord{d2ebfd4 u0 de.ayutv/.MainActivity t156 f}}: app died, no saved state
+--------- beginning of kernel
+01-02 19:05:37.800 W/ActivityTaskManager(  505): Tried to set launchTime (0) < mLastActivityLaunchTime (1499088)
+01-02 19:05:38.387 W/ActivityTaskManager(  505): Tried to set launchTime (0) < mLastActivityLaunchTime (1499252)
+01-02 19:05:38.550 W/ActivityTaskManager(  505): Tried to set launchTime (0) < mLastActivityLaunchTime (1499841)
+01-02 19:05:38.991 W/ActivityTaskManager(  505): Tried to set launchTime (0) < mLastActivityLaunchTime (1500002)
+01-02 19:05:39.818 I/PackageManager(  505): Integrity check passed for file:///data/app/vmdl640724568.tmp
+01-02 19:05:39.865 W/ActivityTaskManager(  505): Force removing ActivityRecord{609b122 u0 de.ayutv/.MainActivity t157 f}}: app died, no saved state
+01-02 19:05:39.870 I/PackageManager(  505): Update package de.ayutv code path from /data/app/~~5tqy9QHgr0mPV7OSPbtZrg==/de.ayutv-L25N3pmb0MdGMJHh-BYB9g== to /data/app/~~dFFj7BozsUedSe0TJwePKw==/de.ayutv-X8e3m4pOKIAzhBLI9kB7pA==; Retain data and using new
+01-02 19:05:39.870 I/PackageManager(  505): Update package de.ayutv resource path from /data/app/~~5tqy9QHgr0mPV7OSPbtZrg==/de.ayutv-L25N3pmb0MdGMJHh-BYB9g== to /data/app/~~dFFj7BozsUedSe0TJwePKw==/de.ayutv-X8e3m4pOKIAzhBLI9kB7pA==; Retain data and using new
+01-02 19:05:39.897 I/PackageManager(  505): Permission ownership changed. Updating all permissions.
+01-02 19:05:41.879 W/ActivityTaskManager(  505): Tried to set launchTime (0) < mLastActivityLaunchTime (1500443)
+01-02 19:07:06.495 I/DnASelfCompile( 6349): Übersetzen beginnt
+01-02 19:07:12.660 I/DnASelfCompile( 6349): Übersetzen angefragt: „Success“ nach 6 s, übersetzt: true
+01-02 19:07:24.677 I/DnASelfCompile( 6349): Übersetzt – Neustart im Hintergrund, damit der schnelle Code gilt

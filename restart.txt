@@ -1,0 +1,4 @@
+Starting: Intent { cmp=de.ayutv/.player.RestartActivity (has extras) }
+alt=5918 neu=6031
+    mResumedActivity: ActivityRecord{7964c72 u0 de.ayutv/.player.PlayerActivity t156}
+  ResumedActivity: ActivityRecord{7964c72 u0 de.ayutv/.player.PlayerActivity t156}

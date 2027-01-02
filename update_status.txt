@@ -1,0 +1,8 @@
+
+de.ayutv.UpdateInstallTest:.
+
+Time: 0.003
+
+OK (1 test)
+
+

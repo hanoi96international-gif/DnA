@@ -1,0 +1,213 @@
+db_version=6 playlists_before=0 encrypted=true
+upgrade_data seeded=false custom_group=false items=0 favorite=false hidden=false
+regex: plain=Hallo Welt title=Der Film year=2020
+regex: epg_key_ok=true
+import_ms=102 channels=11 programmes=72 sync=Idle
+xtream: wrong_login_rejected=true login=ok import_ms=155 channels_total=13 movies=14 series=1 episodes=2 sync=Idle
+same_account: original=2 again=2 before=2 after=2
+sync_groups: result=Übernommen: 0 Favoriten, 0 Verlaufseinträge, 1 eigene Gruppen. back=true items=[1:c:hd.test:http://10.0.2.2:8000/hd50.ts]
+sport: events=[Borussia Dortmund – Eintracht Frankfurt (Fußball: Bundesliga, 7. Spieltag)] reminders=[Borussia Dortmund – Eintracht Frankfurt (Fußball: Bundesliga, 7. Spieltag)] variants=[]
+sport_reminder_channels=[DE | Xtream HD/hd.test]
+sport_crests: 3 von 3 gefunden
+sport_headline: Borussia Dortmund – Eintracht Frankfurt (Fußball: Bundesliga, 7. Spieltag)
+live_preview: sichtbare Sender=9 preview=true
+settings_playlists: first=CI-Test name=[Rect(933, 212 - 1036, 254)] groups=2 height=1080
+ui_reduced: reduced=true ruhig: 263 Bilder, über 25 ms: 96,2 %, über 50 ms: 67,7 %, längstes 256 ms · beim Seitenwechsel oder Umschalten des Fernsehers (nicht bei „ruhig“): 16 Bilder, über 25 ms: 100,0 %, über 50 ms: 87,5 %, längstes 644 ms · ausgelassene Bilder: 72 von 258 (28 %) · am langsamsten: Live TV mit Vorschau 97 % über 25 ms (77 Bilder) (weniger Bewegung aktiv) · 253 langsame Bilder im Mittel: vorher belegt (Hauptthread) 9,1 ms, Eingabe/Animation 3,0 ms, Aufbau/Anordnung 0,3 ms, Zeichnen 4,1 ms, Übergabe 38,9 ms (mit Warten auf den Grafikchip), Rest (Warten auf Grafik/Bildschirm) 19,0 ms · Tasten (Fokuswechsel im Hauptthread): Live TV 16× Ø 1,5 ms, längste 3 ms, Start 25× Ø 1,0 ms, längste 6 ms · Hauptthread lange belegt durch: Seitenwechsel: Menü onCreate+onStart+onResume @ FrameRateMatcher.refreshModesInBackground in Thread.nativeCreate 1× (Ø 213 ms), Seitenwechsel: Menü onStop+onDestroy @ ? in Binder IAccessibilityManager.removeAccessibilityInteractionConnection 2× (Ø 84 ms), Seitenwechsel: Menü onStop+onDestroy @ DiskLruCache.invoke in AtomicBoolean.compareAndSet 1× (Ø 128 ms), Seitenwechsel: Menü onCreate+onStart+onResume @ ? in Binder IActivityTaskManager.reportSizeConfigurations 1× (Ø 102 ms), Live TV: AccessibilityInteractionController$PrivateHandler/Nachricht 2 @ SemanticsNode.<init> 1× (Ø 89 ms)
+ui_reduced_pages: Suchfeld, rote Punkte: 9902
+ui_row_frames: 8 Bilder für 4 Tasten (ohne Taste 0 in 1 s)
+ui_live_frames: 20 Bilder für 4 Tasten (ohne Taste 0 in 1 s), Partien im Hauptthread bestimmt: 0
+player_handover: nach 0 ms verlassen, zu=true in 525 ms, danach angelegte Decoder: 0
+player_handover: nach 200 ms verlassen, zu=true in 620 ms, danach angelegte Decoder: 1
+player_handover: nach 600 ms verlassen, zu=true in 612 ms, danach angelegte Decoder: 0
+player_handover: nach 1200 ms verlassen, zu=true in 654 ms, danach angelegte Decoder: 0
+player_handover: nach 2500 ms verlassen, zu=true in 619 ms, danach angelegte Decoder: 0
+player_handover: nach 7000 ms verlassen, zu=true in 673 ms, danach angelegte Decoder: 0
+player_handover: dreimal OK, offene Player=1 danach Menüs=true
+player_handover: 18:43:59.014 Seitenwechsel: Player schließt nach 331 ms, Bildwiederholrate dabei gehalten
+player_handover: 18:44:00.366 Seitenwechsel: Player schließt nach 593 ms, Bildwiederholrate dabei gehalten
+player_handover: 18:44:01.744 Seitenwechsel: Player schließt nach 475 ms, Bildwiederholrate dabei gehalten
+player_handover: 18:44:03.851 Seitenwechsel: Player schließt nach 490 ms, Bildwiederholrate dabei gehalten
+player_handover: 18:44:07.145 Seitenwechsel: Player schließt nach 402 ms, Bildwiederholrate dabei gehalten
+player_handover: 18:44:15.048 Seitenwechsel: Player schließt nach 457 ms, Bildwiederholrate dabei gehalten
+player_handover: 18:44:18.970 Seitenwechsel: Player schließt nach 490 ms, Bildwiederholrate dabei gehalten
+live[0] HD Test 50fps: ready=true startup_ms=418 1920x1080 fps=50.0 codec=avc decoder=OMX.android.goldfish.h264.decoder dropped=181 hdr= audio=mp4a-latm/1ch audio_decoder=c2.android.aac.decoder message=null
+zap1 now=UHD Test HEVC message=null
+zap: ready=true startup_ms=504 now=HLS Test
+zap_burst: ready=true moved=3 expected=3 now=Wackelige Leitung
+back_zap: previous=true back=true returned=true
+live_mini: mini=true playing=true full=true finishing=false
+live[1] UHD Test HEVC: ready=true startup_ms=756 3840x2160 fps=25.0 codec=hevc decoder=FFmpeg-Software dropped=106 hdr= audio=mp4a-latm/1ch audio_decoder=c2.android.aac.decoder message=null
+live[2] HLS Test: ready=true startup_ms=411 1280x720 fps=25.0 codec=avc decoder=OMX.android.goldfish.h264.decoder dropped=0 hdr= audio=mp4a-latm/1ch audio_decoder=c2.android.aac.decoder message=null
+live[3] Atmos Ton Test: ready=true startup_ms=0 0x0 fps=0.0 codec= decoder= dropped=0 hdr= audio=eac3/6ch audio_decoder=DNA-Decoder (eac3) message=null
+live[4] EAC3 Ton Test: ready=true startup_ms=341 1280x720 fps=25.0 codec=avc decoder=OMX.android.goldfish.h264.decoder dropped=0 hdr= audio=eac3/6ch audio_decoder=DNA-Decoder (eac3) message=null
+live[5] Wackelige Leitung: ready=true startup_ms=359 1920x1080 fps=50.0 codec=avc decoder=OMX.android.goldfish.h264.decoder dropped=159 hdr= audio=mp4a-latm/1ch audio_decoder=c2.android.aac.decoder message=null
+live[6] Hängende Leitung: ready=true startup_ms=325 1920x1080 fps=50.0 codec=avc decoder=OMX.android.goldfish.h264.decoder dropped=162 hdr= audio=mp4a-latm/1ch audio_decoder=c2.android.aac.decoder message=null
+live[7] DVB Untertitel Test: ready=true startup_ms=409 1280x720 fps=25.0 codec=avc decoder=OMX.android.goldfish.h264.decoder dropped=0 hdr= audio=mpeg/1ch audio_decoder=DNA-Decoder (mp2) message=null
+live[8] Ton setzt aus: ready=true startup_ms=382 1280x720 fps=25.0 codec=avc decoder=OMX.android.goldfish.h264.decoder dropped=4 hdr= audio=mp4a-latm/1ch audio_decoder=c2.android.aac.decoder message=null
+live[9] Tonspur setzt aus: ready=true startup_ms=261 1280x720 fps=25.0 codec=avc decoder=OMX.android.goldfish.h264.decoder dropped=0 hdr= audio=mpeg/1ch audio_decoder=c2.android.aac.decoder message=null
+live[10] HLS Ton getrennt: ready=true startup_ms=318 1280x720 fps=25.0 codec=avc decoder=OMX.android.goldfish.h264.decoder dropped=0 hdr= audio=mp4a-latm/1ch audio_decoder=c2.android.aac.decoder message=null
+timeshift Wackelige Leitung: ready=true rewindable_ms=16971
+timeshift: recorded=true paused=true resumed=true behind_ms=7156 rewound=true behind_after_rewind_ms=17794 back_to_live=true message=null
+catchup: channel=DE | Xtream 4K days=3 url=/timeshift/ayu/test/30/2027-01-02:17-47/102.ts ready=true
+reminder: set=true stored=true removed=true back=0
+parental: before=13 locked=8 wrong_pin_accepted=false unlocked=13
+afr_tunneling: playing_s=30 fps=50.0 measured=true messages=[]
+flaky: playing_s=50 buffering_s=0 cushion=false drops=Trennungen 3× in 10 Min. (vom Anbieter beendet: 3, keine Daten: 0, andere: 0; zuletzt: Anbieter hat die Verbindung beendet) message=null
+stall: playing_s=51 errors=0 drops=Trennungen 2× in 10 Min. (vom Anbieter beendet: 0, keine Daten: 2, andere: 0; zuletzt: Zeitüberschreitung (keine Daten)) message=null
+opensubtitles: kein Schlüssel (die App enthält bewusst keinen)
+vod launched state=RESUMED
+vod DE - Xtream Film (2023) [FHD]: ready=true text_tracks=1 subtitles_off_by_default=true
+menu_pages: page=SUBTITLES overview=true closed=true
+vod subtitle_enabled=true dropped=6
+vod speech_tap heard_s=12
+translate_id preroll_max=0.20214501 playing=false
+translate_id: ok=true target=id cue=Terima kasih untuk semuanya. statuses=[Übersetze Englisch → Indonesisch mit DnA-Übersetzer (auf dem Gerät), Lade Übersetzer Englisch → Indonesisch: 0 % (einmalig ca. 115 MB), Lade Übersetzer Englisch → Indonesisch: 5 % (einmalig ca. 115 MB), Lade Übersetzer Englisch → Indonesisch: 10 % (einmalig ca. 115 MB), Lade Übersetzer Englisch → Indonesisch: 15 % (einmalig ca. 115 MB), Lade Übersetzer Englisch → Indonesisch: 20 % (einmalig ca. 115 MB), Lade Übersetzer Englisch → Indonesisch: 25 % (einmalig ca. 115 MB), Lade Übersetzer Englisch → Indonesisch: 30 % (einmalig ca. 115 MB), Lade Übersetzer Englisch → Indonesisch: 35 % (einmalig ca. 115 MB), Lade Übersetzer Englisch → Indonesisch: 40 % (einmalig ca. 115 MB), Lade Übersetzer Englisch → Indonesisch: 45 % (einmalig ca. 115 MB), Lade Übersetzer Englisch → Indonesisch: 50 % (einmalig ca. 115 MB), Lade Übersetzer Englisch → Indonesisch: 55 % (einmalig ca. 115 MB), Lade Übersetzer Englisch → Indonesisch: 60 % (einmalig ca. 115 MB), Lade Übersetzer Englisch → Indonesisch: 65 % (einmalig ca. 115 MB), Lade Übersetzer Englisch → Indonesisch: 70 % (einmalig ca. 115 MB), Lade Übersetzer Englisch → Indonesisch: 75 % (einmalig ca. 115 MB), Lade Übersetzer Englisch → Indonesisch: 80 % (einmalig ca. 115 MB), Lade Übersetzer Englisch → Indonesisch: 85 % (einmalig ca. 115 MB), Lade Übersetzer Englisch → Indonesisch: 90 % (einmalig ca. 115 MB), Lade Übersetzer Englisch → Indonesisch: 95 % (einmalig ca. 115 MB), Starte Übersetzer Englisch → Indonesisch … (frei: 2090 MB)]
+translate_de: target=de cue=Danke für alles.
+vod after_seek position_ms=43399 message=null
+deepl_batch: shown=true ms=2529 requests=1 lines=12 preroll=true originals=0 cue=TR:Hello, how are you?
+deepl_seek: held=true runs=true ms=2079 cue=true at=603586
+subtitle_source fit: synced=true ms=548 offset=-1700 percent=100 external=de live=null
+subtitle_source miss: switched=true ms=1232 auto=0 status=[Übersetze Englisch → Deutsch mit DeepL, OpenSubtitles passt nur 0 % – übersetze stattdessen die Spur des Films]
+subtitle_source remembered: direct=true external=null
+embedded_prep: outcome=DONE lines=220 ms=222477 sample=[Hallo, wie geht's?, Ich sagte doch,/wir hätten nie herkommen sollen., Wo ist mein Bruder?]
+embedded_prep player: shown=true preroll=false cue=Hallo, wie geht's?
+subtitle_sync: ok=true ms=239 zeilen=220 timing=SubtitleTiming(ratio=1.0, offsetMs=-2500) cue=Bonjour numéro 12 statuses=[Starte Übersetzer Englisch → Deutsch … (frei: 2011 MB), Untertitel automatisch angepasst (-2,5 s), Untertitel Zeile für Zeile an der Spur des Films ausgerichtet – passt 100 %]
+subtitle_manual: steps=0 line=Bonjour numéro 13 anchored=true shift=-2,6 s confirmed=✓ Ausgerichtet (-2,6 s). Passt es noch nicht ganz: in ein paar Minuten einfach noch eine Zeile bestätigen.
+subtitle_elastic: aligned=true percent=97 checked=7 right=7 badge=✓ Untertitel Zeile für Zeile an der Spur des Films ausgerichtet · passt 97 %
+wrong_subtitles: rejected=true ms=445 film_ms=0 synced=false statuses=[Starte Übersetzer Englisch → Deutsch … (frei: 2046 MB), Diese Untertitel passen nicht zum Film. Suche andere …, Übersetze Englisch → Italienisch mit DnA-Übersetzer (auf dem Gerät)]
+seek_in_preroll: runs=true nach_ms=666 zustand=3 spielt=true vorlauf=null stelle=5000
+seek_paused: picture=true
+seek_storm: ok worst_apart_ms=83
+back_focus filme: kategorie='Filme Test 8' poster='T Testfilm (2024)' detail='▶ Abspielen' danach='T Testfilm (2024)'
+back_focus serien: kategorie='Serien | Test 1' poster='X Xtream Serie' detail='Staffel 1' danach='X Xtream Serie'
+episode Folge 1: ready=true message=null
+episode_extras: next=Folge 2 countdown=true seconds=45 countdown_stopped=true
+audio_ahead: heard=true seconds=18 position=1s
+audio_tests=5
+audio Tontest TrueHD 5.1 (2025): ready=true advanced_ms=4936 audio=true-hd/6ch decoder=DNA-Decoder (truehd) tracks=[audio/true-hd] message=null status=null ton=played=100% written=112% underruns=+0 sink_full=4739ms decoder_wait=0ms held=0ms follows_audio=true normal_speed=true input_ahead=39782ms window=5000ms own_rate=100%
+audio Tontest DTS 5.1 erzeugt (2025): ready=true advanced_ms=4961 audio=vnd.dts/6ch decoder=DNA-Decoder (dca) tracks=[audio/vnd.dts] message=null status=null ton=played=99% written=100% underruns=+0 sink_full=4903ms decoder_wait=0ms held=0ms follows_audio=true normal_speed=true input_ahead=39913ms window=5000ms own_rate=99%
+audio Tontest DTS-HD MA (2025): ready=true advanced_ms=4998 audio=vnd.dts/8ch decoder=DNA-Decoder (dca) tracks=[audio/vnd.dts] message=null status=null ton=played=100% written=108% underruns=+0 sink_full=4858ms decoder_wait=0ms held=0ms follows_audio=true normal_speed=true input_ahead=39999ms window=5000ms own_rate=100%
+audio Tontest DTS-X (2025): ready=true advanced_ms=4992 audio=vnd.dts/8ch decoder=DNA-Decoder (dca) tracks=[audio/vnd.dts] message=null status=null ton=played=100% written=99% underruns=+0 sink_full=4898ms decoder_wait=0ms held=0ms follows_audio=true normal_speed=true input_ahead=39976ms window=5000ms own_rate=100%
+audio Tontest DTS echt (2025): ready=true advanced_ms=5005 audio=vnd.dts/6ch decoder=DNA-Decoder (dca) tracks=[audio/vnd.dts] message=null status=null ton=played=100% written=99% underruns=+0 sink_full=4932ms decoder_wait=0ms held=0ms follows_audio=true normal_speed=true input_ahead=39980ms window=5000ms own_rate=100%
+mt de: first_ms=973 per_sentence_ms=693 result=Hallo, wie geht's? | Ich sagte doch,/wir hätten nie herkommen sollen. | - Wo ist er?/- Ich weiß es nicht. progress_events=1
+mt pl (en-mul): Dziękuję za wszystko.
+mt installed=[en-de, en-id, en-it, en-mul] bytes=738360149
+mt_names: names=[Will, Hope] plain=Ich habe Will von dem Auto erzählt. | Wo ist Hope heute Abend? | Will, komm her! | Hast du Hope gesehen? smart=Ich habe Will von dem Wagen erzählt. | Wo ist Hope heute Abend? | Will, komm her! | Hast du Hope gesehen? | Ja, er.
+file_translation: ok=true cue=Wo ist mein Bruder? target=null statuses=[Übersetze Englisch → Deutsch mit DnA-Übersetzer (auf dem Gerät), Starte Übersetzer Englisch → Deutsch … (frei: 1997 MB)]
+translator_selftest: Texterkennung ok: „Where is my brother?“ (592 ms) | Übersetzung Deutsch ok: „Wo ist mein Bruder?“ (666 ms, inkl. Laden) | Rechenkern: ONNX Runtime | Speicher Übersetzer: höchstens 498 MB, belegt 90 MB | Prozessor: Android virtual processor
+translator_selftest_kern: Texterkennung ok: „Where is my brother?“ (791 ms) | Übersetzung Spanisch ok: „¿Dónde está mi hermano?“ (3678 ms, inkl. Laden) | Rechenkern: DnA-Rechenkern (ohne native Bibliothek) | Speicher Übersetzer: höchstens 503 MB, belegt 60 MB | Prozessor: Android virtual processor
+bitmap_translation tracks=[en/application/pgs]
+bitmap_translation: ok=true cue=Wo ist mein Bruder? seen=[Wo ist mein Bruder?] statuses=[Übersetze Bild-Untertitel Englisch → Deutsch mit DnA-Übersetzer (auf dem Gerät), Starte Übersetzer Englisch → Deutsch … (frei: 2028 MB)]
+bitmap_translation mt_process=de.ayutv:mt pid=4780
+translator_killed: engine=Bild 947 (6500–46000 ms), Ton 1830 (6804–45823 ms), 3209 KB, Ziel 8 ms, erstes Bild 42 ms, Uhr 5972 ms, Ton: läuft, Bild-Decoder OMX.android.goldfish.h264.decoder, Ende false, Start ok true
+translator_killed: film_alive=true near_end_before=false state=3 position=5973 status=null statuses=[Starte Übersetzer Englisch → Deutsch … (frei: 2028 MB), Starte Übersetzer Englisch → Deutsch … (frei: 2020 MB)]
+translator_resumed: ok=true status=null
+big: import_ms=2984 channels_total=3013 programmes_total=34594 now_playing_all_ms=64 now_found=3003 sync=Idle
+phone_setup: url=http://10.0.2.16:8095 get=200 has_form=true post=200 user=ayu-ci report=✗ OpenSubtitles: kein API-Key eingetragen
+backup: Sicherung 2294 ms, Einspielen 2360 ms
+backup: get=200 bytes=6153 restore=200 report=✓ Übernommen: 3 Playlists (0 neu, werden jetzt geladen), 0 Favoriten, 0 eigene Gruppen, 0 ausgeblendete Gruppen und die Einstellungen. playlists=3→3 favorites=0→0
+search_all: channels=3000 programmes=0 ms=48
+search_history=[nachrichten, Sender]
+playlist_toggle: before=3013 off=13 search_off=0 on=3013
+custom_groups: hidden_in_all=false custom=3 favorites_has=true custom_order_ok=true favorite_order_ok=true provider_order_ok=true label=📁 Meine Sender
+channel_check: hd=1080p in 122 ms, kaputt=0
+watchlist: added=true listed=true removed=true
+line_check: HD Test 50fps: Antwort nach 11 ms, Datenrate des Senders 587.9 Mbit/s, keine Aussetzer empfehlung=BALANCED
+hls_bitrate: kbps=2547 line_check=2547 variants=1 
+live_scores: matches=28 first=Borussia Dortmund – 1. FSV Mainz 05 0:0 finished=false
+report: code=200 bytes=134524 sections=[Netz, Wiedergabe (letzte 48 h), Sender öffnen (letzte 48 h), Oberfläche, Apps, Einstellungen, Playlists, Sender ohne TV-Guide, Eigene Daten, Untertitel, Übersetzer, Letzte Wiedergabe, Protokoll] leaked=0
+ui_frames: Menüs: ruhig: 482 Bilder, über 25 ms: 95,6 %, über 50 ms: 63,7 %, längstes 256 ms · beim Seitenwechsel oder Umschalten des Fernsehers (nicht bei „ruhig“): 45 Bilder, über 25 ms: 100,0 %, über 50 ms: 88,9 %, längstes 644 ms · ausgelassene Bilder: 135 von 540 (25 %), Live TV 49 von 162 (30 %), Filme 21 von 92 (23 %) · am langsamsten: Filme 100 % über 25 ms (71 Bilder) · Live TV mit Vorschau 97 % über 25 ms (77 Bilder) · Live TV 88 % über 25 ms (113 Bilder) · 461 langsame Bilder im Mittel: vorher belegt (Hauptthread) 9,1 ms, Eingabe/Animation 2,8 ms, Aufbau/Anordnung 0,2 ms, Zeichnen 3,8 ms, Übergabe 38,5 ms (mit Warten auf den Grafikchip), Rest (Warten auf Grafik/Bildschirm) 18,0 ms · Tasten (Fokuswechsel im Hauptthread): Live TV 28× Ø 1,4 ms, längste 3 ms, TV-Guide 14× Ø 1,0 ms, längste 2 ms, Filme 35× Ø 0,9 ms, längste 2 ms · ganze App stand 1× (zusammen 80 ms, längstens 80 ms), Speicherbereinigung hielt an: 1× zusammen 218 ms · Hauptthread lange belegt durch: Seitenwechsel: Player onStop+onDestroy @ DnaEngineCore.detachSurface in Unsafe.park 3× (Ø 288 ms), Seitenwechsel: Player onCreate+onStart+onResume @ ? in Binder IWindowSession.addToDisplayAsUser 6× (Ø 70 ms), Seitenwechsel: Player onStop+onDestroy @ HttpByteSource.closeInput in Linux.dup2 2× (Ø 166 ms), Seitenwechsel: Player onStop+onDestroy @ PlayerActivity.unwatchPresence in Binder IActivityManager.unregisterReceiver 1× (Ø 327 ms), Seitenwechsel: Player onStop+onDestroy @ DnaLog.journal in ICUResourceBundleReader.getResource 1× (Ø 320 ms) reduced=false
+report_traces: hosts=1 found=0
+pip: ready=true format=1280x720 swapped=true reminder_shown=true switched=true message=null
+phone_helper: address=http://10.0.2.16:8097 served=2 helper_lines=2 result=[Hallo, wie geht's?, Vielen Dank.]
+device_check: Gerät: unknown Android SDK built for x86_64, Android 11, 64 Bit, RAM 3131 MB (frei 2015 MB)|Speicher frei: 4,7 GB · Übersetzungsmodelle 818 MB · Texterkennung 7 MB · Datenbank 7 MB|Menüs: ruhig: 482 Bilder, über 25 ms: 95,6 %, über 50 ms: 63,7 %, längstes 256 ms · beim Seitenwechsel oder Umschalten des Fernsehers (nicht bei „ruhig“): 45 Bilder, über 25 ms: 100,0 %, über 50 ms: 88,9 %, längstes 644 ms · ausgelassene Bilder: 135 von 540 (25 %), Live TV 49 von 162 (30 %), Filme 21 von 92 (23 %) · am langsamsten: Filme 100 % über 25 ms (71 Bilder) · Live TV mit Vorschau 97 % über 25 ms (77 Bilder) · Live TV 88 % über 25 ms (113 Bilder) · 461 langsame Bilder im Mittel: vorher belegt (Hauptthread) 9,1 ms, Eingabe/Animation 2,8 ms, Aufbau/Anordnung 0,2 ms, Zeichnen 3,8 ms, Übergabe 38,5 ms (mit Warten auf den Grafikchip), Rest (Warten auf Grafik/Bildschirm) 18,0 ms · Tasten (Fokuswechsel im Hauptthread): Live TV 28× Ø 1,4 ms, längste 3 ms, TV-Guide 14× Ø 1,0 ms, längste 2 ms, Filme 35× Ø 0,9 ms, längste 2 ms · ganze App stand 1× (zusammen 80 ms, längstens 80 ms), Speicherbereinigung hielt an: 1× zusammen 218 ms · Hauptthread lange belegt durch: Seitenwechsel: Player onStop+onDestroy @ DnaEngineCore.detachSurface in Unsafe.park 3× (Ø 288 ms), Seitenwechsel: Player onCreate+onStart+onResume @ ? in Binder IWindowSession.addToDisplayAsUser 6× (Ø 70 ms), Seitenwechsel: Player onStop+onDestroy @ HttpByteSource.closeInput in Linux.dup2 2× (Ø 166 ms), Seitenwechsel: Player onStop+onDestroy @ PlayerActivity.unwatchPresence in Binder IActivityManager.unregisterReceiver 1× (Ø 327 ms), Seitenwechsel: Player onStop+onDestroy @ DnaLog.journal in ICUResourceBundleReader.getResource 1× (Ø 320 ms)|Übersetzung (ONNX Runtime): 694 ms pro Zeile, Laden 0 s – kommt beim Schauen mit|Leitung: HD Test 50fps: Antwort nach 20 ms, Datenrate des Senders 699.1 Mbit/s, keine Aussetzer|OpenSubtitles: ohne Konto (5 Downloads/Tag) usage=Übersetzungsmodelle=857MB, Texterkennung=7MB, Datenbank=7MB, Logos und Poster=0MB, Untertitel=0MB cleaned=nichts zu löschen
+proxy: http=200 http-proxy anbieter.example socks=200 socks-proxy anbieter.example wrong=407  reported=Proxy 1 lehnt die Anmeldung ab (Benutzer oder Passwort falsch) seen=[http http://anbieter.example/ping auth=true, http anbieter.example:443 auth=true, http anbieter.example:8443 auth=true, http anbieter.example:80 auth=true, socks anbieter.example, http http://anbieter.example/ping auth=true, http anbieter.example:443 auth=true, http http://anbieter.example/ping auth=true]
+play_on_tv: tv=DnA-TV Android SDK built for x86_64 started=true foreign=true
+dna_engine: engine=true video=true advanced_ms=5012 rendered=144 dropped=101 decoded=150 decoder=60% rewindable=5877 info=DNA Engine · OMX.android.goldfish.h264.decoder DNA Player · DNA Engine · OMX.android.goldfish.h264.decoder state=3 video=1920x1080
+dna_engine catch_up: 18:58:18.996 Ton: AAC_ADTS 48000 Hz 1 Kanäle über c2.android.aac.decoder
+dna_engine catch_up: 18:58:20.622 ⚠ OMX.android.goldfish.h264.decoder kommt nicht nach (122 % Echtzeit) – lasse einzelne Bilder ohne Bezug aus, damit das Bild beim Ton bleibt
+dna_engine catch_up: 18:58:22.580 Ton: AAC_ADTS 48000 Hz 1 Kanäle über c2.android.aac.decoder
+dna_engine catch_up: 18:58:22.923 Ton: AAC_ADTS 48000 Hz 1 Kanäle über c2.android.aac.decoder
+dna_engine catch_up: 18:58:23.059 ⚠ OMX.android.goldfish.h264.decoder kommt nicht nach (Tempo noch nicht gemessen) – lasse einzelne Bilder ohne Bezug aus, damit das Bild beim Ton bleibt
+dna_engine catch_up: 18:58:24.022 Ton: AAC_ADTS 48000 Hz 1 Kanäle über c2.android.aac.decoder
+dna_engine catch_up: 18:58:24.235 ⚠ OMX.android.goldfish.h264.decoder kommt nicht nach (Tempo noch nicht gemessen) – lasse einzelne Bilder ohne Bezug aus, damit das Bild beim Ton bleibt
+dna_engine catch_up: 18:58:30.949 Player wird verlassen – Wiedergabe sofort angehalten
+dna_engine catch_up: 18:58:31.560 Ton: AAC_ADTS 48000 Hz 1 Kanäle über c2.android.aac.decoder
+dna_engine catch_up: 18:58:31.816 ⚠ OMX.android.goldfish.h264.decoder kommt nicht nach (Tempo noch nicht gemessen) – lasse einzelne Bilder ohne Bezug aus, damit das Bild beim Ton bleibt
+dna_engine catch_up: 18:58:31.960 Player wird verlassen – Wiedergabe sofort angehalten
+dna_engine catch_up: 18:58:35.679 Ton: AAC_ADTS 48000 Hz 1 Kanäle über c2.android.aac.decoder
+dna_engine catch_up: 18:58:35.907 ⚠ OMX.android.goldfish.h264.decoder kommt nicht nach (Tempo noch nicht gemessen) – lasse einzelne Bilder ohne Bezug aus, damit das Bild beim Ton bleibt
+dna_engine catch_up: 18:58:40.797 Bild: im Mittel -100 ms spät, Vorsprung Ø 89 ms, knappster -15 ms, gezeigt 132, verworfen 96 (zu spät 6, bis Schlüsselbild 0, am weitesten zurück 15 ms), ohne Bezug ausgelassen 90, Decoder 60 % Echtzeit, Vorrat 490 Bilder, 9745 ms Ton, gegen die echte Zeit: Uhr -327 ms, Ton -35 ms, je Sekunde 26 hinein, 27 heraus, Display 60,0 Hz, Ton +0 ms, 748 ms in der Tonausgabe
+dna_engine audio: played=99% written=100% underruns=+0 sink_full=4089ms decoder_wait=757ms held=0ms follows_audio=true normal_speed=true input_ahead=9673ms window=5009ms own_rate=99%
+dna_leave: 6 Runden, Decoder frei spätestens 0 ms danach, gewartet: [18:58:51.636 Bild: Bildfläche nach 205 ms frei]
+dna_leave: noch im Speicher 0 von 6 geschlossenen Playern
+dna_hang: gesperrt, Bild true über FFmpeg-Software, gezeigt 23, Meldung null
+dna_hang: 4K gesperrt, Meldung 4K geht erst wieder, wenn das Gerät neu gestartet ist (beim Fire TV den Stecker kurz ziehen): Sein Bild-Decoder hängt. Alles bis Full HD läuft weiter.
+film_pace Testfilm: Ton angepasst played=104% written=104% underruns=+0 sink_full=8447ms decoder_wait=1346ms held=0ms follows_audio=true normal_speed=false input_ahead=39925ms window=10000ms own_rate=100%, danach played=100% written=100% underruns=+0 sink_full=5028ms decoder_wait=841ms held=0ms follows_audio=true normal_speed=true input_ahead=39860ms window=6000ms own_rate=100%
+film_pace Testfilm: 1ch angepasst=true gemessen=1.042 zurück=true danach=1.000 DNA Player · DNA Engine · OMX.android.goldfish.h264.decoder state=3 video=1920x1080 DNA Engine · OMX.android.goldfish.h264.decoder
+film_pace: 18:59:02.230 Bild: im Mittel -152 ms spät, gezeigt 1, verworfen 0, Decoder 100 % Echtzeit, Vorrat 201 Bilder, 4057 ms Ton, gegen die echte Zeit: Uhr +0 ms, Ton +0 ms, Display 60,0 Hz, Ton +0 ms, 142 ms in der Tonausgabe
+film_pace: 18:59:07.673 Bild: im Mittel -169 ms spät, gezeigt 1, verworfen 0, Decoder 100 % Echtzeit, Vorrat 289 Bilder, 5952 ms Ton, gegen die echte Zeit: Uhr +0 ms, Ton +0 ms, Display 60,0 Hz, Ton +0 ms, 149 ms in der Tonausgabe
+film_pace: 18:59:35.867 Film: 24,000 Bilder/s passen nicht auf 50 Hz – Tempo 104,2 %, jedes Bild gleich lang
+film_pace: 18:59:41.308 Bild: im Mittel -92 ms spät, Vorsprung Ø 102 ms, knappster 64 ms, Decoder-Lücke bis 81 ms, gezeigt 123, verworfen 0, Decoder 105 % Echtzeit, Vorrat 946 Bilder, je Sekunde 24 hinein, 24 heraus, Display 60,0 Hz, Ton +0 ms, 795 ms in der Tonausgabe, Tempo 104,2 %
+film_pace: 18:59:46.308 Bild: im Mittel -88 ms spät, Vorsprung Ø 101 ms, knappster 65 ms, Decoder-Lücke bis 73 ms, gezeigt 248, verworfen 0, Decoder 104 % Echtzeit, Vorrat 946 Bilder, je Sekunde 25 hinein, 25 heraus, Display 60,0 Hz, Ton +0 ms, 749 ms in der Tonausgabe, Tempo 104,2 %
+film_pace: 18:59:48.808 Film: läuft wieder im eigenen Tempo (Display 60,0 Hz)
+film_pace: 18:59:51.329 Bild: im Mittel -88 ms spät, Vorsprung Ø 103 ms, knappster 79 ms, Decoder-Lücke bis 71 ms, gezeigt 371, verworfen 0, Decoder 101 % Echtzeit, Vorrat 948 Bilder, je Sekunde 24 hinein, 24 heraus, Display 60,0 Hz, Ton +0 ms, 763 ms in der Tonausgabe
+film_pace: 18:59:56.345 Bild: im Mittel -89 ms spät, Vorsprung Ø 105 ms, knappster 83 ms, Decoder-Lücke bis 68 ms, gezeigt 491, verworfen 0, Decoder 99 % Echtzeit, Vorrat 948 Bilder, je Sekunde 24 hinein, 24 heraus, Display 60,0 Hz, Ton +0 ms, 749 ms in der Tonausgabe
+film_pace Tontest TrueHD: Ton angepasst played=104% written=104% underruns=+0 sink_full=9661ms decoder_wait=0ms held=0ms follows_audio=true normal_speed=false input_ahead=39889ms window=10000ms own_rate=100%, danach played=99% written=99% underruns=+0 sink_full=5852ms decoder_wait=0ms held=0ms follows_audio=true normal_speed=true input_ahead=39793ms window=6000ms own_rate=99%
+film_pace Tontest TrueHD: 6ch angepasst=true gemessen=1.042 zurück=true danach=0.999 DNA Player · DNA Engine · OMX.android.goldfish.h264.decoder state=3 video=1920x1080 Ton: eigener Decoder für TRUEHD
+film_pace: 18:59:59.630 Film: 24,000 Bilder/s passen nicht auf 50 Hz – Tempo 104,2 %, jedes Bild gleich lang
+film_pace: 19:00:00.059 Bild: im Mittel -183 ms spät, gezeigt 1, verworfen 0, Decoder 100 % Echtzeit, Vorrat 190 Bilder, Display 60,0 Hz, Ton +0 ms, 149 ms in der Tonausgabe, Tempo 104,2 %
+film_pace: 19:00:05.076 Bild: im Mittel -87 ms spät, Vorsprung Ø 98 ms, knappster 41 ms, Decoder-Lücke bis 79 ms, gezeigt 123, verworfen 1, ohne Bezug ausgelassen 1, Decoder 103 % Echtzeit, Vorrat 945 Bilder, je Sekunde 24 hinein, 24 heraus, Display 60,0 Hz, Ton +0 ms, 782 ms in der Tonausgabe, Tempo 104,2 %
+film_pace: 19:00:10.077 Bild: im Mittel -86 ms spät, Vorsprung Ø 95 ms, knappster 61 ms, Decoder-Lücke bis 70 ms, gezeigt 248, verworfen 1, Decoder 103 % Echtzeit, Vorrat 945 Bilder, je Sekunde 25 hinein, 25 heraus, Display 60,0 Hz, Ton +0 ms, 741 ms in der Tonausgabe, Tempo 104,2 %
+film_pace: 19:00:12.450 Film: läuft wieder im eigenen Tempo (Display 60,0 Hz)
+film_pace: 19:00:12.451 Ton: neue Tonausgabe fürs Tempo 100,0 %
+film_pace: 19:00:15.078 Bild: im Mittel -88 ms spät, Vorsprung Ø 100 ms, knappster 76 ms, Decoder-Lücke bis 85 ms, gezeigt 369, verworfen 1, Decoder 98 % Echtzeit, Vorrat 947 Bilder, je Sekunde 24 hinein, 24 heraus, Display 60,0 Hz, Ton +0 ms, 749 ms in der Tonausgabe
+film_pace: 19:00:20.084 Bild: im Mittel -89 ms spät, Vorsprung Ø 104 ms, knappster 87 ms, Decoder-Lücke bis 62 ms, gezeigt 489, verworfen 1, Decoder 99 % Echtzeit, Vorrat 947 Bilder, je Sekunde 24 hinein, 24 heraus, Display 60,0 Hz, Ton +0 ms, 749 ms in der Tonausgabe
+avi_films=5
+avi Avitest XviD mit MP3 (2003): Bild true über FFmpeg-Software, 3998 ms in 4 s, Ton mpeg über DNA-Decoder (mp3), Dauer 39998, gespult true (20565 ms), 2 verworfen, Meldung null
+avi Avitest DivX 3 mit AC3 (2001): Bild true über FFmpeg-Software, 3999 ms in 4 s, Ton ac3 über DNA-Decoder (ac3), Dauer 40000, gespult true (20522 ms), 1 verworfen, Meldung null
+avi Avitest H264 mit AC3 5.1 (2008): Bild true über OMX.android.goldfish.h264.decoder, 4003 ms in 4 s, Ton ac3 über DNA-Decoder (ac3), Dauer 40000, gespult true (20396 ms), 0 verworfen, Meldung null
+avi Avitest ohne Verzeichnis (2004): Bild true über FFmpeg-Software, 3997 ms in 4 s, Ton mpeg über DNA-Decoder (mp3), Dauer 39998, gespult true (20488 ms), 0 verworfen, Meldung null
+avi Avitest Halbbilder in 4:2:2 (2015): Bild true über FFmpeg-Software, 4016 ms in 4 s, Ton ac3 über DNA-Decoder (ac3), Dauer 40000, gespult true (20692 ms), 53 verworfen, Meldung null
+avi Avitest Halbbilder in 4:2:2 (2015): 19:01:01.393 FFmpeg-Software: Halbbilder, oberes zuerst – auf der Grafikkarte zu doppelt so vielen Bildern umgerechnet
+dna_timeshift_hold: streams=2 picture=true behind=15482 rewindable=15989
+dna_timeshift: rewindable=16995 behind_paused=5399 resumed=true behind_playing=5544 live=true info=DNA Engine · FFmpeg-Software DNA Player · DNA Engine · FFmpeg-Software state=3 video=1920x1080
+dna_audio_gap Ton setzt aus: wieder_da=true bild_stand_ms=0 laeuft=true DNA Player · DNA Engine · OMX.android.goldfish.h264.decoder state=3 video=1280x720
+dna_audio_gap Ton setzt aus: 19:01:26.286 Bild: nach 190 ms Stille 80 ms Vorlauf – jetzt der Ton
+dna_audio_gap Ton setzt aus: 19:01:26.743 ⚠ OMX.android.goldfish.h264.decoder kommt nicht nach (Tempo noch nicht gemessen) – lasse einzelne Bilder ohne Bezug aus, damit das Bild beim Ton bleibt
+dna_audio_gap Ton setzt aus: 19:01:31.207 Bild: im Mittel -93 ms spät, Vorsprung Ø 106 ms, knappster 54 ms, Decoder-Lücke bis 76 ms, gezeigt 121, verworfen 1, ohne Bezug ausgelassen 1, Decoder 97 % Echtzeit, Vorrat 241 Bilder, 6953 ms Ton, gegen die echte Zeit: Uhr +76 ms, Ton +14 ms, je Sekunde 24 hinein, 24 heraus, Display 60,0 Hz, Ton +0 ms, 727 ms in der Tonausgabe
+dna_audio_gap Ton setzt aus: 19:01:36.209 Bild: im Mittel -89 ms spät, Vorsprung Ø 105 ms, knappster 87 ms, Decoder-Lücke bis 54 ms, gezeigt 246, verworfen 1, Decoder 100 % Echtzeit, Vorrat 240 Bilder, 1952 ms Ton, gegen die echte Zeit: Uhr +76 ms, Ton +14 ms, je Sekunde 25 hinein, 25 heraus, Display 60,0 Hz, Ton +0 ms, 749 ms in der Tonausgabe
+dna_audio_gap Ton setzt aus: 19:01:38.208 ⚠ Ton: setzt aus, 10019 ms Bild im Vorrat – Bild läuft ohne Ton weiter
+dna_audio_gap Ton setzt aus: 19:01:41.222 Bild: im Mittel -90 ms spät, Vorsprung Ø 106 ms, knappster 74 ms, Decoder-Lücke bis 65 ms, gezeigt 371, verworfen 1, Decoder 99 % Echtzeit, Vorrat 237 Bilder, 0 ms Ton, gegen die echte Zeit: Uhr +61 ms, je Sekunde 25 hinein, 25 heraus, Display 60,0 Hz
+dna_audio_gap Ton setzt aus: 19:01:46.222 Bild: im Mittel -89 ms spät, Vorsprung Ø 104 ms, knappster 83 ms, Decoder-Lücke bis 63 ms, gezeigt 496, verworfen 1, Decoder 100 % Echtzeit, Vorrat 241 Bilder, 0 ms Ton, gegen die echte Zeit: Uhr +61 ms, je Sekunde 25 hinein, 25 heraus, Display 60,0 Hz
+dna_audio_gap Ton setzt aus: 19:01:51.225 Bild: im Mittel -89 ms spät, Vorsprung Ø 104 ms, knappster 80 ms, Decoder-Lücke bis 66 ms, gezeigt 621, verworfen 1, Decoder 100 % Echtzeit, Vorrat 239 Bilder, 9755 ms Ton, gegen die echte Zeit: Uhr +61 ms, je Sekunde 25 hinein, 25 heraus, Display 60,0 Hz
+dna_audio_gap Ton setzt aus: 19:01:56.233 Bild: im Mittel -90 ms spät, Vorsprung Ø 106 ms, knappster 83 ms, Decoder-Lücke bis 62 ms, gezeigt 747, verworfen 1, Decoder 99 % Echtzeit, Vorrat 240 Bilder, 9867 ms Ton, gegen die echte Zeit: Uhr +61 ms, je Sekunde 25 hinein, 25 heraus, Display 60,0 Hz
+dna_audio_gap Ton setzt aus: 19:01:58.444 Ton: wieder da
+dna_audio_gap Ton setzt aus: 19:01:58.460 Ton: AAC_ADTS 48000 Hz 1 Kanäle über c2.android.aac.decoder
+dna_audio_gap Ton setzt aus: 19:02:01.251 Bild: im Mittel -90 ms spät, Vorsprung Ø 106 ms, knappster 77 ms, Decoder-Lücke bis 65 ms, gezeigt 870, verworfen 1, Decoder 96 % Echtzeit, Vorrat 243 Bilder, 9867 ms Ton, gegen die echte Zeit: Uhr -6 ms, Ton +14 ms, je Sekunde 25 hinein, 25 heraus, Display 60,0 Hz, Ton +0 ms, 749 ms in der Tonausgabe
+dna_audio_gap Tonspur setzt aus: wieder_da=true bild_stand_ms=0 laeuft=true DNA Player · DNA Engine · OMX.android.goldfish.h264.decoder state=3 video=1280x720
+dna_audio_gap Tonspur setzt aus: 19:02:05.351 Start: Ton läuft nach 487 ms
+dna_audio_gap Tonspur setzt aus: 19:02:05.358 Bild: im Mittel -333 ms spät, gezeigt 1, verworfen 0, Decoder 100 % Echtzeit, Vorrat 235 Bilder, 9829 ms Ton, gegen die echte Zeit: Uhr +0 ms, Ton +0 ms, Display 60,0 Hz, Ton +0 ms
+dna_audio_gap Tonspur setzt aus: 19:02:05.428 Bild: nach 150 ms Stille 80 ms Vorlauf – jetzt der Ton
+dna_audio_gap Tonspur setzt aus: 19:02:10.376 Bild: im Mittel -94 ms spät, Vorsprung Ø 109 ms, knappster 61 ms, Decoder-Lücke bis 103 ms, gezeigt 123, verworfen 0, Decoder 98 % Echtzeit, Vorrat 240 Bilder, 6915 ms Ton, gegen die echte Zeit: Uhr +114 ms, Ton +6 ms, je Sekunde 24 hinein, 24 heraus, Display 60,0 Hz, Ton +0 ms, 749 ms in der Tonausgabe
+dna_audio_gap Tonspur setzt aus: 19:02:10.431 ⚠ Ton: Spur 257 liefert nichts mehr – weiter mit Spur 258 (MPEG_AUDIO)
+dna_audio_gap Tonspur setzt aus: 19:02:15.376 Bild: im Mittel -90 ms spät, Vorsprung Ø 105 ms, knappster 79 ms, Decoder-Lücke bis 66 ms, gezeigt 248, verworfen 0, Decoder 100 % Echtzeit, Vorrat 239 Bilder, 9806 ms Ton, gegen die echte Zeit: Uhr +116 ms, Ton -13 ms, je Sekunde 25 hinein, 25 heraus, Display 60,0 Hz, Ton +0 ms, 749 ms in der Tonausgabe
+dna_audio_gap Tonspur setzt aus: 19:02:17.327 Ton: MPEG_AUDIO 48000 Hz 1 Kanäle über DNA-Decoder (mp2)
+dna_audio_gap Tonspur setzt aus: 19:02:17.328 Ton: eigener Decoder für MPEG_AUDIO
+dna_audio_gap Tonspur setzt aus: 19:02:20.388 Bild: im Mittel -89 ms spät, Vorsprung Ø 105 ms, knappster 68 ms, Decoder-Lücke bis 70 ms, gezeigt 372, verworfen 0, Decoder 98 % Echtzeit, Vorrat 238 Bilder, 9764 ms Ton, gegen die echte Zeit: Uhr +65 ms, Ton -13 ms, je Sekunde 25 hinein, 25 heraus, Display 60,0 Hz, Ton +0 ms, 769 ms in der Tonausgabe
+dna_audio_gap Tonspur setzt aus: 19:02:25.397 Bild: im Mittel -90 ms spät, Vorsprung Ø 106 ms, knappster 95 ms, Decoder-Lücke bis 53 ms, gezeigt 498, verworfen 0, Decoder 99 % Echtzeit, Vorrat 237 Bilder, 9793 ms Ton, gegen die echte Zeit: Uhr +66 ms, Ton -21 ms, je Sekunde 25 hinein, 25 heraus, Display 60,0 Hz, Ton +0 ms, 748 ms in der Tonausgabe
+dna_audio_gap Tonspur setzt aus: 19:02:28.839 ⚠ Ton: Spur 257 liefert wieder
+dna_audio_gap Tonspur setzt aus: 19:02:30.398 Bild: im Mittel -89 ms spät, Vorsprung Ø 105 ms, knappster 87 ms, Decoder-Lücke bis 60 ms, gezeigt 623, verworfen 0, Decoder 100 % Echtzeit, Vorrat 239 Bilder, 9745 ms Ton, gegen die echte Zeit: Uhr +69 ms, Ton -20 ms, je Sekunde 25 hinein, 25 heraus, Display 60,0 Hz, Ton +0 ms, 771 ms in der Tonausgabe
+dna_audio_track_kept: nach dem Neuverbinden 19:02:44.696 Ton: AAC_ADTS 48000 Hz 1 Kanäle über c2.android.aac.decoder
+dna_hls_sound: ton=[en/sel=true] advanced_ms=5004 rendered=125 audio=played=100% written=100% underruns=+0 sink_full=4435ms decoder_wait=455ms held=0ms follows_audio=true normal_speed=true input_ahead=39962ms window=5000ms own_rate=100% DNA Player · DNA Engine · OMX.android.goldfish.h264.decoder state=3 video=1280x720
+dna_dvb_subtitles: tracks=application/dvbsubs/de/sel=true shown=true info=Ton: eigener Decoder für MPEG_AUDIO DNA Player · DNA Engine · OMX.android.goldfish.h264.decoder state=3 video=1280x720
+dna_engine_4k: shown=true position_ms=4971 advanced_ms=4971 rendered=58 dropped=67 info=DNA Engine · FFmpeg-Software DNA Player · DNA Engine · FFmpeg-Software state=3 video=3840x2160
+dna_engine_4k audio: played=? written=114% underruns=+0 sink_full=4357ms decoder_wait=476ms held=0ms follows_audio=true normal_speed=true input_ahead=9555ms window=5003ms own_rate=?
+recording Strom: 5354 KB verschlüsselt, 257 Bilder, 240 Ton-Rahmen, doppelt 0
+recording HLS: 18946 KB verschlüsselt, 1500 Bilder, 2814 Ton-Rahmen, doppelt 0
+recording HLS mit Ton getrennt: 19438 KB verschlüsselt, 1500 Bilder, 2809 Ton-Rahmen, doppelt 0
+recording Download: 19438 KB verschlüsselt, 1500 Bilder, 2809 Ton-Rahmen, doppelt 0
+recording Download: Länge laut Player 59981 ms
+storage_full: ready=true gemeldet=true umgeschaltet=true wieder_gemeldet=true 02.01. 19:03 SQLiteConstraintException: database or disk is full (code 1811) (HistoryDao_Impl.kt:101)
+uhd_selftest: done=true result=⚠ 4K läuft, aber nicht flüssig: 79 gezeigt, 315 verworfen · Decoder FFmpeg-Software
+done failures=0

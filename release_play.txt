@@ -1,0 +1,23 @@
+--------- beginning of main
+--------- beginning of system
+--------- beginning of kernel
+01-02 19:08:30.035 I/DnaEngine( 6998): — Neuer Stream: Anbieter 3 (.m3u8), live · Android 30, unknown Android SDK built for x86_64
+01-02 19:08:30.101 I/DnaEngine( 6998): Start: erstes Schlüsselbild empfangen nach 66 ms
+01-02 19:08:30.102 I/DnaEngine( 6998): Start: erste Bilddaten nach 67 ms
+01-02 19:08:30.145 I/DnaEngine( 6998): Datenrate Bild: 2.2 Mbit/s
+01-02 19:08:30.167 I/DnaEngine( 6998): Bild: video/avc 1280×720 8 Bit · Decoder-Reihenfolge: OMX.android.goldfish.h264.decoder, OMX.google.h264.decoder
+01-02 19:08:30.307 I/DnaEngine( 6998): Bildrate des Stroms: 25.00 → 25.0 fps
+01-02 19:08:30.353 I/DnaEngine( 6998): Video: OMX.android.goldfish.h264.decoder video/avc 1280×720 8 Bit (mit Arbeitstakt 60)
+01-02 19:08:30.356 I/DnaEngine( 6998): OMX.android.goldfish.h264.decoder: erstes Schlüsselbild hinein (22 KB, synchron)
+01-02 19:08:30.450 I/DnaEngine( 6998): OMX.android.goldfish.h264.decoder: erste Ausgabe nach 94 ms (8 Proben hinein)
+01-02 19:08:30.458 I/DnaEngine( 6998): OMX.android.goldfish.h264.decoder: erstes Bild gezeigt (150 ms vor/nach der Uhr)
+01-02 19:08:30.458 I/DnaEngine( 6998): Start: erstes Bild gezeigt nach 423 ms
+01-02 19:08:30.463 I/DnaEnginePlayer( 6998): DNA Engine · OMX.android.goldfish.h264.decoder
+01-02 19:08:30.621 I/DnaEngine( 6998): Ton: AAC_ADTS 48000 Hz 1 Kanäle über c2.android.aac.decoder
+01-02 19:08:30.655 I/DnaEngine( 6998): Bild: kaum Vorlauf (40 ms) – der Ton beginnt mit Stille, bis dahin arbeitet der Decoder vor
+01-02 19:08:30.657 I/DnaEngine( 6998): Start: Ton läuft nach 622 ms
+01-02 19:08:30.665 I/DnaEngine( 6998): Bild: im Mittel -190 ms spät, gezeigt 1, verworfen 0, Decoder 100 % Echtzeit, Vorrat 238 Bilder, Display 60,0 Hz, Ton +0 ms, 149 ms in der Tonausgabe
+01-02 19:08:30.726 I/DnaEngine( 6998): Bild: nach 150 ms Stille 80 ms Vorlauf – jetzt der Ton
+01-02 19:08:32.746 I/DnaEngine( 6998): Bildrate 25.0 an die Bildfläche gemeldet
+01-02 19:08:35.665 I/DnaEngine( 6998): Bild: im Mittel -97 ms spät, Vorsprung Ø 114 ms, knappster 78 ms, Decoder-Lücke bis 82 ms, gezeigt 123, verworfen 0, Decoder 100 % Echtzeit, Vorrat 1014 Bilder, je Sekunde 25 hinein, 24 heraus, Display 60,0 Hz, Ton +0 ms, 749 ms in der Tonausgabe
+01-02 19:08:40.664 I/DnaEngine( 6998): Bild: im Mittel -90 ms spät, Vorsprung Ø 107 ms, knappster 96 ms, Decoder-Lücke bis 53 ms, gezeigt 248, verworfen 0, Decoder 100 % Echtzeit, Vorrat 989 Bilder, je Sekunde 25 hinein, 25 heraus, Display 60,0 Hz, Ton +0 ms, 749 ms in der Tonausgabe

@@ -1,0 +1,873 @@
+18:41:39 127.0.0.1 "GET /playlist.m3u HTTP/1.1" 200 -
+18:41:40 127.0.0.1 "GET /epg.xml HTTP/1.1" 200 -
+18:41:40 127.0.0.1 "GET /player_api.php?username=ayu&password=falsch HTTP/1.1" 200 -
+18:41:40 127.0.0.1 "GET /player_api.php?username=ayu&password=test HTTP/1.1" 200 -
+18:41:40 127.0.0.1 "GET /player_api.php?username=ayu&password=test&action=get_live_categories HTTP/1.1" 200 -
+18:41:40 127.0.0.1 "GET /player_api.php?username=ayu&password=test&action=get_live_streams HTTP/1.1" 200 -
+18:41:40 127.0.0.1 "GET /player_api.php?username=ayu&password=test&action=get_vod_categories HTTP/1.1" 200 -
+18:41:40 127.0.0.1 "GET /player_api.php?username=ayu&password=test&action=get_series_categories HTTP/1.1" 200 -
+18:41:40 127.0.0.1 "GET /player_api.php?username=ayu&password=test&action=get_vod_streams HTTP/1.1" 200 -
+18:41:40 127.0.0.1 "GET /player_api.php?username=ayu&password=test&action=get_series HTTP/1.1" 200 -
+18:41:40 127.0.0.1 "GET /player_api.php?username=ayu&password=test HTTP/1.1" 200 -
+18:41:40 127.0.0.1 "GET /xmltv.php?username=ayu&password=test HTTP/1.1" 200 -
+18:41:40 127.0.0.1 "GET /player_api.php?username=ayu&password=test&action=get_series_info&series_id=301 HTTP/1.1" 200 -
+18:42:25 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:42:30 127.0.0.1 hd50.ts ab 0.0 MB: 18.1 MB in 5.1 s
+18:43:59 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:44:00 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:44:01 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:44:02 127.0.0.1 hd50.ts ab 0.0 MB: 31.2 MB in 1.2 s
+18:44:02 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:44:04 127.0.0.1 hd50.ts ab 0.0 MB: 21.8 MB in 1.9 s
+18:44:05 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:44:08 127.0.0.1 hd50.ts ab 0.0 MB: 45.1 MB in 3.0 s
+18:44:08 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:44:16 127.0.0.1 hd50.ts ab 0.0 MB: 67.6 MB in 7.5 s
+18:44:16 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:44:20 127.0.0.1 hd50.ts ab 0.0 MB: 60.3 MB in 3.7 s
+18:44:25 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:44:29 127.0.0.1 hd50.ts ab 0.0 MB: 94.7 MB in 4.0 s
+18:44:30 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:44:36 127.0.0.1 hd50.ts ab 0.0 MB: 72.4 MB in 6.6 s
+18:44:36 127.0.0.1 "GET /uhd.ts HTTP/1.1" 200 -
+18:44:40 127.0.0.1 uhd.ts ab 0.0 MB: 44.0 MB in 3.4 s
+18:44:40 127.0.0.1 "GET /hls/index.m3u8 HTTP/1.1" 200 -
+18:44:40 127.0.0.1 "GET /hls/index0.ts HTTP/1.1" 200 -
+18:44:40 127.0.0.1 "GET /hls/index1.ts HTTP/1.1" 200 -
+18:44:40 127.0.0.1 "GET /hls/index2.ts HTTP/1.1" 200 -
+18:44:40 127.0.0.1 "GET /hls/index3.ts HTTP/1.1" 200 -
+18:44:40 127.0.0.1 "GET /hls/index4.ts HTTP/1.1" 200 -
+18:44:41 127.0.0.1 "GET /atmos.ts HTTP/1.1" 200 -
+18:44:41 127.0.0.1 "GET /atmos.ts HTTP/1.1" 200 -
+18:44:42 127.0.0.1 "GET /eac3.ts HTTP/1.1" 200 -
+18:44:42 127.0.0.1 "GET /flaky.ts HTTP/1.1" 200 -
+18:44:43 127.0.0.1 "GET /eac3.ts HTTP/1.1" 200 -
+18:44:43 127.0.0.1 "GET /flaky.ts HTTP/1.1" 200 -
+18:44:53 127.0.0.1 "GET /uhd.ts HTTP/1.1" 200 -
+18:44:59 127.0.0.1 uhd.ts ab 0.0 MB: 79.0 MB in 6.3 s
+18:45:00 127.0.0.1 "GET /uhd.ts HTTP/1.1" 200 -
+18:45:03 127.0.0.1 uhd.ts ab 0.0 MB: 41.2 MB in 3.7 s
+18:45:05 127.0.0.1 "GET /hls/index.m3u8 HTTP/1.1" 200 -
+18:45:05 127.0.0.1 "GET /hls/index0.ts HTTP/1.1" 200 -
+18:45:05 127.0.0.1 "GET /hls/index1.ts HTTP/1.1" 200 -
+18:45:05 127.0.0.1 "GET /hls/index2.ts HTTP/1.1" 200 -
+18:45:05 127.0.0.1 "GET /hls/index3.ts HTTP/1.1" 200 -
+18:45:06 127.0.0.1 "GET /hls/index4.ts HTTP/1.1" 200 -
+18:45:06 127.0.0.1 "GET /hls/index5.ts HTTP/1.1" 200 -
+18:45:06 127.0.0.1 "GET /hls/index6.ts HTTP/1.1" 200 -
+18:45:06 127.0.0.1 "GET /hls/index7.ts HTTP/1.1" 200 -
+18:45:06 127.0.0.1 "GET /hls/index8.ts HTTP/1.1" 200 -
+18:45:06 127.0.0.1 "GET /hls/index9.ts HTTP/1.1" 200 -
+18:45:06 127.0.0.1 "GET /hls/index10.ts HTTP/1.1" 200 -
+18:45:06 127.0.0.1 "GET /hls/index11.ts HTTP/1.1" 200 -
+18:45:06 127.0.0.1 "GET /hls/index12.ts HTTP/1.1" 200 -
+18:45:06 127.0.0.1 "GET /hls/index13.ts HTTP/1.1" 200 -
+18:45:06 127.0.0.1 "GET /hls/index14.ts HTTP/1.1" 200 -
+18:45:06 127.0.0.1 "GET /hls/index15.ts HTTP/1.1" 200 -
+18:45:06 127.0.0.1 "GET /hls/index16.ts HTTP/1.1" 200 -
+18:45:06 127.0.0.1 "GET /hls/index17.ts HTTP/1.1" 200 -
+18:45:06 127.0.0.1 "GET /hls/index18.ts HTTP/1.1" 200 -
+18:45:06 127.0.0.1 "GET /hls/index19.ts HTTP/1.1" 200 -
+18:45:06 127.0.0.1 "GET /hls/index20.ts HTTP/1.1" 200 -
+18:45:08 127.0.0.1 "GET /hls/index21.ts HTTP/1.1" 200 -
+18:45:10 127.0.0.1 "GET /hls/index22.ts HTTP/1.1" 200 -
+18:45:12 127.0.0.1 "GET /hls/index23.ts HTTP/1.1" 200 -
+18:45:14 127.0.0.1 "GET /hls/index24.ts HTTP/1.1" 200 -
+18:45:16 127.0.0.1 "GET /atmos.ts HTTP/1.1" 200 -
+18:45:17 127.0.0.1 "GET /atmos.ts HTTP/1.1" 200 -
+18:45:18 127.0.0.1 "GET /atmos.ts HTTP/1.1" 200 -
+18:45:20 127.0.0.1 "GET /atmos.ts HTTP/1.1" 200 -
+18:45:22 127.0.0.1 "GET /atmos.ts HTTP/1.1" 200 -
+18:45:24 127.0.0.1 "GET /atmos.ts HTTP/1.1" 200 -
+18:45:27 127.0.0.1 "GET /eac3.ts HTTP/1.1" 200 -
+18:45:28 127.0.0.1 eac3.ts ab 0.0 MB: 22.2 MB in 1.6 s
+18:45:29 127.0.0.1 "GET /eac3.ts HTTP/1.1" 200 -
+18:45:30 127.0.0.1 "GET /eac3.ts HTTP/1.1" 200 -
+18:45:32 127.0.0.1 "GET /eac3.ts HTTP/1.1" 200 -
+18:45:34 127.0.0.1 "GET /eac3.ts HTTP/1.1" 200 -
+18:45:38 127.0.0.1 "GET /flaky.ts HTTP/1.1" 200 -
+18:45:49 127.0.0.1 "GET /stall.ts HTTP/1.1" 200 -
+18:46:00 127.0.0.1 "GET /dvbsub.ts HTTP/1.1" 200 -
+18:46:02 127.0.0.1 dvbsub.ts ab 0.0 MB: 20.5 MB in 1.3 s
+18:46:02 127.0.0.1 "GET /dvbsub.ts HTTP/1.1" 200 -
+18:46:03 127.0.0.1 "GET /dvbsub.ts HTTP/1.1" 200 -
+18:46:05 127.0.0.1 "GET /dvbsub.ts HTTP/1.1" 200 -
+18:46:08 127.0.0.1 "GET /dvbsub.ts HTTP/1.1" 200 -
+18:46:12 127.0.0.1 "GET /tongap.ts HTTP/1.1" 200 -
+18:46:14 127.0.0.1 tongap.ts ab 0.0 MB: 24.2 MB in 1.6 s
+18:46:14 127.0.0.1 "GET /tongap.ts HTTP/1.1" 200 -
+18:46:15 127.0.0.1 "GET /tongap.ts HTTP/1.1" 200 -
+18:46:17 127.0.0.1 "GET /tongap.ts HTTP/1.1" 200 -
+18:46:19 127.0.0.1 "GET /tongap.ts HTTP/1.1" 200 -
+18:46:23 127.0.0.1 "GET /tonspur.ts HTTP/1.1" 200 -
+18:46:25 127.0.0.1 tonspur.ts ab 0.0 MB: 25.7 MB in 1.6 s
+18:46:25 127.0.0.1 "GET /tonspur.ts HTTP/1.1" 200 -
+18:46:26 127.0.0.1 "GET /tonspur.ts HTTP/1.1" 200 -
+18:46:28 127.0.0.1 "GET /tonspur.ts HTTP/1.1" 200 -
+18:46:31 127.0.0.1 "GET /tonspur.ts HTTP/1.1" 200 -
+18:46:35 127.0.0.1 "GET /hls_ton/master.m3u8 HTTP/1.1" 200 -
+18:46:35 127.0.0.1 "GET /hls_ton/bild.m3u8 HTTP/1.1" 200 -
+18:46:35 127.0.0.1 "GET /hls_ton/bild_0.ts HTTP/1.1" 200 -
+18:46:35 127.0.0.1 "GET /hls_ton/en.m3u8 HTTP/1.1" 200 -
+18:46:35 127.0.0.1 "GET /hls_ton/en_0.ts HTTP/1.1" 200 -
+18:46:35 127.0.0.1 "GET /hls_ton/bild_1.ts HTTP/1.1" 200 -
+18:46:35 127.0.0.1 "GET /hls_ton/en_1.ts HTTP/1.1" 200 -
+18:46:35 127.0.0.1 "GET /hls_ton/bild_2.ts HTTP/1.1" 200 -
+18:46:35 127.0.0.1 "GET /hls_ton/en_2.ts HTTP/1.1" 200 -
+18:46:35 127.0.0.1 "GET /hls_ton/bild_3.ts HTTP/1.1" 200 -
+18:46:35 127.0.0.1 "GET /hls_ton/en_3.ts HTTP/1.1" 200 -
+18:46:35 127.0.0.1 "GET /hls_ton/bild_4.ts HTTP/1.1" 200 -
+18:46:35 127.0.0.1 "GET /hls_ton/en_4.ts HTTP/1.1" 200 -
+18:46:35 127.0.0.1 "GET /hls_ton/bild_5.ts HTTP/1.1" 200 -
+18:46:35 127.0.0.1 "GET /hls_ton/en_5.ts HTTP/1.1" 200 -
+18:46:35 127.0.0.1 "GET /hls_ton/bild_6.ts HTTP/1.1" 200 -
+18:46:35 127.0.0.1 "GET /hls_ton/en_6.ts HTTP/1.1" 200 -
+18:46:35 127.0.0.1 "GET /hls_ton/bild_7.ts HTTP/1.1" 200 -
+18:46:35 127.0.0.1 "GET /hls_ton/en_7.ts HTTP/1.1" 200 -
+18:46:35 127.0.0.1 "GET /hls_ton/bild_8.ts HTTP/1.1" 200 -
+18:46:35 127.0.0.1 "GET /hls_ton/en_8.ts HTTP/1.1" 200 -
+18:46:35 127.0.0.1 "GET /hls_ton/bild_9.ts HTTP/1.1" 200 -
+18:46:35 127.0.0.1 "GET /hls_ton/en_9.ts HTTP/1.1" 200 -
+18:46:35 127.0.0.1 "GET /hls_ton/bild_10.ts HTTP/1.1" 200 -
+18:46:36 127.0.0.1 "GET /hls_ton/en_10.ts HTTP/1.1" 200 -
+18:46:36 127.0.0.1 "GET /hls_ton/bild_11.ts HTTP/1.1" 200 -
+18:46:36 127.0.0.1 "GET /hls_ton/en_11.ts HTTP/1.1" 200 -
+18:46:36 127.0.0.1 "GET /hls_ton/bild_12.ts HTTP/1.1" 200 -
+18:46:36 127.0.0.1 "GET /hls_ton/en_12.ts HTTP/1.1" 200 -
+18:46:36 127.0.0.1 "GET /hls_ton/bild_13.ts HTTP/1.1" 200 -
+18:46:36 127.0.0.1 "GET /hls_ton/en_13.ts HTTP/1.1" 200 -
+18:46:36 127.0.0.1 "GET /hls_ton/bild_14.ts HTTP/1.1" 200 -
+18:46:36 127.0.0.1 "GET /hls_ton/en_14.ts HTTP/1.1" 200 -
+18:46:36 127.0.0.1 "GET /hls_ton/bild_15.ts HTTP/1.1" 200 -
+18:46:36 127.0.0.1 "GET /hls_ton/en_15.ts HTTP/1.1" 200 -
+18:46:36 127.0.0.1 "GET /hls_ton/bild_16.ts HTTP/1.1" 200 -
+18:46:36 127.0.0.1 "GET /hls_ton/en_16.ts HTTP/1.1" 200 -
+18:46:36 127.0.0.1 "GET /hls_ton/bild_17.ts HTTP/1.1" 200 -
+18:46:36 127.0.0.1 "GET /hls_ton/en_17.ts HTTP/1.1" 200 -
+18:46:36 127.0.0.1 "GET /hls_ton/bild_18.ts HTTP/1.1" 200 -
+18:46:36 127.0.0.1 "GET /hls_ton/en_18.ts HTTP/1.1" 200 -
+18:46:36 127.0.0.1 "GET /hls_ton/bild_19.ts HTTP/1.1" 200 -
+18:46:36 127.0.0.1 "GET /hls_ton/en_19.ts HTTP/1.1" 200 -
+18:46:36 127.0.0.1 "GET /hls_ton/bild_20.ts HTTP/1.1" 200 -
+18:46:36 127.0.0.1 "GET /hls_ton/en_20.ts HTTP/1.1" 200 -
+18:46:37 127.0.0.1 "GET /hls_ton/bild_21.ts HTTP/1.1" 200 -
+18:46:37 127.0.0.1 "GET /hls_ton/en_21.ts HTTP/1.1" 200 -
+18:46:39 127.0.0.1 "GET /hls_ton/bild_22.ts HTTP/1.1" 200 -
+18:46:39 127.0.0.1 "GET /hls_ton/en_22.ts HTTP/1.1" 200 -
+18:46:41 127.0.0.1 "GET /hls_ton/bild_23.ts HTTP/1.1" 200 -
+18:46:41 127.0.0.1 "GET /hls_ton/en_23.ts HTTP/1.1" 200 -
+18:46:43 127.0.0.1 "GET /hls_ton/bild_24.ts HTTP/1.1" 200 -
+18:46:43 127.0.0.1 "GET /hls_ton/en_24.ts HTTP/1.1" 200 -
+18:46:46 127.0.0.1 "GET /flaky.ts HTTP/1.1" 200 -
+18:47:01 127.0.0.1 "GET /flaky.ts HTTP/1.1" 200 -
+18:47:16 127.0.0.1 "GET /flaky.ts HTTP/1.1" 200 -
+18:47:22 127.0.0.1 "GET /timeshift/ayu/test/30/2027-01-02:17-47/102.ts HTTP/1.1" 200 -
+18:47:22 127.0.0.1 "GET /timeshift/ayu/test/30/2027-01-02:17-47/102.ts HTTP/1.1" 206 -
+18:47:23 127.0.0.1 "GET /timeshift/ayu/test/30/2027-01-02:17-47/102.ts HTTP/1.1" 200 -
+18:47:24 127.0.0.1 hd50.ts ab 0.0 MB: 9.2 MB in 1.6 s
+18:47:27 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:47:36 127.0.0.1 hd50.ts ab 0.0 MB: 94.7 MB in 8.3 s
+18:47:36 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:47:45 127.0.0.1 "GET /epg.xml HTTP/1.1" 200 -
+18:47:45 127.0.0.1 "GET /xmltv.php?username=ayu&password=test HTTP/1.1" 200 -
+18:47:46 127.0.0.1 hd50.ts ab 0.0 MB: 94.7 MB in 9.5 s
+18:47:46 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:47:59 127.0.0.1 hd50.ts ab 0.0 MB: 94.7 MB in 12.2 s
+18:47:59 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:48:01 127.0.0.1 "GET /flaky.ts HTTP/1.1" 200 -
+18:48:16 127.0.0.1 "GET /flaky.ts HTTP/1.1" 200 -
+18:48:31 127.0.0.1 "GET /flaky.ts HTTP/1.1" 200 -
+18:48:46 127.0.0.1 "GET /flaky.ts HTTP/1.1" 200 -
+18:48:55 127.0.0.1 "GET /stall.ts HTTP/1.1" 200 -
+18:49:16 127.0.0.1 "GET /stall.ts HTTP/1.1" 200 -
+18:49:37 127.0.0.1 "GET /stall.ts HTTP/1.1" 200 -
+18:49:58 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 200 -
+18:49:58 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:49:58 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:50:22 127.0.0.1 1001.mkv ab 0.0 MB: 8.1 MB in 24.0 s
+18:50:22 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:50:25 127.0.0.1 1001.mkv ab 4.1 MB: 7.3 MB in 2.4 s
+18:50:27 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 200 -
+18:50:27 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:50:27 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:50:30 127.0.0.1 1001.mkv ab 0.0 MB: 6.6 MB in 3.1 s
+18:50:30 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:50:36 127.0.0.1 1001.mkv ab 58.1 MB: 7.3 MB in 6.5 s
+18:50:38 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 200 -
+18:50:38 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:50:38 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:51:01 127.0.0.1 1001.mkv ab 0.0 MB: 12.6 MB in 22.8 s
+18:51:03 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 200 -
+18:51:03 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:51:03 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:51:05 127.0.0.1 1001.mkv ab 0.0 MB: 16.8 MB in 2.4 s
+18:51:07 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 200 -
+18:51:07 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:51:07 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:51:09 127.0.0.1 1001.mkv ab 0.0 MB: 6.3 MB in 1.9 s
+18:51:09 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 200 -
+18:51:09 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:51:09 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:51:11 127.0.0.1 1001.mkv ab 0.0 MB: 87.1 MB in 1.4 s
+18:54:53 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 200 -
+18:54:53 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:54:54 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:54:56 127.0.0.1 1001.mkv ab 0.0 MB: 6.3 MB in 2.2 s
+18:54:58 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 200 -
+18:54:58 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:54:58 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:03 127.0.0.1 1001.mkv ab 3.9 MB: 7.3 MB in 5.2 s
+18:55:05 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 200 -
+18:55:05 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:05 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:05 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:20 127.0.0.1 1001.mkv ab 57.3 MB: 8.4 MB in 15.3 s
+18:55:22 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 200 -
+18:55:22 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:22 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:23 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:24 127.0.0.1 1001.mkv ab 0.0 MB: 6.3 MB in 1.3 s
+18:55:26 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 200 -
+18:55:26 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:26 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:27 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:28 127.0.0.1 1001.mkv ab 11.6 MB: 6.3 MB in 1.0 s
+18:55:28 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:29 127.0.0.1 1001.mkv ab 0.5 MB: 6.3 MB in 1.1 s
+18:55:29 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:31 127.0.0.1 1001.mkv ab 5.8 MB: 6.3 MB in 1.9 s
+18:55:33 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 200 -
+18:55:33 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:33 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:34 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:34 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:34 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:35 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:37 127.0.0.1 1001.mkv ab 0.5 MB: 3.4 MB in 2.2 s
+18:55:37 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:38 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:38 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:38 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:40 127.0.0.1 1001.mkv ab 0.0 MB: 3.7 MB in 2.1 s
+18:55:40 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:41 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:41 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:42 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:44 127.0.0.1 1001.mkv ab 0.5 MB: 3.4 MB in 2.1 s
+18:55:44 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:44 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:44 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:45 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+18:55:48 127.0.0.1 1001.mkv ab 0.0 MB: 3.4 MB in 2.9 s
+18:56:17 127.0.0.1 "GET /player_api.php?username=ayu&password=test&action=get_series_info&series_id=301 HTTP/1.1" 200 -
+18:56:23 127.0.0.1 "GET /series/ayu/test/401.mkv HTTP/1.1" 200 -
+18:56:23 127.0.0.1 "GET /series/ayu/test/401.mkv HTTP/1.1" 206 -
+18:56:23 127.0.0.1 "GET /player_api.php?username=ayu&password=test&action=get_series_info&series_id=301 HTTP/1.1" 200 -
+18:56:23 127.0.0.1 "GET /series/ayu/test/401.mkv HTTP/1.1" 206 -
+18:56:31 127.0.0.1 1001.mkv ab 0.0 MB: 7.3 MB in 7.8 s
+18:56:31 127.0.0.1 "GET /series/ayu/test/401.mkv HTTP/1.1" 206 -
+18:56:35 127.0.0.1 "GET /series/ayu/test/401.mkv HTTP/1.1" 200 -
+18:56:35 127.0.0.1 "GET /series/ayu/test/401.mkv HTTP/1.1" 206 -
+18:56:35 127.0.0.1 "GET /player_api.php?username=ayu&password=test&action=get_series_info&series_id=301 HTTP/1.1" 200 -
+18:56:35 127.0.0.1 "GET /series/ayu/test/401.mkv HTTP/1.1" 206 -
+18:56:35 127.0.0.1 "GET /series/ayu/test/401.mkv HTTP/1.1" 206 -
+18:56:36 127.0.0.1 1001.mkv ab 0.0 MB: 6.3 MB in 1.2 s
+18:56:38 127.0.0.1 "GET /movie/test/test/1002.mkv HTTP/1.1" 200 -
+18:56:38 127.0.0.1 "GET /movie/test/test/1002.mkv HTTP/1.1" 206 -
+18:56:38 127.0.0.1 "GET /movie/test/test/1002.mkv HTTP/1.1" 206 -
+18:56:45 127.0.0.1 1002.mkv ab 0.0 MB: 37.5 MB in 6.4 s
+18:56:46 127.0.0.1 "GET /dts.mkv HTTP/1.1" 200 -
+18:56:47 127.0.0.1 "GET /dts.mkv HTTP/1.1" 206 -
+18:56:47 127.0.0.1 "GET /dts.mkv HTTP/1.1" 206 -
+18:56:53 127.0.0.1 dts.mkv ab 0.0 MB: 25.4 MB in 6.3 s
+18:56:55 127.0.0.1 "GET /movie/test/test/2001.mkv HTTP/1.1" 200 -
+18:56:55 127.0.0.1 "GET /movie/test/test/2001.mkv HTTP/1.1" 206 -
+18:56:55 127.0.0.1 "GET /movie/test/test/2001.mkv HTTP/1.1" 206 -
+18:57:00 127.0.0.1 2001.mkv ab 0.0 MB: 11.0 MB in 5.6 s
+18:57:02 127.0.0.1 "GET /movie/test/test/2002.mkv HTTP/1.1" 200 -
+18:57:02 127.0.0.1 "GET /movie/test/test/2002.mkv HTTP/1.1" 206 -
+18:57:02 127.0.0.1 "GET /movie/test/test/2002.mkv HTTP/1.1" 206 -
+18:57:08 127.0.0.1 2002.mkv ab 0.0 MB: 12.1 MB in 5.8 s
+18:57:10 127.0.0.1 "GET /movie/test/test/2003.mkv HTTP/1.1" 200 -
+18:57:10 127.0.0.1 "GET /movie/test/test/2003.mkv HTTP/1.1" 206 -
+18:57:10 127.0.0.1 "GET /movie/test/test/2003.mkv HTTP/1.1" 206 -
+18:57:31 127.0.0.1 "GET /movie/test/test/1003.mkv HTTP/1.1" 200 -
+18:57:31 127.0.0.1 "GET /movie/test/test/1003.mkv HTTP/1.1" 206 -
+18:57:31 127.0.0.1 "GET /movie/test/test/1003.mkv HTTP/1.1" 206 -
+18:57:34 127.0.0.1 1003.mkv ab 0.0 MB: 37.6 MB in 2.8 s
+18:57:49 127.0.0.1 "GET /movie/test/test/1004.mkv HTTP/1.1" 200 -
+18:57:49 127.0.0.1 "GET /movie/test/test/1004.mkv HTTP/1.1" 206 -
+18:57:49 127.0.0.1 "GET /movie/test/test/1004.mkv HTTP/1.1" 206 -
+18:57:50 127.0.0.1 "GET /movie/test/test/1004.mkv HTTP/1.1" 206 -
+18:58:02 127.0.0.1 1004.mkv ab 0.0 MB: 7.3 MB in 12.2 s
+18:58:02 127.0.0.1 "GET /playlist_big.m3u HTTP/1.1" 200 -
+18:58:03 127.0.0.1 "GET /epg_big.xml.gz HTTP/1.1" 200 -
+18:58:11 127.0.0.1 "GET /epg_big.xml.gz HTTP/1.1" 200 -
+18:58:13 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:58:14 127.0.0.1 code 404, message Not Found
+18:58:14 127.0.0.1 "GET /gibt-es-nicht.ts HTTP/1.1" 404 -
+18:58:15 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:58:16 127.0.0.1 hd50.ts ab 0.0 MB: 94.7 MB in 1.3 s
+18:58:16 127.0.0.1 "GET /hls/index.m3u8 HTTP/1.1" 200 -
+18:58:16 127.0.0.1 "GET /hls/index28.ts HTTP/1.1" 200 -
+18:58:16 127.0.0.1 "GET /hls/index29.ts HTTP/1.1" 200 -
+18:58:16 127.0.0.1 "GET /hls/index.m3u8 HTTP/1.1" 200 -
+18:58:16 127.0.0.1 "GET /hls/index.m3u8 HTTP/1.1" 200 -
+18:58:16 127.0.0.1 "GET /hls/index28.ts HTTP/1.1" 200 -
+18:58:16 127.0.0.1 "GET /hls/index29.ts HTTP/1.1" 200 -
+18:58:16 127.0.0.1 "GET /hls/index0.ts HTTP/1.1" 200 -
+18:58:16 127.0.0.1 "GET /hls/index.m3u8 HTTP/1.1" 200 -
+18:58:16 127.0.0.1 "GET /hls/index.m3u8 HTTP/1.1" 200 -
+18:58:16 127.0.0.1 "GET /hls/index28.ts HTTP/1.1" 200 -
+18:58:16 127.0.0.1 "GET /hls/index29.ts HTTP/1.1" 200 -
+18:58:16 127.0.0.1 "GET /hls/index0.ts HTTP/1.1" 200 -
+18:58:18 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:58:19 127.0.0.1 "GET /hls/index.m3u8 HTTP/1.1" 200 -
+18:58:19 127.0.0.1 "GET /hls/index0.ts HTTP/1.1" 200 -
+18:58:19 127.0.0.1 "GET /hls/index1.ts HTTP/1.1" 200 -
+18:58:19 127.0.0.1 "GET /hls/index2.ts HTTP/1.1" 200 -
+18:58:19 127.0.0.1 "GET /hls/index3.ts HTTP/1.1" 200 -
+18:58:20 127.0.0.1 "GET /hls/index4.ts HTTP/1.1" 200 -
+18:58:20 127.0.0.1 "GET /hls/index5.ts HTTP/1.1" 200 -
+18:58:20 127.0.0.1 "GET /hls/index6.ts HTTP/1.1" 200 -
+18:58:20 127.0.0.1 "GET /hls/index7.ts HTTP/1.1" 200 -
+18:58:20 127.0.0.1 "GET /hls/index8.ts HTTP/1.1" 200 -
+18:58:21 127.0.0.1 "GET /hls/index9.ts HTTP/1.1" 200 -
+18:58:21 127.0.0.1 "GET /hls/index10.ts HTTP/1.1" 200 -
+18:58:21 127.0.0.1 "GET /hls/index11.ts HTTP/1.1" 200 -
+18:58:21 127.0.0.1 "GET /hls/index12.ts HTTP/1.1" 200 -
+18:58:21 127.0.0.1 "GET /hls/index13.ts HTTP/1.1" 200 -
+18:58:21 127.0.0.1 "GET /hls/index14.ts HTTP/1.1" 200 -
+18:58:21 127.0.0.1 "GET /hls/index15.ts HTTP/1.1" 200 -
+18:58:22 127.0.0.1 "GET /hls/index16.ts HTTP/1.1" 200 -
+18:58:23 127.0.0.1 hd50.ts ab 0.0 MB: 25.4 MB in 4.3 s
+18:58:23 127.0.0.1 "GET /hls/index.m3u8 HTTP/1.1" 200 -
+18:58:23 127.0.0.1 "GET /hls/index0.ts HTTP/1.1" 200 -
+18:58:23 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:58:23 127.0.0.1 "GET /hls/index1.ts HTTP/1.1" 200 -
+18:58:23 127.0.0.1 "GET /hls/index2.ts HTTP/1.1" 200 -
+18:58:23 127.0.0.1 "GET /hls/index3.ts HTTP/1.1" 200 -
+18:58:23 127.0.0.1 "GET /hls/index4.ts HTTP/1.1" 200 -
+18:58:23 127.0.0.1 "GET /hls/index5.ts HTTP/1.1" 200 -
+18:58:24 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:58:24 127.0.0.1 hd50.ts ab 0.0 MB: 7.3 MB in 1.2 s
+18:58:25 127.0.0.1 hd50.ts ab 0.0 MB: 16.8 MB in 1.6 s
+18:58:29 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:58:30 127.0.0.1 hd50.ts ab 0.0 MB: 94.7 MB in 1.1 s
+18:58:31 127.0.0.1 "GET /hls/index.m3u8 HTTP/1.1" 200 -
+18:58:31 127.0.0.1 "GET /hls/index0.ts HTTP/1.1" 200 -
+18:58:31 127.0.0.1 "GET /hls/index1.ts HTTP/1.1" 200 -
+18:58:31 127.0.0.1 "GET /hls/index2.ts HTTP/1.1" 200 -
+18:58:32 127.0.0.1 "GET /hls/index.m3u8?vom=handy HTTP/1.1" 200 -
+18:58:32 127.0.0.1 "GET /hls/index0.ts HTTP/1.1" 200 -
+18:58:32 127.0.0.1 "GET /hls/index1.ts HTTP/1.1" 200 -
+18:58:32 127.0.0.1 "GET /hls/index2.ts HTTP/1.1" 200 -
+18:58:32 127.0.0.1 "GET /hls/index3.ts HTTP/1.1" 200 -
+18:58:32 127.0.0.1 "GET /hls/index4.ts HTTP/1.1" 200 -
+18:58:32 127.0.0.1 "GET /hls/index5.ts HTTP/1.1" 200 -
+18:58:32 127.0.0.1 "GET /hls/index6.ts HTTP/1.1" 200 -
+18:58:33 127.0.0.1 "GET /hls/index7.ts HTTP/1.1" 200 -
+18:58:33 127.0.0.1 "GET /hls/index8.ts HTTP/1.1" 200 -
+18:58:33 127.0.0.1 "GET /hls/index9.ts HTTP/1.1" 200 -
+18:58:33 127.0.0.1 "GET /hls/index10.ts HTTP/1.1" 200 -
+18:58:36 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:58:43 127.0.0.1 hd50.ts ab 0.0 MB: 77.9 MB in 7.3 s
+18:58:46 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:58:48 127.0.0.1 hd50.ts ab 0.0 MB: 30.1 MB in 2.0 s
+18:58:50 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:58:52 127.0.0.1 hd50.ts ab 0.0 MB: 30.1 MB in 2.3 s
+18:58:54 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:58:56 127.0.0.1 hd50.ts ab 0.0 MB: 44.6 MB in 2.5 s
+18:58:58 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:59:00 127.0.0.1 hd50.ts ab 0.0 MB: 29.6 MB in 2.1 s
+18:59:02 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:59:06 127.0.0.1 hd50.ts ab 0.0 MB: 43.3 MB in 3.5 s
+18:59:08 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:59:11 127.0.0.1 hd50.ts ab 0.0 MB: 36.4 MB in 3.3 s
+18:59:18 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:59:21 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:59:28 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+18:59:32 127.0.0.1 hd50.ts ab 0.0 MB: 38.8 MB in 3.6 s
+18:59:34 127.0.0.1 "GET /uhd.ts HTTP/1.1" 200 -
+18:59:36 127.0.0.1 "GET /movie/test/test/1001.mkv HTTP/1.1" 200 -
+18:59:36 127.0.0.1 "GET /movie/test/test/1001.mkv HTTP/1.1" 206 -
+18:59:36 127.0.0.1 "GET /movie/test/test/1001.mkv HTTP/1.1" 206 -
+18:59:58 127.0.0.1 1001.mkv ab 0.0 MB: 9.2 MB in 21.9 s
+19:00:00 127.0.0.1 "GET /movie/test/test/1002.mkv HTTP/1.1" 200 -
+19:00:00 127.0.0.1 "GET /movie/test/test/1002.mkv HTTP/1.1" 206 -
+19:00:00 127.0.0.1 "GET /movie/test/test/1002.mkv HTTP/1.1" 206 -
+19:00:22 127.0.0.1 1002.mkv ab 0.0 MB: 50.1 MB in 22.0 s
+19:00:24 127.0.0.1 "GET /movie/test/test/3001.avi HTTP/1.1" 200 -
+19:00:29 127.0.0.1 "GET /movie/test/test/3001.avi HTTP/1.1" 206 -
+19:00:29 127.0.0.1 "GET /movie/test/test/3001.avi HTTP/1.1" 206 -
+19:00:32 127.0.0.1 "GET /movie/test/test/3002.avi HTTP/1.1" 200 -
+19:00:37 127.0.0.1 "GET /movie/test/test/3002.avi HTTP/1.1" 206 -
+19:00:37 127.0.0.1 "GET /movie/test/test/3002.avi HTTP/1.1" 206 -
+19:00:37 127.0.0.1 "GET /movie/test/test/3002.avi HTTP/1.1" 206 -
+19:00:40 127.0.0.1 "GET /movie/test/test/3003.avi HTTP/1.1" 200 -
+19:00:45 127.0.0.1 "GET /movie/test/test/3003.avi HTTP/1.1" 206 -
+19:00:45 127.0.0.1 "GET /movie/test/test/3003.avi HTTP/1.1" 206 -
+19:00:48 127.0.0.1 "GET /movie/test/test/3004.avi HTTP/1.1" 200 -
+19:00:53 127.0.0.1 "GET /movie/test/test/3004.avi HTTP/1.1" 206 -
+19:00:53 127.0.0.1 "GET /movie/test/test/3004.avi HTTP/1.1" 206 -
+19:00:57 127.0.0.1 "GET /movie/test/test/3005.avi HTTP/1.1" 200 -
+19:00:58 127.0.0.1 3005.avi ab 0.0 MB: 15.6 MB in 1.1 s
+19:01:02 127.0.0.1 "GET /movie/test/test/3005.avi HTTP/1.1" 206 -
+19:01:02 127.0.0.1 "GET /movie/test/test/3005.avi HTTP/1.1" 206 -
+19:01:05 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+19:01:12 127.0.0.1 hd50.ts ab 0.0 MB: 94.7 MB in 7.3 s
+19:01:13 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+19:01:14 127.0.0.1 hd50.ts ab 0.0 MB: 94.7 MB in 1.2 s
+19:01:15 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+19:01:15 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+19:01:20 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+19:01:26 127.0.0.1 "GET /tongap.ts HTTP/1.1" 200 -
+19:01:28 127.0.0.1 tongap.ts ab 0.0 MB: 24.2 MB in 1.4 s
+19:01:28 127.0.0.1 "GET /tongap.ts HTTP/1.1" 200 -
+19:01:29 127.0.0.1 "GET /tongap.ts HTTP/1.1" 200 -
+19:01:31 127.0.0.1 "GET /tongap.ts HTTP/1.1" 200 -
+19:01:33 127.0.0.1 "GET /tongap.ts HTTP/1.1" 200 -
+19:01:36 127.0.0.1 "GET /tongap.ts HTTP/1.1" 200 -
+19:01:37 127.0.0.1 tongap.ts ab 0.0 MB: 24.2 MB in 1.0 s
+19:01:40 127.0.0.1 "GET /tongap.ts HTTP/1.1" 200 -
+19:01:51 127.0.0.1 "GET /tongap.ts HTTP/1.1" 200 -
+19:02:02 127.0.0.1 "GET /tongap.ts HTTP/1.1" 200 -
+19:02:05 127.0.0.1 "GET /tonspur.ts HTTP/1.1" 200 -
+19:02:07 127.0.0.1 tonspur.ts ab 0.0 MB: 25.7 MB in 1.7 s
+19:02:07 127.0.0.1 "GET /tonspur.ts HTTP/1.1" 200 -
+19:02:08 127.0.0.1 "GET /tonspur.ts HTTP/1.1" 200 -
+19:02:10 127.0.0.1 "GET /tonspur.ts HTTP/1.1" 200 -
+19:02:13 127.0.0.1 "GET /tonspur.ts HTTP/1.1" 200 -
+19:02:16 127.0.0.1 "GET /tonspur.ts HTTP/1.1" 200 -
+19:02:17 127.0.0.1 tonspur.ts ab 0.0 MB: 25.7 MB in 1.3 s
+19:02:19 127.0.0.1 "GET /tonspur.ts HTTP/1.1" 200 -
+19:02:30 127.0.0.1 "GET /tonspur.ts HTTP/1.1" 200 -
+19:02:36 127.0.0.1 "GET /tonspur.ts HTTP/1.1" 200 -
+19:02:37 127.0.0.1 tonspur.ts ab 0.0 MB: 25.7 MB in 1.5 s
+19:02:38 127.0.0.1 "GET /tonspur.ts HTTP/1.1" 200 -
+19:02:39 127.0.0.1 "GET /tonspur.ts HTTP/1.1" 200 -
+19:02:41 127.0.0.1 "GET /tonspur.ts HTTP/1.1" 200 -
+19:02:42 127.0.0.1 "GET /tonspur.ts HTTP/1.1" 200 -
+19:02:45 127.0.0.1 "GET /tonspur.ts HTTP/1.1" 200 -
+19:02:46 127.0.0.1 tonspur.ts ab 0.0 MB: 11.3 MB in 1.2 s
+19:02:49 127.0.0.1 "GET /hls_ton/master.m3u8 HTTP/1.1" 200 -
+19:02:49 127.0.0.1 "GET /hls_ton/bild.m3u8 HTTP/1.1" 200 -
+19:02:49 127.0.0.1 "GET /hls_ton/bild_0.ts HTTP/1.1" 200 -
+19:02:49 127.0.0.1 "GET /hls_ton/en.m3u8 HTTP/1.1" 200 -
+19:02:49 127.0.0.1 "GET /hls_ton/en_0.ts HTTP/1.1" 200 -
+19:02:49 127.0.0.1 "GET /hls_ton/bild_1.ts HTTP/1.1" 200 -
+19:02:49 127.0.0.1 "GET /hls_ton/en_1.ts HTTP/1.1" 200 -
+19:02:49 127.0.0.1 "GET /hls_ton/bild_2.ts HTTP/1.1" 200 -
+19:02:49 127.0.0.1 "GET /hls_ton/en_2.ts HTTP/1.1" 200 -
+19:02:49 127.0.0.1 "GET /hls_ton/bild_3.ts HTTP/1.1" 200 -
+19:02:49 127.0.0.1 "GET /hls_ton/en_3.ts HTTP/1.1" 200 -
+19:02:49 127.0.0.1 "GET /hls_ton/bild_4.ts HTTP/1.1" 200 -
+19:02:49 127.0.0.1 "GET /hls_ton/en_4.ts HTTP/1.1" 200 -
+19:02:49 127.0.0.1 "GET /hls_ton/bild_5.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/en_5.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/bild_6.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/en_6.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/bild_7.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/en_7.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/bild_8.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/en_8.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/bild_9.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/en_9.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/bild_10.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/en_10.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/bild_11.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/en_11.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/bild_12.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/en_12.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/bild_13.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/en_13.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/bild_14.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/en_14.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/bild_15.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/en_15.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/bild_16.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/en_16.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/bild_17.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/en_17.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/bild_18.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/en_18.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/bild_19.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/en_19.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/bild_20.ts HTTP/1.1" 200 -
+19:02:50 127.0.0.1 "GET /hls_ton/en_20.ts HTTP/1.1" 200 -
+19:02:51 127.0.0.1 "GET /hls_ton/bild_21.ts HTTP/1.1" 200 -
+19:02:52 127.0.0.1 "GET /hls_ton/en_21.ts HTTP/1.1" 200 -
+19:02:53 127.0.0.1 "GET /hls_ton/bild_22.ts HTTP/1.1" 200 -
+19:02:53 127.0.0.1 "GET /hls_ton/en_22.ts HTTP/1.1" 200 -
+19:02:55 127.0.0.1 "GET /hls_ton/bild_23.ts HTTP/1.1" 200 -
+19:02:56 127.0.0.1 "GET /hls_ton/en_23.ts HTTP/1.1" 200 -
+19:02:59 127.0.0.1 "GET /dvbsub.ts HTTP/1.1" 200 -
+19:03:00 127.0.0.1 dvbsub.ts ab 0.0 MB: 20.5 MB in 1.4 s
+19:03:03 127.0.0.1 "GET /uhd.ts HTTP/1.1" 200 -
+19:03:09 127.0.0.1 uhd.ts ab 0.0 MB: 79.0 MB in 5.3 s
+19:03:09 127.0.0.1 "GET /uhd.ts HTTP/1.1" 200 -
+19:03:11 127.0.0.1 uhd.ts ab 0.0 MB: 17.6 MB in 1.4 s
+19:03:12 127.0.0.1 "GET /flaky.ts HTTP/1.1" 200 -
+19:03:15 127.0.0.1 "GET /hls/index.m3u8 HTTP/1.1" 200 -
+19:03:15 127.0.0.1 "GET /hls/index0.ts HTTP/1.1" 200 -
+19:03:15 127.0.0.1 "GET /hls/index1.ts HTTP/1.1" 200 -
+19:03:15 127.0.0.1 "GET /hls/index2.ts HTTP/1.1" 200 -
+19:03:15 127.0.0.1 "GET /hls/index3.ts HTTP/1.1" 200 -
+19:03:15 127.0.0.1 "GET /hls/index4.ts HTTP/1.1" 200 -
+19:03:15 127.0.0.1 "GET /hls/index5.ts HTTP/1.1" 200 -
+19:03:15 127.0.0.1 "GET /hls/index6.ts HTTP/1.1" 200 -
+19:03:15 127.0.0.1 "GET /hls/index7.ts HTTP/1.1" 200 -
+19:03:15 127.0.0.1 "GET /hls/index8.ts HTTP/1.1" 200 -
+19:03:15 127.0.0.1 "GET /hls/index9.ts HTTP/1.1" 200 -
+19:03:15 127.0.0.1 "GET /hls/index10.ts HTTP/1.1" 200 -
+19:03:15 127.0.0.1 "GET /hls/index11.ts HTTP/1.1" 200 -
+19:03:15 127.0.0.1 "GET /hls/index12.ts HTTP/1.1" 200 -
+19:03:15 127.0.0.1 "GET /hls/index13.ts HTTP/1.1" 200 -
+19:03:15 127.0.0.1 "GET /hls/index14.ts HTTP/1.1" 200 -
+19:03:15 127.0.0.1 "GET /hls/index15.ts HTTP/1.1" 200 -
+19:03:15 127.0.0.1 "GET /hls/index16.ts HTTP/1.1" 200 -
+19:03:15 127.0.0.1 "GET /hls/index17.ts HTTP/1.1" 200 -
+19:03:15 127.0.0.1 "GET /hls/index18.ts HTTP/1.1" 200 -
+19:03:15 127.0.0.1 "GET /hls/index19.ts HTTP/1.1" 200 -
+19:03:16 127.0.0.1 "GET /hls/index20.ts HTTP/1.1" 200 -
+19:03:16 127.0.0.1 "GET /hls/index21.ts HTTP/1.1" 200 -
+19:03:16 127.0.0.1 "GET /hls/index22.ts HTTP/1.1" 200 -
+19:03:16 127.0.0.1 "GET /hls/index23.ts HTTP/1.1" 200 -
+19:03:16 127.0.0.1 "GET /hls/index24.ts HTTP/1.1" 200 -
+19:03:16 127.0.0.1 "GET /hls/index25.ts HTTP/1.1" 200 -
+19:03:16 127.0.0.1 "GET /hls/index26.ts HTTP/1.1" 200 -
+19:03:16 127.0.0.1 "GET /hls/index27.ts HTTP/1.1" 200 -
+19:03:16 127.0.0.1 "GET /hls/index28.ts HTTP/1.1" 200 -
+19:03:16 127.0.0.1 "GET /hls/index29.ts HTTP/1.1" 200 -
+19:03:16 127.0.0.1 "GET /hls/index.m3u8 HTTP/1.1" 200 -
+19:03:17 127.0.0.1 "GET /hls/index.m3u8 HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/master.m3u8 HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/bild.m3u8 HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/bild_0.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/en.m3u8 HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/en_0.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/bild_1.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/en_1.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/bild_2.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/en_2.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/bild_3.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/en_3.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/bild_4.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/en_4.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/bild_5.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/en_5.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/bild_6.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/en_6.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/bild_7.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/en_7.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/bild_8.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/en_8.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/bild_9.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/en_9.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/bild_10.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/en_10.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/bild_11.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/en_11.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/bild_12.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/en_12.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/bild_13.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/en_13.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/bild_14.ts HTTP/1.1" 200 -
+19:03:19 127.0.0.1 "GET /hls_ton/en_14.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/bild_15.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/en_15.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/bild_16.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/en_16.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/bild_17.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/en_17.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/bild_18.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/en_18.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/bild_19.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/en_19.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/bild_20.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/en_20.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/bild_21.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/en_21.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/bild_22.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/en_22.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/bild_23.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/en_23.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/bild_24.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/en_24.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/bild_25.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/en_25.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/bild_26.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/en_26.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/bild_27.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/en_27.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/bild_28.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/en_28.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/bild_29.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/en_29.ts HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/master.m3u8 HTTP/1.1" 200 -
+19:03:20 127.0.0.1 "GET /hls_ton/bild.m3u8 HTTP/1.1" 200 -
+19:03:21 127.0.0.1 "GET /hls_ton/master.m3u8 HTTP/1.1" 200 -
+19:03:21 127.0.0.1 "GET /hls_ton/bild.m3u8 HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/master.m3u8 HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild.m3u8 HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_0.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en.m3u8 HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_0.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_1.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_1.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_2.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_2.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_3.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_3.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_4.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_4.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_5.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_5.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_6.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_6.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_7.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_7.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_8.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_8.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_9.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_9.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_10.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_10.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_11.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_11.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_12.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_12.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_13.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_13.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_14.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_14.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_15.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_15.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_16.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_16.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_17.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_17.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_18.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_18.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_19.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_19.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_20.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_20.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_21.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_21.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_22.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_22.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_23.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_23.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_24.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_24.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_25.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_25.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_26.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_26.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_27.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_27.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_28.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/en_28.ts HTTP/1.1" 200 -
+19:03:23 127.0.0.1 "GET /hls_ton/bild_29.ts HTTP/1.1" 200 -
+19:03:24 127.0.0.1 "GET /hls_ton/en_29.ts HTTP/1.1" 200 -
+19:03:29 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+19:03:29 127.0.0.1 "GET /uhd.ts HTTP/1.1" 200 -
+19:03:31 127.0.0.1 uhd.ts ab 0.0 MB: 13.4 MB in 1.5 s
+19:05:16 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+19:05:23 127.0.0.1 hd50.ts ab 0.0 MB: 94.7 MB in 6.9 s
+19:05:24 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+19:05:31 127.0.0.1 hd50.ts ab 0.0 MB: 94.7 MB in 6.3 s
+19:05:31 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+19:08:30 127.0.0.1 "GET /hls/index.m3u8?ch=53 HTTP/1.1" 200 -
+19:08:31 127.0.0.1 "GET /hls/index0.ts HTTP/1.1" 200 -
+19:08:31 127.0.0.1 "GET /hls/index1.ts HTTP/1.1" 200 -
+19:08:31 127.0.0.1 "GET /hls/index2.ts HTTP/1.1" 200 -
+19:08:31 127.0.0.1 "GET /hls/index3.ts HTTP/1.1" 200 -
+19:08:31 127.0.0.1 "GET /hls/index4.ts HTTP/1.1" 200 -
+19:08:31 127.0.0.1 "GET /hls/index5.ts HTTP/1.1" 200 -
+19:08:31 127.0.0.1 "GET /hls/index6.ts HTTP/1.1" 200 -
+19:08:31 127.0.0.1 "GET /hls/index7.ts HTTP/1.1" 200 -
+19:08:31 127.0.0.1 "GET /hls/index8.ts HTTP/1.1" 200 -
+19:08:31 127.0.0.1 "GET /hls/index9.ts HTTP/1.1" 200 -
+19:08:31 127.0.0.1 "GET /hls/index10.ts HTTP/1.1" 200 -
+19:08:31 127.0.0.1 "GET /hls/index11.ts HTTP/1.1" 200 -
+19:08:32 127.0.0.1 "GET /hls/index12.ts HTTP/1.1" 200 -
+19:08:32 127.0.0.1 "GET /hls/index13.ts HTTP/1.1" 200 -
+19:08:32 127.0.0.1 "GET /hls/index14.ts HTTP/1.1" 200 -
+19:08:32 127.0.0.1 "GET /hls/index15.ts HTTP/1.1" 200 -
+19:08:32 127.0.0.1 "GET /hls/index16.ts HTTP/1.1" 200 -
+19:08:32 127.0.0.1 "GET /hls/index17.ts HTTP/1.1" 200 -
+19:08:32 127.0.0.1 "GET /hls/index18.ts HTTP/1.1" 200 -
+19:08:32 127.0.0.1 "GET /hls/index19.ts HTTP/1.1" 200 -
+19:08:32 127.0.0.1 "GET /hls/index20.ts HTTP/1.1" 200 -
+19:08:33 127.0.0.1 "GET /hls/index21.ts HTTP/1.1" 200 -
+19:08:35 127.0.0.1 "GET /hls/index22.ts HTTP/1.1" 200 -
+19:08:37 127.0.0.1 "GET /hls/index23.ts HTTP/1.1" 200 -
+19:08:39 127.0.0.1 "GET /hls/index24.ts HTTP/1.1" 200 -
+19:08:41 127.0.0.1 "GET /hls/index25.ts HTTP/1.1" 200 -
+19:08:43 127.0.0.1 "GET /hls/index26.ts HTTP/1.1" 200 -
+19:08:45 127.0.0.1 "GET /hls/index27.ts HTTP/1.1" 200 -
+19:09:39 127.0.0.1 "GET /flaky.ts HTTP/1.1" 200 -
+19:09:40 127.0.0.1 "GET /hls/index.m3u8 HTTP/1.1" 200 -
+19:09:40 127.0.0.1 "GET /hls/index0.ts HTTP/1.1" 200 -
+19:09:40 127.0.0.1 "GET /hls/index1.ts HTTP/1.1" 200 -
+19:09:40 127.0.0.1 "GET /hls/index2.ts HTTP/1.1" 200 -
+19:09:40 127.0.0.1 "GET /hls/index3.ts HTTP/1.1" 200 -
+19:09:40 127.0.0.1 "GET /hls/index4.ts HTTP/1.1" 200 -
+19:09:41 127.0.0.1 "GET /hls/index5.ts HTTP/1.1" 200 -
+19:09:41 127.0.0.1 "GET /hls/index6.ts HTTP/1.1" 200 -
+19:09:41 127.0.0.1 "GET /hls/index7.ts HTTP/1.1" 200 -
+19:09:41 127.0.0.1 "GET /stall.ts HTTP/1.1" 200 -
+19:09:41 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+19:09:42 127.0.0.1 "GET /stall.ts HTTP/1.1" 200 -
+19:09:43 127.0.0.1 "GET /stall.ts HTTP/1.1" 200 -
+19:09:43 127.0.0.1 "GET /flaky.ts HTTP/1.1" 200 -
+19:09:43 127.0.0.1 "GET /hls/index.m3u8 HTTP/1.1" 200 -
+19:09:44 127.0.0.1 "GET /hls/index0.ts HTTP/1.1" 200 -
+19:09:44 127.0.0.1 "GET /hls/index1.ts HTTP/1.1" 200 -
+19:09:44 127.0.0.1 "GET /hls/index2.ts HTTP/1.1" 200 -
+19:09:44 127.0.0.1 "GET /hls/index3.ts HTTP/1.1" 200 -
+19:09:44 127.0.0.1 "GET /hls/index4.ts HTTP/1.1" 200 -
+19:09:44 127.0.0.1 "GET /hls/index5.ts HTTP/1.1" 200 -
+19:09:44 127.0.0.1 "GET /hls/index6.ts HTTP/1.1" 200 -
+19:09:44 127.0.0.1 "GET /hls/index7.ts HTTP/1.1" 200 -
+19:09:44 127.0.0.1 "GET /hls/index8.ts HTTP/1.1" 200 -
+19:09:45 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+19:09:45 127.0.0.1 "GET /hls/index.m3u8 HTTP/1.1" 200 -
+19:09:45 127.0.0.1 "GET /hls/index0.ts HTTP/1.1" 200 -
+19:09:46 127.0.0.1 "GET /hls/index1.ts HTTP/1.1" 200 -
+19:09:46 127.0.0.1 "GET /hls/index2.ts HTTP/1.1" 200 -
+19:09:46 127.0.0.1 "GET /hls/index3.ts HTTP/1.1" 200 -
+19:09:46 127.0.0.1 "GET /hls/index4.ts HTTP/1.1" 200 -
+19:09:46 127.0.0.1 "GET /flaky.ts HTTP/1.1" 200 -
+19:09:47 127.0.0.1 "GET /hls/index.m3u8 HTTP/1.1" 200 -
+19:09:47 127.0.0.1 "GET /hls/index0.ts HTTP/1.1" 200 -
+19:09:47 127.0.0.1 "GET /hls/index1.ts HTTP/1.1" 200 -
+19:09:47 127.0.0.1 "GET /hls/index2.ts HTTP/1.1" 200 -
+19:09:47 127.0.0.1 "GET /hls/index3.ts HTTP/1.1" 200 -
+19:09:48 127.0.0.1 "GET /flaky.ts HTTP/1.1" 200 -
+19:09:51 127.0.0.1 "GET /flaky.ts HTTP/1.1" 200 -
+19:09:51 127.0.0.1 "GET /hls/index.m3u8 HTTP/1.1" 200 -
+19:09:51 127.0.0.1 "GET /hls/index0.ts HTTP/1.1" 200 -
+19:09:51 127.0.0.1 "GET /hls/index1.ts HTTP/1.1" 200 -
+19:09:51 127.0.0.1 "GET /hls/index2.ts HTTP/1.1" 200 -
+19:09:52 127.0.0.1 "GET /hls/index3.ts HTTP/1.1" 200 -
+19:09:52 127.0.0.1 "GET /hls/index4.ts HTTP/1.1" 200 -
+19:09:52 127.0.0.1 "GET /hls/index0.ts HTTP/1.1" 200 -
+19:09:52 127.0.0.1 "GET /hls/index1.ts HTTP/1.1" 200 -
+19:09:52 127.0.0.1 "GET /hls/index2.ts HTTP/1.1" 200 -
+19:09:52 127.0.0.1 "GET /hls/index3.ts HTTP/1.1" 200 -
+19:09:52 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+19:09:53 127.0.0.1 "GET /stall.ts HTTP/1.1" 200 -
+19:09:55 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+19:09:55 127.0.0.1 "GET /stall.ts HTTP/1.1" 200 -
+19:09:56 127.0.0.1 "GET /flaky.ts HTTP/1.1" 200 -
+19:10:00 127.0.0.1 "GET /hls/index.m3u8 HTTP/1.1" 200 -
+19:10:00 127.0.0.1 "GET /hls/index0.ts HTTP/1.1" 200 -
+19:10:00 127.0.0.1 "GET /hls/index1.ts HTTP/1.1" 200 -
+19:10:00 127.0.0.1 "GET /hls/index2.ts HTTP/1.1" 200 -
+19:10:00 127.0.0.1 "GET /hls/index3.ts HTTP/1.1" 200 -
+19:10:00 127.0.0.1 "GET /hls/index4.ts HTTP/1.1" 200 -
+19:10:00 127.0.0.1 "GET /hls/index5.ts HTTP/1.1" 200 -
+19:10:00 127.0.0.1 "GET /hls/index6.ts HTTP/1.1" 200 -
+19:10:01 127.0.0.1 "GET /hls/index7.ts HTTP/1.1" 200 -
+19:10:01 127.0.0.1 "GET /hls/index8.ts HTTP/1.1" 200 -
+19:10:01 127.0.0.1 "GET /stall.ts HTTP/1.1" 200 -
+19:10:02 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+19:10:02 127.0.0.1 "GET /stall.ts HTTP/1.1" 200 -
+19:10:02 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+19:10:03 127.0.0.1 "GET /stall.ts HTTP/1.1" 200 -
+19:10:04 127.0.0.1 "GET /flaky.ts HTTP/1.1" 200 -
+19:10:04 127.0.0.1 "GET /stall.ts HTTP/1.1" 200 -
+19:10:04 127.0.0.1 "GET /flaky.ts HTTP/1.1" 200 -
+19:10:05 127.0.0.1 "GET /flaky.ts HTTP/1.1" 200 -
+19:10:05 127.0.0.1 "GET /hls/index.m3u8 HTTP/1.1" 200 -
+19:10:06 127.0.0.1 "GET /hls/index0.ts HTTP/1.1" 200 -
+19:10:06 127.0.0.1 "GET /hls/index1.ts HTTP/1.1" 200 -
+19:10:06 127.0.0.1 "GET /hls/index2.ts HTTP/1.1" 200 -
+19:10:06 127.0.0.1 "GET /hls/index3.ts HTTP/1.1" 200 -
+19:10:06 127.0.0.1 "GET /hls/index4.ts HTTP/1.1" 200 -
+19:10:06 127.0.0.1 "GET /hls/index5.ts HTTP/1.1" 200 -
+19:10:06 127.0.0.1 "GET /hls/index6.ts HTTP/1.1" 200 -
+19:10:06 127.0.0.1 "GET /hls/index7.ts HTTP/1.1" 200 -
+19:10:06 127.0.0.1 "GET /hls/index8.ts HTTP/1.1" 200 -
+19:10:06 127.0.0.1 "GET /hls/index9.ts HTTP/1.1" 200 -
+19:10:06 127.0.0.1 "GET /hls/index10.ts HTTP/1.1" 200 -
+19:10:06 127.0.0.1 "GET /hls/index11.ts HTTP/1.1" 200 -
+19:10:06 127.0.0.1 "GET /hls/index12.ts HTTP/1.1" 200 -
+19:10:06 127.0.0.1 "GET /hls/index13.ts HTTP/1.1" 200 -
+19:10:06 127.0.0.1 "GET /hls/index14.ts HTTP/1.1" 200 -
+19:10:06 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+19:10:07 127.0.0.1 hd50.ts ab 0.0 MB: 47.2 MB in 1.4 s
+19:10:07 127.0.0.1 "GET /stall.ts HTTP/1.1" 200 -
+19:10:09 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+19:10:09 127.0.0.1 "GET /stall.ts HTTP/1.1" 200 -
+19:10:14 127.0.0.1 "GET /flaky.ts HTTP/1.1" 200 -
+19:10:14 127.0.0.1 "GET /stall.ts HTTP/1.1" 200 -
+19:10:15 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+19:10:16 127.0.0.1 "GET /stall.ts HTTP/1.1" 200 -
+19:10:17 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+19:10:18 127.0.0.1 "GET /stall.ts HTTP/1.1" 200 -
+19:10:18 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+19:10:19 127.0.0.1 "GET /stall.ts HTTP/1.1" 200 -
+19:10:20 127.0.0.1 "GET /flaky.ts HTTP/1.1" 200 -
+19:10:20 127.0.0.1 "GET /stall.ts HTTP/1.1" 200 -
+19:10:20 127.0.0.1 "GET /flaky.ts HTTP/1.1" 200 -
+19:10:21 127.0.0.1 "GET /stall.ts HTTP/1.1" 200 -
+19:10:22 127.0.0.1 "GET /hls/index.m3u8 HTTP/1.1" 200 -
+19:10:22 127.0.0.1 "GET /hls/index0.ts HTTP/1.1" 200 -
+19:10:22 127.0.0.1 "GET /hd50.ts HTTP/1.1" 200 -
+19:10:22 127.0.0.1 "GET /hls/index.m3u8 HTTP/1.1" 200 -
+19:10:22 127.0.0.1 "GET /hls/index0.ts HTTP/1.1" 200 -
+19:10:23 127.0.0.1 "GET /hls/index1.ts HTTP/1.1" 200 -
+19:10:23 127.0.0.1 "GET /hls/index2.ts HTTP/1.1" 200 -
+19:10:23 127.0.0.1 "GET /hls/index3.ts HTTP/1.1" 200 -
+19:10:23 127.0.0.1 "GET /hls/index4.ts HTTP/1.1" 200 -
+19:10:23 127.0.0.1 "GET /hls/index5.ts HTTP/1.1" 200 -
+19:10:23 127.0.0.1 "GET /hls/index6.ts HTTP/1.1" 200 -
+19:10:24 127.0.0.1 "GET /hls/index7.ts HTTP/1.1" 200 -
+19:10:24 127.0.0.1 "GET /hls/index8.ts HTTP/1.1" 200 -
+19:10:24 127.0.0.1 "GET /hls/index9.ts HTTP/1.1" 200 -
+19:10:24 127.0.0.1 "GET /hls/index10.ts HTTP/1.1" 200 -
+19:10:24 127.0.0.1 "GET /stall.ts HTTP/1.1" 200 -
+19:10:31 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 200 -
+19:10:31 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+19:10:31 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+19:10:32 127.0.0.1 1001.mkv ab 58.1 MB: 6.6 MB in 1.2 s
+19:10:32 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+19:10:33 127.0.0.1 1001.mkv ab 61.9 MB: 7.3 MB in 1.0 s
+19:10:39 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 200 -
+19:10:39 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+19:10:39 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+19:10:40 127.0.0.1 1001.mkv ab 61.7 MB: 5.5 MB in 1.1 s
+19:10:40 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+19:10:40 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+19:10:42 127.0.0.1 1001.mkv ab 63.7 MB: 6.3 MB in 1.5 s
+19:10:42 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+19:10:44 127.0.0.1 1001.mkv ab 64.7 MB: 6.6 MB in 1.5 s
+19:10:44 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+19:10:50 127.0.0.1 1001.mkv ab 65.6 MB: 7.3 MB in 6.7 s
+19:10:51 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 200 -
+19:10:52 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+19:10:52 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+19:10:54 127.0.0.1 1001.mkv ab 65.8 MB: 6.6 MB in 2.1 s
+19:10:54 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+19:10:54 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+19:10:55 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+19:10:56 127.0.0.1 1001.mkv ab 74.5 MB: 6.3 MB in 1.4 s
+19:10:56 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+19:10:57 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+19:11:03 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+19:11:05 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+19:11:09 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 200 -
+19:11:09 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+19:11:09 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+19:11:09 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+19:11:13 127.0.0.1 1001.mkv ab 64.0 MB: 6.3 MB in 3.8 s
+19:11:13 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+19:11:15 127.0.0.1 1001.mkv ab 69.1 MB: 6.3 MB in 1.4 s
+19:11:15 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+19:11:16 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+19:11:17 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
+19:11:18 127.0.0.1 "GET /movie/ayu/test/201.mkv HTTP/1.1" 206 -
