@@ -424,25 +424,39 @@ class WindowsSoundTest {
     }
 
     /**
-     * Ein zweites Programm, das nichts tut als jede Millisekunde auf die Uhr zu sehen, mit höherem Vorrang als die App: Kam auch das nicht dran, stand der ganze Rechner (bei GitHub
-     * ein virtueller, den sein Wirt anhält). Lief es weiter, lag es an der App oder an Java. Beide lesen denselben Zähler von Windows, die Zeiten sind direkt vergleichbar.
+     * Ein zweites Programm, das nichts tut als jede Millisekunde auf die Uhr zu sehen, auf jedem Rechenkern für sich und mit dem höchsten Vorrang, den Windows ohne Weiteres gibt: Kam es auf
+     * einem nicht dran, stand dieser Kern (bei GitHub ein virtueller, den sein Wirt anhält), und mit ihm der Faden, der gerade darauf lief. Lief es überall weiter, lag es an der App oder an
+     * Java. Beide lesen denselben Zähler von Windows, die Zeiten sind direkt vergleichbar.
+     *
+     * Bis 02.01. war es ein einziger Faden für alle Kerne: Stand ein anderer als seiner, sagte er nichts dazu (53311367310, die Oberfläche 70 ms, er keine).
      */
     private class Witness : AutoCloseable {
-        private val gaps = CopyOnWriteArrayList<Pair<Long, Long>>()
-        private val process = ProcessBuilder(File(System.getProperty("java.home"), "bin/java").path, "-Xmx32m", "-XX:+UseSerialGC", File(File.createTempFile("dna-", "").apply { delete(); mkdirs() }, "Witness.java").apply {
-            writeText("""public class Witness { public static void main(String[] a) throws Exception {
+        private class Gap(val core: Int, val from: Long, val to: Long)
+        private val gaps = CopyOnWriteArrayList<Gap>()
+        private val jna = File(Native::class.java.protectionDomain.codeSource.location.toURI()).path
+        private val process = ProcessBuilder(File(System.getProperty("java.home"), "bin/java").path, "-Xmx32m", "-XX:+UseSerialGC", "-cp", jna, File(File.createTempFile("dna-", "").apply { delete(); mkdirs() }, "Witness.java").apply {
+            writeText("""import com.sun.jna.*;
+                public class Witness {
+                public interface Kernel32 extends Library { Pointer GetCurrentThread(); Pointer SetThreadAffinityMask(Pointer thread, Pointer cores); boolean SetThreadPriority(Pointer thread, int level); }
+                public static void main(String[] a) throws Exception {
                 Thread t = new Thread(() -> { try { while (System.in.read() >= 0); } catch (Exception e) {} System.exit(0); }); t.setDaemon(true); t.start();
-                Thread.currentThread().setPriority(Thread.MAX_PRIORITY);
-                System.out.println(System.nanoTime());
-                long last = System.nanoTime();
-                while (true) { Thread.sleep(1); long now = System.nanoTime(); if (now - last > 6000000) { System.out.println(last + " " + now); System.out.flush(); } last = System.nanoTime(); } } }""")
+                Kernel32 k = Native.load("kernel32", Kernel32.class);
+                int cores = Runtime.getRuntime().availableProcessors();
+                java.util.concurrent.CountDownLatch ready = new java.util.concurrent.CountDownLatch(cores);
+                for (int i = 0; i < cores; i++) { int core = i; new Thread(() -> {
+                    if (k.SetThreadAffinityMask(k.GetCurrentThread(), Pointer.createConstant(1L << core)) == null || !k.SetThreadPriority(k.GetCurrentThread(), 15)) { System.out.println("Kern " + core + " geht nicht"); System.exit(1); }
+                    ready.countDown();
+                    long last = System.nanoTime();
+                    while (true) { try { Thread.sleep(1); } catch (InterruptedException e) { return; } long now = System.nanoTime(); if (now - last > 6000000) { synchronized (k) { System.out.println(core + " " + last + " " + now); System.out.flush(); } } last = System.nanoTime(); } }).start(); }
+                ready.await();
+                synchronized (k) { System.out.println(System.nanoTime()); System.out.flush(); } } }""")
         }.path).redirectErrorStream(true).start()
         private val lines = process.inputStream.bufferedReader()
         /** So weit gehen die Uhren beider Programme höchstens auseinander (ms), samt dem Weg der Meldung. */
         val apartMs: Long
 
         init {
-            val theirs = lines.readLine().toLong()
+            val theirs = generateSequence { lines.readLine() }.onEach { if ("Picked up" !in it && it.toLongOrNull() == null) println("Zeuge: $it") }.firstNotNullOf { it.toLongOrNull() }
             apartMs = abs(System.nanoTime() - theirs) / 1_000_000
             Native.load("kernel32", Processes::class.java).run {
                 OpenProcess(0x0200, false, process.pid().toInt())?.let {
@@ -450,10 +464,10 @@ class WindowsSoundTest {
                     CloseHandle(it)
                 }
             }
-            thread(name = "zeuge", isDaemon = true) { runCatching { lines.forEachLine { line -> line.split(' ').let { (from, to) -> gaps += from.toLong() to to.toLong() } } } }
+            thread(name = "zeuge", isDaemon = true) { runCatching { lines.forEachLine { line -> line.split(' ').let { (core, from, to) -> gaps += Gap(core.toInt(), from.toLong(), to.toLong()) } } } }
         }
 
-        fun during(from: Long, to: Long): List<Long> = gaps.filter { it.first < to && it.second > from }.map { (it.second - it.first) / 1_000_000 }
+        fun during(from: Long, to: Long): List<String> = gaps.filter { it.from < to && it.to > from }.sortedBy { it.from }.map { "Kern ${it.core} stand %.1f ms".format((it.to - it.from) / 1e6) }
 
         override fun close() {
             process.destroyForcibly().waitFor()
@@ -462,11 +476,18 @@ class WindowsSoundTest {
 
     private val witness: Witness by lazy { Witness().also { closing.add(0) { it.close() }; println("Zeuge: läuft, Uhren höchstens ${it.apartMs} ms auseinander") } }
 
-    /** Wann Java selbst alle Threads der App anhielt, nicht nur für die Speicherbereinigung (ns, mit Grund). Steht im Protokoll, das `desktop/build.gradle.kts` einschaltet. */
+    /**
+     * Wann Java selbst alle Threads der App anhielt, nicht nur für die Speicherbereinigung, und wann es Heap an Windows zurückgab (ns, mit Grund). Steht im Protokoll, das
+     * `desktop/build.gradle.kts` einschaltet.
+     */
     private fun holds(zeroNs: Long): List<Triple<Long, Long, String>> = File("build/halte.log").takeIf { it.exists() }?.readLines().orEmpty().mapNotNull { line ->
-        val (end, why, reached, total) = HOLD.find(line)?.destructured ?: return@mapNotNull null
-        val to = zeroNs + end.toLong()
-        Triple(to - total.toLong(), to, "Java hielt an: $why ${total.toLong() / 1_000_000} ms, davon ${reached.toLong() / 1_000_000} bis alle standen")
+        HOLD.find(line)?.destructured?.let { (end, why, reached, total) ->
+            val to = zeroNs + end.toLong()
+            Triple(to - total.toLong(), to, "Java hielt an: $why ${total.toLong() / 1_000_000} ms, davon ${reached.toLong() / 1_000_000} bis alle standen")
+        } ?: RETURNED.find(line)?.destructured?.let { (end, size, ms) ->
+            val to = zeroNs + end.toLong()
+            Triple(to - (ms.toDouble() * 1e6).toLong(), to, "Java gab $size Heap zurück, $ms ms")
+        }
     }
 
     /**
@@ -496,10 +517,13 @@ class WindowsSoundTest {
         }
 
         fun during(from: Long, to: Long): String {
-            val all = (found + holds(zeroNs).filter { it.second - it.first > 3_000_000 }).filter { it.first < to && it.second > from }.map { it.third } +
-                witness.during(from, to).map { "das andere Programm stand auch: $it ms" }
+            val all = (found + holds(zeroNs).filter { it.second - it.first > 1_500_000 }).filter { it.first < to && it.second > from }.map { it.third } +
+                witness.during(from, to)
             return all.joinToString(", ").ifEmpty { "nichts" }
         }
+
+        /** Alles, was Java seit [from] an Windows zurückgab. */
+        fun returned(from: Long): String = holds(zeroNs).filter { it.second > from && "zurück" in it.third }.joinToString("; ") { "%.0f: ${it.third}".format((it.first - from) / 1e6) }.ifEmpty { "nichts" }
 
         override fun close() {
             on = false
@@ -508,48 +532,32 @@ class WindowsSoundTest {
         }
     }
 
+    private interface Cores : Library { fun GetCurrentProcessorNumber(): Int }
+
     /**
-     * Was den Thread der Oberfläche aufhielt: jede seiner Aufgaben über 2 ms (ns). Dauert eine schon über 4 ms, kommt dazu, in welcher Methode er gerade ist. Nur dann wird
-     * nachgesehen, und nur bei diesem einen Thread: Da ist das Bild ohnehin schon zu spät.
+     * Was den Thread der Oberfläche aufhielt: jede seiner Aufgaben über 2 ms (ns), auf welchem Kern sie begann und endete und wie lange er dabei rechnete. Dieselbe Zeit wie vergangen heißt:
+     * Windows hielt ihn für laufend. In welcher Methode er war, wird nicht nachgesehen: Dafür hält Java alle Threads an, und am 02.01. stand dadurch auch alles andere 64 ms (53311367310).
      */
     private class Interface : java.awt.EventQueue(), AutoCloseable {
+        private val cores = Native.load("kernel32", Cores::class.java)
+        private val load = Load()
         private val long = CopyOnWriteArrayList<Triple<Long, Long, String>>()
-        private val at = java.util.concurrent.ConcurrentHashMap<Long, String>()
-        @Volatile private var since = 0L
-        @Volatile private var own: Thread? = null
-        @Volatile private var on = true
-        private val watch = thread(name = "oberfläche-wache", isDaemon = true, priority = Thread.MAX_PRIORITY) {
-            var looked = 0L
-            while (on) {
-                Thread.sleep(1)
-                val from = since
-                if (from == 0L || from == looked || System.nanoTime() - from < 4_000_000) continue
-                looked = from
-                at[from] = own?.stackTrace.orEmpty().filterNot { it.className.startsWith("java.awt.") }.take(18).joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
-            }
-        }
 
         override fun dispatchEvent(event: java.awt.AWTEvent) {
-            val outer = since
+            val core = cores.GetCurrentProcessorNumber()
+            val worked = load.thread()
             val from = System.nanoTime()
-            own = Thread.currentThread()
-            since = from
             try {
                 super.dispatchEvent(event)
             } finally {
                 val to = System.nanoTime()
-                since = outer
-                if (to - from > 2_000_000) long += Triple(from, to, event.toString().take(160) + at.remove(from)?.let { ", dabei in $it" }.orEmpty())
+                if (to - from > 2_000_000) long += Triple(from, to, "gerechnet %.1f ms, Kern $core → ${cores.GetCurrentProcessorNumber()}".format(load.ms(load.thread() - worked)))
             }
         }
 
         fun during(from: Long, to: Long) = long.filter { it.first < to && it.second > from }
 
-        override fun close() {
-            on = false
-            watch.join()
-            SwingUtilities.invokeAndWait { pop() }
-        }
+        override fun close() = SwingUtilities.invokeAndWait { pop() }
     }
 
     /** Wie viel jedes andere Programm in einer Zeit rechnete. */
@@ -577,10 +585,11 @@ class WindowsSoundTest {
             while (System.nanoTime() - from < 10_000_000) Thread.onSpinWait()
             (thread() - before).toDouble() / (System.nanoTime() - from)
         }
-        private fun thread() = LongByReference().also { native.QueryThreadCycleTime(native.GetCurrentThread(), it) }.value
+        fun thread() = LongByReference().also { native.QueryThreadCycleTime(native.GetCurrentThread(), it) }.value
         private fun app() = LongByReference().also { native.QueryProcessCycleTime(native.GetCurrentProcess(), it) }.value
         private fun idle() = Memory(8L * cores).let { native.QueryIdleProcessorCycleTime(IntByReference(8 * cores), it); it.getLongArray(0, cores).sum() }
         fun now() = longArrayOf(thread(), app(), idle())
+        fun ms(cycles: Long) = cycles / rate / 1e6
         fun each(from: LongArray, to: LongArray) = List(3) { (to[it] - from[it]) / rate / 1e6 }
         fun between(from: LongArray, to: LongArray) = "selbst %.0f, App %.0f, frei %.0f ms".format(*Array(3) { (to[it] - from[it]) / rate / 1e6 })
     }
@@ -710,7 +719,7 @@ class WindowsSoundTest {
             val waiting = stations.filter { it.second == "Oberfläche" && it.first > first - 260_000_000 }.mapNotNull { (ns, _, timeUs) ->
                 draws.firstOrNull { it.second >= ns }?.takeIf { it.first - ns > 4_000_000 }?.let { Triple(ns, it.first, timeUs) }
             }
-            println("$name: ${waiting.size} Bilder erst über 4 ms nach der Oberfläche gezeichnet")
+            println("$name: ${waiting.size} Bilder erst über 4 ms nach der Oberfläche gezeichnet; zurückgegebener Speicher (ms nach dem ersten Klick): ${stalls.returned(first.toLong())}")
             for ((ns, _, timeUs) in waiting.take(6)) {
                 fun after(at: Long) = "%.1f".format((at - ns) / 1e6)
                 val near = ns - 25_000_000..ns + 45_000_000
@@ -810,6 +819,7 @@ class WindowsSoundTest {
     private companion object {
         /** Ein Test, der nicht fertig wurde und noch läuft. */
         @Volatile var stuck: String? = null
+        val RETURNED = Regex("""^\[(\d+)ns].*Concurrent Uncommit: (\S+), \d+ regions, ([\d.]+)ms""")
         val HOLD = Regex("""^\[(\d+)ns].*Safepoint "([^"]+)".*Reaching safepoint: +(\d+) ns.*Total: +(\d+) ns""")
         const val LOOPBACK = 0x00020000
         const val SILENT = 2
