@@ -386,7 +386,15 @@ class WindowsSoundTest {
         val bad = (1..ROUNDS).mapNotNull { n ->
             screen("Bildschirm $n", fixed)
         }
+        translated()
         assertTrue(bad.joinToString("\n"), bad.isEmpty())
+    }
+
+    /** Was Java beim Übersetzen an Speicher brauchte. Den räumt es danach am Stück weg, und wer dabei selbst welchen braucht, steht so lange ([WindowsSoundTest.Interface]). */
+    private fun translated() {
+        val name = javax.management.ObjectName("com.sun.management:type=DiagnosticCommand")
+        val text = java.lang.management.ManagementFactory.getPlatformMBeanServer().invoke(name, "compilerMemory", arrayOf(arrayOf<String>()), arrayOf(Array<String>::class.java.name)) as String
+        println("Beim Übersetzen gebraucht, das meiste zuerst:\n" + text.lines().take(14).joinToString("\n"))
     }
 
     private interface Processes : Library {
@@ -821,7 +829,22 @@ class WindowsSoundTest {
                 val heard = heard(click)
                 (changes.minBy { abs(it - heard) } - heard) / 1e6
             })
+            // Zu sehen wechselt nur jedes 25. Bild etwas. Bis 02.01. wurden nur diese geprüft, und die Oberfläche stand unbemerkt in jedem vierten Film einmal 50 bis 150 ms.
+            // Jedes andere zählt ab der Übergabe an Windows, sein Ton liegt zwischen den Klicks.
+            val clicks = recorder.right.drop(before).subList(0, 23).map(::heard)
+            val off = stations.filter { it.second == "Oberfläche" && it.third in 240_000L..11_240_000L }.sortedBy { it.first }.mapNotNull { (ns, _, timeUs) ->
+                val at = (timeUs - 240_000) / 500_000.0
+                val n = at.toInt().coerceAtMost(21)
+                val heard = clicks[n] + (at - n) * (clicks[n + 1] - clicks[n])
+                drawnAll.firstOrNull { it.first >= ns }?.let { timeUs / 1_000 to (it.second + fixedScreenUs * 1_000 - heard) / 1e6 }
+            }.toMap()
+            val missing = (240L..11_240L step 20).filter { it !in off }
+            val late = off.filter { abs(it.value) >= 10 }
+            println("$name: ${off.size} Bilder gegen den Ton, im Mittel %.1f ms, höchstens %.1f ms; %d über 10 ms daneben%s; %d fehlen%s".format(
+                off.values.sorted()[off.size / 2], off.values.maxBy { abs(it) }, late.size, late.entries.joinToString("") { " ${it.key}:%.0f".format(it.value) }, missing.size, missing.take(20).joinToString("") { " $it" }))
             return listOfNotNull(
+                "$name: ${late.size} Bilder mindestens 10 ms neben dem Ton (Bild:ms)${late.entries.take(20).joinToString("") { " ${it.key}:%.0f".format(it.value) }}".takeIf { late.isNotEmpty() },
+                "$name: ${missing.size} Bilder kamen nicht an, ab ${missing.firstOrNull()} ms".takeIf { missing.isNotEmpty() },
                 "$name: Ton erst $stood ms nach dem ersten Bild".takeIf { stood >= 400 },
                 "$name: Anfang ${early.joinToString(" ") { "%.1f".format(it) }}".takeIf { early.any { abs(it) >= 10 } },
                 "$name: ${changes.size} von 24 Wechseln".takeIf { changes.size != 24 },

@@ -40,6 +40,9 @@ object SelfTest {
                 lines += "remote=" + (remote.problem?.let { "FEHLER $it" } ?: if (remote.running) "OK" else "beendet")
                 remote.stop()
             }
+            // Mit einem älteren Java steht der Faden, der die Bilder zeichnet, alle paar Sekunden (build.gradle.kts).
+            val java = if (Runtime.version().feature() >= 24) "OK" else "FEHLER zu alt"
+            lines += "java=$java ${Runtime.version()}"
             val window = window()
             lines += "window=$window"
             val awake = if (!TvMode.isWindows || KeepAwake.reset(KeepAwake.Need.SCREEN) && KeepAwake.reset(KeepAwake.Need.PC)) "OK" else "FEHLER Windows nimmt es nicht an"
@@ -52,7 +55,7 @@ object SelfTest {
                 val hevc10 = resource("blue10.ts")
                 // Jeder Videoweg einmal: Automatisch, 10 Bit (P010) und Kompatibel (I420).
                 val runs = if (player.gpuVideo) listOf("AUTO" to h264, "I420" to h264, "AUTO" to hevc10, "P010" to hevc10) else listOf("AUTO" to h264)
-                ok = vault == "OK" && window == "OK" && awake == "OK"
+                ok = vault == "OK" && java == "OK" && window == "OK" && awake == "OK"
                 player.tapAudio = true
                 for ((mode, file) in runs) {
                     player.videoLayout = mode

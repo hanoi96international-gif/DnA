@@ -13,8 +13,10 @@ val appVersionCode = Regex("""versionCode\s*=\s*(\d+)""").find(appGradle)!!.grou
 val appVersionName = Regex("""versionName\s*=\s*"([^"]+)"""").find(appGradle)!!.groupValues[1]
 version = appVersionName
 
+// Java 25, für die App und die Prüfungen dasselbe. Bis 17 (und 21, 23) ging Java vor jeder Aufgabe der Oberfläche durch den Aufrufstapel und brauchte dafür eine Sperre, die es
+// für alles nur einmal gibt. Alle 5 s räumt es darunter Speicher weg: Der Faden, der die Bilder zeichnet, stand dann 50 bis 110 ms (Messung 02.01., 207e2da). Ab 24 ist das weg.
 kotlin {
-    jvmToolchain(17)
+    jvmToolchain(25)
     compilerOptions {
         optIn.add("kotlin.io.encoding.ExperimentalEncodingApi")
         optIn.add("androidx.compose.ui.ExperimentalComposeUiApi")
@@ -246,6 +248,9 @@ compose.desktop {
     application {
         mainClass = "de.ayutv.desktop.MainKt"
         jvmArgs += javaOptionen + "-Dfile.encoding=UTF-8"
+        // Sonst bekäme die App das Java, mit dem gerade gebaut wird.
+        val java25 = javaToolchains.launcherFor(java.toolchain).get().metadata.installationPath.asFile
+        javaHome = java25.path
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe)
             packageName = "DnA-TV"
@@ -253,7 +258,8 @@ compose.desktop {
             packageVersion = "1.0.$appVersionCode"
             description = "DnA-TV für Windows"
             vendor = "DnA-TV"
-            includeAllModules = true
+            // Alle bis auf die zwei, mit denen man Java selbst verpackt: Ohne beigelegte Bausteine (Temurin ab 24) gibt jlink sie nicht weiter.
+            modules(*(Regex("MODULES=\"([^\"]*)\"").find(java25.resolve("release").readText())!!.groupValues[1].split(" ") - setOf("jdk.jlink", "jdk.jpackage")).toTypedArray())
             windows {
                 menu = true
                 menuGroup = "DnA-TV"
@@ -272,7 +278,8 @@ tasks.test {
     // Genau wie die App selbst: Reicht der Speicher hier nicht, reicht er dort auch nicht.
     jvmArgs(javaOptionen)
     // Für die Messung: Wann hielt Java selbst alles an, und wann gab es Speicher an Windows zurück (WindowsSoundTest)?
-    if (System.getenv("DNA_TONKARTE") != null) jvmArgs("-Xlog:safepoint=info,gc+heap=trace:file=build/halte.log:uptimenanos")
+    // Dazu, wie viel Speicher es beim Übersetzen brauchte.
+    if (System.getenv("DNA_TONKARTE") != null) jvmArgs("-Xlog:safepoint=info,gc+heap=trace:file=build/halte.log:uptimenanos", "-XX:CompileCommand=quiet", "-XX:CompileCommand=memstat,*.*")
     // Mit echten Modellen und mit Tonkarte: zeigen, was übersetzt bzw. gemessen wurde.
     if (System.getenv("DNA_MODELLE") != null || System.getenv("DNA_TONKARTE") != null) testLogging.showStandardStreams = true
 }
