@@ -51,10 +51,18 @@ class TextFieldTest {
     private fun waitFor(what: String, ms: Long = 20_000, check: () -> Boolean) {
         val end = System.currentTimeMillis() + ms
         while (!check()) {
-            if (System.currentTimeMillis() > end) throw AssertionError("$what – gewählt ist „${inst.focusedText()}“, getippt „$text“")
+            if (System.currentTimeMillis() > end) throw AssertionError("$what – gewählt ist „${inst.focusedText()}“, getippt „$text“, verlassen $left, gespeichert „$saved“, Tastatur: ${keyboard()}")
             Thread.sleep(50)
         }
     }
+
+    /** Was Android über die Bildschirmtastatur weiß: Ist sie offen, bekommt sie Zurück zuerst und schluckt es. */
+    private fun keyboard(): String = runCatching {
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(inst.uiAutomation.executeShellCommand("dumpsys input_method")).bufferedReader().useLines { lines ->
+            lines.map { it.trim() }.filter { line -> listOf("mInputShown", "mShowRequested", "mShowInputRequested", "mWindowVisible", "mCurClient", "mServedView", "mCurFocusedWindow=").any { it in line } }
+                .joinToString(" · ") { it.take(160) }
+        }
+    }.getOrElse { "$it" }
 
     /** Steht der Cursor im Feld? */
     private fun typing(): Boolean {
@@ -144,25 +152,34 @@ class TextFieldTest {
             press(KeyEvent.KEYCODE_DPAD_DOWN)
             waitFor("Feld nicht erreicht") { "Eingeben" in inst.focusedText() }
 
-            for ((name, key) in listOf("Zurück" to KeyEvent.KEYCODE_BACK, "Enter" to KeyEvent.KEYCODE_ENTER)) {
-                press(KeyEvent.KEYCODE_DPAD_CENTER)
-                waitFor("$name: Eingabe öffnet sich nicht") { typing() }
-                val before = text
-                inst.sendStringSync("ab")
-                waitFor("$name: Getipptes kommt nicht an") { text.length == before.length + 2 }
-                val typed = text
-                press(key)
-                waitFor("$name beendet die Eingabe nicht") { !typing() }
-                waitFor("$name: Feld ist danach nicht gewählt") { inst.focusedText() == typed }
-                Thread.sleep(1_000)
-                assertTrue("$name öffnet die Eingabe gleich wieder", !typing())
-                assertEquals("$name verändert das Getippte", typed, text)
-                assertEquals("$name verlässt die Seite", 0, left)
-                assertEquals("$name drückt den Knopf darüber", 0, pressed)
+            // Mehrmals: Das letzte Zurück ging am 02.01. in einem von drei Läufen verloren.
+            var wanted = ""
+            for (round in 1..ROUNDS) {
+                for ((name, key) in listOf("Zurück" to KeyEvent.KEYCODE_BACK, "Enter" to KeyEvent.KEYCODE_ENTER)) {
+                    press(KeyEvent.KEYCODE_DPAD_CENTER)
+                    waitFor("$name: Eingabe öffnet sich nicht") { typing() }
+                    val before = text
+                    inst.sendStringSync("ab")
+                    waitFor("$name: Getipptes kommt nicht an") { text.length == before.length + 2 }
+                    val typed = text
+                    wanted += "|$typed"
+                    press(key)
+                    waitFor("$name beendet die Eingabe nicht") { !typing() }
+                    waitFor("$name: Feld ist danach nicht gewählt") { inst.focusedText() == typed }
+                    Thread.sleep(1_000)
+                    assertTrue("$name öffnet die Eingabe gleich wieder", !typing())
+                    assertEquals("$name verändert das Getippte", typed, text)
+                    assertEquals("$name verlässt die Seite", round - 1, left)
+                    assertEquals("$name drückt den Knopf darüber", 0, pressed)
+                }
+                assertEquals("gespeichert wird je Eingabe genau einmal", wanted, saved)
+                press(KeyEvent.KEYCODE_BACK)
+                waitFor("Runde $round: Zurück außerhalb der Eingabe verlässt die Seite nicht") { left == round }
             }
-            assertEquals("gespeichert wird je Eingabe genau einmal", "|ab|$text", saved)
-            press(KeyEvent.KEYCODE_BACK)
-            waitFor("Zurück außerhalb der Eingabe verlässt die Seite nicht") { left == 1 }
         }
+    }
+
+    private companion object {
+        const val ROUNDS = 5
     }
 }

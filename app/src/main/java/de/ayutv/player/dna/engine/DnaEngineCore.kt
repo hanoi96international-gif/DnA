@@ -2734,7 +2734,7 @@ class DnaEngineCore(
         /** Fertige Bilder, die auf ihre Zeit warten: die Nummern ihrer Ausgabepuffer. */
         private val held = HashMap<Int, Long>()
         /** Was schon auf der Bildfläche auf seine Zeit wartet. */
-        private val handover = EarlyHandover()
+        private val handover = EarlyHandover(UsualPlaces[decoderKey])
         /** Er wird geleert, sobald keins mehr wartet. Bis dahin bekommt er nichts: Es wäre mit weg. */
         private var throwing = false
         /** So oft wurde er geleert: Die Nummern seiner Puffer von davor gelten nicht mehr. */
@@ -3433,6 +3433,7 @@ class DnaEngineCore(
             val costUs = lateSkip.keeper.costUs
             if (first) {
                 handover.out(atUs, costUs)
+                UsualPlaces.after(decoderKey, handover)
                 lateSkip.places = if (handover.sure) handover.most else 0
                 lateSkip.keeper.placesAtLeast = handover.most
                 lateSkip.worksOn = handover.sure && handover.worksOn

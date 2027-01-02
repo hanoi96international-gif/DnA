@@ -221,8 +221,17 @@ internal class LeadKeeper(
      * Dasselbe, wenn jedes seiner Bilder auch zu sehen ist. Ein Bild auf den Schirm zu geben, hält manchen auf: Danach brauchte der Decoder des Testgeräts 45 bis 47 ms für das
      * nächste, nach einem, das ungezeigt wegfiel, 20 bis 32. Im Mittel über beide galt er für 49 bis 62 % schnell, zeigen konnte er 43 bis 50 (Gerätetest 02.01., `bild2`
      * und `bild3`).
+     *
+     * Auch wo er stockt, schafft er in der Zeit nichts. Was mehr als doppelt so lange dauerte, und die sechs Bilder danach zählten nicht mit: Gemeldet waren 54, 61 und 79 %, in
+     * derselben Zeit geschafft hat er 49, 55 und 74 (Gerätetest 02.01., `bild3` bis `bild1`, 48 Abschnitte von 5 s).
      */
-    val showingSpeed: Double? get() = speed?.let { if (shownCount < SHOWN_SURE) it else minOf(it, intervalUs / shownUs) }
+    val showingSpeed: Double? get() = speed?.let {
+        if (shownCount < SHOWN_SURE) it else intervalUs / (everyUs + if (showingCosts) (1 - shownShare) * (shownUs - hiddenUs) else 0.0)
+    }
+    /** Zeit je Bild mit allem, was ihn aufhält, und wie viele davon nach einem kamen, das zu sehen war. */
+    private var everyUs = 0.0
+    private var shownShare = 0.0
+    private var everyCount = 0L
     /** Zeit für das nächste Bild nach einem, das auf die Bildfläche ging, und nach einem, das wegfiel. */
     private var shownUs = 0.0
     private var shownCount = 0L
@@ -286,6 +295,9 @@ internal class LeadKeeper(
             shownUs = 0.0
             hiddenCount = 0
             hiddenUs = 0.0
+            everyCount = 0
+            everyUs = 0.0
+            shownShare = 0.0
             calm = 0
             gaveLast = false
             intervalUs = 0
@@ -430,15 +442,27 @@ internal class LeadKeeper(
         seen[slot] = ptsUs
         seenCount++
         if (seenCount < MEASURE || seenCount % 8 != 0L) return
-        val n = minOf(seenCount, WINDOW.toLong()).toInt()
-        var min = Long.MAX_VALUE
-        var max = Long.MIN_VALUE
-        for (i in 0 until n) {
-            min = minOf(min, seen[i])
-            max = maxOf(max, seen[i])
+        intervalUs = spacingUs(minOf(seenCount, WINDOW.toLong()).toInt()).takeIf { it > 0 } ?: return
+    }
+
+    /**
+     * Mittlerer Abstand der letzten [n] angebotenen Bilder. Sender schicken sie nicht in der Reihenfolge, in der sie zu sehen sind: Zwischen dem frühesten und dem spätesten von
+     * ihnen fehlen am Rand ein paar. Gerechnet wurde mit diesen beiden, und 20 ms galten für 21,3: Jeder Decoder sah 6 % schneller aus, als er ist, und einer mit 95 % für schnell
+     * genug (Gerätetest 02.01.).
+     */
+    private fun spacingUs(n: Int): Long {
+        val times = seen.copyOf(n).apply { sort() }.distinct()
+        if (times.size < 2) return 0
+        val every = if (times.size >= ENDS * 3) {
+            // Lücken in der Mitte gehören zum Strom und zählen mit, die am Rand sind Bilder, die noch kommen oder schon vorbei sind.
+            (times[times.size - 1 - ENDS] - times[ENDS]).toDouble() / (times.size - 1 - 2 * ENDS)
+        } else {
+            // So wenige sind fast nur Rand. Dort ist eine Lücke mindestens doppelt so groß wie der übliche Abstand.
+            val gaps = times.zipWithNext { one, next -> next - one }.sorted()
+            gaps.filter { it * 4 <= gaps[gaps.size / 2] * 7 }.average()
         }
-        // Zwei Halbbilder mit derselben Zeit oder Lücken: Das Mittel zählt.
-        if (max > min) intervalUs = (max - min) / (n - 1)
+        // Zwei Halbbilder mit derselben Zeit zählen einzeln.
+        return (every * times.size / n).toLong()
     }
 
     /** So viel vor seiner Zeit käme das Bild heraus, gäbe man es jetzt dem Decoder (negativ = zu spät); null = noch nicht zu sagen. */
@@ -987,7 +1011,10 @@ internal class LeadKeeper(
         if (parallel == 1 && inside.any { !it.needed && it.number <= through + HOLDS }) strokePure = false
         // Auch wenn alle Plätze belegt waren, hat er gewartet. Zählte das als Arbeit, galten Bezugsbilder nach jedem Sprung für doppelt so teuer, das Bild sprang viel zu
         // früh zum nächsten Schlüsselbild, lag dort wieder zu weit voraus, und er stand erneut: immer nur zehn Bilder je Sekunde, egal wie schnell er ist.
-        strokeWaited = waiting || waited || stands
+        // Ob er stand, zeigt sich erst mit ein paar Bildern ([stands]). Nach einer schweren Szene waren es nie genug am Stück: Der alte Preis galt weiter, ein Decoder mit 110 %
+        // bekam noch 20 s lang nur jedes zweite Bild, und weil dadurch die Plätze immer wieder frei waren, blieb es dabei. Also gilt schon das einzelne, wenn mehr als die Hälfte
+        // der Zeit kein Platz frei war.
+        strokeWaited = waiting || waited || stands || placeUs * 2 > gap * done
         if (held > 0) strokeHeld = true
         waited = waiting
         // Er stand, das Warten steckt mit in der Zeit: Sie sagt nur etwas, wenn er im Mittel trotzdem schneller war als gedacht ([stood]). Zählte jeder kürzere Abstand
@@ -1014,7 +1041,13 @@ internal class LeadKeeper(
     /** So lange brauchte er für das nächste Bild: Ging das davor auf die Bildfläche oder nicht? */
     private fun noteShowing(gapUs: Long, done: Int) {
         calm = if (costUs > 0 && gapUs > costUs * 2) 0 else calm + done
-        if (blocked || parallel > 1 || calm <= CALM) return
+        if (blocked || parallel > 1) return
+        repeat(done) {
+            everyCount = minOf(everyCount + 1, SHOWN_WINDOW)
+            everyUs += (gapUs - everyUs) / everyCount
+            shownShare += ((if (gaveLast) 1.0 else 0.0) - shownShare) / everyCount
+        }
+        if (calm <= CALM) return
         // Ein Hänger zählt höchstens dreifach.
         val each = if (costUs > 0) minOf(gapUs, costUs * 3) else gapUs
         if (gaveLast) {
@@ -1156,6 +1189,7 @@ internal class LeadKeeper(
         neededUs = neededUs * now / before
         shownUs = shownUs * now / before
         hiddenUs = hiddenUs * now / before
+        everyUs = everyUs * now / before
         val done = minOf(finishedCount, fresh.toLong()).toInt()
         val lastDone = BooleanArray(last.size) { finished[((finishedCount - done + it % maxOf(1, done)) % WINDOW).toInt()] }
         for (i in last.indices) {
@@ -1267,6 +1301,8 @@ internal class LeadKeeper(
         private const val CLEARLY = 0.5
         /** Ab so vielen Bildern gilt die Messung, mit Threads ab [THREADS_MEASURE]. */
         private const val MEASURE = 8L
+        /** So viele Bilder am Rand des Gesehenen sind umsortiert ([spacingUs]). */
+        private const val ENDS = 8
         private const val THREADS_MEASURE = 2L
         /** Nach so vielen vorsorglichen Sprüngen einmal keiner. */
         private const val CARE = 20

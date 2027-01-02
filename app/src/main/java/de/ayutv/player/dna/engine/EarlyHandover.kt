@@ -14,25 +14,34 @@ package de.ayutv.player.dna.engine
  * Frei wird ein Platz schon, kurz bevor das Bild zu sehen ist (auf dem Testgerät 25 bis 30 ms). Kam genau dann das nächste, galten vier Plätze als fünf, und
  * danach sah die Fläche nie wieder voll aus, während der Decoder bis 440 ms am Stück stand (Gerätetest 01.01.).
  *
+ * [known] = so viele fasste sie beim letzten Mal bei diesem Decoder ([UsualPlaces]). Ohne das steht es erst fest, wenn er schon einmal stillstand: Nach dem Öffnen sprang das
+ * Bild zu weit, und er stand zweimal eine halbe Sekunde (Rundgang 02.01.). Stimmt es nicht mehr, zeigt sich das wie sonst auch.
+ *
  * Reine Logik ohne Android, Zeiten in µs. Nicht synchronisiert: alles auf einem Thread.
  */
-internal class EarlyHandover {
+internal class EarlyHandover(known: Places? = null) {
+    /** So viele Bilder fasst die Bildfläche, und am nächsten arbeitet er auch ohne Platz ([worksOn]). */
+    data class Places(val most: Int, val worksOn: Boolean)
+
     /** Dann sind die weitergegebenen Bilder zu sehen. */
     private val waiting = ArrayDeque<Long>()
     /** So viele dürfen auf der Bildfläche warten. Mit 50 Bildern/s sind es mit 80 ms Vorlauf schon immer vier. */
-    var most = START
+    var most = known?.most ?: START
         private set
 
     /** Mehr fasst sie wirklich nicht: Waren alle Plätze belegt, kam lange kein Bild mehr aus dem Decoder. */
-    var sure = false
+    var sure = known != null
         private set
     /** Seit dem letzten weitergegebenen: wann, wie viele lagen dann dort, und wann wird der erste Platz frei? */
     private var sinceUs = NONE
     private var sinceWaiting = 0
     private var freeUs = NONE
     /** Auch ohne freien Platz macht er das nächste Bild noch fertig: Es kam, sobald einer frei war. */
-    var worksOn = false
+    var worksOn = known?.worksOn == true
         private set
+    /** Was über die Plätze feststeht, null = noch nichts. */
+    val places: Places? get() = if (sure) Places(most, worksOn) else null
+
     /** So viele fielen weg, seit das letzte weitergegeben wurde ([passes]). */
     private var passed = 0
 

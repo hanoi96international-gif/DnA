@@ -67,7 +67,8 @@ class SlowPictureTest {
         return true
     }
 
-    private class Window(val name: String, val shown: Int, val expected: Int, val text: String)
+    /** [sixty] = 60 % dessen, was er gerade schafft, auch wo [expected] mehr verlangt. */
+    private class Window(val name: String, val shown: Int, val expected: Int, val text: String, val sixty: Int = expected)
 
     /** Welcher Decoder? [CHOSEN]: wie beim Nutzer, die App wählt ([de.ayutv.player.dna.engine.DecoderContest]). */
     private enum class Who(val text: String) { DEVICE("Gerät"), OWN("eigener"), CHOSEN("gewählter") }
@@ -172,10 +173,18 @@ class SlowPictureTest {
         val best = alone.maxOf { who -> each.filter { it.name.startsWith(who.text) && it.name.contains(PART) && !it.name.contains("Uhr") }.map { it.shown }.average() }
         val windows = each + (1..CHOSEN_ROUNDS).flatMap { round -> play(Who.CHOSEN, round) }.map {
             if (!it.name.contains(PART) || it.name.contains("Uhr")) it
-            else Window(it.name, it.shown, maxOf(it.expected, (best * NEARLY).toInt()), "${it.text}, der bessere allein %.0f".format(best))
+            else Window(it.name, it.shown, maxOf(it.expected, (best * NEARLY).toInt()), "${it.text}, der bessere allein ${best.toInt()}", it.sixty)
         }
-        Log.i(TAG, "fertig: ${windows.joinToString { "${it.name}: ${it.shown}/${it.expected}" }}")
-        val few = windows.filter { it.shown < it.expected }
+        // Einmal darf es knapper sein, im Mittel nicht: Da sind es 70 % dessen, was er schafft. Bis 0.80.5 waren es keine 60.
+        val mean = Who.entries.map { who ->
+            val parts = windows.filter { it.name.startsWith(who.text) && it.name.contains(PART) && !it.name.contains("Uhr") }
+            val shown = parts.sumOf { it.shown } / parts.size
+            val least = parts.sumOf { it.sixty } * 7 / 6 / parts.size
+            Window("${who.text}, im Mittel", shown, least, "${who.text}, im Mittel über ${parts.size} Abschnitte: gezeigt $shown, erwartet ≥ $least")
+        }
+        mean.forEach { Log.i(TAG, it.text) }
+        Log.i(TAG, "fertig: ${(windows + mean).joinToString { "${it.name}: ${it.shown}/${it.expected}" }}")
+        val few = (windows + mean).filter { it.shown < it.expected }
         assertTrue("Zu wenige Bilder:\n" + few.joinToString("\n") { it.text }, few.isEmpty())
     }
 

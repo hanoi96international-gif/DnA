@@ -43,6 +43,9 @@ internal class LateSkip(mime: String) {
     private var markUs = NONE
     private var markLateUs = 0L
     private var lastLateUs = 0L
+    /** Die letzten entbehrlichen Bilder, die hineingingen, und ob seit [markUs] so eins herauskam. */
+    private val extras = ArrayDeque<Long>()
+    private var mixed = false
     private var pace = 1f
     private var discard = false
 
@@ -120,6 +123,10 @@ internal class LateSkip(mime: String) {
         if (late && whole && ++inVain >= PROOF) useless = true
         if (whole && possible && needed && !keyframe && jump(timeUs, clockUs, nowUs, playSpeed, nextKey)) return true
         if (whole) keeper.fed(timeUs, nowUs, needed)
+        if (whole && !needed) {
+            extras.addLast(timeUs)
+            if (extras.size > EXTRAS) extras.removeFirst()
+        }
         return false
     }
 
@@ -165,6 +172,7 @@ internal class LateSkip(mime: String) {
         keyEveryUs = 0
         outOfReach = false
         firstFieldSkipped = false
+        extras.clear()
     }
 
     /** Dieses Bild kam aus dem Decoder und wäre [lateUs] nach seinem Ton zu sehen. Für jedes einmal, vor [show]. */
@@ -190,11 +198,16 @@ internal class LateSkip(mime: String) {
         }
         if (replaced(ptsUs)) return sinceShownUs > KeyTarget.MAX_WAIT_US
         lastLateUs = lateUs
+        if (ptsUs in extras) mixed = true
         if (markUs == NONE) {
             markUs = nowUs
+            mixed = false
             markLateUs = lateUs
         } else if (nowUs - markUs >= MARK_US) {
-            catching = 1 + (markLateUs - lateUs).toDouble() / (nowUs - markUs)
+            // Was jetzt noch an Entbehrlichem herauskommt, ging hinein, bevor er zurücklag. Ab da bekommt er keins mehr und holt schneller auf: Zählte das mit, sprang das Bild
+            // eine ganze Sekunde weit, obwohl der Rückstand in einer Viertelsekunde vorbei gewesen wäre.
+            catching = if (mixed) null else 1 + (markLateUs - lateUs).toDouble() / (nowUs - markUs)
+            mixed = false
             markUs = nowUs
             markLateUs = lateUs
         }
@@ -230,13 +243,15 @@ internal class LateSkip(mime: String) {
     /**
      * Reicht der Vorlauf [earlyUs] dieses fertigen Bilds bis zum Ende seiner Bildgruppe? Dann darf er ruhig stehen, bis ein Platz frei wird: Den Vorlauf für die
      * nächste holt der Sprung, und jedes Bild, das jetzt ungezeigt wegfiele ([EarlyHandover.passes]), fehlte umsonst.
+     *
+     * Ganz reichen muss er nicht: Ein Bild, das jetzt wegfällt, fehlt sicher. Die am Ende der Gruppe fehlen nur, wenn es bis dahin wirklich nicht reicht.
      */
     fun farAhead(ptsUs: Long, earlyUs: Long, playSpeed: Float): Boolean {
         val loses = (playSpeed / speed() - 1) / playSpeed
         if (loses <= 0) return earlyUs > RESERVE_US
         if (keyEveryUs <= 0 || lastKeyUs == NONE) return false
         val toKeyUs = keyEveryUs - Math.floorMod(ptsUs - lastKeyUs, keyEveryUs)
-        return earlyUs > toKeyUs * loses + RESERVE_US
+        return earlyUs > toKeyUs * loses - SHORT_US
     }
 
     /**
@@ -357,6 +372,10 @@ internal class LateSkip(mime: String) {
         private const val AHEAD_US = 300_000L
         /** Im Schnitt reicht es dann; so viel dazu, weil nicht jedes Bild gleich viel Arbeit macht. */
         private const val RESERVE_US = 30_000L
+        /** So viel Vorlauf darf am Ende der Bildgruppe rechnerisch fehlen. */
+        private const val SHORT_US = 40_000L
+        /** So viele entbehrliche Bilder merken: mehr, als ein Decoder auf einmal annimmt. */
+        private const val EXTRAS = 32
         /** So weit arbeitet ein zu langsamer Decoder vor, wenn er selbst keine Grenze hat ([room]). */
         private const val ROOM_US = 1_500_000L
         /** So viele Bilder mehr, als Plätze da sind: Was er sich vor dem Sprung nimmt, darf der nächsten Gruppe nicht fehlen. */

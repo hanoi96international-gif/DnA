@@ -158,7 +158,7 @@ class SlowDecoderTest {
         coldStart: Int = 1, seamless: Boolean = true, stream: List<Pair<Int, Char>>? = null, surface: Int = 0, early: Boolean = true, reorder: Int = 0, passing: Boolean = true,
         latchUs: Long = 0, worksOn: Boolean = false, hard: IntRange = IntRange.EMPTY, hardBy: Double = 1.0, stumbles: Int = 0,
         showUs: Long = 0, stumbleUs: Int = 60_000, meanwhile: Boolean = false, runUpUs: Long? = null, lengthens: Boolean = false, coldUs: List<Long> = emptyList(),
-        asMeasured: Boolean = false, usual: Double? = null, firstUs: Long = 0,
+        asMeasured: Boolean = false, usual: Double? = null, firstUs: Long = 0, known: EarlyHandover.Places? = null,
     ): Result {
         val skip = LateSkip(Codec.H264.mime)
         if (roomy) skip.keeper.parallel = parallel
@@ -178,7 +178,7 @@ class SlowDecoderTest {
         val doneAt = HashMap<Int, Long>()
         val waiting = java.util.PriorityQueue<Int>()
         val held = ArrayDeque<Long>()
-        val handover = EarlyHandover()
+        val handover = EarlyHandover(known)
         /** Wann die Bilder auf der Bildfläche wirklich zu sehen sind. */
         val places = ArrayList<Long>()
         /** Fertig, aber von der App noch zurückgehalten: bis wann, und welche. */
@@ -1000,6 +1000,41 @@ class SlowDecoderTest {
             val name = "$device, Tempo $speed: ${shown.average().toInt()} von 50 in der ersten Sekunde (${shown.min()} bis ${shown.max()}), verlangt $least, ${shown.count { it < least }} von ${shown.size} darunter"
             println(name)
             if (shown.count { it < least } * 200 > shown.size) bad += name
+        }
+        assertTrue(bad.joinToString("\n"), bad.isEmpty())
+    }
+
+    /**
+     * Nach dem Öffnen weiß die App nicht, wie viele fertige Bilder warten können. Das Bild sprang zu weit, und der Decoder stand zweimal eine halbe Sekunde: 67 von 250 Bildern
+     * in den ersten fünf Sekunden (Rundgang 02.01.). Merkt sie es sich vom Sender davor ([UsualPlaces]), sind es mehr, und das Bild steht kürzer. Auch wenn es nicht mehr stimmt,
+     * sind es nicht weniger.
+     */
+    @Test
+    fun aDecoderKnownFromBeforeShowsMoreAfterOpening() {
+        val bad = ArrayList<String>()
+        for (worksOn in listOf(false, true)) for (places in listOf(4, 6)) {
+            var unknownShown = 0.0; var knownShown = 0.0; var unknownStand = 0L; var knownStand = 0L
+            for ((device, speeds) in listOf("bild1" to listOf(0.72, 0.9, 1.1), "bild2" to listOf(0.55, 0.68, 0.8), "bild3" to listOf(0.45, 0.5, 0.57))) for (speed in speeds) {
+                fun of(known: EarlyHandover.Places?) = starts.getValue(device).flatMapIndexed { at, gaps -> (1L..5L).map { seed ->
+                    val cold = gaps.map { it * 1_000L }
+                    play(speed, gop = 50, from = 50, frames = 350, slots = 11, outputs = 1, seed = seed + 30 * at, aheadUs = 3_000_000, screenUs = 24_000, stream = real, surface = places - 1, reorder = 2,
+                        latchUs = 5_000, worksOn = worksOn, runUpUs = PictureLead.RUN_UP_US, lengthens = true, coldUs = cold, firstUs = cold[0] * 3 / 2,
+                        asMeasured = true, meanwhile = true, flushUs = 20_000, usual = speed, known = known)
+                } }
+                fun shown(runs: List<Result>) = runs.sumOf { it.shown }.toDouble() / runs.size
+                fun stand(runs: List<Result>) = runs.sumOf { it.standUs } / runs.size / 1_000
+                val (unknown, known, wrong) = listOf(null, EarlyHandover.Places(places, worksOn), EarlyHandover.Places(10 - places, !worksOn)).map { of(it) }
+                // Hier springt es. Wer schneller ist, kommt fast ohne aus, wer langsamer ist, nicht weit genug voraus.
+                if (speed in 0.5..0.7) {
+                    unknownShown += shown(unknown); knownShown += shown(known)
+                    unknownStand += stand(unknown); knownStand += stand(known)
+                }
+                val name = "$places Plätze, rechnet weiter $worksOn, Tempo $speed: ${shown(unknown).toInt()} von 250, steht im Mittel ${stand(unknown)} ms; bekannt ${shown(known).toInt()}, ${stand(known)} ms; " +
+                    "falsch gemerkt ${shown(wrong).toInt()}, ${stand(wrong)} ms"
+                println(name)
+                if (shown(known) < shown(unknown) * 0.98 || shown(wrong) < shown(unknown) * 0.98 || (known + wrong).any { it.lateOnes > 0 }) bad += name
+            }
+            if (knownShown < unknownShown * 1.03 || knownStand > unknownStand * 0.85) bad += "$places Plätze, rechnet weiter $worksOn: mit 50 bis 70 % zusammen $knownShown statt $unknownShown Bilder, steht $knownStand statt $unknownStand ms"
         }
         assertTrue(bad.joinToString("\n"), bad.isEmpty())
     }

@@ -119,7 +119,7 @@ adb logcat -c
 timeout 1200 adb shell am instrument -w -e class de.ayutv.StartPageTest,de.ayutv.FreshListsTest,de.ayutv.IdleScreenTest,de.ayutv.TextFieldTest,de.ayutv.SettingsPagesTest,de.ayutv.SubPagesTest,de.ayutv.MotionScaleTest de.ayutv.test/de.ayutv.TvRunner > ci-keys/ruhe.txt
 adb logcat -d -v time > ci-keys/logcat_ruhe.txt 2>&1 || true
 grep -E "AyuStart|AyuRuhe|AyuSeiten|Seitenwechsel: Player schließt" ci-keys/logcat_ruhe.txt | cut -c1-300
-grep -q "^OK (" ci-keys/ruhe.txt || { echo "::error::Startseite, Listen, Ruhebildschirm, Textfelder oder Einstellungen verhalten sich falsch"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/ruhe.txt | tail -40; status=1; }
+grep -q "^OK (" ci-keys/ruhe.txt || { echo "::error::Startseite, Listen, Ruhebildschirm, Textfelder oder Einstellungen verhalten sich falsch"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/ruhe.txt | tail -40; echo "--- Gerät vor dem ersten Fehler"; grep -m1 -B150 "TestRunner.*failed:" ci-keys/logcat_ruhe.txt | cut -c1-240; status=1; }
 adb shell am force-stop de.ayutv
 # Zurück aus dem Player, während sich an seinem Fenster noch etwas ändert: Die App darf dabei nicht stehen bleiben, und der eigene Decoder
 # darf nicht in eine Bildfläche zeichnen, die es nicht mehr gibt (PlayerCloseTest). Halbbilder: nie beide zugleich (HalfPicturesTest).

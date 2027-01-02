@@ -1,6 +1,7 @@
 package de.ayutv.player.dna.engine
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 /** Wann ein fertiges Bild auf die Bildfläche darf ([EarlyHandover]). Zeiten in ms, umgerechnet beim Aufruf. */
@@ -146,6 +147,34 @@ class EarlyHandoverTest {
         val waited = gone(outAt = 620)
         val workedOn = gone(outAt = 572)
         assertEquals(listOf(6, 5), listOf(waited, workedOn))
+    }
+
+    /** Vom Sender davor bekannt: Es gilt vom ersten Bild an. Stimmt es nicht mehr, zeigt es sich in beide Richtungen wie sonst auch. */
+    @Test
+    fun whatIsKnownCountsFromTheStart() {
+        fun known() = EarlyHandover(EarlyHandover.Places(4, worksOn = false))
+        assertEquals(EarlyHandover.Places(4, worksOn = false), known().places)
+        assertNull(EarlyHandover().places)
+        // Er liegt weit voraus: Das zweite fällt weg, damit er nicht gleich wieder steht.
+        fun passes(handover: EarlyHandover): Boolean {
+            handover.given(900_000, 0)
+            return handover.passes(50_000, 870_000, 50_000, 80_000)
+        }
+        assertEquals(true, passes(known()))
+        assertEquals(false, passes(EarlyHandover()))
+        // Vier warten schon, und es kommt noch eins: Es passen mehr hinein.
+        known().run {
+            for (i in 0 until 4) given(600_000L + i * 20_000, 0)
+            out(100_000, 50_000)
+            assertEquals(5, most)
+            assertNull(places)
+        }
+        // Drei warten, und lange kommt keins: Es sind nur drei.
+        known().run {
+            for (i in 0 until 3) given(600_000L + i * 20_000, 0)
+            out(630_000, 50_000)
+            assertEquals(EarlyHandover.Places(3, worksOn = false), places)
+        }
     }
 
     /** So lange dauert es noch, bis ein Platz frei wird. */

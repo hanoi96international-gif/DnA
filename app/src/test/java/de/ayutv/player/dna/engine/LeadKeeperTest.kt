@@ -508,6 +508,54 @@ class LeadKeeperTest {
         assertEquals(onlyGone, unknown, 0.0)
     }
 
+    /**
+     * So schickt ein Sender seine Bilder (Testkanal, „bild“): erst das spätere Bezugsbild, dann die davor. Ihr Abstand sind 20 ms, gerechnet wurden 21,3 bis 22,9. Jeder Decoder galt
+     * damit für 6 bis 14 % schneller, als er ist. Zwei Halbbilder mit derselben Zeit zählen wie bisher einzeln.
+     */
+    @Test
+    fun theSpacingDoesNotDependOnTheOrderOfThePictures() {
+        val orders = mapOf(
+            "der Reihe nach" to listOf(0), "jedes zweite voraus" to listOf(1, 0), "Dreiergruppen" to listOf(2, 0, 1), "Vierergruppen" to listOf(3, 1, 0, 2),
+            "Achtergruppen" to listOf(7, 3, 1, 0, 2, 5, 4, 6),
+        )
+        for ((name, order) in orders) for (spacingUs in listOf(16_667L, 20_000L, 40_000L)) for (fields in 1..2) {
+            val keeper = LeadKeeper()
+            val wrong = ArrayList<String>()
+            repeat(fields) { keeper.offer(0) }
+            for (group in 0 until 60) for (at in order) repeat(fields) {
+                keeper.offer((1 + group * order.size + at) * spacingUs)
+                val seen = fields + group * order.size * fields + order.indexOf(at) * fields + it + 1
+                val error = keeper.intervalUs * fields.toDouble() / spacingUs - 1
+                // Die ersten acht Halbbilder einer Achtergruppe sind vier Zeiten mit lauter Lücken: Daraus ist der Abstand noch nicht zu lesen.
+                if (seen < 16 && fields == 2) return@repeat
+                if (keeper.intervalUs > 0 && kotlin.math.abs(error) > if (fields == 1) 0.001 else 0.03) wrong += "nach $seen: ${keeper.intervalUs}"
+            }
+            assertTrue("$name, $spacingUs µs, $fields je Zeit: $wrong", wrong.isEmpty())
+        }
+    }
+
+    /** Stockt er jedes zwanzigste Mal 80 ms, gehört das dazu: Mit 45 ms je Bild und 4 im Mittel dafür schafft er 41 %, nicht 44. Was danach schneller kommt, auch. */
+    @Test
+    fun hangsCountForTheSpeed() {
+        for (back in listOf(false, true)) {
+            val keeper = LeadKeeper()
+            var now = 0L
+            val told = ArrayList<Double>()
+            for (n in 0 until 1_000) {
+                val pts = n * 20_000L
+                keeper.offer(pts)
+                keeper.fed(pts, now)
+                if (n < 4) continue
+                val gone = (n - 1) % 3 == 0
+                now += (if (gone) 30_000L else 45_000L) + if (n % 20 == 0) 80_000 else if (back && n % 20 in 1..4) -20_000 else 0
+                keeper.out(pts - 80_000, now, waiting = false)
+                if (n % 3 != 0) keeper.given()
+                if (n > 100) told += keeper.showingSpeed!!
+            }
+            assertEquals("holt danach auf: $back", if (back) 20.0 / 45 else 20.0 / 49, told.average(), 0.012)
+        }
+    }
+
     /** Dieselben Zeiten, und jedes dritte fällt weg: Ohne Zeigen schafft er 30 ms je Bild. Kostet das Zeigen nichts, gibt es diesen Wert nicht. */
     @Test
     fun speedWithoutShowing() {

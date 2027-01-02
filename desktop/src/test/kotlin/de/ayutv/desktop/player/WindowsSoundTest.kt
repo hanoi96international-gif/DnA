@@ -690,7 +690,7 @@ class WindowsSoundTest {
                     shown.filter { it >= at - 1_000_000 }.take(3).joinToString(" ") { after(it) + screen.others[it]?.let { rect -> "[fremd $rect]" }.orEmpty() },
                     drawing.begun.firstOrNull { it > at }?.let(::after) ?: "?", after(next), drawing.load(at, next), stalls.during(at - 20_000_000, next)))
             }
-            taken.filter { it.second > 5 && it.first > first }.maxByOrNull { it.second }?.let { (at, ms) ->
+            taken.filter { it.second > 5 }.maxByOrNull { it.second }?.let { (at, ms) ->
                 trace?.lines(at - 30_000_000, at + (ms * 1e6).toLong() + 5_000_000, at, drawing.given.toList())?.let { lines ->
                     traced++
                     println("$name: Takt von Windows: ${trace.beats()}")
