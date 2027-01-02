@@ -223,8 +223,8 @@ Offene Pull Requests gibt es nicht. Der Zweig `cool-feynman` (DNA-OS) ist ein ei
   `Y` = Umrechnen auf der Grafik. Damit lässt sich ein Gerätelauf am Rechner nachrechnen.
 - `windows-ton.yml` misst Bild und Ton unter Windows am wirklichen Ausgang: virtuelle Tonkarte (`ci/windows-tonkarte.ps1`), Aufnahme dessen, was
   Windows ausgibt, und der Bildschirm über Desktop Duplication (`WindowsSoundTest`).
-- Lokal bauen: `ANDROID_HOME=/opt/android-sdk ./gradlew …`; Windows ist ein eigener Bau (`-p desktop`) und braucht JDK 17
-  (`apt-get install openjdk-17-jdk-headless`).
+- Lokal bauen: `ANDROID_HOME=/opt/android-sdk ./gradlew …` (JDK 17); Windows ist ein eigener Bau (`-p desktop`) und braucht JDK 25
+  (`apt-get install openjdk-17-jdk-headless openjdk-25-jdk`).
 
 ## Danach
 
