@@ -2,6 +2,8 @@ package de.ayutv.desktop.player
 
 import de.ayutv.player.dna.engine.AudioDrift
 import de.ayutv.player.dna.engine.Codec
+import de.ayutv.player.dna.engine.ContestResults
+import de.ayutv.player.dna.engine.DecoderContest
 import de.ayutv.player.dna.engine.DnaReader
 import de.ayutv.player.dna.engine.DolbyVision
 import de.ayutv.player.dna.engine.DvColor
@@ -108,6 +110,19 @@ class DesktopEngine(
     @Volatile var muted = false
     /** Läuft vor jedem Bild auf dem Thread des Bild-Decoders: So lässt sich im Test ein zu langsamer nachstellen. */
     @Volatile internal var beforeDecode: () -> Unit = {}
+    /** Nur für Tests ohne Windows: Der erste Decoder gilt als der der Grafikkarte. */
+    @Volatile internal var pretendsCard = false
+    /** Soll gerade die Grafikkarte dekodieren? */
+    internal val decodesOnCard: Boolean get() = asksCard && !onProcessor
+    /** Die Grafikkarte kommt nicht nach: Schafft der Prozessor mehr? */
+    private val contest = DecoderContest()
+    /** Art Bild, für die der Vergleich gilt, und ob er noch nicht entschieden ist. */
+    @Volatile private var contestKind: String? = null
+    @Volatile private var contestOpen = false
+    /** Der Prozessor dekodiert anstelle der Grafikkarte, weil er mehr schafft oder es gerade zeigen darf. */
+    @Volatile private var onProcessor = false
+    /** So oft war der Tonausgang leergelaufen. */
+    @Volatile private var soundGaps = 0
     /** So oft ging es nach einem Sprung nahtlos weiter ([Splice]). */
     internal val splices = java.util.concurrent.atomic.AtomicInteger()
     /** Ton später (positiv) bzw. früher, ms. */
@@ -272,6 +287,11 @@ class DesktopEngine(
         renderedFrames = 0
         dropped.set(0)
         frameRate = 0.0
+        hardwareDecoding = false
+        contestKind = null
+        contestOpen = false
+        onProcessor = false
+        contest.reset()
         start(startUs.coerceAtLeast(0), first = true)
     }
 
@@ -288,6 +308,7 @@ class DesktopEngine(
         inputEnded = false
         endedSent = false
         brokenReason = null
+        contest.interrupt()
         lastMediaUs = startUs
         clock.reset()
         resetVideo = false
@@ -497,6 +518,7 @@ class DesktopEngine(
                     if (target != Long.MIN_VALUE) {
                         decoder?.flush()
                         pictures.landed(target)
+                        decoder?.let { compare(it, pictures, jumped = true) }
                     }
                 }
                 val sample = take(gen, videoQueue, taken = { pictures.decoded = false })
@@ -523,24 +545,83 @@ class DesktopEngine(
                 if (decoder == null || decoder.track != sample.track) {
                     if (!sample.keyframe) continue
                     decoder?.release()
+                    openContest(sample)
                     decoder = VideoDecoder(sample.track, sample.data)
                     decoderName = decoder.name
-                    hardwareDecoding = decoder.hardware
-                    pictures.start(sample.track)
+                    pictures.start(sample.track, decoder.card)
+                } else if (sample.keyframe && decoder.card == onProcessor && asksCard) {
+                    // Grafikkarte und Prozessor lösen sich am Schlüsselbild ab. Was im alten Decoder noch steckt, gehört vorher gezeigt.
+                    decoder.drain(pictures)
+                    decoder.release()
+                    decoder = VideoDecoder(sample.track, sample.data)
+                    decoderName = decoder.name
+                    pictures.start(sample.track, decoder.card)
                 }
                 val jumping = pictures.jumping
                 if (pictures.skip(sample)) {
                     if (!jumping && pictures.jumping) decoder.leave(pictures)
-                    continue
+                } else {
+                    beforeDecode()
+                    decoder.decode(sample, pictures)
+                    if (pictures.recheck()) decoder.leave(pictures)
                 }
-                beforeDecode()
-                decoder.decode(sample, pictures)
-                if (pictures.recheck()) decoder.leave(pictures)
+                compare(decoder, pictures, jumped = !jumping && pictures.jumping)
             }
         } finally {
             decoder?.release()
             pictures.release()
         }
+    }
+
+    /** Darf die Grafikkarte dekodieren? */
+    private val asksCard: Boolean get() = config.hardware && (isWindows || pretendsCard)
+
+    /** Neue Art Bild: Zeigte der Prozessor davon schon einmal mehr als die Grafikkarte, fängt gleich er an. */
+    private fun openContest(key: Sample) {
+        contest.reset()
+        contestKind = null
+        contestOpen = false
+        onProcessor = false
+        if (!asksCard) return
+        val cfg = runCatching { VideoConfig.forTrack(key.track, key.data) }.getOrNull() ?: return
+        val kind = ContestResults.kind(cfg, synchronized(lock) { listOf(key.timeUs) + videoQueue.take(CONTEST_PICTURES).map { it.timeUs } })
+        val known = contests[kind]
+        contestKind = kind
+        contestOpen = known == null
+        if (known == null || known <= 0) return
+        contest.reset(known)
+        onProcessor = true
+        de.ayutv.desktop.Log.info("Bild: Die Grafikkarte zeigte hiervon nur ${known.toInt()} Bilder je Sekunde, der Prozessor mehr – gleich der Prozessor")
+    }
+
+    /**
+     * Nach jeder Probe, auf dem Thread des Decoders: Kommt die Grafikkarte dauernd nicht nach, darf der Prozessor zeigen, ob er mehr schafft ([DecoderContest]). [jumped]: Gerade ging
+     * es nur mit einem Sprung zum nächsten Schlüsselbild weiter.
+     */
+    private fun compare(decoder: VideoDecoder, pictures: Pictures, jumped: Boolean) {
+        val lost = droppedFrames
+        val fell = jumped || lost != pictures.lostBefore
+        pictures.lostBefore = lost
+        if (paused || !clock.started || decoder.card == onProcessor) return
+        if (!stocked()) return contest.interrupt()
+        val shown = renderedFrames.toInt()
+        if (decoder.card) {
+            if (!contestOpen || !decoder.hardware || !fell || !contest.skipped(clock.nowUs(), shown, soundGaps, pictures.intervalUs, jumped)) return
+            onProcessor = true
+            de.ayutv.desktop.Log.info("Bild: Die Grafikkarte zeigt nur ${contest.deviceRate.toInt()} Bilder je Sekunde – schafft der Prozessor mehr?")
+            return
+        }
+        if (contest.deviceRate <= 0) return
+        val better = contest.own(clock.nowUs(), shown, soundGaps, pictures.intervalUs, showing = true) ?: return
+        val rates = "${contest.ownRate.toInt()} statt ${contest.deviceRate.toInt()} Bilder je Sekunde"
+        if (contestOpen) {
+            contestOpen = false
+            contestKind?.let { contests[it] = if (better) contest.deviceRate else 0.0 }
+            de.ayutv.desktop.Log.info("Bild: Der Prozessor zeigt $rates – " + if (better) "er bleibt" else "zurück zur Grafikkarte")
+        }
+        if (better) return
+        contest.reset()
+        onProcessor = false
     }
 
     /**
@@ -581,13 +662,20 @@ class DesktopEngine(
         private val fields = FieldPairs()
         private var sps: H264Sps.Info? = null
         private var track: Track? = null
+        /** Unter diesem Namen merkt sich [UsualCosts] das Tempo: Grafikkarte und Prozessor haben jeder ihr eigenes. */
+        private var costsOf = ""
+        /** So viele Bilder waren nach der vorigen Probe ausgefallen (für [compare]). */
+        var lostBefore = droppedFrames
+        /** Abstand der Bilder, die zu sehen sind: Der Entflechter macht aus einem zwei. */
+        val intervalUs: Long get() = if (deinterlacing) skip.keeper.intervalUs / 2 else skip.keeper.intervalUs
 
         /** Alles fällt weg bis zum nächsten Schlüsselbild, das zu schaffen ist ([LateSkip]). */
         val jumping: Boolean get() = skip.jumping
 
         /** Neuer Decoder für [track]. */
-        fun start(track: Track) {
+        fun start(track: Track, card: Boolean) {
             this.track = track
+            costsOf = if (card) "Grafikkarte" else "Prozessor"
             skip = LateSkip(track.codec.mime)
             sps = null
         }
@@ -637,7 +725,7 @@ class DesktopEngine(
             skip.keeper.parallel = parallel
             if (paused) skip.keeper.interrupt()
             skip.keeper.out(timeUs, System.nanoTime() / 1000, waiting = synchronized(monitor) { ready.size >= most - 1 }, screenUs = aheadUs, room = most)
-            track?.let { UsualCosts.after("${it.codec.mime}/${sps?.width ?: it.width}x${sps?.height ?: it.height}", skip.keeper) }
+            track?.let { UsualCosts.after("$costsOf/${it.codec.mime}/${sps?.width ?: it.width}x${sps?.height ?: it.height}", skip.keeper) }
         }
 
         /** Wird das Bild noch gebraucht? Sonst spart sich der Decoder, es von der Grafikkarte zu holen und umzurechnen. */
@@ -926,6 +1014,8 @@ class DesktopEngine(
         /** Für diese Größe und Ablage ließ sich kein Entflechter bauen: nicht bei jedem Bild neu versuchen. */
         private var noGraphFor = ""
         val name: String
+        /** Die Grafikkarte soll dekodieren. Ob sie das Format kann, zeigt erst das erste Bild ([hardware]). */
+        val card = decodesOnCard
         var hardware = false; private set
         /** An so vielen Bildern arbeitet er zugleich ([LeadKeeper.parallel]); MPEG-2 teilt sich nur die Arbeit an einem. */
         private var threads = 1
@@ -954,7 +1044,7 @@ class DesktopEngine(
                 ctx.width(track.width)
                 ctx.height(track.height)
             }
-            if (config.hardware && isWindows) {
+            if (card && isWindows) {
                 val device = AVBufferRef()
                 if (av_hwdevice_ctx_create(device, AV_HWDEVICE_TYPE_D3D11VA, null as String?, null, 0) >= 0) {
                     hwDevice = device
@@ -1079,6 +1169,8 @@ class DesktopEngine(
 
         private fun emit(decoded: AVFrame, out: Pictures) {
             var f = decoded
+            hardware = f.format() == AV_PIX_FMT_D3D11 || f.format() == AV_PIX_FMT_DXVA2_VLD || card && pretendsCard
+            hardwareDecoding = hardware
             val interlaced = (f.flags() and 8) != 0 // AV_FRAME_FLAG_INTERLACED
             // Kommt zwischen Halbbildern ein ganzes, geht es denselben Weg: Der Entflechter hält immer ein Bild zurück, und das käme sonst erst nach ihm.
             val split = smoothHalfFrames && (interlaced || graph != null)
@@ -1089,7 +1181,6 @@ class DesktopEngine(
                 if (av_hwframe_transfer_data(swFrame, f, 0) < 0) return
                 av_frame_copy_props(swFrame, f)
                 f = swFrame
-                hardware = true
             }
             // Halbbilder: yadif mit voller Bildrate (50 statt 25 Bilder bei 1080i). Geht das nicht, lieber mit Kämmen als gar kein Bild.
             deinterlacing = split && deinterlace(f)
@@ -1400,7 +1491,7 @@ class DesktopEngine(
                         if (l.running) l.stop()
                         Thread.sleep(20)
                     }
-                    if (!l.running) l.start()
+                    if (!l.running) l.start() else if (framesWritten > 0 && l.position >= framesWritten) soundGaps++
                     var sound = ByteBuffer.wrap(pcm.data, played * 4, (pcm.frames - played) * 4)
                     // Läuft der Ton langsam weg, wird er unhörbar ein paar Tausendstel länger oder kürzer.
                     val factor = if (attached()) drift.stretch() else 1.0
@@ -1691,6 +1782,16 @@ class DesktopEngine(
     }
 
     companion object {
+        /** Was Vergleiche zwischen Grafikkarte und Prozessor ergaben, gemerkt in [contestFile]. */
+        private val contests = ContestResults({ contestFile?.takeIf { it.isFile }?.readLines() }, { contestFile?.writeText(it.sorted().joinToString("\n")) })
+        /** null = nur bis zum Ende des Programms. */
+        @Volatile var contestFile: java.io.File? = null
+
+        /** Nur für Tests. */
+        internal fun forgetContests() = contests.clear()
+
+        /** Aus so vielen Bildern am Anfang ergibt sich, wie viele es je Sekunde sind. */
+        private const val CONTEST_PICTURES = 16
         private const val LATE_US = 80_000L
         /** So viele fertige Bilder liegen bereit (rund 0,1 bis 0,25 s); 4K braucht je Bild bis zu 24 MB. */
         private const val READY = 6

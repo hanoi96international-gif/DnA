@@ -44,6 +44,7 @@ fun main(args: Array<String>) {
     }
     Log.init(Store.defaultDir())
     val store = Store(Store.defaultDir())
+    de.ayutv.desktop.player.DesktopEngine.contestFile = java.io.File(Store.defaultDir(), "decoder.txt")
     de.ayutv.DispatcherNudge.start { 2_000 }
     // Proxy vor der ersten Verbindung festlegen (sonst wartet jede Verbindung kurz auf die Einstellungen).
     Network.apply(store)

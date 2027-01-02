@@ -382,7 +382,10 @@ class DesktopEngineTest {
     private val withSound = DesktopEngine(OkHttpClient(), out) { rate -> FakeLine(rate, lineStep).also { lines += it } }
 
     @After
-    fun releaseWithSound() = withSound.release()
+    fun releaseWithSound() {
+        withSound.release()
+        DesktopEngine.forgetContests()
+    }
 
     @Test
     fun filmWhoseSoundEndsEarlyStillReachesItsEnd() {
@@ -579,6 +582,56 @@ class DesktopEngineTest {
         assertEquals("Reihenfolge", shown.map { it.first }.sorted(), shown.map { it.first })
         assertTrue("zu spät: ${settled.map { it.second / 1000 }}", settled.count { it.second > 10_000 } <= 2)
         assertTrue("nur ${settled.size} von 200 Bildern", settled.size >= 35)
+    }
+
+    /** Wer dekodiert wie schnell? Liefert, wann (Film, ms) gewechselt wurde, und was danach zu sehen war. */
+    private fun cardAgainstProcessor(cardMs: Long, processorMs: Long, untilMs: Long, enough: () -> Boolean = { false }): List<Pair<Long, Boolean>> {
+        val shown = CopyOnWriteArrayList<Pair<Long, Boolean>>()
+        withSound.pretendsCard = true
+        withSound.beforeDecode = { Thread.sleep(if (withSound.decodesOnCard) cardMs else processorMs) }
+        out.onPicture = { shown += it / 1000 to withSound.hardwareDecoding }
+        withSound.open(resource("/selftest/slow_card.mkv"), null, live = false, startUs = 0)
+        waitFor(untilMs + 10_000) { withSound.positionUs > untilMs * 1000 || enough() }
+        assertNull(out.error)
+        assertEquals("Reihenfolge", shown.map { it.first }.sorted(), shown.map { it.first })
+        println("Grafikkarte $cardMs ms, Prozessor $processorMs ms: ${shown.size} Bilder bis ${shown.last().first} ms, je Sekunde " +
+            shown.groupBy { it.first / 1000 }.map { (_, s) -> "${s.size}${if (s.last().second) "G" else "P"}" })
+        return shown
+    }
+
+    /**
+     * Die Grafikkarte schafft nur ein Drittel der Bilder, der Prozessor alle: Bis 0.80.5 blieb es trotzdem bei ihr. Jetzt übernimmt der Prozessor am nächsten Schlüsselbild, und
+     * beim nächsten Film dieser Art fängt er gleich an.
+     */
+    @Test
+    fun aSlowGraphicsCardIsReplaced() {
+        DesktopEngine.forgetContests()
+        val shown = cardAgainstProcessor(cardMs = 110, processorMs = 4, untilMs = 26_000)
+        val since = shown.first { !it.second }.first
+        assertTrue("erst nach $since ms", since < 14_000)
+        val after = shown.count { it.first in since + 1_000 until since + 9_000 }
+        assertTrue("danach nur $after von 200 Bildern", after >= 190)
+        assertTrue("blieb nicht dabei", shown.filter { it.first > since }.none { it.second })
+        out.onPicture = {}
+        assertTrue("beim nächsten Film nicht gleich", cardAgainstProcessor(cardMs = 110, processorMs = 4, untilMs = 3_000).none { it.second })
+    }
+
+    /** Auch der Prozessor schafft nicht mehr: Die Grafikkarte kommt zurück und bleibt. */
+    @Test
+    fun theGraphicsCardComesBackIfItIsBetter() {
+        DesktopEngine.forgetContests()
+        val shown = cardAgainstProcessor(cardMs = 90, processorMs = 400, untilMs = 40_000)
+        val back = shown.dropWhile { it.second }.dropWhile { !it.second }
+        assertTrue("der Prozessor war nie dran", shown.any { !it.second })
+        assertTrue("die Grafikkarte kam nicht zurück", back.isNotEmpty())
+        assertTrue("noch ein Wechsel", back.all { it.second })
+    }
+
+    /** Eine Grafikkarte, die mitkommt, bleibt. */
+    @Test
+    fun aGoodGraphicsCardStays() {
+        DesktopEngine.forgetContests()
+        assertTrue(cardAgainstProcessor(cardMs = 20, processorMs = 1, untilMs = 15_000).all { it.second })
     }
 
     /**

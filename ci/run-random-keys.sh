@@ -61,6 +61,13 @@ adb logcat -d -v time > ci-keys/logcat_flaeche.txt 2>&1 || true
 grep -E "AyuFlaeche" ci-keys/logcat_flaeche.txt | cut -c1-500
 grep -q "^OK (" ci-keys/flaeche.txt || { echo "::error::Der Ton beginnt ohne das Bild"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/flaeche.txt | tail -40; grep -E "AyuFlaeche|DnaEngine" ci-keys/logcat_flaeche.txt | cut -c1-420 | tail -80; status=1; }
 adb shell am force-stop de.ayutv
+# Der Decoder des Geräts kommt nicht nach: Der eigene übernimmt im laufenden Sender, und der bessere bleibt (BetterDecoderTest).
+adb logcat -c
+timeout 500 adb shell am instrument -w -e class de.ayutv.BetterDecoderTest de.ayutv.test/de.ayutv.TvRunner > ci-keys/besser.txt
+adb logcat -d -v time > ci-keys/logcat_besser.txt 2>&1 || true
+grep -E "AyuBesser|Bild-Decoder neu|der eigene Decoder bleibt" ci-keys/logcat_besser.txt | cut -c1-500
+grep -q "^OK (" ci-keys/besser.txt || { echo "::error::Ein zu langsamer Decoder wird nicht richtig abgelöst"; grep -vE "^\s+at (android|java|kotlin|androidx|org.junit)" ci-keys/besser.txt | tail -40; grep -E "AyuBesser|DnaEngine" ci-keys/logcat_besser.txt | cut -c1-420 | tail -160; status=1; }
+adb shell am force-stop de.ayutv
 # Jeder Ton liegt auf die Millisekunde dort, wo er hingehört, und ein zu langsamer Ton-Decoder wird ohne Lücke abgelöst (SoundPlaceTest).
 adb logcat -c
 timeout 500 adb shell am instrument -w -e class de.ayutv.SoundPlaceTest de.ayutv.test/de.ayutv.TvRunner > ci-keys/tonlage.txt

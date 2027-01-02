@@ -44,9 +44,9 @@ internal class PictureLead(val fromUs: Long, private val sinceMs: Long) {
 
     /**
      * Es ist schon still: um so viel (µs) länger. null = jetzt der Ton, 0 = gleich noch einmal fragen. [leftUs] = Stille, die noch nicht gespielt ist, [silentUs] =
-     * alle bisher.
+     * alle bisher, [steady]: Die Tonausgabe läuft im Takt ([OutputPace]).
      */
-    fun moreUs(newestUs: Long, newestMs: Long, leftUs: Long, silentUs: Long, receivedUs: Long): Long? {
+    fun moreUs(newestUs: Long, newestMs: Long, leftUs: Long, silentUs: Long, receivedUs: Long, steady: Boolean = true): Long? {
         if (!silent) {
             // Was schon da ist, lag bereit, während er stand.
             pictures.clear()
@@ -54,8 +54,9 @@ internal class PictureLead(val fromUs: Long, private val sinceMs: Long) {
         }
         if (!silent || newestUs > heardUs) heardAtUs = silentUs - leftUs
         silent = true
+        val ready = leads(newestUs, newestMs, receivedUs) || silentUs >= MOST_US || silentUs - leftUs - heardAtUs > STUCK_US
         return when {
-            leads(newestUs, newestMs, receivedUs) || silentUs >= MOST_US || silentUs - leftUs - heardAtUs > STUCK_US -> null
+            ready && (steady || silentUs >= UNEVEN_MOST_US) -> null
             leftUs < KEEP_US -> PIECE_US
             else -> 0L
         }
@@ -85,6 +86,8 @@ internal class PictureLead(val fromUs: Long, private val sinceMs: Long) {
         const val RUN_UP_US = 150_000L
         /** Länger bleibt es nicht still, auch wenn er bis dahin nicht vorausliegt. Der langsamste gemessene brauchte 1,2 bis 1,4 s (fünf Bilder zu je 200 bis 400 ms). */
         const val MOST_US = 1_500_000L
+        /** Und so lange, wenn die Tonausgabe noch nicht im Takt läuft. */
+        const val UNEVEN_MOST_US = 2_000_000L
         /** Kommt so lange gar keins mehr, steht er, und darauf wartet niemand. Ein einzelnes der ersten dauerte bis zu 441 ms. */
         const val STUCK_US = 600_000L
         /** So viel Stille liegt immer bereit, damit die Tonausgabe nicht leer läuft; nachgelegt wird in kleinen Stücken. */

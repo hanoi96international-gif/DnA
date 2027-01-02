@@ -3,6 +3,7 @@ package de.ayutv.player.dna.engine
 import de.ayutv.player.dna.engine.PictureLead.Start
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PictureLeadTest {
@@ -118,5 +119,16 @@ class PictureLeadTest {
         // Alle 400 ms eins: Das sind die ersten eines sehr langsamen, darauf lohnt es sich zu warten.
         while (slow.moreUs(20 * ms + (silentMs - 150) / 400 * 20 * ms, (silentMs - 150) / 400 * 400, leftUs = 100 * ms, silentUs = silentMs * ms, plenty) != null) silentMs += 20
         assertEquals("aber höchstens so lange", true, silentMs in 1_480L..1_520L)
+    }
+
+    /** Das Bild liegt weit genug voraus, aber die Tonausgabe läuft noch nicht im Takt: Es bleibt still, nur nicht ewig. */
+    @Test
+    fun aSoundOutputOutOfPaceKeepsItSilent() {
+        val lead = PictureLead(fromUs = 0, sinceMs = 0)
+        fun more(silentMs: Long, steady: Boolean) = lead.moreUs(400 * ms, 0, leftUs = 50 * ms, silentUs = silentMs * ms, plenty, steady)
+        assertTrue((more(300, steady = false) ?: 0) > 0)
+        assertTrue((more(1_600, steady = false) ?: 0) > 0)
+        assertNull(more(1_620, steady = true))
+        assertNull(more(2_000, steady = false))
     }
 }

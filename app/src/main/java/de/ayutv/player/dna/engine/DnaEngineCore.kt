@@ -1730,11 +1730,14 @@ class DnaEngineCore(
                 // gleich der eigene – sonst kostet jeder Senderwechsel wieder mehrere Sekunden Fehlversuche.
                 // 10-Bit-H.264, das kein Decoder im Gerät kann: gleich der eigene (die anderen bleiben sonst ~20 s stumm).
                 val noDecoder = cfg.h264HighProfile && videoCandidates.isEmpty()
-                useSoftwareVideo = NativeVideo.preferred(cfg.mime) && softVideoSupported(cfg) || ownForDv && dvDecoderNames.isEmpty() ||
+                val must = NativeVideo.preferred(cfg.mime) && softVideoSupported(cfg) || ownForDv && dvDecoderNames.isEmpty() ||
                     (noDecoder || hardwareFailedRecently(softwareKey(cfg, live))) && softVideoSupported(cfg) ||
                     emergencySoftware && emergencySoftwareSupported(cfg)
+                val better = if (must) null else contestFor(cfg)
+                useSoftwareVideo = must || better != null
                 if (noDecoder) DnaLog.i(TAG, "Bild: H.264 mit ${cfg.bitDepth} Bit, Farbformat ${cfg.chroma} – kein Decoder im Gerät" +
                     (if (useSoftwareVideo) ", eigener Software-Decoder" else ""))
+                else if (better != null) DnaLog.i(TAG, "Bild: ${videoCandidates.firstOrNull()} zeigte hiervon nur ${better.toInt()} Bilder je Sekunde, der eigene Decoder mehr – gleich der eigene")
                 else if (useSoftwareVideo && NativeVideo.preferred(cfg.mime)) DnaLog.i(TAG, "Bild: ${cfg.mime} dekodiert die App selbst")
                 else if (useSoftwareVideo && !ownForDv) DnaLog.i(TAG, "Bild: Decoder des Geräts scheiterten hieran schon – gleich eigener Software-Decoder")
                 val sps = if (cfg.mime == Codec.HEVC.mime) cfg.csd0?.let { runCatching { de.ayutv.player.HevcSps.find(it)?.describe() }.getOrNull() } else null
@@ -1847,12 +1850,50 @@ class DnaEngineCore(
 
     private val toScreenUs: Long get() = VsyncSampler.toScreenUs
 
+    /** Schafft der eigene Decoder mehr, wenn der des Geräts dauernd nicht nachkommt? */
+    private val contest = DecoderContest()
+    /** Art Bild, für die der Vergleich gilt, null = hier nicht (Format, Größe, Tunneling). */
+    @Volatile private var contestKey: String? = null
+    /** Und er ist noch nicht entschieden. */
+    @Volatile private var contestOpen = false
+
+    /** Neue Art Bild: Zeigte der eigene Decoder davon schon einmal mehr, so viele je Sekunde der des Geräts. Sonst null. */
+    private fun contestFor(cfg: VideoConfig): Double? {
+        contest.reset()
+        contestKey = null
+        contestOpen = false
+        // Mit 10 Bit zeigt der eigene auf Fernsehern kein HDR.
+        if (contestsOff || tunnelActive || cfg.bitDepth > 8 || cfg.dolbyVisionColors || !emergencySoftwareSupported(cfg)) return null
+        val key = ContestResults.kind(cfg, synchronized(lock) { videoQueue.take(CONTEST_PICTURES).map { it.timeUs } })
+        val known = contests[key]
+        contestKey = key
+        contestOpen = known == null
+        return known?.takeIf { it > 0 }?.also { contest.reset(it) }
+    }
+
+    /** Der eigene Decoder ging kaputt. Löste er nur den des Geräts ab, kommt der zurück, sonst ist der Strom zu Ende. */
+    private fun ownDecoderFailed(message: String, still: () -> Boolean) {
+        if (contest.deviceRate <= 0) return listener.onError(message, fatal = true)
+        contest.reset()
+        contestOpen = false
+        contestKey?.let { contests[it] = 0.0 }
+        restartAtClock(message, own = false, still)
+    }
+
+    /** So oft setzte der Ton dieses Stroms bisher aus. */
+    private fun soundGaps(): Int =
+        if (android.os.Build.VERSION.SDK_INT >= 24) runCatching { currentAudioTrack?.underrunCount }.getOrNull() ?: 0 else 0
+
     /** Auf dem Bild-Thread: den Decoder frisch anlegen und mit dem Schlüsselbild beginnen, das zur Uhr passt. */
-    private fun restartAtClock(reason: String) {
+    private fun restartAtClock(reason: String) = restartAtClock(reason, own = false) { video != null }
+
+    /** Mit dem [own] Decoder oder dem des Geräts, wenn auf dem Bild-Thread [still] gilt. */
+    private fun restartAtClock(reason: String, own: Boolean, still: () -> Boolean) {
         videoHandler?.post {
-            if (video == null || !running.get()) return@post
+            if (!still() || !running.get()) return@post
             DnaLog.w(TAG, "Bild-Decoder neu: $reason")
             releaseVideo()
+            useSoftwareVideo = own
             // Bis der neue Decoder das erste Bild zeigt, vergeht ein Moment: Was dann schon vorbei ist, gar nicht erst dekodieren.
             val limit = clock.nowUs() + RESTART_AHEAD_US
             synchronized(lock) {
@@ -1955,7 +1996,7 @@ class DnaEngineCore(
         val soft = runCatching { SoftVideo(cfg, target, gen) }
             .onFailure { DnaLog.w(TAG, "Software-Decoder: ${it.message}") }.getOrNull()
         if (soft == null) {
-            if (gen == generation) listener.onError("Bild-Decoder scheitern an ${cfg.mime} ${cfg.width}×${cfg.height}", fatal = true)
+            if (gen == generation) ownDecoderFailed("Bild-Decoder scheitern an ${cfg.mime} ${cfg.width}×${cfg.height}") { softVideo == null }
             return
         }
         softVideo = soft
@@ -2075,6 +2116,7 @@ class DnaEngineCore(
             var drained = false
             try {
                 while (alive()) {
+                    compare()
                     val pts = decoder.receive()
                     if (pts != NativeVideo.NO_FRAME) {
                         take(pts)
@@ -2136,13 +2178,32 @@ class DnaEngineCore(
             } catch (e: Throwable) {
                 // Auch Errors: Reicht der Speicher für ein Bild nicht, endet nur dieser Decoder, nicht die App.
                 DnaLog.w(TAG, "FFmpeg-Software: ${e.javaClass.simpleName} ${e.message}")
-                if (alive()) listener.onError("Software-Decoder gestört (${e.javaClass.simpleName})", fatal = true)
+                if (alive()) ownDecoderFailed("Software-Decoder gestört (${e.javaClass.simpleName})") { softVideo === this }
             } finally {
                 released = true
                 synchronized(frameLock) { frameLock.notifyAll() }
                 decoder.release()
             }
         }
+
+        /** Löste er den des Geräts ab: Zeigt er mehr als der ([DecoderContest])? Sonst kommt der zurück. */
+        private fun compare() {
+            if (contest.deviceRate <= 0 || !clock.started || paused || buffering) return
+            if (!stocked() || playSpeed > CONTEST_SPEED) return contest.interrupt()
+            val better = contest.own(clock.nowUs(), renderedFrames * (if (splitsFields) 2 else 1), soundGaps(), if (splitsFields) pictureUs / 2 else pictureUs, firstFrameShown) ?: return
+            val rates = "${contest.ownRate.toInt()} statt ${contest.deviceRate.toInt()} Bilder je Sekunde"
+            if (contestOpen) {
+                contestOpen = false
+                contestKey?.let { contests[it] = if (better) contest.deviceRate else 0.0 }
+                if (better) DnaLog.i(TAG, "FFmpeg-Software: zeigt $rates – der eigene Decoder bleibt")
+            }
+            if (better) return
+            contest.reset()
+            restartAtClock("der eigene schafft nicht mehr ($rates)", own = false) { softVideo === this }
+        }
+
+        /** Aus jedem Bild werden zwei Halbbilder. */
+        @Volatile private var splitsFields = false
 
         /** Holt alles aus dem Decoder, was er noch zurückhält (je Kern ein Bild), und leert ihn. Nach einem Sprung nur, solange noch eins davon pünktlich ist. */
         private fun drain() {
@@ -2267,6 +2328,7 @@ class DnaEngineCore(
         private fun take(ptsUs: Long) {
             fieldFlow.output(ptsUs)
             decodedFrames++
+            if (slowerOwnMs != 0) Thread.sleep(slowerOwnMs.toLong())
             if (paused || buffering) lateSkip.keeper.interrupt()
             lateSkip.keeper.out(ptsUs, System.nanoTime() / 1000, waiting = synchronized(frameLock) { ready.size } >= room - 1, screenUs = aheadUs, room = room)
             UsualCosts.after("eigener/${config.mime}/${config.width}x${config.height}", lateSkip.keeper)
@@ -2355,6 +2417,7 @@ class DnaEngineCore(
             frame.ptsUs = ptsUs
             val split = frame.fields != 0 && this@DnaEngineCore.config.deinterlace && fieldFlow.intervalUs >= InterlaceFlow.DOUBLE_BELOW_US
             frame.secondUs = if (split) fieldFlow.intervalUs / 2 else 0L
+            splitsFields = split
             if (frame.fields != 0 && !fieldsNoted) {
                 fieldsNoted = true
                 DnaLog.i(TAG, "FFmpeg-Software: Halbbilder, ${if (frame.fields == 1) "oberes" else "unteres"} zuerst – " +
@@ -2471,7 +2534,7 @@ class DnaEngineCore(
                 // beendet
             } catch (e: Throwable) {
                 DnaLog.w(TAG, "FFmpeg-Software (Anzeige): ${e.javaClass.simpleName} ${e.message}")
-                if (alive()) listener.onError("Software-Decoder gestört (${e.javaClass.simpleName})", fatal = true)
+                if (alive()) ownDecoderFailed("Software-Decoder gestört (${e.javaClass.simpleName})") { softVideo === this }
             } finally {
                 released = true
                 synchronized(lock) { lock.notifyAll() }
@@ -3021,7 +3084,7 @@ class DnaEngineCore(
             val clockUs = clock.nowUs() + avSyncUs + (aheadUs * playSpeed).toLong()
             if (lateSkip.restLate(clockUs, System.nanoTime() / 1000, playSpeed)) return throwAway()
             if (!lateSkip.recheck(clockUs, System.nanoTime() / 1000, playSpeed, ::keyframeFrom)) return
-            keyJumps++
+            noteJump()
             noteSlow(toKey = true)
             throwAway()
         }
@@ -3221,7 +3284,7 @@ class DnaEngineCore(
                 if (lateSkip.skip(sample.timeUs, sample.data, sample.keyframe, part, possible,
                         if (possible) clock.nowUs() + avSyncUs + (aheadUs * playSpeed).toLong() else 0L, System.nanoTime() / 1000, playSpeed, ::keyframeFrom)
                 ) {
-                    if (lateSkip.jumping && !jumping) keyJumps++
+                    if (lateSkip.jumping && !jumping) noteJump()
                     noteSkipped(toKey = lateSkip.jumping)
                     throwAway()
                     continue
@@ -3308,6 +3371,7 @@ class DnaEngineCore(
                     return
                 }
                 decodedFrames++
+                if (slowerDeviceMs > 0) Thread.sleep(slowerDeviceMs.toLong())
             }
             noteDecodeSpeed(ptsUs, first)
             if (first && ptsUs > newestOutUs && ptsUs >= seekTargetUs - 1_000) newestOutUs = ptsUs
@@ -3455,7 +3519,7 @@ class DnaEngineCore(
                 // eins im Vorrat liegt – sonst wird der Rückstand nie kleiner.
                 firstFrameShown && earlyUs < -CATCH_UP_US && keyframeQueued() &&
                     (!hurryInput || System.nanoTime() - hurrySinceNs > HURRY_BEFORE_SKIP_NS) -> {
-                    keyJumps++
+                    noteJump()
                     val now = clock.nowUs()
                     val reserveUs = synchronized(lock) { videoQueue.lastOrNull()?.let { it.timeUs - now } ?: 0L }
                     if (jumpLoop.jumped(SystemClock.elapsedRealtime(), reserveUs)) {
@@ -3600,6 +3664,23 @@ class DnaEngineCore(
             !tunneled && firstFrameShown && clock.started && !paused && !buffering && !catchUpHold &&
                 stocked()
 
+        /** Er kam nicht nach, es geht beim nächsten Schlüsselbild weiter. */
+        private fun noteJump() {
+            keyJumps++
+            compare(jump = true)
+        }
+
+        /** Kommt er dauernd nicht nach, zeigt der eigene, ob er mehr schafft ([DecoderContest]). */
+        private fun compare(jump: Boolean) {
+            if (!contestOpen || playSpeed > CONTEST_SPEED || !maySkip() || memoryHeadroom?.ok() == false) return
+            val intervalUs = lateSkip.keeper.intervalUs
+            if (!contest.skipped(clock.nowUs(), renderedFrames * perPicture, soundGaps(), if (perPicture == 2) intervalUs / 2 else intervalUs, jump)) return
+            restartAtClock("$name zeigt nur ${contest.deviceRate.toInt()} Bilder je Sekunde – schafft der eigene Decoder mehr?", own = true) { video === this }
+        }
+
+        /** So viele sind je Bild aus dem Decoder zu sehen: Halbbilder rechnet die Grafik in zwei um. */
+        private val perPicture: Int get() = if (deinterlacer != null && interlace.let { it != null && it.intervalUs >= InterlaceFlow.DOUBLE_BELOW_US }) 2 else 1
+
         /** Ein Bild ohne Bezug fiel weg, oder ([toKey]) eins, weil es erst beim nächsten Schlüsselbild weitergeht. */
         private fun noteSkipped(toKey: Boolean) {
             droppedFrames++
@@ -3609,6 +3690,7 @@ class DnaEngineCore(
             } else {
                 dropNonRef++
                 droppedNonRef++
+                compare(jump = false)
             }
             noteSlow(toKey)
         }
@@ -4344,13 +4426,17 @@ class DnaEngineCore(
         private fun awaitDecoder(t: AudioTrack, lead: PictureLead, frames: Long, rate: Int, ptsUs: Long) {
             var silent = frames
             fun us(frames: Long) = (frames * 1_000_000L / rate / playSpeed).toLong()
+            val pace = OutputPace()
             while (alive(gen) && !buffering && !catchUpHold) {
                 // Er bekommt so lange nichts Neues.
                 decoderWatch.reset()
                 // Neu angefangen (Zeitsprung im Bild): Was dann gilt, rechnet die Uhr neu.
                 val leftMs = clock.audio?.leftMs() ?: break
+                if (paused || clock.guesses) pace.reset()
                 if (!paused) {
-                    val moreUs = lead.moreUs(newestOutUs, newestOutMs, (leftMs * 1_000 / playSpeed).toLong(), us(silent), newestVideoUs) ?: break
+                    // Jede Verlängerung stellt die Uhr um so viel zurück.
+                    val steady = clock.guesses || pace.steady(System.nanoTime() / 1_000, (clock.nowUs() / playSpeed).toLong() + us(silent))
+                    val moreUs = lead.moreUs(newestOutUs, newestOutMs, (leftMs * 1_000 / playSpeed).toLong(), us(silent), newestVideoUs, steady) ?: break
                     if (moreUs > 0) {
                         val more = framesIn(moreUs, rate)
                         if (!owned(gen) { clock.runUpLonger(more * 1_000_000L / rate) }) return
@@ -5439,6 +5525,12 @@ class DnaEngineCore(
         /** Nur für Tests: wieder alle Ton-Decoder des Geräts benutzen. */
         internal fun forgetSoundDecoders() = brokenDeviceDecoders.clear()
 
+        /** Nur für Tests: So viele ms länger braucht jedes Bild, beim Decoder des Geräts und beim eigenen. Unter 0 geht der eigene daran kaputt. */
+        @Volatile internal var slowerDeviceMs = 0
+        @Volatile internal var slowerOwnMs = 0
+        /** Nur für Tests: Der Decoder des Geräts bleibt, auch wenn der eigene mehr schafft. */
+        @Volatile internal var contestsOff = false
+
         /** Nur für Tests: den eigenen Ton-Decoder nehmen, wo er das Format kann. */
         internal fun useOwnSoundDecoder() {
             brokenDeviceDecoders += Codec.entries.filter(NativeAudio::supports)
@@ -5616,6 +5708,15 @@ class DnaEngineCore(
                 decoderPrefs()?.edit()?.putStringSet("failed_at", hardwareFailed.entries.mapTo(HashSet()) { "${it.key}@${it.value}" })?.apply()
             }
         }
+        private val contests = ContestResults({ decoderPrefs()?.getStringSet("contests", null) }, { decoderPrefs()?.edit()?.putStringSet("contests", it)?.apply() })
+
+        /** Nur für Tests. */
+        internal fun forgetContests() = contests.clear()
+
+        /** Schneller abgespielt zählt nicht: Da kommt auch ein guter Decoder nicht nach. */
+        private const val CONTEST_SPEED = 1.1f
+        /** Aus so vielen Bildern am Anfang ergibt sich, wie viele es je Sekunde sind. */
+        private const val CONTEST_PICTURES = 16
         /** Live und Film getrennt: Live-Ströme wechseln mitten drin das Format (daran scheitern manche Decoder), Dateien nicht. */
         private fun softwareKey(cfg: VideoConfig, live: Boolean) =
             "${cfg.mime}/${cfg.bitDepth}/${if (cfg.width >= 3000) "4k" else "hd"}/${if (live) "live" else "film"}" + (if (cfg.dolbyVisionColors) "/dv" else "")

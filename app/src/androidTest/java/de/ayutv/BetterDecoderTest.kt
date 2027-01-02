@@ -1,0 +1,165 @@
+package de.ayutv
+
+import android.os.SystemClock
+import android.util.Log
+import androidx.media3.common.Player
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import de.ayutv.data.db.PlaylistEntity
+import de.ayutv.data.db.PlaylistType
+import de.ayutv.player.PlayerActivity
+import de.ayutv.player.dna.engine.DnaEngineCore
+import de.ayutv.player.dna.engine.DnaEnginePlayer
+import de.ayutv.player.dna.engine.SenderCheck
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Der Decoder des Geräts kommt dauernd nicht nach: Der eigene übernimmt im laufenden Sender, und der bessere bleibt ([de.ayutv.player.dna.engine.DecoderContest]). Uhr und
+ * Ton laufen dabei weiter. Gerätetest 01.01. (`bild3`): Der des Geräts zeigte 77 von 250 Bildern, und daneben lag ein eigener, der alle dekodierte.
+ */
+@RunWith(AndroidJUnit4::class)
+class BetterDecoderTest {
+    private val inst = InstrumentationRegistry.getInstrumentation()
+    private val app = ApplicationProvider.getApplicationContext<AyuApp>()
+
+    internal fun <T> onMain(read: () -> T): T {
+        val result = AtomicReference<T>()
+        inst.runOnMainSync { result.set(read()) }
+        return result.get()
+    }
+
+    private fun waitFor(ms: Long, done: () -> Boolean): Boolean {
+        val until = SystemClock.elapsedRealtime() + ms
+        while (!done()) {
+            if (SystemClock.elapsedRealtime() > until) return false
+            Thread.sleep(50)
+        }
+        return true
+    }
+
+    private var playlist = 0L
+
+    @Before
+    fun setUp(): Unit = runBlocking {
+        inst.setInTouchMode(false)
+        app.container.settings.update { it.copy(internetGuide = false, ownGuideOnly = false, countryChoiceDone = true) }
+        playlist = app.container.playlists.add(PlaylistEntity(name = "Besser", type = PlaylistType.M3U, url = "http://10.0.2.2:8000/playlist.m3u", epgUrl = null))
+        app.container.playlists.sync(playlist)
+        DnaEngineCore.forgetContests()
+    }
+
+    @After
+    fun tearDown(): Unit = runBlocking {
+        DnaEngineCore.slowerDeviceMs = 0
+        DnaEngineCore.slowerOwnMs = 0
+        DnaEngineCore.forgetContests()
+        app.container.playlists.delete(playlist)
+    }
+
+    internal class Running(val test: BetterDecoderTest, val player: () -> DnaEnginePlayer) {
+        val decoder: String get() = test.onMain { player().videoDecoderName } ?: ""
+        val own: Boolean get() = decoder.startsWith("FFmpeg")
+
+        /** Bilder je Sekunde, und wie schnell die Uhr dabei lief. */
+        fun measure(ms: Long): Pair<Double, Double> {
+            fun now() = test.onMain { player().let { Triple(it.renderedFrames, it.currentPosition, SystemClock.elapsedRealtime()) } }
+            val before = now()
+            Thread.sleep(ms)
+            val after = now()
+            val took = (after.third - before.third).toDouble()
+            return (after.first - before.first) * 1_000 / took to (after.second - before.second) / took
+        }
+
+        fun state() = test.onMain { player().engineState() }
+    }
+
+    private fun play(block: Running.() -> Unit) {
+        val hd = runBlocking { app.container.content.zapList(null, false, merge = false) }.first { it.name == "HD Test 50fps" }
+        SenderCheck.forget()
+        ActivityScenario.launch<PlayerActivity>(PlayerActivity.liveIntent(app, hd.key, null)).use { scenario ->
+            val found = AtomicReference<PlayerActivity>()
+            scenario.onActivity { found.set(it) }
+            fun player() = found.get().player as? DnaEnginePlayer
+            assertTrue("läuft nicht an", waitFor(40_000) {
+                onMain { player()?.let { it.isPlaying && it.playbackState == Player.STATE_READY && it.renderedFrames > 0 } == true }
+            })
+            Running(this) { player() ?: error("kein Player") }.block()
+        }
+    }
+
+    @Test
+    fun aDecoderThatIsTooSlowIsReplaced() {
+        DnaEngineCore.slowerDeviceMs = SLOW_MS
+        play {
+            assertTrue("fängt mit $decoder an", !own)
+            val (few, _) = measure(3_000)
+            assertTrue("bleibt bei $decoder: ${state()}", waitFor(20_000) { own })
+            // Der Wechsel selbst: Die Uhr läuft weiter.
+            val (_, pace) = measure(2_000)
+            val (many, after) = measure(6_000)
+            Log.i(TAG, "Gerät %.0f, eigener %.0f Bilder/s, Uhr beim Wechsel %.2f, danach %.2f".format(few, many, pace, after))
+            assertTrue("Uhr beim Wechsel $pace, danach $after: ${state()}", pace in 0.8..1.2 && after in 0.9..1.1)
+            assertTrue("$few Bilder/s vorher, $many danach: ${state()}", many > few * 1.5)
+            assertTrue("und der eigene bleibt", own)
+        }
+        // Beim nächsten Mal ist es bekannt.
+        play { assertTrue("wieder mit $decoder", own) }
+    }
+
+    @Test
+    fun theDecoderOfTheDeviceComesBackIfItIsBetter() {
+        DnaEngineCore.slowerDeviceMs = SLOW_MS
+        DnaEngineCore.slowerOwnMs = 400
+        play {
+            val device = decoder
+            assertTrue("der eigene darf es nicht versuchen: ${state()}", waitFor(20_000) { own })
+            assertTrue("der des Geräts kommt nicht zurück: ${state()}", waitFor(20_000) { decoder == device })
+            val (few, pace) = measure(8_000)
+            Log.i(TAG, "zurück bei $decoder, %.0f Bilder/s, Uhr %.2f".format(few, pace))
+            assertEquals("und dabei bleibt es", device, decoder)
+            assertTrue("Uhr $pace: ${state()}", pace in 0.9..1.1)
+            assertTrue("$few Bilder/s: ${state()}", few > 3)
+        }
+        play { assertTrue("noch einmal mit $decoder", !own) }
+    }
+
+    /** Geht der eigene daran kaputt, endet der Sender nicht. */
+    @Test
+    fun aBrokenOwnDecoderGivesWay() {
+        DnaEngineCore.slowerDeviceMs = SLOW_MS
+        DnaEngineCore.slowerOwnMs = -1
+        play {
+            val device = decoder
+            Thread.sleep(15_000)
+            val (few, pace) = measure(4_000)
+            Log.i(TAG, "kaputt, wieder $decoder, %.0f Bilder/s, Uhr %.2f".format(few, pace))
+            assertEquals(device, decoder)
+            assertTrue("$few Bilder/s, Uhr $pace: ${state()}", few > 3 && pace in 0.9..1.1)
+        }
+        play { assertTrue("noch einmal mit $decoder", !own) }
+    }
+
+    /** Kommt er nach, bleibt alles, wie es ist. */
+    @Test
+    fun aGoodDecoderStays() {
+        play {
+            val device = decoder
+            Thread.sleep(12_000)
+            assertEquals(device, decoder)
+        }
+    }
+
+    private companion object {
+        const val TAG = "AyuBesser"
+        const val SLOW_MS = 70
+    }
+}

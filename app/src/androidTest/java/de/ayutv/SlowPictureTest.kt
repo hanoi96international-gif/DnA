@@ -69,9 +69,14 @@ class SlowPictureTest {
 
     private class Window(val name: String, val shown: Int, val expected: Int, val text: String)
 
-    private fun play(own: Boolean, round: Int, sound: Boolean = true): List<Window> {
-        DnaEngineCore.blockHardware = own
-        val name = "${if (own) "eigener" else "Gerät"}${if (sound) "" else ", ohne Ton"}, Runde $round"
+    /** Welcher Decoder? [CHOSEN]: wie beim Nutzer, die App wählt ([de.ayutv.player.dna.engine.DecoderContest]). */
+    private enum class Who(val text: String) { DEVICE("Gerät"), OWN("eigener"), CHOSEN("gewählter") }
+
+    private fun play(who: Who, round: Int, sound: Boolean = true): List<Window> {
+        DnaEngineCore.blockHardware = who == Who.OWN
+        DnaEngineCore.contestsOff = who != Who.CHOSEN
+        if (who == Who.CHOSEN && round == 1) DnaEngineCore.forgetContests()
+        val name = "${who.text}${if (sound) "" else ", ohne Ton"}, Runde $round"
         val hd = runBlocking { app.container.content.zapList(null, false, merge = false) }.first { it.name == if (sound) "HD Test 50fps" else "HD ohne Ton 50fps" }
         val notes = ConcurrentLinkedQueue<String>()
         LateSkip.notes = { notes.add(it) }
@@ -112,6 +117,9 @@ class SlowPictureTest {
                 val first = onMain { player()?.let { it.renderedFrames - opened[0] } } ?: error("kein Player")
                 notes.add("| erste Sekunde zu Ende")
                 opening.set(false)
+                // Beim ersten Mal steht noch nicht fest, wer mehr schafft: Das darf ein paar Sekunden dauern.
+                val comparing = who == Who.CHOSEN && round == 1
+                if (comparing) Thread.sleep(COMPARE_MS)
                 for (part in 1..PARTS) {
                     val before = onMain { player()?.let { intArrayOf(it.renderedFrames, it.decodedFrames, it.droppedFrames, it.currentPosition.toInt()) } } ?: error("kein Player")
                     // Sein Tempo im Mittel über die Messung: Es schwankt darin zwischen 40 und 70 %. Erst galt der letzte Wert für die ganzen fünf Sekunden.
@@ -132,7 +140,7 @@ class SlowPictureTest {
                     val text = "$name, Teil $part: gezeigt $shown, aus dem Decoder $decoded, verworfen $dropped, $speed % Echtzeit, Anzeige $display %, erwartet ≥ $expected, Uhr $ran ms in $PART_MS ms, ${onMain { player()?.videoDecoderName }}, Ton-Faden bisher ${sound?.decoderWaitMs} ms beim Decoder des Geräts und ${sound?.sinkFullMs} ms an der vollen Tonausgabe, ${sound?.underruns}-mal leer"
                     Log.i(TAG, text)
                     notes.add("| Teil $part zu Ende")
-                    if (part == 1) {
+                    if (part == 1 && !comparing) {
                         // Sein Tempo ist darin noch nicht bekannt: Es gilt das gleich danach.
                         val least = (FIRST_MS / 20).toInt() * minOf(speed, display, 100) / 100 * 6 / 10
                         val start = "$name, erste Sekunde: gezeigt $first, danach $speed % Echtzeit, Anzeige $display %, erwartet ≥ $least"
@@ -149,6 +157,7 @@ class SlowPictureTest {
             opening.set(false)
             loads.join()
             LateSkip.notes = null
+            DnaEngineCore.contestsOff = false
         }
         notes.chunked(NOTES_IN_LINE).forEach { Log.i(TAG_NOTES, it.joinToString("; ")) }
         return windows
@@ -157,8 +166,14 @@ class SlowPictureTest {
     @Test
     fun theMostOfWhatItManagesIsShown() {
         // Ohne Ton einmal: Dort wartet die Uhr selbst, bis der Decoder in Gang ist.
-        val windows = (1..rounds).flatMap { round -> listOf(false, true).flatMap { own -> play(own, round) } } +
-            listOf(false, true).flatMap { own -> play(own, 1, sound = false) }
+        val each = (1..rounds).flatMap { round -> alone.flatMap { who -> play(who, round) } } +
+            alone.flatMap { who -> play(who, 1, sound = false) }
+        // Und wie beim Nutzer: Am Ende läuft der, der mehr zeigt.
+        val best = alone.maxOf { who -> each.filter { it.name.startsWith(who.text) && it.name.contains(PART) && !it.name.contains("Uhr") }.map { it.shown }.average() }
+        val windows = each + (1..CHOSEN_ROUNDS).flatMap { round -> play(Who.CHOSEN, round) }.map {
+            if (!it.name.contains(PART) || it.name.contains("Uhr")) it
+            else Window(it.name, it.shown, maxOf(it.expected, (best * NEARLY).toInt()), "${it.text}, der bessere allein %.0f".format(best))
+        }
         Log.i(TAG, "fertig: ${windows.joinToString { "${it.name}: ${it.shown}/${it.expected}" }}")
         val few = windows.filter { it.shown < it.expected }
         assertTrue("Zu wenige Bilder:\n" + few.joinToString("\n") { it.text }, few.isEmpty())
@@ -173,6 +188,13 @@ class SlowPictureTest {
         const val LOADS_MS = 200L
         /** Eine Zeile im Protokoll fasst rund 4000 Zeichen. */
         const val NOTES_IN_LINE = 50
+        /** So lange darf die App beim ersten Mal vergleichen. */
+        const val COMPARE_MS = 14_000L
+        const val CHOSEN_ROUNDS = 3
+        const val PART = ", Teil "
+        /** Von Runde zu Runde schwankt jeder um gut ein Zehntel. */
+        const val NEARLY = 0.8
+        private val alone = listOf(Who.DEVICE, Who.OWN)
         val rounds = InstrumentationRegistry.getArguments().getString("runden")?.toInt() ?: 3
     }
 }
