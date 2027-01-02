@@ -12,6 +12,7 @@ import de.ayutv.data.db.PlaylistType
 import de.ayutv.player.PlayerActivity
 import de.ayutv.player.dna.engine.DnaEngineCore
 import de.ayutv.player.dna.engine.DnaEnginePlayer
+import de.ayutv.player.dna.engine.DnaLog
 import de.ayutv.player.dna.engine.SenderCheck
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -82,8 +83,8 @@ class BetterDecoderTest {
         fun state() = test.onMain { player().engineState() }
     }
 
-    private fun play(block: Running.() -> Unit) {
-        val hd = runBlocking { app.container.content.zapList(null, false, merge = false) }.first { it.name == "HD Test 50fps" }
+    private fun play(channel: String = "HD Test 50fps", block: Running.() -> Unit) {
+        val hd = runBlocking { app.container.content.zapList(null, false, merge = false) }.first { it.name == channel }
         SenderCheck.forget()
         ActivityScenario.launch<PlayerActivity>(PlayerActivity.liveIntent(app, hd.key, null)).use { scenario ->
             val found = AtomicReference<PlayerActivity>()
@@ -131,7 +132,12 @@ class BetterDecoderTest {
         play {
             val device = decoder
             assertTrue("der eigene darf es nicht versuchen: ${state()}", waitFor(20_000) { own })
+            DnaLog.clear()
             assertTrue("der des Geräts kommt nicht zurück: ${state()}", waitFor(20_000) { decoder == device })
+            assertTrue("zeigt nach der Rückkehr nichts: ${state()}", waitFor(5_000) { DnaLog.journal().any { "$device: erstes Bild gezeigt" in it } })
+            // Der eigene hielt die Bildfläche noch fest: Der des Geräts wurde abgelehnt und lief erst beim zweiten Versuch an.
+            val refused = DnaLog.journal().filter { "lehnt" in it || "gerade belegt" in it || "startet nicht" in it }
+            assertTrue(refused.joinToString("\n"), refused.isEmpty())
             val (few, pace) = measure(8_000)
             Log.i(TAG, "zurück bei $decoder, %.0f Bilder/s, Uhr %.2f".format(few, pace))
             assertEquals("und dabei bleibt es", device, decoder)
@@ -157,13 +163,48 @@ class BetterDecoderTest {
         play { assertTrue("noch einmal mit $decoder", !own) }
     }
 
-    /** Kommt er nach, bleibt alles, wie es ist. */
+    /** Kommt er nach, bleibt alles, wie es ist. Mit einem kleinen Sender, den der Emulator sicher schafft; der Regelfall ist [fullHdWithFiftyPicturesKeepsTheBetterOne]. */
     @Test
     fun aGoodDecoderStays() {
+        play("HLS Test") {
+            val device = decoder
+            val (rate, _) = measure(12_000)
+            assertTrue("$rate Bilder/s: ${state()}", rate > 22)
+            assertEquals(device, decoder)
+            assertTrue("$device ist nicht der des Geräts", !own)
+        }
+    }
+
+    /**
+     * Full HD mit 50 Bildern je Sekunde, so senden sehr viele. Ein Fernseher hat dafür einen Chip, der Emulator rechnet alles auf dem Prozessor und kommt mal nach, mal nicht
+     * (27 von 50 Bildern am 02.01.). In beiden Fällen gilt: Wer nachkommt, wird nicht abgelöst, und wer am Ende läuft, zeigt nicht weniger als der andere.
+     */
+    @Test
+    fun fullHdWithFiftyPicturesKeepsTheBetterOne() {
         play {
             val device = decoder
-            Thread.sleep(12_000)
-            assertEquals(device, decoder)
+            val rates = HashMap<String, ArrayList<Double>>()
+            val paces = ArrayList<Double>()
+            // So lange dauert ein Vergleich höchstens, samt dem Urteil und einigen Sekunden danach.
+            repeat(15) {
+                val before = decoder
+                val (rate, pace) = measure(2_000)
+                // Im Wechsel zeigt keiner etwas, und die ersten zwei Sekunden gehören dem Öffnen.
+                if (it > 0 && decoder == before) rates.getOrPut(before) { ArrayList() } += rate
+                if (it > 0) paces += pace
+            }
+            val last = decoder
+            // Eben erst gewechselt.
+            if (last !in rates) rates[last] = arrayListOf(measure(4_000).first)
+            val said = "am Ende $last, Bilder/s ${rates.mapValues { (_, all) -> all.joinToString(" ") { "%.0f".format(it) } }}, Uhr ${paces.joinToString(" ") { "%.2f".format(it) }}"
+            Log.i(TAG, "Full HD mit 50 Bildern/s: $said")
+            assertTrue("$said: ${state()}", paces.all { it in 0.8..1.2 })
+            val others = rates.filterKeys { it != last }
+            if (others.isEmpty()) assertTrue("zu langsam, und niemand sah nach: $said", last == device && rates.getValue(last).average() > 50 * 0.6)
+            else {
+                assertTrue("abgelöst, obwohl er nachkam: $said", rates.getValue(device).average() < 50 * 0.9)
+                assertTrue("der schlechtere blieb: $said", others.values.all { rates.getValue(last).average() > it.average() * 0.75 })
+            }
         }
     }
 

@@ -214,6 +214,9 @@ internal class LateSkip(mime: String) {
     /** So schnell ist er ohne alles Entbehrliche. Im Zweifel der kleinere Wert: Sonst hofft man bei einem knappen Decoder aufs Aufholen. */
     private fun speed(): Double = minOf(keeper.bestSpeed ?: UNKNOWN, keeper.likelySpeed ?: UNKNOWN)
 
+    /** Und so schnell holt er auf: Was zu spät ist, zeigt er nicht, und das kann ihm viel Arbeit sparen ([LeadKeeper.hiddenSpeed]). */
+    private fun catchUpSpeed(): Double = maxOf(speed(), keeper.hiddenSpeed ?: 0.0)
+
     /**
      * So viele fertige Bilder dürfen auf ihre Zeit warten: [normal], höchstens [most] (Speicher). Muss der Decoder springen, soll er danach
      * vorarbeiten – mit einer Handvoll Plätzen stünde er still, kaum dass er beim Schlüsselbild ist, und das Bild bliebe öfter stehen.
@@ -246,7 +249,7 @@ internal class LateSkip(mime: String) {
         val lead = if (catching != null) minOf(likely, -lastLateUs) else likely
         val late = lead < JUMP_LEAD_US
         // Was er beim Aufholen zeigt, zählt mehr als jede Schätzung: Die fällt zu seinen Gunsten aus.
-        val best = if (late) minOf(speed() / playSpeed, catching ?: UNKNOWN) else (keeper.likelySpeed ?: return false) / playSpeed
+        val best = if (late) minOf(catchUpSpeed() / playSpeed, catching ?: UNKNOWN) else (keeper.likelySpeed ?: return false) / playSpeed
         if (best >= UNKNOWN / 2) return false
         if (!late && (best >= 1 || !keeper.precaution)) return false
         // Kommt schon alles zu spät, was noch in ihm steckt, hält es nur das Schlüsselbild auf: weg damit ([discards]). Außer, er kommt ohne das Entbehrliche
@@ -316,7 +319,7 @@ internal class LateSkip(mime: String) {
      * 0,96 s weit, obwohl die Bilder davor noch 50 bis 120 ms vor ihrer Zeit kamen (Gerätetest 01.01.: 53 von 250 Bildern).
      */
     private fun hasTime(earlyUs: Long): Boolean {
-        val eachUs = keeper.neededCostUs
+        val eachUs = keeper.hiddenCostUs
         return places > 0 && eachUs > 0 && earlyUs - eachUs > (places + SPARE_PLACES) * eachUs + keyLeadUs
     }
 

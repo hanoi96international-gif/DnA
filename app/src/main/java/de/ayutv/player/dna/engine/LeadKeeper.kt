@@ -217,6 +217,41 @@ internal class LeadKeeper(
     /** Tempo des Decoders (1.0 = Echtzeit), null = noch nicht gemessen. Wartet er auf uns, ist es höchstens 1. */
     val speed: Double? get() = if (costUs <= 0 || intervalUs <= 0) null else intervalUs.toDouble() / costUs
 
+    /**
+     * Dasselbe, wenn jedes seiner Bilder auch zu sehen ist. Ein Bild auf den Schirm zu geben, hält manchen auf: Danach brauchte der Decoder des Testgeräts 45 bis 47 ms für das
+     * nächste, nach einem, das ungezeigt wegfiel, 20 bis 32. Im Mittel über beide galt er für 49 bis 62 % schnell, zeigen konnte er 43 bis 50 (Gerätetest 02.01., `bild2`
+     * und `bild3`).
+     */
+    val showingSpeed: Double? get() = speed?.let { if (shownCount < SHOWN_SURE) it else minOf(it, intervalUs / shownUs) }
+    /** Zeit für das nächste Bild nach einem, das auf die Bildfläche ging, und nach einem, das wegfiel. */
+    private var shownUs = 0.0
+    private var shownCount = 0L
+    private var hiddenUs = 0.0
+    private var hiddenCount = 0L
+    /** So viele Bilder ist es her, dass er stockte. Danach holt er auf, und gerade dann fallen zu späte Bilder weg: Die Zeit sagt dann nichts übers Zeigen. */
+    private var calm = 0
+    /** Zeigen kostet ihn wirklich etwas. Ohne Luft galt auch Zufall dafür: einer von gut 160 Bildern weniger, wo es nichts kostet. */
+    private val showingCosts: Boolean get() = shownCount >= SHOWN_SURE && hiddenCount >= SHOWN_SURE && hiddenUs < shownUs * SHOWING_COSTS
+
+    /**
+     * So schnell kommt er mit Bezugsbildern allein voran, wenn er keins davon zeigt (1.0 = Echtzeit); null = nicht bekannt, oder Zeigen kostet ihn nichts.
+     *
+     * Ist das Bild zurück, holt er damit auf: Was zu spät ist, wird ohnehin nicht gezeigt. Gerechnet wurde mit der mittleren Zeit. Das Testgerät galt danach für zu langsam zum
+     * Aufholen (80 bis 90 %, ungezeigt aber 170), und das Bild sprang in fast jeder Sekunde zum nächsten Schlüsselbild: 71 statt 87 Bilder in 5 s (Gerätetest 02.01., `bild2`).
+     */
+    val hiddenSpeed: Double? get() = if (!showingCosts || intervalUs <= 0) null else intervalUs / (neededShare() * hiddenUs)
+
+    /** Zeit je Bezugsbild ohne das Zeigen. Kostet es nichts: [neededCostUs]. */
+    val hiddenCostUs: Long get() = if (showingCosts) minOf(hiddenUs.toLong(), neededCostUs) else neededCostUs
+
+    /** Das vorige Bild ging auf die Bildfläche. */
+    private var gaveLast = false
+
+    /** Das Bild, das gerade herauskam, geht auf die Bildfläche. */
+    fun given() {
+        gaveLast = true
+    }
+
     /** Neuer Strom, Sprung oder frischer Decoder. Das gemessene Tempo bleibt, wenn [sameDecoder]. */
     fun reset(sameDecoder: Boolean) {
         inside.clear()
@@ -247,6 +282,12 @@ internal class LeadKeeper(
             placesAtLeast = 0
             gapCount = 0
             gapSumUs = 0
+            shownCount = 0
+            shownUs = 0.0
+            hiddenCount = 0
+            hiddenUs = 0.0
+            calm = 0
+            gaveLast = false
             intervalUs = 0
             reorders = false
             pairs = false
@@ -774,6 +815,7 @@ internal class LeadKeeper(
         val full = earlyUs != NONE && settled && tight && brimful
         val before = through
         done(ptsUs, nowUs, waiting || full, full)
+        gaveLast = false
         mostKept = maxOf(mostKept, kept)
         // Auch ohne dass die App etwas zurückhält, steht er, wenn die Bildfläche voll ist. Das zweite eines Paars sagt nicht, wie viel sie fasst: Es war schon fertig.
         if (through > before) mostReady = maxOf(mostReady, ready)
@@ -927,6 +969,7 @@ internal class LeadKeeper(
         } else if (!waited && !stands) {
             easy = 0
             cared = 0
+            noteShowing(gap, done)
             repeat(done) {
                 val slot = (busyCount++ % WINDOW).toInt()
                 busy[slot] = gap
@@ -968,6 +1011,21 @@ internal class LeadKeeper(
         return true
     }
 
+    /** So lange brauchte er für das nächste Bild: Ging das davor auf die Bildfläche oder nicht? */
+    private fun noteShowing(gapUs: Long, done: Int) {
+        calm = if (costUs > 0 && gapUs > costUs * 2) 0 else calm + done
+        if (blocked || parallel > 1 || calm <= CALM) return
+        // Ein Hänger zählt höchstens dreifach.
+        val each = if (costUs > 0) minOf(gapUs, costUs * 3) else gapUs
+        if (gaveLast) {
+            shownCount = minOf(shownCount + 1, SHOWN_WINDOW)
+            shownUs += (each - shownUs) / shownCount
+        } else {
+            hiddenCount = minOf(hiddenCount + 1, SHOWN_WINDOW)
+            hiddenUs += (each - hiddenUs) / hiddenCount
+        }
+    }
+
     /** Er stand zwischendurch, mit dem Warten dauerte jedes der [done] Bilder [eachUs]: Länger braucht er im Mittel nicht. */
     private fun stood(eachUs: Long, done: Int) {
         blockedUs += eachUs * done
@@ -1003,6 +1061,9 @@ internal class LeadKeeper(
     /**
      * Seit so vielen Bildern braucht er deutlich länger als vorher, 0 = nicht. Der Durchschnitt über [WINDOW] merkt den Anfang einer schweren Szene erst nach gut einer
      * Sekunde. Bis dahin gingen noch alle Bilder hinein, kamen zu spät, und das Bild stand im Mittel 1,6 s.
+     *
+     * Verglichen wird höchstens mit der älteren Hälfte. Genügten acht Bilder, lagen darunter ein- bis zweimal in 5 s gerade die schnellen nach einem Hänger, und auch bei
+     * gleichmäßiger Arbeit sah alles danach langsamer aus. Mit einem Hänger am Ende galt er dann für doppelt so teuer: 66 statt 144 Bilder in 5 s (Nachbau mit den Zeiten von `bild1`).
      */
     private fun slowerSince(): Int {
         val n = minOf(gapCount, WINDOW.toLong()).toInt()
@@ -1026,7 +1087,7 @@ internal class LeadKeeper(
         var slower = false
         var best = 0
         var bestBy = 0.0
-        for (k in 1..n - MEASURE.toInt()) {
+        for (k in 1..n - maxOf(MEASURE.toInt(), n / 2)) {
             val gap = gaps[((gapCount - k) % WINDOW).toInt()]
             sum += gap
             squares += gap.toDouble() * gap
@@ -1045,8 +1106,9 @@ internal class LeadKeeper(
                 nextRun = run
             }
             val mean = (gapSumUs - sum).toDouble() / (n - k)
-            // Hier fing es am ehesten an.
-            val by = (sum.toDouble() / k - mean) * kotlin.math.sqrt(k * (n - k).toDouble())
+            // Hier fing es am ehesten an. Nicht bei einem einzelnen Hänger.
+            val hangs = mostRun < k && most > next * 5 / 2
+            val by = ((if (hangs) (sum - most * mostRun).toDouble() / (k - mostRun) else sum.toDouble() / k) - mean) * kotlin.math.sqrt(k * (n - k).toDouble())
             if (k >= FEW && by > bestBy) {
                 best = k
                 bestBy = by
@@ -1073,8 +1135,10 @@ internal class LeadKeeper(
     /** Nur die letzten [fresh] Bilder zeigen noch sein Tempo. */
     private fun restart(fresh: Int) {
         val some = LongArray(fresh) { gaps[((gapCount - fresh + it) % WINDOW).toInt()] }
-        // So viele müssen es sein, damit es als gemessen gilt.
-        val last = if (fresh >= MEASURE) some else some + LongArray(MEASURE.toInt() - fresh) { some.average().toLong() }
+        // So viele müssen es sein, damit es als gemessen gilt. Ein einzelner Hänger darunter ist nicht sein Tempo.
+        val sorted = some.sorted()
+        val each = (if (fresh > 2 && sorted[fresh - 1] > sorted[fresh - 2] * 5 / 2) sorted.dropLast(1) else sorted).average().toLong()
+        val last = if (fresh >= MEASURE) some else some + LongArray(MEASURE.toInt() - fresh) { each }
         val before = costUs
         gapSumUs = last.sum()
         gapCount = last.size.toLong()
@@ -1090,6 +1154,8 @@ internal class LeadKeeper(
         val now = costUs
         if (before <= 0 || now <= 0) return
         neededUs = neededUs * now / before
+        shownUs = shownUs * now / before
+        hiddenUs = hiddenUs * now / before
         val done = minOf(finishedCount, fresh.toLong()).toInt()
         val lastDone = BooleanArray(last.size) { finished[((finishedCount - done + it % maxOf(1, done)) % WINDOW).toInt()] }
         for (i in last.indices) {
@@ -1166,6 +1232,13 @@ internal class LeadKeeper(
         private const val NEEDED_WINDOW = 24L
         /** Ab so vielen gilt das Tempo mit Bezugsbildern allein. */
         private const val NEEDED_SURE = 12L
+        /** So viele Bilder nach einem gezeigten und nach einem ungezeigten zeigen, was das Zeigen kostet, und über so viele wird gemittelt. */
+        private const val SHOWN_SURE = 12L
+        private const val SHOWN_WINDOW = 48L
+        /** Nur wenn es ohne deutlich schneller geht, sonst ist es Zufall. */
+        private const val SHOWING_COSTS = 0.85
+        /** So viele Bilder lang holt er nach einem Hänger auf. */
+        private const val CALM = 6
         /** Nach so vielen Bildern mit vollen Plätzen bekommt er eine Stufe mehr, bis zu [STAGES]. Eins ohne zählt [SPARE_BACK]-fach zurück. */
         private const val SPARE = 12
         private const val STAGES = 4

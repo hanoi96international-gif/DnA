@@ -43,4 +43,23 @@ class HandoverTimeTest {
         time.add(30_000)
         assertTrue("${time.usualUs}", time.usualUs in 30_000..34_000)
     }
+
+    /**
+     * Anlauf des eigenen Decoders (Gerätetest 02.01., `bild3`, Runde 4): Für die ersten acht Bilder wird Speicher angelegt, das dauert hier bis zu 173 ms. Danach sind sie im
+     * Umlauf, und es sind 6 bis 9 ms.
+     */
+    @Test
+    fun picturesThatNeedNewMemorySayNothing() {
+        val time = HandoverTime()
+        for (ms in listOf(64, 89, 138, 173, 180, 60, 45, 90)) {
+            time.add(ms * 1_000L, newMemory = true)
+            assertEquals(0L, time.us)
+        }
+        for (ms in listOf(8, 7, 9, 6, 7, 8)) time.add(ms * 1_000L)
+        assertTrue("${time.us}", time.us in 7_000..9_000)
+        // Werden nie welche frei, ist das eben seine Zeit.
+        val never = HandoverTime()
+        repeat(30) { never.add(40_000, newMemory = true) }
+        assertEquals(40_000L, never.us)
+    }
 }

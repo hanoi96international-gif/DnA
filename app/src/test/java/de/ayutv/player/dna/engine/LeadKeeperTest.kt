@@ -475,4 +475,96 @@ class LeadKeeperTest {
             assertTrue("arbeitet an $together zugleich: ${inside.max()}", inside.max() in most)
         }
     }
+
+    /**
+     * Gerätetest 02.01. (`bild3`): Nach einem gezeigten Bild dauert das nächste 45 ms, nach einem ungezeigten 30. Fällt jedes dritte ungezeigt weg, sind es im Mittel 40, und der
+     * Decoder galt für 50 % schnell. Sind seine Bilder zu sehen, schafft er 44. Läuft alles glatt, ist beides dasselbe.
+     */
+    @Test
+    fun speedCountsWithPicturesThatAreShown() {
+        fun measure(shownMs: Long, goneMs: Long, goneEvery: Int): Pair<Double, Double> {
+            val keeper = LeadKeeper()
+            var now = 0L
+            for (n in 0 until 200) {
+                val pts = n * 20_000L
+                keeper.offer(pts)
+                keeper.fed(pts, now)
+                if (n < 4) continue
+                val gone = goneEvery > 0 && (n - 1) % goneEvery == 0
+                now += (if (gone) goneMs else shownMs) * 1_000
+                keeper.out(pts - 80_000, now, waiting = false)
+                if (goneEvery == 0 || n % goneEvery != 0) keeper.given()
+            }
+            return keeper.speed!! to keeper.showingSpeed!!
+        }
+        val (mixed, showing) = measure(shownMs = 45, goneMs = 30, goneEvery = 3)
+        assertEquals(0.50, mixed, 0.01)
+        assertEquals(0.444, showing, 0.01)
+        val (all, same) = measure(shownMs = 16, goneMs = 16, goneEvery = 0)
+        assertEquals(1.25, all, 0.01)
+        assertEquals(1.25, same, 0.01)
+        // Ohne ein einziges gezeigtes gibt es nichts Besseres als den Durchschnitt.
+        val (onlyGone, unknown) = measure(shownMs = 30, goneMs = 30, goneEvery = 1)
+        assertEquals(onlyGone, unknown, 0.0)
+    }
+
+    /** Dieselben Zeiten, und jedes dritte fällt weg: Ohne Zeigen schafft er 30 ms je Bild. Kostet das Zeigen nichts, gibt es diesen Wert nicht. */
+    @Test
+    fun speedWithoutShowing() {
+        fun measure(shownMs: Long, goneMs: Long): LeadKeeper {
+            val keeper = LeadKeeper()
+            var now = 0L
+            for (n in 0 until 200) {
+                val pts = n * 20_000L
+                keeper.offer(pts)
+                keeper.kind(needed = true)
+                keeper.fed(pts, now)
+                if (n < 4) continue
+                now += (if ((n - 1) % 3 == 0) goneMs else shownMs) * 1_000
+                keeper.out(pts - 80_000, now, waiting = false)
+                if (n % 3 != 0) keeper.given()
+            }
+            return keeper
+        }
+        val keeper = measure(shownMs = 45, goneMs = 30)
+        assertEquals(20.0 / 30, keeper.hiddenSpeed!!, 0.01)
+        assertEquals(30_000.0, keeper.hiddenCostUs.toDouble(), 500.0)
+        val even = measure(shownMs = 30, goneMs = 30)
+        assertEquals(null, even.hiddenSpeed)
+        assertEquals(even.neededCostUs, even.hiddenCostUs)
+    }
+
+    /**
+     * Gleichmäßige Arbeit, jedes dreißigste Bild hängt 60 bis 120 ms, und die Zeit holt er danach wieder auf. Das ist keine schwere Szene. Ein- bis zweimal in 5 s galt es doch
+     * dafür, und danach war er für eine bis drei Sekunden bis zu doppelt so teuer (Nachbau mit den Zeiten von `bild1`).
+     */
+    @Test
+    fun aHangIsNoHardScene() {
+        var worst = 0L
+        for (seed in 1L..40L) {
+            val random = java.util.Random(seed)
+            val keeper = LeadKeeper()
+            var now = 0L
+            var owed = 0L
+            for (n in 0 until 1_000) {
+                val pts = n * 20_000L
+                keeper.offer(pts)
+                keeper.fed(pts, now)
+                if (n < 4) continue
+                var took = (30_000 * (0.6 + random.nextDouble() * 0.8)).toLong()
+                val sooner = minOf(owed, took * 6 / 10)
+                owed -= sooner
+                took -= sooner
+                if (random.nextInt(30) == 0) (60_000L + random.nextInt(60_000)).let {
+                    took += it
+                    owed += it
+                }
+                now += took
+                keeper.out(pts - 80_000, now, waiting = false)
+                if (n > 60) worst = maxOf(worst, keeper.costUs)
+            }
+        }
+        println("höchstens ${worst / 1000} ms je Bild")
+        assertTrue("galt für ${worst / 1000} statt 30 ms je Bild", worst < 42_000)
+    }
 }

@@ -118,7 +118,9 @@ class SlowDecoderTest {
 
     private class Result(val worstUs: Long, val worstAt: Int, val shown: Int, val of: Int, val standUs: Long, val jumps: Int, val lateOnes: Int, val elevenUs: Long = 0,
         /** So lange war es vor dem ersten Ton still, und so viele Bilder waren davor schon zu sehen, für die der Ton dann doch später kam. */
-        val silentUs: Long = 0, val ahead: Int = 0) {
+        val silentUs: Long = 0, val ahead: Int = 0,
+        /** So viele waren in jedem vollen Abschnitt von 5 s zu sehen. */
+        val parts: List<Int> = emptyList()) {
         val share get() = shown.toDouble() / of
         override fun toString() = "größter Rückstand ${worstUs / 1000} ms (Bild $worstAt), gezeigt $shown von $of, längstens ${standUs / 1000} ms ohne neues Bild, $jumps Sprünge, $lateOnes Bilder über 10 ms zu spät"
     }
@@ -380,7 +382,6 @@ class SlowDecoderTest {
                 // Die ersten sagen nichts über sein Tempo.
                 if (silent) skip.keeper.interrupt(starting = true)
                 val outUs = now
-                if (!pass) showing += showUs
                 // Der eigene gibt es heraus und steht dann, bis dafür ein Platz frei ist.
                 if (roomy && held.size >= room) held.removeFirst().let {
                     skip.keeper.held(it - now, it)
@@ -389,6 +390,8 @@ class SlowDecoderTest {
                 if (surface == 0 && due - now > freeUs) held += due - freeUs
                 skip.out(pts, outUs + screenUs - due)
                 if (!pass && skip.show(pts, outUs + screenUs - due, if (shownAt == Long.MIN_VALUE) 0 else outUs - shownAt, outUs, fed = true)) {
+                    skip.keeper.given()
+                    showing += showUs
                     late[done] = outUs + screenUs - due
                     shownAt = maxOf(now, due)
                 }
@@ -407,14 +410,16 @@ class SlowDecoderTest {
         if (counted.isEmpty()) return Result(0, 0, 0, frames - gop - from, Long.MAX_VALUE, jumps, 0, Long.MAX_VALUE)
         var stand = 0L
         var last = dueAt(from)
+        val parts = IntArray(((dueAt(frames - gop) - last) / PART_US).toInt())
         for ((n, l) in counted) {
             val at = dueAt(n) + maxOf(0L, l)
             stand = maxOf(stand, at - last)
             last = at
+            ((at - dueAt(from)) / PART_US).toInt().let { if (it < parts.size) parts[it]++ }
         }
         return Result(counted.values.max(), counted.maxBy { it.value }.key, counted.size, frames - gop - from, stand, jumps, counted.values.count { it > 10_000 },
             late.entries.drop(10).firstOrNull()?.let { dueAt(it.key) + maxOf(0L, it.value) } ?: Long.MAX_VALUE,
-            silentUs = soundAt + (runUpUs ?: 0), ahead = given.count { (n, at) -> at < dueAt(n) - 10_000 })
+            silentUs = soundAt + (runUpUs ?: 0), ahead = given.count { (n, at) -> at < dueAt(n) - 10_000 }, parts = parts.toList())
     }
 
     /** Alles ausgeben, dann erst prüfen: Eine Änderung an der Vorhersage wirkt meist auf mehrere Fälle. */
@@ -1044,7 +1049,36 @@ class SlowDecoderTest {
         assertTrue(bad.joinToString("\n"), bad.isEmpty())
     }
 
+    /**
+     * Ein Bild zu zeigen hält den Decoder des Testgeräts auf: Nach einem ungezeigten braucht er 16 bis 32 ms für das nächste, nach einem gezeigten 11 bis 26 mehr. Alle paar
+     * Bilder stockt er (Gerätetest 02.01., `bild1` bis `bild3`). Was zu spät ist, zeigt er nicht, und damit holt er auf. Die App rechnete mit der mittleren Zeit, hielt ihn für
+     * zu langsam zum Aufholen und sprang zum nächsten Schlüsselbild. Dort lag er zu weit voraus und stand vor vollen Plätzen. Und nach einem Hänger galt er sekundenlang für
+     * doppelt so teuer (schwere Szene, die keine war).
+     *
+     * Verlangt wird, was die rechnerisch beste Regel mit denselben Zeiten schafft (136, 86, 112 und 82 Bilder in 5 s), bis auf ein Zehntel, und fast nie weniger als 60 Prozent
+     * dessen, was er zeigen könnte: So viel verlangt auch der Gerätetest in jedem Abschnitt. Vorher waren es 134, 79, 94, 99 und 77, und jeder zwanzigste bis zwölfte lag darunter.
+     */
+    @Test
+    fun aDecoderHeldUpByShowingCatchesUpWithoutIt() {
+        val bad = ArrayList<String>()
+        for ((decodeMs, showMs, least, fewest) in listOf(listOf(16.5, 13.5, 143.0, 0.0), listOf(20.5, 25.5, 86.0, 0.5), listOf(20.5, 19.5, 102.0, 1.0), listOf(26.5, 11.0, 100.0, 4.0), listOf(32.0, 13.0, 79.0, 4.0))) {
+            val runs = (1L..60L).map {
+                play(20.0 / decodeMs, gop = 50, from = 150, frames = 1_600, slots = 11, outputs = 1, seed = it, aheadUs = 3_000_000, screenUs = 24_000, stream = real, surface = 3, reorder = 2,
+                    latchUs = 4_000, stumbles = 30, flushUs = 20_000, meanwhile = true, asMeasured = true, showUs = (showMs * 1_000).toLong())
+            }
+            val shown = runs.sumOf { it.shown } * 250 / runs.sumOf { it.of }
+            val asked = (0.6 * 250 * 20 / (decodeMs + showMs)).toInt()
+            val parts = runs.flatMap { it.parts }
+            val few = parts.count { it < asked } * 100.0 / parts.size
+            val name = "Dekodieren $decodeMs, Zeigen $showMs ms: $shown Bilder in 5 s (verlangt ${least.toInt()}), %.1f %% der Abschnitte unter $asked, der schwächste ${parts.min()}, ${runs.sumOf { it.lateOnes }} zu spät".format(few)
+            println(name)
+            if (shown < least || few > fewest || runs.any { it.lateOnes > 0 }) bad += name
+        }
+        assertTrue(bad.joinToString("\n"), bad.isEmpty())
+    }
+
     private companion object {
+        const val PART_US = 5_000_000L
         /** So lange nach dem Start sagt die Tonausgabe, wo der Ton ist (gemessen 45 bis 136 ms). */
         const val HEARD_US = 80_000L
     }

@@ -1,4 +1,4 @@
-# Übergabe und To-do (Stand 02.01.2027, 01:00 Uhr MEZ)
+# Übergabe und To-do (Stand 02.01.2027, abends)
 
 Veröffentlicht ist **0.80.5**. In Arbeit ist **0.81.0** (versionCode 220) auf dem Zweig **`claude/relaxed-euler-cudwqt`** (führt `claude/exciting-hamilton-sk4mye` fort), alles eingecheckt und
 hochgeladen. **0.81.0 ist nicht veröffentlicht.** Der Nutzer dazu: „Vor 0.81.0 muss wirklich alles endgültig behoben sein“, und als goldene
@@ -92,6 +92,12 @@ Höchstwert, nicht im Mittel.**
 | 76 | **Ein zu langsamer Decoder blieb, auch wenn der andere alles geschafft hätte.** Auf `bild3` zeigte der des Geräts 68 bis 84 von 250 Bildern (9f50764), auf 91bcc1f 65 bis 111, der eigene im selben Lauf 107 bis 118. (Die frühere Angabe, mehr als 79 seien mit vier Plätzen nicht möglich, war falsch.) Unter Windows war es mit einer langsamen Grafikkarte genauso. | Kommt er dauernd nicht nach (vier Sprünge in 8 s, oder 6 s lang unter drei Vierteln der Bilder), darf der andere es vier Sekunden lang zeigen: Wer mehr Bilder zeigt, ohne dass der Ton öfter aussetzt, bleibt, und das gilt eine Woche lang für alle Sender dieser Art (`DecoderContest`, `ContestResults`). Geht der eigene kaputt, kommt der des Geräts zurück, statt dass der Sender endet. Windows wechselt ohne Lücke am Schlüsselbild. Nicht bei 10 Bit und Dolby Vision auf dem Fernseher (der eigene zeigt dort kein HDR) und nicht im Tunneling. Tests: `DecoderContestTest`, `BetterDecoderTest` (Gerät, in `keys`), `DesktopEngineTest` (drei), `SlowPictureTest` „gewählter“. Auf dem Gerät noch nicht bestätigt. |
 | 77 | **Die Tonausgabe läuft auf einem überlasteten Gerät beim Öffnen nicht im Takt**, erst mit 0,3- bis 0,6-facher, dann bis zu 1,2 s lang mit 1,3- bis 1,8-facher Geschwindigkeit, und Android wirft dabei Ton weg (`pcm_write was late`). Die Uhr folgt ihr, der Decoder müsste fast doppelt so schnell sein: 10 statt 21 Bilder in der ersten Sekunde (`bild2`, 9f50764, Runde 6). | Die Stille am Anfang geht weiter, bis die Ausgabe 0,3 s im Takt lief (0,6 s, wenn sie noch aufzuholen hat), zusammen höchstens 2 s (`OutputPace`, `PictureLead.moreUs`). Läuft sie von Anfang an im Takt, wartet niemand. An den Mitschriften nachgerechnet: `bild1` im Mittel 0,1 s später, `bild2` 0,7 s, `bild3` 1,1 s; der Takt danach ist auf `bild1` und `bild2` immer richtig, auf `bild3` in 10 von 12 Fällen. |
 | 78 | Die Stream-Info unter Windows nannte immer den Prozessor, auch wenn die Grafikkarte dekodierte: gefragt wurde vor dem ersten Bild. | Gilt jetzt nach jedem Bild (`DesktopEngineTest`). |
+| 79 | **Ein Decoder, den das Zeigen aufhält, sprang ständig zum nächsten Schlüsselbild und stand dann vor vollen Plätzen** (`bild1` bis `bild3`, Full HD mit 50 Bildern/s, fadbd8e). Die App rechnete jedes Bild gleich teuer. Gemessen kostet eins, das ungezeigt wegfällt, nur 16 bis 32 ms, ein gezeigtes 11 bis 26 mehr. Er galt deshalb für zu langsam zum Aufholen, sprang und lag danach 300 ms voraus; 10 bis 16 % der Zeit stand er. | `LeadKeeper` misst beides getrennt (`given`, `hiddenSpeed`, `hiddenCostUs`), und beim Aufholen zählt, was er ohne Zeigen schafft (`LateSkip.catchUpSpeed`, `hasTime`). Android (beide Decoder) und Windows. Im Nachbau je 5 s 144 statt 134, 87 statt 79, 104 statt 94, 101 statt 99, 81 statt 77 Bilder, und die schwachen Abschnitte sind fast weg (0 bis 3,3 statt 5 bis 12 %). Knapp zu langsam (24 ms je Bild): 170 statt 157, in den schwächsten 5 s 126 statt 75. Test `aDecoderHeldUpByShowingCatchesUpWithoutIt` |
+| 80 | **Nach einem Hänger galt der Decoder sekundenlang für doppelt so teuer** („schwere Szene“, die keine war, 0,7- bis 1,9-mal je 5 s). | Verglichen wird höchstens mit der älteren Hälfte, ein einzelner Hänger zählt nicht als Tempo (`LeadKeeper.slowerSince`, `restart`). Test `aHangIsNoHardScene`: 35 statt 68 ms bei wirklichen 30 |
+| 81 | Das gemeldete Tempo war der Mittelwert über gezeigte und weggefallene Bilder: 49 bis 62 %, zeigen konnte er 43 bis 50. | `LeadKeeper.showingSpeed`. **Offen gesagt:** Der Gerätetest verlangt 60 % des gemeldeten Tempos. Die Formel ist dieselbe, aber weil das Tempo jetzt stimmt, verlangt sie weniger als vorher |
+| 82 | Eigener Decoder auf sehr langsamen Geräten: In der ersten Sekunde 4 statt 11 Bilder (`bild3`). Für die ersten Bilder wird Speicher angelegt, und deren 173 ms galten für alle. | Diese Bilder zählen nicht (`HandoverTime.add(newMemory)`), Test `picturesThatNeedNewMemorySayNothing`. Windows legt nur beim ersten Bild an, und das längste zählt dort ohnehin nicht |
+| 83 | Ein knapper Sieg im Vergleich der Decoder galt gleich eine Woche: Danach zeigte der eigene 21 statt 30 Bilder/s (`dna_engine`, `dna_hang`, fadbd8e). | Zeigte auch er nicht alle Bilder, muss er zweimal gewinnen (`ContestResults`, `e295e11`) |
+| 84 | **Wechsel vom eigenen Decoder zurück zu dem des Geräts: Der wurde abgelehnt** und lief erst beim zweiten Versuch an, mit halbem Arbeitstakt (fadbd8e, `keys` und `device`, jedes Mal). Der Zeichen-Thread hielt die Bildfläche noch. | Vor dem Anlegen wird auch auf ihn gewartet (`softDrawing`). Gerätetest `theDecoderOfTheDeviceComesBackIfItIsBetter` |
 
 „Eingebaut“ heißt: verdrahtet, Unit-Tests grün. **Auf einem echten Fire TV ist von 0.81.0 noch nichts gelaufen.**
 
@@ -140,10 +146,9 @@ Höchstwert, nicht im Mittel.**
 
 ### To-do, in dieser Reihenfolge
 
-0. **Laufend:** `bild` auf fadbd8e mit Nr. 76 und 77. Nr. 75 greift: Der eigene Decoder zeigt auf `bild3` 107 bis 118 statt 78 bis 86 Bilder (53270948517). Nachgerechnet an diesem Lauf bringt Nr. 77 die Tonausgabe in allen sechs
-   Runden in den Takt (0,97 bis 1,06 statt 1,1 bis 1,7). **Noch ungeklärt:** Nach einem Halt an vollen Plätzen braucht der Decoder des Geräts 41 bis 54 ms je Bild statt der gerechneten 20 bis 34, die App gibt ihm dann zu viel Entbehrliches und muss springen
-   (`bild3`, Runde 3, Teil 2: 75 statt 88). Ob das an spät frei werdenden Plätzen liegt oder an der Last der Anzeige, ist nicht belegt. Nr. 71 bis 74 greifen (9f50764): `bild1` grün, `bild2` bis auf eine erste Sekunde, auf `bild3` nur noch der Decoder des Geräts darunter. Danach `dna_engine` im gewöhnlichen Build und im langsamen Rundgang (`tour`) neu beurteilen. Windows-Ton mit 30 Filmen ist
-   bestätigt (53203910613, höchstens 6,3 ms), ebenso auf `8b30a94` (53216542590).
+0. **Laufend:** Nr. 79 bis 84 auf den Geräten bestätigen (`bild`, `tour`, `keys`, gewöhnlicher Build). Auf fadbd8e (53272862516) waren `bild1` bis `bild3`, `device` (`dna_engine`, `dna_hang`) und `keys` (`aGoodDecoderStays`) rot, Windows
+   und Windows-Ton grün. In der ersten Sekunde auf `bild3` danach noch ansehen: eigener Decoder, Runde 1 (10 von 12) und 6 (11 von 12), auf `bild2` der des Geräts, Runde 1 (13 von 18). Windows-Ton mit 30 Filmen ist bestätigt (53203910613, höchstens 6,3 ms), ebenso auf
+   `8b30a94` (53216542590).
 1. **CI auf dem neuesten Stand auswerten:** Build gewöhnlich, dazu `langsam=true` mit `alle`, `vorrat` und `filmton`; Windows und Windows-Ton laufen beim
    Hochladen von selbst. Was rot ist, sofort an der Ursache beheben (Regel des Nutzers in `CLAUDE.md`).
 2. **Darin nachsehen:** `dna_engine` zeigt mindestens 60 % des Decoder-Tempos; `HalfPicturesTest` und „Avitest Halbbilder in 4:2:2“ grün; keine Fehler
@@ -154,6 +159,7 @@ Höchstwert, nicht im Mittel.**
 ### Was dabei offen gesagt werden muss
 
 - Der Vergleich der Decoder kostet beim ersten Sender einer Art, bei dem der erste nicht nachkommt, einmal rund 10 bis 15 s schlechteres Bild, auf dem Fernseher dazu je Wechsel ein kurzes Stocken.
+- War das Ergebnis des Vergleichs knapp, wiederholt er sich beim zweiten Sender dieser Art.
 - Kommt die Tonausgabe eines überlasteten Geräts auch nach 2 s nicht in den Takt, geht es trotzdem los: Ton, den Android dann wegwirft, kann die App nicht zurückholen.
 - Ein Bild erscheint nur zum Bildwechsel des Fernsehers: bis 10 ms (50 Hz) bzw. 8 ms (60 Hz) sind dadurch immer möglich.
 - Der Bildschirm der Windows-CI ist virtuell. Das Zielen auf den Bildwechsel ist nur im Nachbau belegt (`PictureDelayTest`).

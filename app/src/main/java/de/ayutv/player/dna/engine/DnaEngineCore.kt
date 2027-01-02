@@ -1759,7 +1759,9 @@ class DnaEngineCore(
             // Der vorige Stream oder Player gibt seinen Decoder noch frei – der 4K-Decoder des Fire TV ist nur einmal da, und er hält die Bildfläche.
             // Kurz darauf warten, statt mit „zu hohe Anforderungen“ zu scheitern: Sonst brach der erste Start eines
             // 4K-Films ab und erst der zweite lief.
-            val waited = decoderReleases.await(DECODER_RELEASE_WAIT_MS)
+            // Der eigene Decoder zeichnet in seinem Thread und hält sie, bis der zu Ende ist. Darauf wartete hier niemand: Beim Wechsel zurück war sie noch belegt, der
+            // Decoder des Geräts wurde abgelehnt und lief erst beim zweiten Versuch, mit halbem Arbeitstakt (Gerätetest 02.01., jedes Mal).
+            val waited = decoderReleases.await(DECODER_RELEASE_WAIT_MS).let { it + softDrawing.await((DECODER_RELEASE_WAIT_MS - it).coerceAtLeast(0)) }
             if (waited > 1) DnaLog.i(TAG, "Bild: auf die Freigabe des vorigen Decoders gewartet ($waited ms)")
             // Inzwischen wieder gespult: Der Vorrat gehört dem nächsten.
             if (gen != generation) return
@@ -2429,7 +2431,8 @@ class DnaEngineCore(
                     if (split) "auf der Grafikkarte zu doppelt so vielen Bildern umgerechnet" else "nicht umgerechnet")
             }
             frame.dolbyVision = if (dvReader != null) dvColors.remove(ptsUs) ?: dvLast else null
-            converting.add((System.nanoTime() - from) / 1000)
+            converting.add((System.nanoTime() - from) / 1000, newMemory = target == null)
+            lateSkip.keeper.given()
             synchronized(frameLock) {
                 ready.addLast(frame)
                 frameLock.notifyAll()
@@ -3571,6 +3574,7 @@ class DnaEngineCore(
                     } else {
                         codec.releaseOutputBuffer(index, releaseTimeNs(ptsUs, wantedNs))
                         handover.given(wantedNs / 1000, nowNs / 1000)
+                        lateSkip.keeper.given()
                         LateSkip.notes?.invoke("G${ptsUs / 1000} t${nowNs / 1_000_000} q${handover.waiting(nowNs / 1000)}/${handover.most}")
                     }
                     noteFrameRate(ptsUs)
@@ -3723,7 +3727,7 @@ class DnaEngineCore(
         }
 
         /** Tempo des Decoders in Prozent, auch während Bilder wegfallen. */
-        private fun speedPercent(): Int = (((if (hurryInput) lateSkip.keeper.speed else null) ?: decodeSpeed) * 100).toInt()
+        private fun speedPercent(): Int = (((if (hurryInput) lateSkip.keeper.showingSpeed else null) ?: decodeSpeed) * 100).toInt()
 
         private var lingerHoldNs = 0L
 

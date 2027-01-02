@@ -822,6 +822,8 @@ class DesktopEngine(
         fun add(frame: Frame) {
             shownArea()?.let { frame.yuv.prepare(it, make(frame, it)) }
             handover.add((System.nanoTime() - takenNs) / 1000)
+            // Ein Bild zu holen und umzurechnen ist Arbeit, die dem Decoder erspart bleibt, wenn es zu spät ist.
+            skip.keeper.given()
             synchronized(monitor) {
                 val pixels = frame.yuv.width.toLong() * frame.yuv.height
                 most = skip.room(if (pixels > 1920L * 1088) READY_4K else READY, (AHEAD_BYTES / (pixels * (if (frame.yuv.layout == YuvVideo.Layout.P010) 3 else 2) + (frame.yuv.ready?.let { it.width * 4L * it.height } ?: 0))).toInt(), 1f)
