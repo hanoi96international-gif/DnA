@@ -48,6 +48,7 @@ build() {
     "$ROOT/app/src/main/cpp/remux/dnaremux.c" "$ROOT/app/src/main/cpp/remux/dnaremux_jni.c" \
     "$ROOT/app/src/main/cpp/remux/dnaaudio.c" "$ROOT/app/src/main/cpp/remux/dnaaudio_jni.c" \
     "$ROOT/app/src/main/cpp/remux/dnavideo.c" "$ROOT/app/src/main/cpp/remux/dnavideo_jni.c" \
+    "$ROOT/app/src/main/cpp/remux/dnawindow_jni.c" \
     -I"$prefix/include" -L"$prefix/lib" -lavformat -lavcodec -lswresample -lswscale -lavutil -lm -llog -landroid \
     -Wl,--gc-sections -Wl,-z,max-page-size=16384 -Wl,--exclude-libs,ALL \
     -Wl,-z,relro,-z,now,-z,noexecstack

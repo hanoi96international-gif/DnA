@@ -34,13 +34,16 @@ class HalfPicturesTest {
      * Liest mit, was auf den Schirm ginge. Die Fläche hat das Format, das Android beim Zeichnen wählt: ohne Deckkraft, wenn die Grafik keine dafür hat
      * (Emulator). Ein anderes nimmt der [ImageReader] nicht an.
      */
-    private fun screen(): ImageReader {
+    private fun screen(times: Int = 1): ImageReader {
         val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
         assertTrue("eglInitialize", EGL14.eglInitialize(display, IntArray(2), 0, IntArray(2), 1))
         val alpha = IntArray(1)
         assertTrue("eglGetConfigAttrib", EGL14.eglGetConfigAttrib(display, GlYuvRenderer.sdrConfig(display), EGL14.EGL_ALPHA_SIZE, alpha, 0))
-        return ImageReader.newInstance(width, height, if (alpha[0] == 0) PixelFormat.RGBX_8888 else PixelFormat.RGBA_8888, 3)
+        return ImageReader.newInstance(width * times, height * times, if (alpha[0] == 0) PixelFormat.RGBX_8888 else PixelFormat.RGBA_8888, 3)
     }
+
+    /** So groß war das letzte gelesene Bild. */
+    private var size = 0 to 0
 
     /** Zeilen von oben nach unten (Rot, Grün, Blau) des nächsten Bildes. */
     private fun ImageReader.nextRows(): List<Triple<Int, Int, Int>> {
@@ -53,8 +56,9 @@ class HalfPicturesTest {
             }
             image.use {
                 val plane = it.planes[0]
-                return (0 until height).map { y ->
-                    val at = y * plane.rowStride + width / 2 * plane.pixelStride
+                size = it.width to it.height
+                return (0 until it.height).map { y ->
+                    val at = y * plane.rowStride + it.width / 2 * plane.pixelStride
                     Triple(plane.buffer.get(at).toInt() and 0xFF, plane.buffer.get(at + 1).toInt() and 0xFF, plane.buffer.get(at + 2).toInt() and 0xFF)
                 }
             }
@@ -141,6 +145,66 @@ class HalfPicturesTest {
         } finally {
             renderer.release()
             reader.close()
+        }
+    }
+
+    /** Ein kleiner Film auf einem großen Schirm: gezeichnet wird er klein, und jede Zeile stimmt. Vergrößern ist Sache der Anzeige ([de.ayutv.player.dna.engine.PaintSize]). */
+    @Test
+    fun ownDecoderPaintsASmallFilmSmall() {
+        val reader = screen(times = 4)
+        val renderer = GlYuvRenderer(reader.surface, filmWidth = width, filmHeight = height)
+        fun film(w: Int, h: Int) = NativeVideo.Frame(w, h, 5, 1, true, plane(w, h, 180, 60), plane(w / 2, h / 2, 140, 110), plane(w / 2, h / 2, 100, 150)).also { it.fields = 1 }
+        fun both(what: String, w: Int, h: Int) {
+            val frame = film(w, h)
+            // Ändert sich die Größe mittendrin, gilt sie ab einem der nächsten Bilder.
+            repeat(4) {
+                renderer.draw(frame, System.nanoTime(), halves = true)
+                reader.nextRows()
+            }
+            renderer.draw(frame, System.nanoTime(), halves = true)
+            rgb(180, 140, 100).let { (r, g, b) -> assertRows("$what, oberes", reader.nextRows(), r, g, b) }
+            assertEquals(what, w to h, size)
+            renderer.drawSecond(frame, System.nanoTime())
+            rgb(60, 110, 150).let { (r, g, b) -> assertRows("$what, unteres", reader.nextRows(), r, g, b) }
+            assertEquals(what, w to h, size)
+        }
+        try {
+            renderer.draw(film(width, height), System.nanoTime(), halves = true)
+            reader.nextRows()
+            assertEquals("gleich das erste", width to height, size)
+            both("kleiner Film", width, height)
+            both("dann ein größerer", width * 2, height * 2)
+            both("so groß wie der Schirm", width * 4, height * 4)
+            both("und wieder klein", width, height)
+        } finally {
+            renderer.release()
+            reader.close()
+        }
+    }
+
+    @Test
+    fun deviceDecoderPaintsASmallFilmSmall() {
+        val reader = screen(times = 4)
+        val deinterlacer = GlDeinterlacer(reader.surface, height, videoWidth = width)
+        val picture = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        try {
+            for (y in 0 until height) for (x in 0 until width) picture.setPixel(x, y, if (y % 2 == 0) Color.rgb(200, 180, 160) else Color.rgb(40, 60, 80))
+            (GlDeinterlacer::class.java.getDeclaredField("surfaceTexture").apply { isAccessible = true }.get(deinterlacer) as SurfaceTexture).setDefaultBufferSize(width, height)
+            deinterlacer.expect(0, 0, intervalUs = 20_000_000)
+            val seen = java.util.concurrent.LinkedBlockingQueue<Result<Pair<Pair<Int, Int>, List<Triple<Int, Int, Int>>>>>()
+            deinterlacer.presented = { seen.add(runCatching { reader.nextRows().let { size to it } }) }
+            val canvas = deinterlacer.inputSurface.lockCanvas(null)
+            canvas.drawBitmap(picture, 0f, 0f, null)
+            deinterlacer.inputSurface.unlockCanvasAndPost(canvas)
+            for ((what, color) in listOf("oberes" to Triple(200, 180, 160), "unteres" to Triple(40, 60, 80))) {
+                val (size, rows) = (seen.poll(20, java.util.concurrent.TimeUnit.SECONDS) ?: throw AssertionError("kein Bild")).getOrThrow()
+                assertEquals(what, width to height, size)
+                assertRows(what, rows, color.first, color.second, color.third)
+            }
+        } finally {
+            deinterlacer.release()
+            reader.close()
+            picture.recycle()
         }
     }
 

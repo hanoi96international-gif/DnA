@@ -2424,13 +2424,14 @@ class DnaEngineCore(
                 // dann fest.
                 synchronized(frameLock) { while (alive() && ready.isEmpty()) frameLock.wait(20) }
                 val dolbyVision = dvReader != null
+                val film = synchronized(frameLock) { ready.firstOrNull()?.let { it.width to it.height } }
                 var hdr = if (dolbyVision) hdrCapable else synchronized(frameLock) { ready.firstOrNull()?.half == true }
                 // Die Bildfläche kann noch kurz am vorigen Decoder hängen (wird gerade freigegeben): dann meldet EGL
                 // „belegt“ (12291, EGL_BAD_ALLOC). Ein paar Mal kurz warten statt gleich mit Fehler abzubrechen.
                 var attempt = 0
                 while (renderer == null && alive()) {
                     try {
-                        renderer = GlYuvRenderer(surface, hdr, hdrVariantNow ?: HdrVariant.PQ10, dolbyVision)
+                        renderer = GlYuvRenderer(surface, hdr, hdrVariantNow ?: HdrVariant.PQ10, dolbyVision, film?.first ?: 0, film?.second ?: 0)
                     } catch (e: Exception) {
                         // HDR-Fläche geht nicht (Grafik/Display): sofort SDR wie bisher (HDR → SDR umgerechnet).
                         if (hdr && e.message?.contains("12291") != true) {
@@ -2709,11 +2710,11 @@ class DnaEngineCore(
         /** Als echtes HDR, wenn im HDR-Testbild gewählt; geht das nicht, für einen normalen Bildschirm. */
         private fun dolbyVisionOutput(surface: Surface): GlDeinterlacer {
             chosenHdr()?.let { hdr ->
-                runCatching { GlDeinterlacer(surface, config.height, deinterlace = false, dolbyVision = true, hdr = hdr) }
+                runCatching { GlDeinterlacer(surface, config.height, deinterlace = false, dolbyVision = true, hdr = hdr, videoWidth = config.width) }
                     .onSuccess { DnaLog.i(TAG, "Dolby Vision: Ausgabe als echtes HDR (${hdr.label})"); return it }
                     .onFailure { DnaLog.w(TAG, "Dolby Vision: echtes HDR nicht möglich (${it.message}) – SDR") }
             }
-            return GlDeinterlacer(surface, config.height, deinterlace = false, dolbyVision = true)
+            return GlDeinterlacer(surface, config.height, deinterlace = false, dolbyVision = true, videoWidth = config.width)
         }
 
         /** Tunneling für diesen Decoder (eingeschaltet und von ihm unterstützt). */
@@ -2898,7 +2899,7 @@ class DnaEngineCore(
             // Ohne die Umrechnung wären die Farben falsch: Lässt sie sich nicht einrichten, ist der nächste Decoder dran.
             deinterlacer = if (convertDv) dolbyVisionOutput(surface)
             else if (viaGpu || wantsFields && !directFields) {
-                runCatching { GlDeinterlacer(surface, config.height, deinterlace = !viaGpu) }
+                runCatching { GlDeinterlacer(surface, config.height, deinterlace = !viaGpu, videoWidth = config.width) }
                     .onFailure { DnaLog.w(TAG, "Deinterlacing aus: ${it.message}") }.getOrNull()
             } else null
             displayRunUpUs = deinterlacer?.let { gl -> { gl.runUpUs } }
@@ -3080,6 +3081,7 @@ class DnaEngineCore(
                 val h = format.getInteger(MediaFormat.KEY_HEIGHT)
                 val cw = if (format.containsKey("crop-right")) format.getInteger("crop-right") - format.getInteger("crop-left") + 1 else w
                 val ch = if (format.containsKey("crop-bottom")) format.getInteger("crop-bottom") - format.getInteger("crop-top") + 1 else h
+                deinterlacer?.videoWidth = cw
                 deinterlacer?.videoHeight = ch
                 // HDR10 über die GPU: dort auf SDR abbilden (sonst blass und dunkel).
                 if (format.containsKey(MediaFormat.KEY_COLOR_TRANSFER))

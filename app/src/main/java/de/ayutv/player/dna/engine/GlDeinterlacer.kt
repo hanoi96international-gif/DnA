@@ -38,6 +38,8 @@ internal class GlDeinterlacer(
     val dolbyVision: Boolean = false,
     /** Dolby Vision als echtes HDR ausgeben (im HDR-Testbild gewählt), null = für einen normalen Bildschirm. */
     private val hdr: HdrVariant? = null,
+    /** 0 = nicht bekannt, siehe [PaintSize]. */
+    @Volatile var videoWidth: Int = 0,
 ) : SurfaceTexture.OnFrameAvailableListener {
     /** HDR10 (PQ): beim Zeichnen auf SDR abbilden. */
     @Volatile var pq = false
@@ -48,6 +50,7 @@ internal class GlDeinterlacer(
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var context: EGLContext = EGL14.EGL_NO_CONTEXT
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+    private val paintSize = PaintSize.on(output, videoWidth, videoHeight)
     private val programs = GlPrograms<Kind> { kind ->
         if (dolbyVision) GlDolbyVision.externalProgram(hdr).also { dvUniforms = GlDolbyVision.Uniforms(it) } else GlDolbyVision.link(VERTEX, fragment(kind))
     }
@@ -211,6 +214,7 @@ internal class GlDeinterlacer(
         EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_WIDTH, w, 0)
         EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_HEIGHT, h, 0)
         GLES20.glViewport(0, 0, w[0], h[0])
+        paintSize.fit(videoWidth, videoHeight, w[0], h[0])
         // Kommen schon ~50 Bilder/s (Decoder deinterlact selbst): unverändert. Sonst zwei Halbbilder je Vollbild.
         if (!deinterlace || interval < InterlaceFlow.DOUBLE_BELOW_US) {
             paintUs = present(-1f, at, started, finish, late)

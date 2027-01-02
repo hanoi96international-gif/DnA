@@ -28,7 +28,11 @@ internal class GlYuvRenderer(
     private val variant: HdrVariant = HdrVariant.PQ10,
     /** Dolby Vision Profil 5: Die Farben umrechnen ([GlDolbyVision]), für einen normalen Bildschirm oder mit [hdr] als echtes HDR. */
     val dolbyVision: Boolean = false,
+    /** So groß ist der Film, soweit schon bekannt ([PaintSize]). */
+    filmWidth: Int = 0,
+    filmHeight: Int = 0,
 ) {
+    private val paintSize = PaintSize.on(output, filmWidth, filmHeight)
     private var dvUniforms: GlDolbyVision.Uniforms? = null
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var context: EGLContext = EGL14.EGL_NO_CONTEXT
@@ -178,6 +182,7 @@ internal class GlYuvRenderer(
     private fun present(frame: NativeVideo.Frame, presentNs: Long, from: Long, field: Int, finish: Boolean, late: () -> Boolean = { false }): Long {
         held = null
         drawnSize = size()
+        paintSize.fit(frame.width, frame.height, drawnSize.first, drawnSize.second)
         GLES20.glViewport(0, 0, drawnSize.first, drawnSize.second)
         val program = programs.use(if (dolbyVision) Kind() else Kind(colors(frame), field >= 0))
         dvUniforms?.set(frame.dolbyVision ?: DvColor.DEFAULT) ?: run {
