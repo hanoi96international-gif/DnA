@@ -146,6 +146,7 @@ class SlowDecoderTest {
      * [usual] = mit diesem Tempo lief er schon bei einem Sender davor ([LeadKeeper.usualCostUs]).
      * [asMeasured] = jedes Bild kostet im Mittel gleich viel, und es streut wie auf dem Testgerät ([spread]). [coldUs] sind dann Messwerte: genau so lange dauern die ersten,
      * nur wo keiner vorliegt (0), so lange wie jedes andere.
+     * [firstUs] = auch das Öffnen selbst wie auf dem Gerät: So lange dauert das erste Bild, [coldUs] die danach, und die Stille beginnt mit dem zweiten fertigen.
      */
     private fun play(
         speed: Double, intervalUs: Long = 20_000, refs: Int = 2, gop: Int = 100, slots: Int = 8, outputs: Int = 5, frames: Int = 3_000,
@@ -155,7 +156,7 @@ class SlowDecoderTest {
         coldStart: Int = 1, seamless: Boolean = true, stream: List<Pair<Int, Char>>? = null, surface: Int = 0, early: Boolean = true, reorder: Int = 0, passing: Boolean = true,
         latchUs: Long = 0, worksOn: Boolean = false, hard: IntRange = IntRange.EMPTY, hardBy: Double = 1.0, stumbles: Int = 0,
         showUs: Long = 0, stumbleUs: Int = 60_000, meanwhile: Boolean = false, runUpUs: Long? = null, lengthens: Boolean = false, coldUs: List<Long> = emptyList(),
-        asMeasured: Boolean = false, usual: Double? = null,
+        asMeasured: Boolean = false, usual: Double? = null, firstUs: Long = 0,
     ): Result {
         val skip = LateSkip(Codec.H264.mime)
         if (roomy) skip.keeper.parallel = parallel
@@ -220,10 +221,10 @@ class SlowDecoderTest {
         val dear = if (share == 1.0 || asMeasured) 1.0 else 1.25
         val cheap = if (share == 1.0 || asMeasured) 1.0 else (1 - 1.25 * share) / (1 - share)
         // Die Uhr läuft mit dem ersten fertigen Bild los. Mit Threads dauert das, und dann sind gleich mehrere fertig.
-        var now = if (runUpUs != null) -runUpUs else if (parallel == 1) -250_000L else -(meanCost * parallel * dear * coldStart).toLong()
-        fun ticking() = runUpUs != null || now > 0
+        var now = if (runUpUs != null) -runUpUs - (if (firstUs > 0) firstUs + coldUs[0] else 0) else if (parallel == 1) -250_000L else -(meanCost * parallel * dear * coldStart).toLong()
+        fun ticking() = if (runUpUs != null) now >= -runUpUs else now > 0
         val lead = PictureLead(0, now / 1000)
-        var silentAt = now
+        var silentAt = -(runUpUs ?: -now)
         var newestOut = 0L
         var newestOutAt = now
         /** Der Ton-Faden, bis [until]: Die Stille geht weiter, solange der Decoder nicht vorausliegt. */
@@ -318,8 +319,9 @@ class SlowDecoderTest {
             if (parallel > 1) now = maxOf(now, doneAt.getValue(n))
             else {
                 // Vor dem Ton war Zeit genug für zwei Bilder: Das erste ist zu sehen, das zweite hält die App zurück, und er steht.
-                val ready2 = runUpUs != null && decoded.size - inside.size <= 2 + reorder
-                val cold = if (ready2) 0L else coldUs.getOrElse(decoded.size - inside.size - 3 - reorder) { 0 }
+                val at = decoded.size - inside.size - 1
+                val ready2 = runUpUs != null && firstUs == 0L && at <= 1 + reorder
+                val cold = if (ready2) 0L else if (firstUs > 0 && at <= reorder) firstUs / (reorder + 1) else coldUs.getOrElse(at - (if (firstUs > 0) 1 else 2) - reorder) { 0 }
                 // Was auf dem Gerät gemessen ist, enthält alles: die Arbeit, den schweren Anfang und die Streuung.
                 val costUs = if (ready2) 0L else if (asMeasured && cold > 0) cold else cold + (meanCost * (if (isRef(n)) dear else cheap) * (if (n in hard) hardBy else 1.0) * (if (asMeasured) spread(random.nextDouble()) else 0.75 + random.nextDouble() * 0.5)).toLong()
                 val sooner = minOf(owedUs, costUs * 6 / 10)
@@ -971,6 +973,28 @@ class SlowDecoderTest {
                 "${runs.sumOf { it.lateOnes }} zu spät, still ${runs.sumOf { it.silentUs } / runs.size / 1000} ms (höchstens ${runs.maxOf { it.silentUs } / 1000})"
             println(name)
             if (mean < 50 * minOf(speed, 1.0) * (if (known && speed > 1) 0.96 else 0.8) || few * 200 > runs.size || runs.any { it.lateOnes > 0 }) bad += name
+        }
+        assertTrue(bad.joinToString("\n"), bad.isEmpty())
+    }
+
+    /**
+     * Dasselbe mit der Bildfläche, wie sie sich auf dem Testgerät zeigte (36 Anläufe vom 01.01.): Ein Platz wird erst frei, wenn das Bild zu sehen ist, und ohne freien rechnet er
+     * nicht weiter. Kennt die App das Tempo des Decoders schon vom Sender davor, müssen es auch so genug Bilder sein ([LeadKeeper.usualCostUs]).
+     */
+    @Test
+    fun aDecoderKnownToBeSlowGetsOnlyWhatItNeeds() {
+        val bad = ArrayList<String>()
+        for ((device, speed) in listOf("bild1" to 0.72, "bild2" to 0.68, "bild3" to 0.57)) {
+            val shown = starts.getValue(device).flatMapIndexed { at, gaps -> (1L..30L).map { seed ->
+                val cold = gaps.map { it * 1_000L }
+                play(speed, gop = 50, from = 0, frames = 100, slots = 11, outputs = 1, seed = seed + 30 * at, aheadUs = 3_000_000, screenUs = 24_000, stream = real, surface = 3, reorder = 2,
+                    latchUs = 5_000, worksOn = false, runUpUs = PictureLead.RUN_UP_US, lengthens = true, coldUs = cold, firstUs = cold[0] * 3 / 2,
+                    asMeasured = true, meanwhile = true, flushUs = 20_000, usual = speed).shown
+            } }
+            val least = (50 * speed * 0.6).toInt()
+            val name = "$device, Tempo $speed: ${shown.average().toInt()} von 50 in der ersten Sekunde (${shown.min()} bis ${shown.max()}), verlangt $least, ${shown.count { it < least }} von ${shown.size} darunter"
+            println(name)
+            if (shown.count { it < least } * 200 > shown.size) bad += name
         }
         assertTrue(bad.joinToString("\n"), bad.isEmpty())
     }

@@ -164,6 +164,16 @@ internal class LeadKeeper(
     private var easyNeededCount = 0L
     /** [waited] beim Schlag davor. */
     private var waitedBefore = false
+    /** Seine letzten Bilder, jedes ohne das Warten ([newlyUs]). */
+    private val works = LongArray(NEWLY)
+    private var workCount = 0L
+    /** Die App sagt, wie lange er auf einen Platz wartete ([held]). */
+    private var exact = false
+    /**
+     * So lange dauerte jedes seiner letzten [NEWLY] Bilder mindestens, 0 = nicht genau bekannt. Im Mittel der letzten [WINDOW] steht eine schwere Szene erst, wenn der Vorlauf weg
+     * ist, und einer oder zwei Hänger sagen nichts.
+     */
+    private val newlyUs: Long get() = if (parallel == 1 && exact && workCount >= NEWLY) works.min() else 0L
     /** So lange dauert es, den Decoder zu leeren. */
     private var emptyUs = 0L
     /** So weit lag die Vorhersage zuletzt daneben (quadratisches Mittel). */
@@ -475,9 +485,11 @@ internal class LeadKeeper(
             gapSumUs = 0
         }
         pace = playSpeed
-        val lead = leadUs(ptsUs, clockUs, nowUs, playSpeed) ?: return if (knownFast(playSpeed)) {
-            ((ptsUs - clockUs) / playSpeed).toLong() - (dueUs(nowUs, usualCostUs, needed = false) - nowUs) < leastUs
-        } else startsSlowly(nowUs, playSpeed)
+        fun leadWith(cost: Long) = ((ptsUs - clockUs) / playSpeed).toLong() - (dueUs(nowUs, cost, needed = false) - nowUs)
+        val cost = costUs
+        if (cost <= 0) return if (knownFast(playSpeed)) leadWith(usualCostUs) < leastUs else knownSlow(playSpeed) || startsSlowly(nowUs, playSpeed)
+        val newly = newlyUs
+        val lead = leadWith(if (newly * playSpeed > intervalUs) maxOf(cost, newly) else cost)
         val slow = slow(playSpeed)
         // Sind gerade alle Plätze belegt, geht mehr Vorlauf gar nicht: Dann genügt es, dass es pünktlich ist. Kommt er nicht nach, schon: Auf denselben Plätzen reichen
         // Bezugsbilder allein doppelt so weit ([crowds]).
@@ -507,6 +519,13 @@ internal class LeadKeeper(
      */
     private fun startsSlowly(nowUs: Long, playSpeed: Float): Boolean =
         nowUs - latelyUs < LATELY_US && behind(playSpeed * 2 / 3)
+
+    /**
+     * Gerade geöffnet, und derselbe Decoder kam beim Sender davor nicht nach: Dann bekommt er vom ersten Ton an nur, was nötig ist. Nach dem schweren Anfang kommen ein paar Bilder
+     * schnell hintereinander, und er sah kurz aus wie einer, der mitkommt: Mit jedem entbehrlichen war der knappe Vorlauf wieder weg (Nachbau mit den Anlaufzeiten von bild3:
+     * 40 von 390 Anläufen mit zu wenig Bildern in der ersten Sekunde, so ist es einer).
+     */
+    private fun knownSlow(playSpeed: Float): Boolean = intervalUs > 0 && usualCostUs * BRAKE_PART > intervalUs * 100 / playSpeed
 
     private fun knownFast(playSpeed: Float): Boolean = usualCostUs > 0 && usualCostUs * USUAL_PART <= intervalUs * 100 / playSpeed
 
@@ -730,6 +749,7 @@ internal class LeadKeeper(
         if (room > 0) {
             most = room
             settled = true
+            exact = true
             done(ptsUs, nowUs, waiting, waiting)
             return
         }
@@ -885,13 +905,14 @@ internal class LeadKeeper(
             waitedBefore = waited
         }
         val frameUs = (intervalUs / pace).toLong()
-        val gap = if (held <= 0) took.coerceIn(0, MAX_GAP_US) else {
-            // Mehrere Threads rechneten solange weiter: Ihre Arbeit liegt dazwischen, am ehesten dort, wo sie sonst liegt. Ein einzelner stand, und wer
-            // wartet, ist mindestens so schnell wie der Film. Genau gerechnet wird nur, wenn er zu langsam aussieht: Sonst fiele es erst nach vielen
-            // Bildern auf, wenn er langsamer wird.
-            val likely = if (parallel > 1 && costUs > 0) costUs else if (costUs > frameUs) 0L else frameUs
+        // Ein einzelner Thread stand solange, alles andere ist seine Arbeit. Zuerst zählte dann eine ganze Bilddauer: Einer mit 1 ms je Bild galt als gerade noch schnell genug,
+        // und stockte er beim Öffnen ein paarmal kurz, fielen Bilder weg, obwohl er weit voraus war (Testlauf vom 02.01.).
+        val gap = if (held <= 0 || parallel == 1) (took - held).coerceIn(0, MAX_GAP_US) else {
+            // Mehrere Threads rechneten solange weiter: Ihre Arbeit liegt dazwischen, am ehesten dort, wo sie sonst liegt.
+            val likely = if (costUs > 0) costUs else frameUs
             likely.coerceIn((took - held).coerceAtLeast(0), took.coerceAtLeast(0)).coerceAtMost(MAX_GAP_US)
         }
+        works[(workCount++ % works.size).toInt()] = gap
         if ((waiting || waited) && costUs > 0 && gap > costUs * 3) {
             // Er stand vor einem Schlüsselbild und wartete auf dessen Zeit. Das ist keine Arbeit: Er sähe sonst viel langsamer aus, als er ist,
             // und an dem, was so lange in ihm steckte, lässt sich die Vorhersage nicht messen.
@@ -1185,6 +1206,8 @@ internal class LeadKeeper(
          * dem ersten Ton noch einmal drei bis vier (40 Anläufe vom 01.01.). Zählten die mit, galt er für halb so schnell, wie er ist, und das Bild sprang 0,6 s weit zum nächsten
          * Schlüsselbild, während er gerade aufholte. */
         private const val WARM_UP = 13
+        /** So viele Bilder nacheinander, und er ist gerade langsamer als sonst ([newlyUs]). */
+        private const val NEWLY = 3
         /** Ab diesem Tempo (Prozent) kam er mit, oder fast: Was ihm dann fehlt, fällt nach acht Bildern weg, ohne dass die erste Sekunde darunter leidet. Mit 85 % litt sie
          * nach einem schweren Anfang noch in jedem vierzehnten Anlauf. */
         private const val USUAL_PART = 88L

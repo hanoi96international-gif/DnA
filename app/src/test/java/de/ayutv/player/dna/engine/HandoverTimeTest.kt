@@ -1,6 +1,7 @@
 package de.ayutv.player.dna.engine
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HandoverTimeTest {
@@ -26,5 +27,20 @@ class HandoverTimeTest {
         // Und sie kommt wieder.
         repeat(3) { time.add(12_000) }
         assertEquals(12_000L, time.us)
+    }
+
+    /** Zwei einzelne lange ändern nichts an der üblichen Zeit, drei hintereinander schon. */
+    @Test
+    fun theUsualTimeIgnoresHiccupsButNotAChange() {
+        val time = HandoverTime()
+        time.add(150_000)
+        assertEquals(0L, time.usualUs)
+        for (ms in listOf(30, 34, 28, 31, 33, 29, 32, 30, 35, 31)) time.add(ms * 1_000L)
+        repeat(2) { time.add(125_000) }
+        assertTrue("${time.usualUs}", time.usualUs in 30_000..33_000)
+        time.add(90_000)
+        assertEquals(90_000L, time.usualUs)
+        time.add(30_000)
+        assertTrue("${time.usualUs}", time.usualUs in 30_000..34_000)
     }
 }

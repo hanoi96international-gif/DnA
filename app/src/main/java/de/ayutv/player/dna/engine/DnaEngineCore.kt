@@ -197,6 +197,8 @@ class DnaEngineCore(
             field = value
         }
     @Volatile private var newestOutMs = 0L
+    /** So viel Stille braucht die Anzeige vor dem ersten Ton (µs), wo die App selbst zeichnet ([DisplayPace.runUpUs]). null = das macht das Gerät, negativ = steht noch nicht fest. */
+    @Volatile private var displayRunUpUs: (() -> Long)? = null
     /** Der Ton dieses Stroms begann mit Stille, damit der Bild-Decoder vorarbeitet ([PictureLead]). */
     @Volatile private var runsUp = false
     /** Und sie dauert noch an. */
@@ -204,6 +206,8 @@ class DnaEngineCore(
     /** Ohne Ton wartet die Uhr selbst auf den Vorlauf ([startClock]), und so lange (µs) schon. */
     @Volatile private var soundlessLead: PictureLead? = null
     private var soundlessUs = 0L
+    /** Die Anzeige hat darin schon so viel Zeit bekommen, wie sie braucht ([displayRunUpUs]). */
+    private var soundlessDisplay = false
     @Volatile var durationUs: Long = -1
         private set
     @Volatile var seekable = false
@@ -518,6 +522,7 @@ class DnaEngineCore(
         runsUp = false
         stillSilent = false
         soundlessLead = null
+        displayRunUpUs = null
         shownUs = Long.MIN_VALUE
         audioStarted = false
         audioLate = false
@@ -576,11 +581,13 @@ class DnaEngineCore(
         }
     }
 
-    /** [after]: läuft, wenn kein Decoder mehr in die vorige Bildfläche schreibt (dann darf sie freigegeben werden). */
-    fun setSurface(surface: Surface?, after: (() -> Unit)? = null) {
+    /** [after]: läuft, wenn kein Decoder mehr in die vorige Bildfläche schreibt (dann darf sie freigegeben werden). [due] = gleich kommt eine andere ([surfaceDue]). */
+    fun setSurface(surface: Surface?, due: Boolean = false, after: (() -> Unit)? = null) {
         surfaceSinceMs = SystemClock.elapsedRealtime()
+        // Erst ankündigen: Fragt der Ton genau dazwischen, liefe er allein los.
+        surfaceDue = surface != null || due
         this.surface = surface
-        surfaceDue = false
+        surfaceDue = due
         val posted = videoHandler?.post {
             // Neue Bildfläche: Decoder neu (ein Wechsel per setOutputSurface ist auf manchen Geräten unzuverlässig).
             releaseVideo()
@@ -613,10 +620,13 @@ class DnaEngineCore(
      * hineinschreibt – deshalb hier warten, bis der Decoder sie losgelassen hat (wie Media3), auch auf den eines eben beendeten
      * Stroms. Bisher ging es sofort weiter: Der Decoder schrieb in eine Fläche, die es nicht mehr gab; auf dem Fire TV kann er
      * dabei hängen bleiben (Kurzbericht 23.12. 23:20). Höchstens [DETACH_WAIT_MS], und nie auf einen, der schon hängt.
+     *
+     * [due] = Die Seite bringt gleich eine andere. Zuerst galt auch dann „ohne Bild“, und jede Seite meldet ihre Fläche an, kurz bevor es sie gibt: Reichte der Vorrat
+     * genau dazwischen, lief der Ton allein los, und in der ersten Sekunde waren 3 statt 11 Bilder zu sehen (Gerätetest 01.01., drei von 36 Anläufen).
      */
-    fun detachSurface() {
+    fun detachSurface(due: Boolean = false) {
+        surfaceDue = due
         surface = null
-        surfaceDue = false
         val start = SystemClock.elapsedRealtime()
         val released = java.util.concurrent.CountDownLatch(1)
         val posted = videoHandler?.post {
@@ -2492,13 +2502,14 @@ class DnaEngineCore(
             val sinceShownMs = SystemClock.elapsedRealtime() - lastShownMs
             // Beim Umrechnen verspätet: Ist nach einem Sprung schon ein pünktliches unterwegs, dann das. Ebenso, wenn die Anzeige zu langsam ist.
             val slow = display.tooSlow(pictureUs, playSpeed)
-            val lateUs = toScreenUs + display.paintUs - earlyUs
-            val replaced = if (slow) display.skips(lateUs, sinceShownMs * 1000, pictureUs, playSpeed)
-            else lateUs > LateSkip.LATEST_US && lateSkip.replaced(ptsUs) && sinceShownMs < KeyTarget.MAX_WAIT_US / 1000
+            val drawn = renderer.holds(frame, halves = frame.secondUs > 0)
+            val lateUs = toScreenUs + (if (drawn) 0 else display.paintUs) - earlyUs
+            val behind = display.skips(lateUs, sinceShownMs * 1000, pictureUs, playSpeed, next = synchronized(frameLock) { ready.isNotEmpty() })
+            val replaced = behind || !slow && lateUs > LateSkip.LATEST_US && lateSkip.replaced(ptsUs) && sinceShownMs < KeyTarget.MAX_WAIT_US / 1000
             if (firstFrameShown && (replaced || earlyUs < -LATE_US && sinceShownMs < MIN_FRAME_GAP_NS / 1_000_000)) {
                 droppedFrames++
                 // Ist die Anzeige schuld, hilft es nicht, wenn der Decoder an der Güte spart.
-                if (slow) dropDisplay++ else {
+                if (slow || behind) dropDisplay++ else {
                     dropLate++
                     noteLateDrop(-earlyUs)
                     lateAtDisplay.incrementAndGet()
@@ -2521,10 +2532,19 @@ class DnaEngineCore(
             val targetNs = grid.at(ptsUs, wantedNs, playSpeed)
             displaySync.onFrame(ptsUs, wantedNs, targetNs)
             val fromNs = System.nanoTime()
-            val paintUs = renderer.draw(frame, targetNs, halves = frame.secondUs > 0, finish = display.finish(pictureUs, playSpeed))
+            // Kam es schon zu spät hierher und soll trotzdem zu sehen sein, bleibt es dabei.
+            val inTime = firstFrameShown && toScreenUs + (if (drawn) 0 else display.paintUs) - earlyUs <= LateSkip.LATEST_US
+            val paintUs = renderer.draw(frame, targetNs, halves = frame.secondUs > 0, finish = display.finish(pictureUs, playSpeed), late = {
+                inTime && display.misses((wantedNs - System.nanoTime()) / 1000, toScreenUs, (SystemClock.elapsedRealtime() - lastShownMs) * 1000)
+            })
             val tookUs = (System.nanoTime() - fromNs) / 1000
-            display.shown(renderer.uploadUs, paintUs, tookUs)
-            LateSkip.notes?.invoke("Z${ptsUs / 1000} t${fromNs / 1_000_000} f${earlyUs / 1000} u${renderer.uploadUs / 1000} p${paintUs / 1000} d${tookUs / 1000} q${synchronized(frameLock) { ready.size }}/$room${if (slow) " langsam" else ""}")
+            if (!drawn) display.shown(renderer.uploadUs, paintUs, tookUs, renderer.waitedUs)
+            LateSkip.notes?.invoke("Z${ptsUs / 1000} t${fromNs / 1_000_000} f${earlyUs / 1000} u${renderer.uploadUs / 1000} p${paintUs / 1000} d${tookUs / 1000} q${synchronized(frameLock) { ready.size }}/$room${if (slow) " langsam" else ""}${if (renderer.handedOver) "" else " weg"}")
+            if (!renderer.handedOver) {
+                droppedFrames++
+                dropDisplay++
+                return
+            }
             lastShownMs = SystemClock.elapsedRealtime()
             renderedFrames++
             shownUs = ptsUs
@@ -2535,7 +2555,7 @@ class DnaEngineCore(
                 DnaLog.i(TAG, "FFmpeg-Software: erstes Bild gezeigt (${frame.width}×${frame.height}, ${if (renderer.dolbyVision) "Dolby Vision umgerechnet" + (if (renderer.hdr) ", echtes HDR" else "") else if (frame.transfer == 16) (if (renderer.hdr) "echtes HDR10" else "HDR10 → SDR") else "SDR"})")
                 listener.onFirstFrame()
                 startMark("erstes Bild gezeigt")
-                if (starts) awaitReserve()
+                if (starts) awaitReserve(renderer)
                 if (!owned(gen) {
                         startClock(ptsUs, audioPlayable)
                         if (videoStartUs == Long.MIN_VALUE) videoStartUs = ptsUs
@@ -2590,12 +2610,29 @@ class DnaEngineCore(
          * Das erste Bild ist schon zu sehen, aber Uhr und Ton laufen erst los, wenn der Decoder vorgearbeitet hat. Gerade geöffnet braucht er für ein Bild
          * ein Vielfaches seiner Zeit (Threads und Speicher anlegen), und die nächsten kämen zu spät.
          */
-        private fun awaitReserve() {
+        private fun awaitReserve(renderer: GlYuvRenderer) {
             val until = System.nanoTime() + LateSkip.START_WAIT_US * 1000
-            while (alive() && !clock.started && System.nanoTime() < until && synchronized(lock) { videoQueue.isNotEmpty() }) {
+            displayRunUpUs = { display.runUpUs(toScreenUs, spacingUs, playSpeed) }
+            while (alive() && !clock.started && System.nanoTime() < until) {
+                // Solange die Uhr steht, nimmt niemand das nächste weg.
+                val next = synchronized(frameLock) {
+                    // Gerade geöffnet steht der Abstand der Bilder noch nicht fest: Dann zählen die, die bereitliegen.
+                    spacingUs = if (pictureUs > 0) pictureUs else if (ready.size < 2) 0L else (ready.last().ptsUs - ready.first().ptsUs) / (ready.size - 1)
+                    ready.firstOrNull()
+                }
+                if (next != null && (!next.half || renderer.hdr || renderer.dolbyVision) && display.rehearses(spacingUs, playSpeed)) {
+                    val paintUs = renderer.rehearse(next, halves = next.secondUs > 0)
+                    display.rehearsed(renderer.uploadUs, paintUs)
+                    LateSkip.notes?.invoke("V${next.ptsUs / 1000} t${System.nanoTime() / 1_000_000} p${paintUs / 1000}")
+                    continue
+                }
+                if (synchronized(lock) { videoQueue.isEmpty() }) return
                 synchronized(frameLock) { if (ready.size < room) frameLock.wait(10) else return }
             }
         }
+
+        /** So lange ist beim Öffnen ein Bild zu sehen ([awaitReserve]), 0 = noch nicht bekannt. */
+        @Volatile private var spacingUs = 0L
 
         fun release() {
             synchronized(frameLock) { if (drawing && ending == 0) ending = softDrawing.begin() }
@@ -2864,6 +2901,7 @@ class DnaEngineCore(
                 runCatching { GlDeinterlacer(surface, config.height, deinterlace = !viaGpu) }
                     .onFailure { DnaLog.w(TAG, "Deinterlacing aus: ${it.message}") }.getOrNull()
             } else null
+            displayRunUpUs = deinterlacer?.let { gl -> { gl.runUpUs } }
             val target = deinterlacer?.inputSurface ?: surface
             // Arbeitstakt 60; war der Decoder in dieser Sitzung schon gedrosselt (siehe checkThrottled), bis Full HD 120.
             // Lehnt er 120 ab, erst 60, dann schlicht.
@@ -3914,11 +3952,12 @@ class DnaEngineCore(
         // Tunneling zeigt seine Bilder nicht an.
         if (newestOutUs == Long.MIN_VALUE) return false
         while (alive(gen) && !paused) {
-            when (lead.start(newestOutUs, newestOutMs, SystemClock.elapsedRealtime(), newestVideoUs)) {
-                PictureLead.Start.SOUND -> return false
-                PictureLead.Start.SILENCE -> return true
-                PictureLead.Start.WAIT -> Thread.sleep(5)
-            }
+            val now = SystemClock.elapsedRealtime()
+            val start = lead.start(newestOutUs, newestOutMs, now, newestVideoUs)
+            // Liegt der Decoder voraus, hilft das einer Anzeige noch nicht, die früher anfangen muss zu zeichnen.
+            val displayUs = displayRunUpUs?.invoke() ?: 0L
+            if (start != PictureLead.Start.WAIT && (displayUs >= 0 || now - videoStartMs > LateSkip.START_WAIT_US / 1000)) return start == PictureLead.Start.SILENCE || displayUs != 0L
+            Thread.sleep(5)
         }
         return false
     }
@@ -3932,7 +3971,8 @@ class DnaEngineCore(
         clock.startFromVideo(ptsUs, hasAudio = sound)
         if (sound) return
         soundlessLead = PictureLead(ptsUs, SystemClock.elapsedRealtime())
-        soundlessUs = PictureLead.KEEP_US
+        soundlessUs = maxOf(PictureLead.KEEP_US, displayRunUpUs?.invoke() ?: 0L)
+        soundlessDisplay = false
         clock.runUp((soundlessUs * playSpeed).toLong())
         runsUp = true
         stillSilent = true
@@ -3947,14 +3987,20 @@ class DnaEngineCore(
         stillSilent = false
     }
 
-    /** Ohne Ton, auf dem Faden, der die Bilder zeigt: Liegt der Decoder noch nicht voraus, wartet die Uhr weiter ([startClock]). */
+    /** Ohne Ton, auf dem Faden, der die Bilder zeigt: Liegt der Decoder noch nicht voraus, oder braucht die Anzeige mehr Zeit, wartet die Uhr weiter ([startClock]). */
     private fun awaitSoundlessLead(gen: Int) {
         if (soundlessLead == null) return
         owned(gen) {
             while (true) {
                 val lead = soundlessLead ?: break
-                val moreUs = lead.moreUs(newestOutUs, newestOutMs, ((lead.fromUs - clock.nowUs()) / playSpeed).toLong(), soundlessUs, newestVideoUs)
+                val leftUs = ((lead.fromUs - clock.nowUs()) / playSpeed).toLong()
+                var moreUs = lead.moreUs(newestOutUs, newestOutMs, leftUs, soundlessUs, newestVideoUs)
                 if (moreUs == 0L) break
+                // Der Decoder liegt voraus, jetzt noch einmal die Anzeige.
+                if (moreUs == null && !soundlessDisplay) {
+                    soundlessDisplay = true
+                    moreUs = ((displayRunUpUs?.invoke() ?: 0L) - leftUs).takeIf { it > 0 }
+                }
                 if (moreUs != null) {
                     soundlessUs += moreUs
                     clock.runUp((moreUs * playSpeed).toLong())
@@ -4335,7 +4381,7 @@ class DnaEngineCore(
                     // Durchreichen: Stille lässt sich nicht schreiben.
                     if (awaitPictureLead(gen, lead) && measured) {
                         // Sie spielt erst los, wenn sie voll ist: Mehr als die Stille soll dafür nicht nötig sein (größer wird sie dann in [deepenOutput]).
-                        silentFrames = framesIn(PictureLead.RUN_UP_US, rate)
+                        silentFrames = framesIn(maxOf(PictureLead.RUN_UP_US, displayRunUpUs?.invoke() ?: 0L), rate)
                         if (startFrames > silentFrames) silentFrames = maxOf(silentFrames, minOf(setOutputFrames(t, silentFrames.toInt()), startFrames).toLong())
                     }
                     if (!alive(gen)) return

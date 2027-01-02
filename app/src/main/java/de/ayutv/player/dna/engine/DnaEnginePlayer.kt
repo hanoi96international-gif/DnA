@@ -630,7 +630,8 @@ class DnaEnginePlayer(
 
     override fun handleSetVideoOutput(videoOutput: Any): ListenableFuture<*> {
         if (videoOutput === this.videoOutput) return Futures.immediateVoidFuture()
-        detach()
+        // Gibt es die Fläche noch nicht, kommt sie gleich.
+        detach(next = true)
         this.videoOutput = videoOutput
         when (videoOutput) {
             is SurfaceView -> attachHolder(videoOutput.holder)
@@ -654,7 +655,7 @@ class DnaEnginePlayer(
 
     private val textureListener = object : TextureView.SurfaceTextureListener {
         override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, width: Int, height: Int) {
-            dropTextureSurface()
+            dropTextureSurface(next = true)
             textureSurface = Surface(st).also { core.setSurface(it) }
         }
         override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, width: Int, height: Int) = Unit
@@ -671,13 +672,13 @@ class DnaEnginePlayer(
         view.surfaceTexture?.let { textureListener.onSurfaceTextureAvailable(it, view.width, view.height) }
     }
 
-    private fun detach() {
+    private fun detach(next: Boolean = false) {
         texture?.let { if (it.surfaceTextureListener === textureListener) it.surfaceTextureListener = null }
         texture = null
         holder?.removeCallback(surfaceCallback)
         holder = null
         videoOutput = null
-        if (textureSurface != null) dropTextureSurface() else core.detachSurface()
+        if (textureSurface != null) dropTextureSurface(next) else core.detachSurface(next)
     }
 
     /** Der Player ist ausgeblendet und schließt gleich, siehe [DnaEngineCore.letGoOfPicture]. */
@@ -686,10 +687,10 @@ class DnaEnginePlayer(
     }
 
     /** Eigene Bildfläche erst freigeben, wenn der Decoder nicht mehr hineinschreibt (das geschieht auf dem Bild-Thread). */
-    private fun dropTextureSurface() {
+    private fun dropTextureSurface(next: Boolean = false) {
         val old = textureSurface ?: return
         textureSurface = null
-        core.setSurface(null) { old.release() }
+        core.setSurface(null, due = next) { old.release() }
     }
 
     // ---------------------------------------------------------------- Spuren

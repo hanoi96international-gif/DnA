@@ -144,6 +144,41 @@ class HalfPicturesTest {
         }
     }
 
+    /** Zur Probe gezeichnet ist noch nicht zu sehen. Kommt es danach dran, geht genau dieses auf den Schirm, und was zu spät fertig wird, gar nicht. */
+    @Test
+    fun aRehearsedPictureIsNotSeenBeforeItsTurn() {
+        val reader = screen()
+        val renderer = GlYuvRenderer(reader.surface)
+        fun picture(ptsUs: Long, y: Int, u: Int, v: Int) =
+            NativeVideo.Frame(width, height, 5, 1, true, plane(width, height, y, y), plane(width / 2, height / 2, u, u), plane(width / 2, height / 2, v, v)).also { it.ptsUs = ptsUs }
+        fun sees(what: String, y: Int, u: Int, v: Int) = rgb(y, u, v).let { (r, g, b) -> assertRows(what, reader.nextRows(), r, g, b) }
+        try {
+            val first = picture(0, 180, 140, 100)
+            val second = picture(20_000, 60, 110, 150)
+            renderer.draw(first, System.nanoTime(), halves = false)
+            assertTrue(renderer.handedOver)
+            sees("das erste", 180, 140, 100)
+            repeat(3) { assertTrue("Probe", renderer.rehearse(second, halves = false) > 0) }
+            assertTrue("zur Probe auf den Schirm gegangen", !renderer.handedOver && reader.acquireNextImage() == null)
+            assertTrue("gehalten", renderer.holds(second, halves = false) && !renderer.holds(first, halves = false) && !renderer.holds(second, halves = true))
+            renderer.draw(second, System.nanoTime(), halves = false, finish = true)
+            assertTrue(renderer.handedOver && !renderer.holds(second, halves = false))
+            sees("das zweite, schon gezeichnet", 60, 110, 150)
+            // Ein anderes ist dran: Das geprobte stört nicht.
+            renderer.rehearse(second, halves = false)
+            renderer.draw(first, System.nanoTime(), halves = false)
+            sees("ein anderes", 180, 140, 100)
+            // Zu spät fertig.
+            renderer.draw(second, System.nanoTime(), halves = false, finish = true, late = { true })
+            assertTrue("zu spät und doch übergeben", !renderer.handedOver && !renderer.holds(second, halves = false) && reader.acquireNextImage() == null)
+            renderer.draw(first, System.nanoTime(), halves = false, finish = true)
+            sees("das danach", 180, 140, 100)
+        } finally {
+            renderer.release()
+            reader.close()
+        }
+    }
+
     @Test
     fun deviceDecoderShowsOneHalfAtATime() {
         val reader = screen()
@@ -157,6 +192,7 @@ class HalfPicturesTest {
             // Geprüft wird, was zu sehen ist, nicht wann: Käme das zweite Halbbild zu spät, ließe er es weg, und beim ersten Bild dauert das Zeichnen ohne Grafikchip
             // (Emulator) länger als die üblichen 20 ms dazwischen.
             deinterlacer.expect(0, 0, intervalUs = 20_000_000)
+            assertTrue("Vor dem ersten Bild steht nicht fest, wie schnell sie zeichnet", deinterlacer.runUpUs < 0)
             // Jedes gleich abholen, bevor das nächste kommt: Liegt eins noch da, wirft Android es für das neue weg (Erzeuger und Abnehmer gehören beide der App). Auf
             // einem schnellen Rechner fehlte so das erste Halbbild.
             val seen = java.util.concurrent.LinkedBlockingQueue<Result<List<Triple<Int, Int, Int>>>>()
@@ -172,7 +208,8 @@ class HalfPicturesTest {
                     if (upperFirst == (n == 0)) assertRows(what, next(), 200, 180, 160) else assertRows(what, next(), 40, 60, 80)
                 }
             }
-            assertEquals(4, deinterlacer.takeStats().first)
+            assertEquals("Auch die Probe ist nicht zu sehen", 4, deinterlacer.takeStats().first)
+            assertEquals("Für ein Bild alle 20 s ist jede schnell genug", 0L, deinterlacer.runUpUs)
             // HDR10 für einen normalen Bildschirm, als Halbbilder.
             deinterlacer.pq = true
             deinterlacer.topFirst = true

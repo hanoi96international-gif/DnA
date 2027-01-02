@@ -72,6 +72,7 @@ internal class GlDeinterlacer(
     @Volatile private var playSpeed = 1f
     /** Wie viel schafft die Grafik? */
     private val pace = DisplayPace()
+    private val wait = HandoverWait()
     /** Wann zuletzt ein Bild an die Anzeige ging (System.nanoTime, nur GL-Thread). */
     private var presentedNs = 0L
     /** Für Tests: gleich nach jedem übergebenen Bild, auf dem GL-Thread. */
@@ -155,6 +156,7 @@ internal class GlDeinterlacer(
         try {
             draw()
         } catch (e: Throwable) {
+            rehearsing = false
             DnaLog.w(TAG, "Deinterlacing: ${e.javaClass.simpleName} ${e.message}")
         }
     }
@@ -167,6 +169,11 @@ internal class GlDeinterlacer(
      */
     val aheadUs: Long get() = pace.aheadUs(VsyncSampler.toScreenUs, intervalUs, playSpeed)
 
+    /** So viel Stille braucht sie vor dem ersten Ton (µs), 0 = keine ([DisplayPace.runUpUs]), negativ = das steht noch nicht fest. */
+    val runUpUs: Long get() = if (rehearsing) -1 else pace.runUpUs(VsyncSampler.toScreenUs, intervalUs, playSpeed)
+    /** Das erste Bild kommt noch, oder gleich danach wird zur Probe gezeichnet ([DisplayPace.rehearses]). */
+    @Volatile private var rehearsing = true
+
     /** So viel der Bilder schafft die Grafik (%). */
     val speedPercent: Int get() = pace.percent(intervalUs, playSpeed)
 
@@ -178,6 +185,7 @@ internal class GlDeinterlacer(
 
     private fun draw() {
         val started = System.nanoTime()
+        wait.begin()
         surfaceTexture.updateTexImage()
         surfaceTexture.getTransformMatrix(transform)
         val ptsUs = surfaceTexture.timestamp / 1000
@@ -188,13 +196,15 @@ internal class GlDeinterlacer(
         val interval = intervalUs
         val speed = playSpeed
         fun lateUs(atNs: Long) = VsyncSampler.toScreenUs + pace.paintUs - (atNs - System.nanoTime()) / 1000
-        // Kommt die Grafik nicht nach, fällt aus, was ohnehin zu spät käme. Sonst wäre auch alles danach zu spät.
-        if (planned != null && pace.skips(lateUs(planned), (started - presentedNs) / 1000, interval, speed)) {
+        // Kommt die Grafik nicht nach, oder ist das nächste schon da, fällt aus, was ohnehin zu spät käme. Sonst wäre auch alles danach zu spät.
+        if (planned != null && pace.skips(lateUs(planned), (started - presentedNs) / 1000, interval, speed, next = wanted.isNotEmpty())) {
             skipped.incrementAndGet()
             return
         }
         val at = planned ?: System.nanoTime()
         val finish = pace.finish(interval, speed)
+        val inTime = planned != null && lateUs(at) <= LateSkip.LATEST_US
+        val late = { inTime && pace.misses((at - System.nanoTime()) / 1000, VsyncSampler.toScreenUs, (System.nanoTime() - presentedNs) / 1000) }
         val paintUs: Long
         val w = IntArray(1)
         val h = IntArray(1)
@@ -203,9 +213,9 @@ internal class GlDeinterlacer(
         GLES20.glViewport(0, 0, w[0], h[0])
         // Kommen schon ~50 Bilder/s (Decoder deinterlact selbst): unverändert. Sonst zwei Halbbilder je Vollbild.
         if (!deinterlace || interval < InterlaceFlow.DOUBLE_BELOW_US) {
-            paintUs = present(-1f, at, started, finish)
+            paintUs = present(-1f, at, started, finish, late)
         } else {
-            paintUs = present(if (topFirst) 0f else 1f, at, started, finish)
+            paintUs = present(if (topFirst) 0f else 1f, at, started, finish, late)
             // Schon vorbei: auslassen. Sonst staut sich hier alles, und der Decoder steht, bis eine Fläche frei wird.
             val second = InterlaceFlow.secondAtNs(at, interval, speed)
             if (InterlaceFlow.drawSecondField(interval, second, System.nanoTime()) && !(pace.tooSlow(interval, speed) && pace.tooLate(lateUs(second), interval, speed))) {
@@ -213,13 +223,23 @@ internal class GlDeinterlacer(
             }
         }
         val tookUs = (System.nanoTime() - started) / 1000
-        pace.shown(0, paintUs, tookUs)
+        pace.shown(0, paintUs, tookUs, wait.waitedUs)
         LateSkip.notes?.invoke("Y${ptsUs / 1000} t${started / 1_000_000} f${(at - started) / 1_000_000} p${paintUs / 1000} d${tookUs / 1000}")
         if (tookUs / 1000 > slowestMs.get()) slowestMs.set(tookUs / 1000)
+        // Das erste ist zu sehen, und das nächste ist noch nicht da.
+        while (rehearsing && !released && wanted.isEmpty() && pace.rehearses(interval, speed)) {
+            val testUs = present(if (!deinterlace || interval < InterlaceFlow.DOUBLE_BELOW_US) -1f else 0f, at, System.nanoTime(), finish = true, late = { true })
+            pace.rehearsed(0, testUs)
+            LateSkip.notes?.invoke("V${ptsUs / 1000} t${System.nanoTime() / 1_000_000} p${testUs / 1000}")
+        }
+        rehearsing = false
     }
 
-    /** Liefert, wie lange es seit [from] dauerte, bis das Bild fertig gezeichnet war (µs), wenn es mit [finish] darauf wartet, sonst 0. */
-    private fun present(parity: Float, atNs: Long, from: Long, finish: Boolean): Long {
+    /**
+     * Liefert, wie lange es seit [from] dauerte, bis das Bild fertig gezeichnet war (µs), wenn es mit [finish] darauf wartet, sonst 0. Ist es dann [late], geht es nicht auf
+     * den Schirm.
+     */
+    private fun present(parity: Float, atNs: Long, from: Long, finish: Boolean, late: () -> Boolean = { false }): Long {
         val program = programs.use(if (dolbyVision) Kind() else Kind(half = parity >= 0f, pq = pq))
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texture)
@@ -236,8 +256,11 @@ internal class GlDeinterlacer(
         // Bis hier ist nur der Auftrag erteilt (siehe [DisplayPace.finish]).
         if (finish) GLES20.glFinish()
         val paintUs = if (finish) ((System.nanoTime() - from) / 1000).coerceAtLeast(1) else 0L
+        if (finish && late()) return paintUs
+        val handNs = System.nanoTime()
         EGL14.eglSwapBuffers(display, eglSurface)
         presentedNs = System.nanoTime()
+        wait.handed(handNs, presentedNs, atNs)
         drawn.incrementAndGet()
         presented?.invoke()
         return paintUs

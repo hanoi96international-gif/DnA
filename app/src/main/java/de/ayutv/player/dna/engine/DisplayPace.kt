@@ -27,17 +27,67 @@ internal class DisplayPace {
     /** Mit allen davor ist die Anzeige dann fertig. */
     private var freeUs = Long.MIN_VALUE
 
-    /** Zeichnen dauert so lange, bis das Bild fertig ist (die längsten der letzten zählen). */
-    val paintUs: Long get() = painting.us
+    /** Nach dem Zeichnen steht fest, ob das Bild noch rechtzeitig kommt ([misses]). */
+    @Volatile private var checks = true
+
+    /**
+     * Mit so viel Zeit fürs Zeichnen ist zu rechnen. Wird jedes fertige Bild noch geprüft ([misses]), genügt die übliche. Zuerst galt auch dann die drittlängste der letzten
+     * sechzehn: Dauerten zwei Bilder 125 statt 30 ms, fielen die nächsten fünfzehn weg, wenn sie nicht 150 ms voraus waren (Gerätetest 01.01.: 10 statt 17 in der ersten Sekunde).
+     */
+    val paintUs: Long get() = if (checks) painting.usualUs else painting.us
 
     /**
      * Beim nächsten Bild warten, bis es fertig gezeichnet ist? Nur so ist zu messen, wie lange das dauert. Bei einer zu langsamen Anzeige immer, sonst stauen sich
      * angefangene Bilder, und jedes kommt zu spät. Kommt sie mit, nur ab und zu: Hochladen und Zeichnen dürfen sich überschneiden.
      */
-    fun finish(intervalUs: Long, playSpeed: Float): Boolean = count < FINISH_FIRST || count % FINISH_EVERY == 0 || tooSlow(intervalUs, playSpeed)
+    fun finish(intervalUs: Long, playSpeed: Float): Boolean {
+        checks = count < FINISH_FIRST || tooSlow(intervalUs, playSpeed)
+        return checks || count % FINISH_EVERY == 0
+    }
 
-    /** Ein Bild ist übergeben: nach [uploadUs] war es hochgeladen, nach [paintUs] fertig gezeichnet (0 = nicht darauf gewartet), nach [tookUs] übergeben. */
-    fun shown(uploadUs: Long, paintUs: Long, tookUs: Long) {
+    /**
+     * Fertig gezeichnet, aber noch nicht übergeben, und zu sehen sein soll es in [leftUs]: Ist es dafür zu spät? Dann geht es nicht auf den Schirm, das nächste kommt rechtzeitig.
+     * Ohne das kamen 3 bis 4 % der Bilder 10 bis 255 ms nach ihrem Ton (4118 Bilder vom 01.01.). Steht das vorige schon zu lange, ist ein spätes besser als keins.
+     */
+    fun misses(leftUs: Long, toScreenUs: Long, sinceShownUs: Long): Boolean = toScreenUs - leftUs > LateSkip.LATEST_US && sinceShownUs < standsUs
+
+    /** So viele Bilder sind zur Probe gezeichnet ([rehearse]). */
+    @Volatile private var rehearsals = 0
+
+    /**
+     * Noch ein Bild zur Probe zeichnen, ohne es zu zeigen? Nach dem ersten, während der Decoder vorarbeitet: Sonst stünde erst nach acht gezeigten Bildern fest, dass die Anzeige
+     * nicht nachkommt. Ohne das lief der Ton solange schon, das achte Bild kam bis 142 ms nach ihm, und zum Aufholen stand es dann eine Viertelsekunde (Gerätetest 01.01.).
+     * Eine schnelle zeigt es mit dem ersten, eine sehr langsame mit dem zweiten.
+     */
+    fun rehearses(intervalUs: Long, playSpeed: Float): Boolean =
+        rehearsals < REHEARSALS && count <= REHEARSALS && intervalUs > 0 && !tooSlow(intervalUs, playSpeed) && (rehearsals == 0 || leastUs * playSpeed * 2 > intervalUs)
+
+    /** Zur Probe gezeichnet, es dauerte [paintUs]. */
+    fun rehearsed(uploadUs: Long, paintUs: Long) {
+        rehearsals++
+        shown(uploadUs, paintUs, paintUs)
+    }
+
+    /** So viel Zeit braucht eine zu langsame vor dem ersten Ton, damit schon das nächste Bild pünktlich ist. Eine schnelle braucht keine (0). */
+    fun runUpUs(toScreenUs: Long, intervalUs: Long, playSpeed: Float): Long = if (tooSlow(intervalUs, playSpeed)) aheadUs(toScreenUs, intervalUs, playSpeed) else 0L
+
+    /** So lange darf ein Bild stehen, wenn die nächsten alle zu spät kommen. */
+    private val standsUs: Long get() = (busyUs * 4).coerceIn(500_000, KeyTarget.MAX_WAIT_US)
+
+    /** So lange dauert das Übergeben, wenn es auf nichts wartet. */
+    private var handUs = 0L
+
+    /**
+     * Ein Bild ist übergeben: nach [uploadUs] war es hochgeladen, nach [paintUs] fertig gezeichnet (0 = nicht darauf gewartet), nach [tookWithWaitUs] übergeben. [waitedUs] davon
+     * wartete es nur auf das vorige ([HandoverWait]), das ist keine Arbeit.
+     *
+     * Zuerst zählte das mit. Eine langsame Anzeige zeichnet im Voraus, und je weiter voraus, desto länger wartet sie: Sie galt für noch langsamer, bekam noch weniger Bilder
+     * und wartete noch länger. Auf dem gebremsten Testgerät war ein Bild nach 32 ms fertig und zählte 50, in einzelnen Anläufen 100 (4118 Bilder vom 01.01.).
+     */
+    fun shown(uploadUs: Long, paintUs: Long, tookWithWaitUs: Long, waitedUs: Long = 0) {
+        // Das allererste legt auch dabei Speicher an. Länger, als es mit dem Warten dauerte, kann es nicht sein.
+        if (paintUs > 0 && count > 0) handUs = (tookWithWaitUs - paintUs).let { if (waitedUs > 0) minOf(handUs, it) else if (handUs == 0L) it else (handUs * 7 + it) / 8 }
+        val tookUs = tookWithWaitUs - maxOf(0L, waitedUs - handUs)
         if (paintUs > 0) {
             // Ein einzelner langer Hänger darf nicht alles Weitere bestimmen: höchstens das Doppelte.
             missUs = maxOf(missUs * 15 / 16, paintUs - painting.us).coerceIn(0, painting.us)
@@ -54,7 +104,7 @@ internal class DisplayPace {
     fun tooSlow(intervalUs: Long, playSpeed: Float): Boolean {
         if (count <= SOON || intervalUs <= 0) return false
         // Nach ein paar Bildern steht nur fest, was weit darüber liegt: Am Anfang stockt auch eine schnelle.
-        return leastUs * playSpeed > if (count > MEASURE) intervalUs * 5 / 4 else intervalUs * 4
+        return leastUs * playSpeed > if (count > MEASURE || rehearsals >= REHEARSALS) intervalUs * 5 / 4 else intervalUs * 4
     }
 
     /** So viel Luft braucht eine langsame: Dekodiert der Prozessor daneben, dauert das Zeichnen verschieden lang. */
@@ -76,18 +126,22 @@ internal class DisplayPace {
      * Wäre ein Bild, das [lateUs] zu spät fertig würde, schon zu spät zum Zeichnen? Ist sie zu langsam, liegt das nächste schon bereit, und jede ms Verspätung
      * nähme sie in alle folgenden mit.
      */
-    fun tooLate(lateUs: Long, intervalUs: Long, playSpeed: Float): Boolean = lateUs > if (tooSlow(intervalUs, playSpeed)) -spareUs else LateSkip.LATEST_US
+    fun tooLate(lateUs: Long, intervalUs: Long, playSpeed: Float): Boolean =
+        lateUs > if (tooSlow(intervalUs, playSpeed)) -(if (checks) painting.usualUs / 8 else spareUs) else LateSkip.LATEST_US
 
     /** So weit voraus müssen fertige Bilder liegen, damit immer eins dabei ist, das noch rechtzeitig gezeichnet werden kann. */
     private fun reachUs(intervalUs: Long, toScreenUs: Long, playSpeed: Float): Long =
         painting.us + spareUs + busyUs * 9 / 8 + toScreenUs + (EARLIER + SPARE) * (intervalUs / playSpeed).toLong()
 
     /**
-     * Dieses Bild auslassen? Sie ist zu langsam und es käme [lateUs] zu spät. Steht das vorige dafür schon zu lange ([sinceShownUs]), ist ein spätes Bild besser
-     * als keins: Dann liefert der Decoder gerade gar nichts Pünktliches.
+     * Dieses Bild auslassen? Es käme [lateUs] zu spät, und sie ist zu langsam, oder das nächste liegt schon bereit ([next]). Steht das vorige dafür schon zu lange
+     * ([sinceShownUs]), ist ein spätes Bild besser als keins: Dann liefert der Decoder gerade gar nichts Pünktliches.
+     *
+     * Zuerst ließ nur eine deutlich zu langsame etwas aus. Brauchte sie 22 statt 20 ms je Bild, fiel sie mit jedem weiter zurück, und nach einem einzelnen Hänger kamen noch
+     * viele Bilder hinter ihrem Ton. Fällt dann ab und zu eins weg, ist jedes andere pünktlich.
      */
-    fun skips(lateUs: Long, sinceShownUs: Long, intervalUs: Long, playSpeed: Float): Boolean =
-        tooSlow(intervalUs, playSpeed) && tooLate(lateUs, intervalUs, playSpeed) && sinceShownUs < (busyUs * 4).coerceIn(500_000, KeyTarget.MAX_WAIT_US)
+    fun skips(lateUs: Long, sinceShownUs: Long, intervalUs: Long, playSpeed: Float, next: Boolean): Boolean =
+        (next || tooSlow(intervalUs, playSpeed)) && tooLate(lateUs, intervalUs, playSpeed) && sinceShownUs < standsUs
 
     /** So viele Bilder sind das: [normal], höchstens [most] (Speicher). */
     fun room(normal: Int, most: Int, intervalUs: Long, toScreenUs: Long, playSpeed: Float): Int {
@@ -140,6 +194,8 @@ internal class DisplayPace {
     private companion object {
         const val SOON = 2
         const val MEASURE = 8
+        /** So viele Probebilder genügen: Auf dem Schirm wartet noch nichts, und die App hat sonst wenig zu tun. */
+        const val REHEARSALS = 3
         const val FINISH_FIRST = 24
         const val FINISH_EVERY = 8
         const val KEPT = 16
@@ -150,5 +206,27 @@ internal class DisplayPace {
         const val USUAL_PAINT_US = 5_000L
         /** So viele mehr, damit auch bei ungleich langem Zeichnen eins bereitliegt. */
         const val SPARE = 3
+    }
+}
+
+/**
+ * Wie lange wartet das Übergeben eines Bildes nur darauf, dass das vorige zu sehen ist? Die Bildfläche hat drei Plätze: Eins ist zu sehen, eins wartet auf seine Zeit, und mit dem
+ * nächsten ist keiner mehr frei. Auf dem Testgerät dauerte es dann genau bis dahin, sonst rund 10 ms (4118 Bilder vom 01.01.). Alles auf dem Faden, der zeichnet.
+ */
+internal class HandoverWait {
+    private var dueNs = Long.MIN_VALUE
+    /** So lange (µs), seit [begin]. */
+    var waitedUs = 0L
+        private set
+
+    /** Ein neues Bild. */
+    fun begin() {
+        waitedUs = 0
+    }
+
+    /** Übergeben von [fromNs] bis [toNs]; zu sehen ist es bei [atNs]. */
+    fun handed(fromNs: Long, toNs: Long, atNs: Long) {
+        if (dueNs > fromNs) waitedUs += (minOf(toNs, dueNs) - fromNs).coerceAtLeast(0) / 1_000
+        dueNs = atNs
     }
 }

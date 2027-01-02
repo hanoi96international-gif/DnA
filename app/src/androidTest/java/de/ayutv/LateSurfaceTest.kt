@@ -1,9 +1,12 @@
 package de.ayutv
 
+import android.graphics.Canvas
+import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
+import android.view.SurfaceHolder
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.test.core.app.ApplicationProvider
@@ -57,13 +60,61 @@ class LateSurfaceTest {
         }
     }
 
+    /** Eine Fläche, die die Seite schon angemeldet hat und die es noch nicht gibt, wie jede [android.view.SurfaceView] beim Öffnen. */
+    private class ComingHolder : SurfaceHolder {
+        private val callbacks = ArrayList<SurfaceHolder.Callback>()
+        private var surface: Surface? = null
+
+        fun comes(now: Surface) {
+            surface = now
+            callbacks.toList().forEach { it.surfaceCreated(this) }
+        }
+
+        override fun addCallback(callback: SurfaceHolder.Callback) { callbacks += callback }
+        override fun removeCallback(callback: SurfaceHolder.Callback) { callbacks -= callback }
+        override fun getSurface(): Surface? = surface
+        override fun getSurfaceFrame() = Rect(0, 0, 1920, 1080)
+        override fun isCreating() = false
+        @Deprecated("") override fun setType(type: Int) = Unit
+        override fun setFixedSize(width: Int, height: Int) = Unit
+        override fun setSizeFromLayout() = Unit
+        override fun setFormat(format: Int) = Unit
+        override fun setKeepScreenOn(on: Boolean) = Unit
+        override fun lockCanvas(): Canvas? = null
+        override fun lockCanvas(dirty: Rect?): Canvas? = null
+        override fun unlockCanvasAndPost(canvas: Canvas?) = Unit
+    }
+
     @Test
-    fun theSoundWaitsForTheSurface() = open { player ->
+    fun theSoundWaitsForTheSurface() = waits { player ->
+        { player.setVideoSurface(it) }
+    }
+
+    /** So macht es jede Seite: Sie meldet die Fläche an, kurz bevor es sie gibt. Zuerst galt das als „ohne Bild“. */
+    @Test
+    fun theSoundWaitsForASurfaceThatIsAnnounced() = waits { player ->
+        val holder = ComingHolder()
+        player.setVideoSurfaceHolder(holder)
+        holder::comes
+    }
+
+    /** Auch beim Wechsel auf eine andere Fläche, etwa wenn die Seite ihre Ansicht austauscht. */
+    @Test
+    fun theSoundWaitsForTheNextSurface() = waits { player ->
+        player.setVideoSurfaceHolder(ComingHolder())
+        val holder = ComingHolder()
+        player.setVideoSurfaceHolder(holder)
+        holder::comes
+    }
+
+    /** [announce] läuft gleich nach dem Öffnen und ergibt, womit die Fläche später kommt. */
+    private fun waits(announce: (DnaEnginePlayer) -> (Surface) -> Unit) = open { player ->
+        val comes = onMain { announce(player) }
         val alone = waitFor(LATE_MS) { onMain { player.isPlaying } }
         val before = onMain { player.engineState() }
         val texture = onMain { SurfaceTexture(false).apply { setDefaultBufferSize(1920, 1080) } }
         val surface = Surface(texture)
-        onMain { player.setVideoSurface(surface) }
+        onMain { comes(surface) }
         val seen = waitFor(10_000) { onMain { player.isPlaying && player.shownMs >= 0 } }
         val (shown, at) = onMain { player.shownMs to player.currentPosition }
         Log.i(TAG, "Fläche nach $LATE_MS ms: Ton allein $alone, Bild $seen, erstes Bild bei $shown ms, Uhr bei $at ms (${onMain { player.engineState() }})")

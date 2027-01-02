@@ -22,6 +22,12 @@ class ThreadLoads private constructor(private val all: Map<Int, Load>) {
             "${it.name} rechnet $ran, wartet auf Kern $waited, sonst ${ms - ran - waited} ms"
         }
 
+    /** Dasselbe in einer kurzen Zeile, nur wer mindestens [leastMs] rechnete: „Faden gerechnet/gewartet“ in ms. */
+    fun brief(before: ThreadLoads, leastMs: Long = 5): String = all.entries
+        .map { (id, load) -> Load(load.name, load.ranNs - (before.all[id]?.ranNs ?: 0L), load.waitedNs - (before.all[id]?.waitedNs ?: 0L)) }
+        .filter { it.ranNs >= leastMs * 1_000_000 }.sortedByDescending { it.ranNs }
+        .joinToString(", ") { "${it.name} ${it.ranNs / 1_000_000}/${it.waitedNs / 1_000_000}" }
+
     companion object {
         fun now() = ThreadLoads(File("/proc/self/task").list().orEmpty().mapNotNull { id ->
             runCatching {

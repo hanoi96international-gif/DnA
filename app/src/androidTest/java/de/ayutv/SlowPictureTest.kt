@@ -75,6 +75,17 @@ class SlowPictureTest {
         val hd = runBlocking { app.container.content.zapList(null, false, merge = false) }.first { it.name == if (sound) "HD Test 50fps" else "HD ohne Ton 50fps" }
         val notes = ConcurrentLinkedQueue<String>()
         LateSkip.notes = { notes.add(it) }
+        // Wer rechnet beim Öffnen? Gleich nach dem ersten Ton verbrauchte die App über einen Kern, und dem Decoder fehlte er (Gerätetest 01.01.).
+        val opening = java.util.concurrent.atomic.AtomicBoolean(true)
+        val loads = kotlin.concurrent.thread(name = "bild-last") {
+            var before = ThreadLoads.now()
+            while (opening.get()) {
+                Thread.sleep(LOADS_MS)
+                val now = ThreadLoads.now()
+                notes.add("F t${System.nanoTime() / 1_000_000} ${now.brief(before)}")
+                before = now
+            }
+        }
         val windows = ArrayList<Window>()
         // Der Testserver schickt den Sender als Datei, und die ist gleich zu Ende: Beim zweiten Öffnen hielt die App ihn für einen Ersatzfilm und fragte
         // dreimal nach, das erste Bild kam nach 4 s statt nach 0,9 s.
@@ -100,6 +111,7 @@ class SlowPictureTest {
                 }
                 val first = onMain { player()?.let { it.renderedFrames - opened[0] } } ?: error("kein Player")
                 notes.add("| erste Sekunde zu Ende")
+                opening.set(false)
                 for (part in 1..PARTS) {
                     val before = onMain { player()?.let { intArrayOf(it.renderedFrames, it.decodedFrames, it.droppedFrames, it.currentPosition.toInt()) } } ?: error("kein Player")
                     // Sein Tempo im Mittel über die Messung: Es schwankt darin zwischen 40 und 70 %. Erst galt der letzte Wert für die ganzen fünf Sekunden.
@@ -134,6 +146,8 @@ class SlowPictureTest {
                 Log.i(TAG, "$name: ${onMain { player()?.engineState() }}")
             }
         } finally {
+            opening.set(false)
+            loads.join()
             LateSkip.notes = null
         }
         notes.chunked(NOTES_IN_LINE).forEach { Log.i(TAG_NOTES, it.joinToString("; ")) }
@@ -156,6 +170,7 @@ class SlowPictureTest {
         const val PARTS = 2
         const val FIRST_MS = 1_000L
         const val PART_MS = 5_000L
+        const val LOADS_MS = 200L
         /** Eine Zeile im Protokoll fasst rund 4000 Zeichen. */
         const val NOTES_IN_LINE = 50
         val rounds = InstrumentationRegistry.getArguments().getString("runden")?.toInt() ?: 3

@@ -44,6 +44,12 @@ internal class GlYuvRenderer(
     /** So lange dauerte beim letzten Bild das Hochladen. */
     var uploadUs = 0L
         private set
+    private val wait = HandoverWait()
+    /** Und so lange wartete es beim Übergeben nur auf das vorige. */
+    val waitedUs: Long get() = wait.waitedUs
+    /** Das letzte Bild ging auf den Schirm. */
+    var handedOver = false
+        private set
     private val quad: FloatBuffer = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
         .apply { put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)); position(0) }
     private var released = false
@@ -94,11 +100,18 @@ internal class GlYuvRenderer(
 
     /**
      * Bild zeigen (sofort; [presentNs]: gewünschter Zeitpunkt, System.nanoTime), bei [halves] nur das erste seiner beiden Halbbilder. Liefert, wie lange
-     * das Hochladen und Zeichnen dauerte (µs), wenn es mit [finish] darauf wartet, sonst 0.
+     * das Hochladen und Zeichnen dauerte (µs), wenn es mit [finish] darauf wartet, sonst 0. Dann fragt es auch noch, ob es dafür [late] ist, und geht nicht auf den Schirm.
      */
-    fun draw(frame: NativeVideo.Frame, presentNs: Long, halves: Boolean, finish: Boolean = false): Long {
+    fun draw(frame: NativeVideo.Frame, presentNs: Long, halves: Boolean, finish: Boolean = false, late: () -> Boolean = { false }): Long {
         if (released) return 0L
         val from = System.nanoTime()
+        if (holds(frame, halves)) {
+            uploadUs = 0
+            wait.begin()
+            EGLExt.eglPresentationTimeANDROID(display, eglSurface, VsyncSampler.adjust(presentNs))
+            handOver(presentNs, late())
+            return 1L
+        }
         val w = frame.width
         val h = frame.height
         val planes = arrayOf(frame.y, frame.u, frame.v)
@@ -122,7 +135,38 @@ internal class GlYuvRenderer(
         texH = h
         texHalf = frame.half
         uploadUs = (System.nanoTime() - from) / 1000
-        return present(frame, presentNs, from, if (!halves || frame.fields == 0) -1 else frame.fields - 1, finish)
+        wait.begin()
+        return present(frame, presentNs, from, if (!halves || frame.fields == 0) -1 else frame.fields - 1, finish, late)
+    }
+
+    /** Zur Probe zeichnen, zu sehen ist es noch nicht ([DisplayPace.rehearses]). Ist es als Nächstes dran, muss es nur noch auf den Schirm ([holds]). */
+    fun rehearse(frame: NativeVideo.Frame, halves: Boolean): Long {
+        held = null
+        val tookUs = draw(frame, System.nanoTime(), halves, finish = true, late = { true })
+        held = frame
+        heldUs = frame.ptsUs
+        heldHalves = halves
+        return tookUs
+    }
+
+    /**
+     * Dieses Bild ist schon fertig gezeichnet ([rehearse]). Nach dem ersten ist das nächste bei 50 Hz schon nach 20 ms dran, allein der Weg auf den Schirm braucht 25: Erst dann zu
+     * zeichnen, war immer zu spät.
+     */
+    fun holds(frame: NativeVideo.Frame, halves: Boolean): Boolean = held === frame && heldUs == frame.ptsUs && heldHalves == halves && size() == drawnSize
+
+    private var held: NativeVideo.Frame? = null
+    private var heldUs = 0L
+    private var heldHalves = false
+    /** So groß war die Bildfläche beim letzten Zeichnen. */
+    private var drawnSize = 0 to 0
+
+    private fun size(): Pair<Int, Int> {
+        val w = IntArray(1)
+        val h = IntArray(1)
+        EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_WIDTH, w, 0)
+        EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_HEIGHT, h, 0)
+        return w[0] to h[0]
     }
 
     /** Das zweite Halbbild von [frame], das gerade gezeigt wurde. */
@@ -131,12 +175,10 @@ internal class GlYuvRenderer(
     }
 
     /** [field]: 0 = nur die Zeilen des oberen Halbbilds, 1 = des unteren, -1 = alle. */
-    private fun present(frame: NativeVideo.Frame, presentNs: Long, from: Long, field: Int, finish: Boolean): Long {
-        val sw = IntArray(1)
-        val sh = IntArray(1)
-        EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_WIDTH, sw, 0)
-        EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_HEIGHT, sh, 0)
-        GLES20.glViewport(0, 0, sw[0], sh[0])
+    private fun present(frame: NativeVideo.Frame, presentNs: Long, from: Long, field: Int, finish: Boolean, late: () -> Boolean = { false }): Long {
+        held = null
+        drawnSize = size()
+        GLES20.glViewport(0, 0, drawnSize.first, drawnSize.second)
         val program = programs.use(if (dolbyVision) Kind() else Kind(colors(frame), field >= 0))
         dvUniforms?.set(frame.dolbyVision ?: DvColor.DEFAULT) ?: run {
             GLES20.glUniformMatrix3fv(program["uMatrix"], 1, false, matrix(frame), 0)
@@ -154,8 +196,17 @@ internal class GlYuvRenderer(
         if (finish) GLES20.glFinish()
         // Das Übergeben wartet, solange die Anzeige keine Fläche frei hat. Das ist keine Arbeit am Bild.
         val tookUs = if (finish) ((System.nanoTime() - from) / 1000).coerceAtLeast(1) else 0L
-        EGL14.eglSwapBuffers(display, eglSurface)
+        handOver(presentNs, finish && late())
         return tookUs
+    }
+
+    private fun handOver(presentNs: Long, late: Boolean) {
+        handedOver = !late
+        if (late) return
+        held = null
+        val handNs = System.nanoTime()
+        EGL14.eglSwapBuffers(display, eglSurface)
+        wait.handed(handNs, System.nanoTime(), presentNs)
     }
 
     private fun colors(frame: NativeVideo.Frame): Colors = when {
