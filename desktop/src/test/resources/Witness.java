@@ -106,7 +106,7 @@ public class Witness {
         private final NativeLibrary kernel = NativeLibrary.getInstance("kernel32"), help = NativeLibrary.getInstance("dbghelp");
         private final Function read = kernel.getFunction("ReadProcessMemory"), query = NativeLibrary.getInstance("ntdll").getFunction("NtQuerySystemInformation");
         private final Pointer process, thread;
-        private final Memory all = new Memory(8 << 20), stack = new Memory(8192), eight = new Memory(8), symbol = new Memory(88 + 512), record = new Memory(1232 + 16);
+        private final Memory all = new Memory(8 << 20), stack = new Memory(16384), eight = new Memory(8), symbol = new Memory(88 + 512), record = new Memory(1232 + 16);
         private final List<long[]> modules = new ArrayList<>();
         private final List<String> moduleNames = new ArrayList<>();
         private final Map<Integer, String> names = new HashMap<>();
@@ -223,8 +223,15 @@ public class Witness {
             double ms = (System.nanoTime() - asked) / 100_000 / 10.0;
             List<String> found = new ArrayList<>();
             found.add((ms > 1 ? "(Antwort nach " + ms + " ms) " : "") + place(context.getLong(0xF8)));
-            if (read(new Pointer(context.getLong(0x98)), stack, (int) stack.size()) == 0) return found + " (Stapel nicht lesbar)";
-            for (long i = 0; i < stack.size() && found.size() < most; i += 8) {
+            // Seite für Seite: Hinter dem Ende des Stapels ist nichts mehr, und Windows gibt dann auch das davor nicht heraus.
+            long top = context.getLong(0x98);
+            int size = 0;
+            while (size < stack.size()) {
+                int part = (int) Math.min(stack.size() - size, 4096 - (top + size) % 4096);
+                if (read.invokeInt(new Object[]{process, new Pointer(top + size), stack.share(size), (long) part, null}) == 0) break;
+                size += part;
+            }
+            for (long i = 0; i + 8 <= size && found.size() < most; i += 8) {
                 long back = stack.getLong(i);
                 if (module(back) < 0 || read(new Pointer(back - 8), eight, 8) == 0) continue;
                 byte[] before = eight.getByteArray(0, 8);
