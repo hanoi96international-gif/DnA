@@ -423,8 +423,54 @@ class WindowsSoundTest {
         assertNull(screen("Unter Last", fixed))
     }
 
+    /**
+     * Ein zweites Programm, das nichts tut als jede Millisekunde auf die Uhr zu sehen, mit höherem Vorrang als die App: Kam auch das nicht dran, stand der ganze Rechner (bei GitHub
+     * ein virtueller, den sein Wirt anhält). Lief es weiter, lag es an der App oder an Java. Beide lesen denselben Zähler von Windows, die Zeiten sind direkt vergleichbar.
+     */
+    private class Witness : AutoCloseable {
+        private val gaps = CopyOnWriteArrayList<Pair<Long, Long>>()
+        private val process = ProcessBuilder(File(System.getProperty("java.home"), "bin/java").path, "-Xmx32m", "-XX:+UseSerialGC", File(File.createTempFile("dna-", "").apply { delete(); mkdirs() }, "Witness.java").apply {
+            writeText("""public class Witness { public static void main(String[] a) throws Exception {
+                Thread t = new Thread(() -> { try { while (System.in.read() >= 0); } catch (Exception e) {} System.exit(0); }); t.setDaemon(true); t.start();
+                Thread.currentThread().setPriority(Thread.MAX_PRIORITY);
+                System.out.println(System.nanoTime());
+                long last = System.nanoTime();
+                while (true) { Thread.sleep(1); long now = System.nanoTime(); if (now - last > 6000000) { System.out.println(last + " " + now); System.out.flush(); } last = System.nanoTime(); } } }""")
+        }.path).redirectErrorStream(true).start()
+        private val lines = process.inputStream.bufferedReader()
+        /** So weit gehen die Uhren beider Programme höchstens auseinander (ms), samt dem Weg der Meldung. */
+        val apartMs: Long
+
+        init {
+            val theirs = lines.readLine().toLong()
+            apartMs = abs(System.nanoTime() - theirs) / 1_000_000
+            Native.load("kernel32", Processes::class.java).run {
+                OpenProcess(0x0200, false, process.pid().toInt())?.let {
+                    SetPriorityClass(it, Precedence.HIGH)
+                    CloseHandle(it)
+                }
+            }
+            thread(name = "zeuge", isDaemon = true) { runCatching { lines.forEachLine { line -> line.split(' ').let { (from, to) -> gaps += from.toLong() to to.toLong() } } } }
+        }
+
+        fun during(from: Long, to: Long): List<Long> = gaps.filter { it.first < to && it.second > from }.map { (it.second - it.first) / 1_000_000 }
+
+        override fun close() {
+            process.destroyForcibly().waitFor()
+        }
+    }
+
+    private val witness: Witness by lazy { Witness().also { closing.add(0) { it.close() }; println("Zeuge: läuft, Uhren höchstens ${it.apartMs} ms auseinander") } }
+
+    /** Wann Java selbst alle Threads der App anhielt, nicht nur für die Speicherbereinigung (ns, mit Grund). Steht im Protokoll, das `desktop/build.gradle.kts` einschaltet. */
+    private fun holds(zeroNs: Long): List<Triple<Long, Long, String>> = File("build/halte.log").takeIf { it.exists() }?.readLines().orEmpty().mapNotNull { line ->
+        val (end, why, total) = HOLD.find(line)?.destructured ?: return@mapNotNull null
+        val to = zeroNs + end.toLong()
+        Triple(to - total.toLong(), to, "Java hielt an: $why ${total.toLong() / 1_000_000} ms")
+    }
+
     /** Was den Rechner aufhielt: Pausen der Speicherbereinigung und Lücken, in denen selbst ein Thread mit höchstem Vorrang nicht drankam (ns). */
-    private class Stalls : AutoCloseable {
+    private inner class Stalls : AutoCloseable {
         private val found = CopyOnWriteArrayList<Triple<Long, Long, String>>()
         private val zeroNs = System.nanoTime() - ManagementFactory.getRuntimeMXBean().uptime * 1_000_000
         @Volatile private var on = true
@@ -444,7 +490,11 @@ class WindowsSoundTest {
             }
         }
 
-        fun during(from: Long, to: Long): String = found.filter { it.first < to && it.second > from }.joinToString(", ") { it.third }.ifEmpty { "nichts" }
+        fun during(from: Long, to: Long): String {
+            val all = (found + holds(zeroNs).filter { it.second - it.first > 3_000_000 }).filter { it.first < to && it.second > from }.map { it.third } +
+                witness.during(from, to).map { "das andere Programm stand auch: $it ms" }
+            return all.joinToString(", ").ifEmpty { "nichts" }
+        }
 
         override fun close() {
             on = false
@@ -602,6 +652,7 @@ class WindowsSoundTest {
         val seen = CopyOnWriteArrayList<Long>()
         val scale = window.graphicsConfiguration.defaultTransform.scaleX
         val screen = WindowsScreen(((window.x + window.width / 2) * scale).toInt(), ((window.y + window.height / 2) * scale).toInt()) { _, ns -> seen += ns }
+        witness
         val stalls = Stalls()
         val looks = Looks()
         val others = Others()
@@ -718,6 +769,7 @@ class WindowsSoundTest {
     private companion object {
         /** Ein Test, der nicht fertig wurde und noch läuft. */
         @Volatile var stuck: String? = null
+        val HOLD = Regex("""^\[(\d+)ns].*Safepoint "([^"]+)".*Total: +(\d+) ns""")
         const val LOOPBACK = 0x00020000
         const val SILENT = 2
         const val LOUD = 0.15f

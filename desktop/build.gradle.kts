@@ -271,6 +271,8 @@ tasks.test {
     useJUnit()
     // Genau wie die App selbst: Reicht der Speicher hier nicht, reicht er dort auch nicht.
     jvmArgs(javaOptionen)
+    // Für die Messung: Wann hielt Java selbst alles an (WindowsSoundTest)?
+    if (System.getenv("DNA_TONKARTE") != null) jvmArgs("-Xlog:safepoint=info:file=build/halte.log:uptimenanos")
     // Mit echten Modellen und mit Tonkarte: zeigen, was übersetzt bzw. gemessen wurde.
     if (System.getenv("DNA_MODELLE") != null || System.getenv("DNA_TONKARTE") != null) testLogging.showStandardStreams = true
 }
