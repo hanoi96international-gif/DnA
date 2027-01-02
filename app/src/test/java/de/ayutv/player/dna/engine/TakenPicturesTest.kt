@@ -21,6 +21,25 @@ class TakenPicturesTest {
         assertEquals("nur einmal", emptyList<Long>(), back(3_400))
     }
 
+    /** `keys` 02.01.: Der alte nahm 5000 und sprang gleich weiter zu 6000. Der neue fing nach 1133 ms bei 6000 an, obwohl 5000 erst in 133 ms dran war. */
+    @Test
+    fun aSecondJumpKeepsTheNearerKeyPicture() {
+        for (ms in listOf(5_000L, 5_060, 5_020, 6_000, 6_060)) taken.took(sample(ms), 4_800_000)
+        assertEquals(listOf(5_000L, 5_060, 5_020, 6_000, 6_060), back(4_867))
+        // Ist das erste vorbei, bleibt das zweite.
+        for (ms in listOf(5_000L, 5_060, 6_000)) taken.took(sample(ms), 4_800_000)
+        taken.took(sample(6_060), 5_010_000)
+        assertEquals(listOf(6_000L, 6_060), back(5_100))
+        for (ms in listOf(5_000L, 5_060, 6_000)) taken.took(sample(ms), 4_800_000)
+        assertEquals(listOf(6_000L), back(5_000))
+        // Wird es zu viel, geht zuerst die ältere Gruppe.
+        taken.took(sample(5_000, bytes = 5 * 1024 * 1024), 0)
+        taken.took(sample(5_020), 0)
+        taken.took(sample(6_000, bytes = 5 * 1024 * 1024), 0)
+        taken.took(sample(6_020), 0)
+        assertEquals(listOf(6_000L, 6_020), back(0))
+    }
+
     /** Es war schon dran: Bis zum nächsten ist es dann kürzer, als von dort alles nachzurechnen. */
     @Test
     fun whatIsOverStaysAway() {

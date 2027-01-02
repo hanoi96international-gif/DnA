@@ -114,7 +114,10 @@ internal class LateSkip(mime: String) {
         val late = if (whole) possible && !useless && !keyframe && keeper.shouldDrop(timeUs, clockUs, nowUs, playSpeed) else firstFieldSkipped
         if (whole) forDisplay = (!late || needed) && display?.worth(timeUs, needed, keeper.intervalUs, playSpeed) == false && possible
         firstFieldSkipped = false
-        if ((late || forDisplay) && !needed) {
+        // Schafft er nicht einmal die Bezugsbilder, wenn er sie zeigt, kostet jedes entbehrliche später eins davon. Nach jedem Sprung bekam er trotzdem wieder welche, solange der
+        // Vorlauf da war, und der war nach drei Bildern wieder halb weg (Gerätetest 02.01., `bild2`: 73 statt 81 Bilder in 5 s im Nachbau).
+        val dear = whole && possible && (keeper.shownSpeed ?: UNKNOWN) < playSpeed
+        if ((late || forDisplay || dear) && !needed) {
             if (part == FieldPairs.Part.FIRST) firstFieldSkipped = true
             if (whole) keeper.dropped()
             inVain = 0
@@ -264,7 +267,8 @@ internal class LateSkip(mime: String) {
         val lead = if (catching != null) minOf(likely, -lastLateUs) else likely
         val late = lead < JUMP_LEAD_US
         // Was er beim Aufholen zeigt, zählt mehr als jede Schätzung: Die fällt zu seinen Gunsten aus.
-        val best = if (late) minOf(catchUpSpeed() / playSpeed, catching ?: UNKNOWN) else (keeper.likelySpeed ?: return false) / playSpeed
+        // Und ob der Vorlauf für die nächste Gruppe reicht, sagt nur, wie schnell er ist, wenn er seine Bilder auch zeigt.
+        val best = if (late) minOf(catchUpSpeed() / playSpeed, catching ?: UNKNOWN) else (keeper.shownSpeed ?: keeper.likelySpeed ?: return false) / playSpeed
         if (best >= UNKNOWN / 2) return false
         if (!late && (best >= 1 || !keeper.precaution)) return false
         // Kommt schon alles zu spät, was noch in ihm steckt, hält es nur das Schlüsselbild auf: weg damit ([discards]). Außer, er kommt ohne das Entbehrliche
@@ -305,7 +309,8 @@ internal class LateSkip(mime: String) {
             // Der Vorlauf reicht auch für die nächste.
             if (lead > losesUs + JUMP_LEAD_US) return false
             // Mehr, als auf seine Plätze passt, wäre umsonst geholt: Dann stünde er hinter dem Schlüsselbild, bis es zu sehen ist. An einem arbeitet mancher auch ohne Platz.
-            val fitsUs = if (places > 0 && keeper.neededCostUs > 0) (places + if (worksOn) 1 else 0) * keeper.neededCostUs else AHEAD_US
+            // Bis dahin erscheint keins, also füllt er sie ungestört ([LeadKeeper.hiddenCostUs]).
+            val fitsUs = if (places > 0 && keeper.hiddenCostUs > 0) (places + if (worksOn) 1 else 0) * keeper.hiddenCostUs else AHEAD_US
             if (lead + standUs > minOf(losesUs, AHEAD_US, fitsUs) + keyLeadUs) return false
         }
         keeper.jumped(late)

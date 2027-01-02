@@ -556,6 +556,40 @@ class LeadKeeperTest {
         }
     }
 
+    /**
+     * Gerätetest 02.01. (`bild2`): 27 ms für ein Bild, und 13 mehr für jedes, das dabei auf dem Schirm erscheint. Abgegeben wird es 100 ms früher. Nach jedem Sprung sind das vier
+     * oder fünf Bilder, bei denen noch keins erscheint: Die zählten als gezeigt, und das Zeigen schien fast nichts zu kosten.
+     */
+    @Test
+    fun showingCostsWhenThePictureAppears() {
+        val keeper = LeadKeeper()
+        val appears = ArrayDeque<Long>()
+        var now = 0L
+        for (n in 0 until 400) {
+            val pts = n * 20_000L
+            keeper.offer(pts)
+            keeper.kind(needed = true)
+            keeper.fed(pts, now)
+            if (n < 4) continue
+            var ready = now + 27_000
+            while (appears.isNotEmpty() && appears.first() + 10_000 <= ready) {
+                appears.removeFirst()
+                ready += 13_000
+            }
+            now = ready
+            // Zwölf zeigt er, acht sind zu spät.
+            val seen = n % 20 < 12
+            keeper.out(pts - 80_000, now, waiting = false, earlyUs = if (seen) 100_000 else -50_000)
+            if (seen) {
+                keeper.given()
+                appears.addLast(now + 100_000)
+            }
+        }
+        assertEquals(27.0, keeper.hiddenCostUs / 1_000.0, 1.5)
+        assertEquals(20.0 / 40, keeper.shownSpeed!!, 0.03)
+        assertEquals(20.0 / 27, keeper.hiddenSpeed!!, 0.05)
+    }
+
     /** Dieselben Zeiten, und jedes dritte fällt weg: Ohne Zeigen schafft er 30 ms je Bild. Kostet das Zeigen nichts, gibt es diesen Wert nicht. */
     @Test
     fun speedWithoutShowing() {
